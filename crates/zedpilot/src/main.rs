@@ -20,7 +20,7 @@ fn main() {
     runtime::rt();
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
             gpui_kit::component::Theme::sync_system_appearance(None, cx);

@@ -86,6 +86,10 @@ pub enum Event {
     PermissionCancelled {
         request_id: String,
     },
+    /// Claude Code rejected a control request (e.g. an unavailable mode).
+    ControlError {
+        error: String,
+    },
     Result(ResultInfo),
     /// Any other `system` message (status, compaction, hooks...).
     System {

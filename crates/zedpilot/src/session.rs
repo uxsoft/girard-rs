@@ -417,6 +417,22 @@ impl Session {
                 );
                 self.got_init = true;
                 self.record.claude_session_id = Some(session_id);
+                // Claude Code may refuse or override the requested mode
+                // (e.g. auto mode unavailable); show the one actually in use.
+                if let Some(actual) = PermissionMode::from_cli(&permission_mode)
+                    && actual != self.record.mode
+                {
+                    self.notice(
+                        NoticeKind::Info,
+                        format!(
+                            "Claude Code started in {} mode instead of {}.",
+                            actual.label(),
+                            self.record.mode.label()
+                        ),
+                    );
+                    self.record.mode = actual;
+                    cx.emit(SessionEvent::ModeChanged);
+                }
                 self.save();
             }
             Event::MessageStart {

@@ -17,34 +17,52 @@ use tokio::{
 
 use crate::events::{Event, Parsed, parse_line};
 
-/// The app-level modes, mirroring the Copilot app.
+/// Claude Code's own permission modes, in its Shift+Tab cycle order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PermissionMode {
-    /// Read-only exploration; the agent proposes a plan for approval.
-    Plan,
     /// The agent asks before running tools that need permission.
     #[default]
-    Interactive,
-    /// All tools run without asking.
-    Autopilot,
+    #[serde(alias = "Interactive")]
+    Manual,
+    /// File edits are approved automatically; other tools still ask.
+    AcceptEdits,
+    /// Read-only exploration; the agent proposes a plan for approval.
+    Plan,
+    /// Claude Code's classifier reviews each risky action, allowing, blocking
+    /// or escalating it to the user.
+    #[serde(alias = "Autopilot")]
+    Auto,
 }
 
 impl PermissionMode {
-    pub const ALL: [PermissionMode; 3] = [Self::Plan, Self::Interactive, Self::Autopilot];
+    pub const ALL: [PermissionMode; 4] = [Self::Manual, Self::AcceptEdits, Self::Plan, Self::Auto];
 
     pub fn cli_value(self) -> &'static str {
         match self {
+            Self::Manual => "manual",
+            Self::AcceptEdits => "acceptEdits",
             Self::Plan => "plan",
-            Self::Interactive => "default",
-            Self::Autopilot => "bypassPermissions",
+            Self::Auto => "auto",
+        }
+    }
+
+    /// Parses the mode Claude Code reports (e.g. in its `init` message).
+    pub fn from_cli(value: &str) -> Option<Self> {
+        match value {
+            "manual" | "default" => Some(Self::Manual),
+            "acceptEdits" => Some(Self::AcceptEdits),
+            "plan" => Some(Self::Plan),
+            "auto" => Some(Self::Auto),
+            _ => None,
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Manual => "Manual",
+            Self::AcceptEdits => "Accept edits",
             Self::Plan => "Plan",
-            Self::Interactive => "Interactive",
-            Self::Autopilot => "Autopilot",
+            Self::Auto => "Auto",
         }
     }
 }
@@ -184,7 +202,6 @@ impl ClaudeProcess {
             "--include-partial-messages",
             "--permission-prompt-tool",
             "stdio",
-            "--allow-dangerously-skip-permissions",
             "--permission-mode",
             opts.mode.cli_value(),
         ]);
@@ -239,8 +256,9 @@ impl ClaudeProcess {
                         let _ = out_tx.unbounded_send(ev);
                     }
                     Some(Parsed::ControlResponse { request_id, error }) => {
-                        if let Some(err) = error {
-                            tracing::warn!("control request {request_id} failed: {err}");
+                        if let Some(error) = error {
+                            tracing::warn!("control request {request_id} failed: {error}");
+                            let _ = out_tx.unbounded_send(Event::ControlError { error });
                         }
                     }
                     Some(Parsed::Ignore) => {}

@@ -695,7 +695,10 @@ impl Workspace {
                     .child(
                         div().invisible().group_hover(group, |d| d.visible()).child(
                             Button::new(("delete", i))
-                                .icon(IconName::Delete)
+                                .icon(
+                                    Icon::new(gpui_kit::assets::IconName::Trash)
+                                        .text_color(theme.danger),
+                                )
                                 .xsmall()
                                 .ghost()
                                 .tooltip("Delete session")

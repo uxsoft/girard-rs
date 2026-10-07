@@ -33,6 +33,8 @@ struct AppState {
     upstream: Arc<dyn Upstream>,
     http: reqwest::Client,
     secret: String,
+    /// Upstream 400 messages already repaired, per model, replayed on later requests.
+    learned_fixes: std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>,
 }
 
 type Shared = Arc<AppState>;
@@ -44,6 +46,7 @@ pub async fn start(upstream: Arc<dyn Upstream>) -> Result<ProxyHandle> {
         upstream,
         http: copilot_auth::http_client(),
         secret: secret.clone(),
+        learned_fixes: Default::default(),
     });
     let app = Router::new()
         .route("/v1/messages", post(messages))
@@ -207,17 +210,187 @@ async fn messages(State(st): State<Shared>, headers: HeaderMap, body: Bytes) -> 
     if let Some(beta) = headers.get("anthropic-beta") {
         up = up.header("anthropic-beta", beta.clone());
     }
-    let resp = match up.json(&req).send().await {
-        Ok(r) => r,
-        Err(e) => {
-            return anthropic_error(
-                StatusCode::BAD_GATEWAY,
-                "api_error",
-                format!("upstream: {e}"),
-            );
+    sanitize_messages_request(&mut req);
+    let known = st.learned_fixes.lock().unwrap().get(&model).cloned();
+    for msg in known.iter().flatten() {
+        repair_messages_request(&mut req, msg);
+    }
+    // Copilot's Messages endpoint rejects some fields Claude Code sends, and the
+    // set differs per model; repair the request from the error and retry.
+    for attempt in 0.. {
+        let Some(builder) = up.try_clone() else { break };
+        let resp = match builder.json(&req).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                return anthropic_error(
+                    StatusCode::BAD_GATEWAY,
+                    "api_error",
+                    format!("upstream: {e}"),
+                );
+            }
+        };
+        if resp.status() != reqwest::StatusCode::BAD_REQUEST || attempt >= 4 {
+            return relay(resp, &model).await;
         }
+        let text = resp.text().await.unwrap_or_default();
+        let message = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
+            .unwrap_or_else(|| text.clone());
+        if !repair_messages_request(&mut req, &message) {
+            tracing::warn!("upstream 400 for model {model}: {text}");
+            return match serde_json::from_str::<Value>(&text) {
+                Ok(v) if v["type"] == "error" => (StatusCode::BAD_REQUEST, Json(v)).into_response(),
+                _ => anthropic_error(StatusCode::BAD_REQUEST, "invalid_request_error", text),
+            };
+        }
+        tracing::info!("retrying {model} after upstream rejected request: {message}");
+        let mut learned = st.learned_fixes.lock().unwrap();
+        let fixes = learned.entry(model.clone()).or_default();
+        if !fixes.contains(&message) {
+            fixes.push(message);
+        }
+    }
+    anthropic_error(
+        StatusCode::BAD_GATEWAY,
+        "api_error",
+        "upstream request could not be retried",
+    )
+}
+
+/// Fields Claude Code sends that Copilot's Messages endpoint never accepts.
+const UNSUPPORTED_FIELDS: &[&str] = &["safeguards"];
+
+pub(crate) fn sanitize_messages_request(req: &mut Value) {
+    let Some(obj) = req.as_object_mut() else {
+        return;
     };
-    relay(resp, &model).await
+    for f in UNSUPPORTED_FIELDS {
+        obj.remove(*f);
+    }
+    // "disabled" is the API default; newer models reject it explicitly.
+    if obj.get("thinking").and_then(|t| t["type"].as_str()) == Some("disabled") {
+        obj.remove("thinking");
+    }
+}
+
+/// Adjusts `req` according to an upstream 400 `message`. Returns false when the
+/// error isn't one we know how to fix.
+pub(crate) fn repair_messages_request(req: &mut Value, message: &str) -> bool {
+    if let Some(path) = message.strip_suffix(": Extra inputs are not permitted") {
+        let path: Vec<&str> = path.trim().split('.').collect();
+        return remove_path(req, &path);
+    }
+    if message.contains("does not support reasoning effort") {
+        let removed = remove_path(req, &["output_config", "effort"]);
+        if req["output_config"]
+            .as_object()
+            .is_some_and(|o| o.is_empty())
+        {
+            req.as_object_mut().map(|o| o.remove("output_config"));
+        }
+        return removed;
+    }
+    if message.contains("strategy requires `thinking`") {
+        let Some(strategy) = message.split('`').nth(1) else {
+            return false;
+        };
+        let Some(edits) = req["context_management"]["edits"].as_array_mut() else {
+            return false;
+        };
+        let before = edits.len();
+        edits.retain(|e| e["type"] != strategy);
+        let removed = edits.len() != before;
+        if edits.is_empty() {
+            req.as_object_mut().map(|o| o.remove("context_management"));
+        }
+        return removed;
+    }
+    if message.contains("role 'system' is not supported") {
+        return hoist_system_messages(req);
+    }
+    if message.contains("adaptive thinking is not supported") {
+        return req
+            .as_object_mut()
+            .and_then(|o| o.remove("thinking"))
+            .is_some();
+    }
+    if message.contains("thinking") {
+        let replacement = if message.contains("\"between_tools\"") {
+            json!({ "type": "between_tools" })
+        } else if message.contains("adaptive") {
+            json!({ "type": "adaptive" })
+        } else {
+            return req
+                .as_object_mut()
+                .and_then(|o| o.remove("thinking"))
+                .is_some();
+        };
+        if req.get("thinking") == Some(&replacement) {
+            return false;
+        }
+        req["thinking"] = replacement;
+        return true;
+    }
+    false
+}
+
+/// Moves `role: "system"` entries out of `messages` into the top-level `system`.
+fn hoist_system_messages(req: &mut Value) -> bool {
+    let Some(messages) = req["messages"].as_array_mut() else {
+        return false;
+    };
+    let mut blocks = Vec::new();
+    messages.retain(|m| {
+        if m["role"] != "system" {
+            return true;
+        }
+        match &m["content"] {
+            Value::String(t) => blocks.push(json!({"type": "text", "text": t})),
+            Value::Array(parts) => blocks.extend(parts.iter().cloned()),
+            _ => {}
+        }
+        false
+    });
+    if blocks.is_empty() {
+        return false;
+    }
+    let mut system = match req.get("system") {
+        Some(Value::String(t)) => vec![json!({"type": "text", "text": t})],
+        Some(Value::Array(a)) => a.clone(),
+        _ => Vec::new(),
+    };
+    system.extend(blocks);
+    req["system"] = Value::Array(system);
+    true
+}
+
+/// Removes `path` from every element (not just the first match).
+fn remove_from_all(items: &mut [Value], path: &[&str]) -> bool {
+    let mut removed = false;
+    for x in items {
+        removed |= remove_path(x, path);
+    }
+    removed
+}
+
+fn remove_path(v: &mut Value, path: &[&str]) -> bool {
+    match path {
+        [] => false,
+        [last] => match v {
+            Value::Object(o) => o.remove(*last).is_some(),
+            Value::Array(a) => remove_from_all(a, path),
+            _ => false,
+        },
+        [head, rest @ ..] => match v {
+            Value::Object(o) => o.get_mut(*head).is_some_and(|c| remove_path(c, rest)),
+            Value::Array(a) => match head.parse::<usize>() {
+                Ok(i) => a.get_mut(i).is_some_and(|c| remove_path(c, rest)),
+                Err(_) => remove_from_all(a, path),
+            },
+            _ => false,
+        },
+    }
 }
 
 async fn relay(resp: reqwest::Response, model: &str) -> Response {
@@ -376,5 +549,86 @@ mod tests {
         assert_eq!(initiator(&user), "user");
         let tool = json!({"messages": [{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "x"}]}]});
         assert_eq!(initiator(&tool), "agent");
+    }
+
+    #[test]
+    fn sanitizes_and_repairs_requests() {
+        let mut req = json!({"model": "m", "safeguards": {}, "thinking": {"type": "disabled"}, "max_tokens": 1});
+        sanitize_messages_request(&mut req);
+        assert_eq!(req, json!({"model": "m", "max_tokens": 1}));
+
+        let mut req =
+            json!({"foo": 1, "messages": [{"content": [{"cache_hint": 1, "text": "x"}]}]});
+        assert!(repair_messages_request(
+            &mut req,
+            "foo: Extra inputs are not permitted"
+        ));
+        assert!(repair_messages_request(
+            &mut req,
+            "messages.0.content.0.cache_hint: Extra inputs are not permitted"
+        ));
+        assert_eq!(req, json!({"messages": [{"content": [{"text": "x"}]}]}));
+        assert!(!repair_messages_request(
+            &mut req,
+            "bar: Extra inputs are not permitted"
+        ));
+
+        let mut req = json!({"thinking": {"type": "enabled", "budget_tokens": 10}});
+        let msg = "\"thinking.type.enabled\" is not supported for this model. Use \"thinking.type.adaptive\" and \"output_config.effort\" to control thinking behavior.";
+        assert!(repair_messages_request(&mut req, msg));
+        assert_eq!(req["thinking"], json!({"type": "adaptive"}));
+        assert!(!repair_messages_request(&mut req, msg));
+
+        let mut req = json!({"thinking": {"type": "disabled"}});
+        assert!(repair_messages_request(
+            &mut req,
+            "To turn thinking off on this model, send \"thinking\": {\"type\": \"between_tools\"} instead of {\"type\": \"disabled\"}."
+        ));
+        assert_eq!(req["thinking"], json!({"type": "between_tools"}));
+        assert!(!repair_messages_request(
+            &mut req,
+            "max_tokens: must be positive"
+        ));
+
+        let mut req = json!({"output_config": {"effort": "high"}});
+        let msg = "output_config.effort \"high\" was provided, but model claude-haiku-4.5 does not support reasoning effort";
+        assert!(repair_messages_request(&mut req, msg));
+        assert_eq!(req, json!({}));
+        assert!(!repair_messages_request(&mut req, msg));
+
+        let mut req =
+            json!({"context_management": {"edits": [{"type": "clear_thinking_20251015"}]}});
+        let msg =
+            "`clear_thinking_20251015` strategy requires `thinking` to be enabled or adaptive";
+        assert!(repair_messages_request(&mut req, msg));
+        assert_eq!(req, json!({}));
+        assert!(!repair_messages_request(&mut req, msg));
+
+        let mut req = json!({"thinking": {"type": "adaptive"}});
+        assert!(repair_messages_request(
+            &mut req,
+            "adaptive thinking is not supported on this model"
+        ));
+        assert_eq!(req, json!({}));
+
+        let mut req = json!({"system": "base", "messages": [
+            {"role": "system", "content": "extra"},
+            {"role": "user", "content": "hi"}
+        ]});
+        assert!(repair_messages_request(
+            &mut req,
+            "role 'system' is not supported on this model"
+        ));
+        assert_eq!(
+            req,
+            json!({
+                "system": [{"type": "text", "text": "base"}, {"type": "text", "text": "extra"}],
+                "messages": [{"role": "user", "content": "hi"}]
+            })
+        );
+        assert!(!repair_messages_request(
+            &mut req,
+            "role 'system' is not supported on this model"
+        ));
     }
 }
