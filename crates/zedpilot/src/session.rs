@@ -7,8 +7,8 @@ use std::{
 };
 
 use agent_core::{
-    AgentProcess, Binding, ContentBlock, Event, Harness, PermissionDecision, SlashCommand,
-    SpawnRequest,
+    AgentProcess, Binding, ContentBlock, Event, Harness, McpServer, PermissionDecision,
+    SlashCommand, SpawnRequest,
 };
 use anyhow::Result;
 use chrono::Utc;
@@ -28,6 +28,9 @@ pub struct SpawnContext {
     pub harness: Arc<dyn Harness>,
     pub binding: Binding,
     pub env: Vec<(String, String)>,
+    pub mcp_servers: Vec<McpServer>,
+    /// MCP servers left out, shown in the transcript when the harness starts.
+    pub mcp_skipped: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,7 +229,11 @@ impl Session {
             binding: spawn.binding.clone(),
             runtime_dir: store::runtime_dir(),
             env: spawn.env.clone(),
+            mcp_servers: spawn.mcp_servers.clone(),
         };
+        for note in &spawn.mcp_skipped {
+            self.notice(NoticeKind::Error, note.clone());
+        }
         let (process, mut events) = {
             let _guard = runtime::rt().enter();
             spawn.harness.spawn(req)?
@@ -435,9 +442,9 @@ impl Session {
         self.after_decision(ix, cx);
     }
 
-    /// Record the answer to question `q` of an `AskUserQuestion` request; once
-    /// all questions are answered the tool call is allowed with the answers.
-    pub fn answer_question(&mut self, ix: usize, q: usize, label: String, cx: &mut Context<Self>) {
+    /// Answers every question of an `AskUserQuestion` request, allowing the
+    /// tool call with them.
+    pub fn submit_answers(&mut self, ix: usize, given: Vec<String>, cx: &mut Context<Self>) {
         let Some(ChatItem::Question {
             request_id,
             input,
@@ -447,11 +454,11 @@ impl Session {
         else {
             return;
         };
-        if *decision != Decision::Pending || q >= answers.len() {
+        if *decision != Decision::Pending || given.len() != answers.len() {
             return;
         }
-        answers[q] = Some(label);
-        if answers.iter().all(Option::is_some) {
+        *answers = given.into_iter().map(Some).collect();
+        {
             let questions = input["questions"].as_array().cloned().unwrap_or_default();
             let mut map = serde_json::Map::new();
             for (question, answer) in questions.iter().zip(answers.iter()) {
@@ -605,6 +612,7 @@ impl Session {
                                 name,
                                 input,
                                 result: None,
+                                images: Vec::new(),
                                 is_error: false,
                                 nested,
                             });
@@ -618,10 +626,22 @@ impl Session {
                 for r in results {
                     if let Some(&ix) = self.tool_index.get(&r.tool_use_id)
                         && let Some(ChatItem::Tool {
-                            result, is_error, ..
+                            result,
+                            images,
+                            is_error,
+                            ..
                         }) = self.record.items.get_mut(ix)
                     {
                         *result = Some(strip_reminders(&r.content));
+                        *images = r
+                            .images
+                            .iter()
+                            .filter_map(|image| {
+                                store::save_image(image)
+                                    .inspect_err(|err| tracing::warn!("{err:#}"))
+                                    .ok()
+                            })
+                            .collect();
                         *is_error = r.is_error;
                         self.touch(ix);
                     }

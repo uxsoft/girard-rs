@@ -434,6 +434,8 @@ impl ProviderHub {
             harness: harnesses::get(harness),
             binding,
             env,
+            mcp_servers: Vec::new(),
+            mcp_skipped: Vec::new(),
         })
     }
 }

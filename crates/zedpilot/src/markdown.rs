@@ -1,0 +1,121 @@
+//! Markdown as the agent writes it: images from the project, the web or
+//! inline data, copyable code blocks, and links to files in the project.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use base64::Engine as _;
+use gpui_kit::base::TextView;
+use gpui_kit::component::clipboard::Clipboard;
+use gpui_kit::*;
+
+/// A selectable Markdown view whose relative image and file links resolve
+/// against `cwd`.
+pub fn markdown(id: impl Into<ElementId>, text: impl Into<SharedString>, cwd: &Path) -> TextView {
+    let images = cwd.to_path_buf();
+    let links = cwd.to_path_buf();
+    TextView::markdown(id, text)
+        .selectable(true)
+        .image_source(move |url| image_source(url, &images))
+        .code_block_actions(|block, _, _| {
+            Clipboard::new("copy")
+                .tooltip("Copy code")
+                .value(block.code())
+        })
+        .on_link_click(move |url, _, _, cx| open_link(url, &links, cx))
+}
+
+fn is_url(s: &str) -> bool {
+    s.split_once(':').is_some_and(|(scheme, rest)| {
+        scheme.len() > 1
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+            && (rest.starts_with("//") || matches!(scheme, "mailto" | "tel" | "data"))
+    })
+}
+
+/// The file a link or image refers to: `file://` URLs, `~/…`, absolute paths
+/// and paths relative to `cwd`.
+fn local_path(link: &str, cwd: &Path) -> Option<PathBuf> {
+    let path = match link.strip_prefix("file://") {
+        Some(path) => path,
+        None if is_url(link) => return None,
+        None => link,
+    };
+    // Drop a `#L12`-style anchor.
+    let path = path.split_once('#').map_or(path, |(path, _)| path);
+    let path = match path.strip_prefix("~/") {
+        Some(rest) => dirs::home_dir()?.join(rest),
+        None => PathBuf::from(path),
+    };
+    Some(if path.is_absolute() {
+        path
+    } else {
+        cwd.join(path)
+    })
+}
+
+fn image_source(url: &SharedUri, cwd: &Path) -> ImageSource {
+    if let Some(image) = data_url_image(url) {
+        return ImageSource::Image(image);
+    }
+    match local_path(url, cwd) {
+        Some(path) => ImageSource::Resource(Resource::Path(path.into())),
+        None => ImageSource::Resource(Resource::Uri(url.clone())),
+    }
+}
+
+/// Decodes a `data:image/png;base64,…` URL.
+fn data_url_image(url: &str) -> Option<Arc<Image>> {
+    let (meta, data) = url.strip_prefix("data:")?.split_once(',')?;
+    let mime = meta.strip_suffix(";base64")?;
+    let format = ImageFormat::from_mime_type(mime)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.trim())
+        .ok()?;
+    Some(Arc::new(Image::from_bytes(format, bytes)))
+}
+
+fn open_link(link: &str, cwd: &Path, cx: &mut App) {
+    match local_path(link, cwd) {
+        Some(path) => {
+            if let Err(err) = open::that(&path) {
+                tracing::warn!("Couldn't open {}: {err}", path.display());
+            }
+        }
+        None => cx.open_url(link),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_url, local_path};
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn tells_urls_from_paths() {
+        assert!(is_url("https://example.com/a.png"));
+        assert!(is_url("mailto:me@example.com"));
+        assert!(!is_url("src/main.rs"));
+        assert!(!is_url("C:\\code\\a.png"));
+    }
+
+    #[test]
+    fn resolves_local_paths() {
+        let cwd = Path::new("/repo");
+        assert_eq!(
+            local_path("docs/chart.png", cwd),
+            Some(PathBuf::from("/repo/docs/chart.png"))
+        );
+        assert_eq!(
+            local_path("src/main.rs#L12", cwd),
+            Some(PathBuf::from("/repo/src/main.rs"))
+        );
+        assert_eq!(
+            local_path("file:///tmp/out.png", cwd),
+            Some(PathBuf::from("/tmp/out.png"))
+        );
+        assert_eq!(local_path("https://example.com/a.png", cwd), None);
+    }
+}

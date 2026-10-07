@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use agent_core::{HarnessKind, SlashCommand};
+use agent_core::{HarnessKind, ImageData, SlashCommand};
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -43,6 +43,9 @@ pub enum ChatItem {
         name: String,
         input: Value,
         result: Option<String>,
+        /// Pictures the tool returned.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<SavedImage>,
         is_error: bool,
         nested: bool,
     },
@@ -250,11 +253,54 @@ pub fn runtime_dir() -> PathBuf {
     data_dir().join("run")
 }
 
+/// An image saved under [`images_dir`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedImage {
+    pub path: PathBuf,
+    pub width: u32,
+    pub height: u32,
+}
+
+fn images_dir() -> PathBuf {
+    data_dir().join("images")
+}
+
+/// Saves a tool's base64 image under [`images_dir`], named by its content so
+/// the same picture is stored once.
+pub fn save_image(image: &ImageData) -> Result<SavedImage> {
+    use base64::Engine as _;
+    use std::hash::{Hash as _, Hasher as _};
+
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(image.data.trim())
+        .context("Image isn't valid base64")?;
+    let size = imagesize::blob_size(&bytes).context("Unreadable image")?;
+    let ext = match image.media_type.as_str() {
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/svg+xml" => "svg",
+        "image/bmp" => "bmp",
+        _ => "png",
+    };
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    let path = images_dir().join(format!("{:016x}.{ext}", hasher.finish()));
+    if !path.exists() {
+        write_atomic(&path, &bytes)?;
+    }
+    Ok(SavedImage {
+        path,
+        width: size.width as u32,
+        height: size.height as u32,
+    })
+}
+
 fn sessions_dir() -> PathBuf {
     data_dir().join("sessions")
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }

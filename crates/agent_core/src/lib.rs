@@ -7,6 +7,7 @@
 //! their wire protocol into the common [`Event`] stream.
 
 mod events;
+mod mcp;
 pub mod rpc;
 mod tools;
 
@@ -17,9 +18,10 @@ use futures::channel::mpsc::UnboundedReceiver;
 use serde::{Deserialize, Serialize};
 
 pub use events::{
-    AgentEvent, ContentBlock, Event, PermissionDecision, PermissionRequest, ResultInfo,
+    AgentEvent, ContentBlock, Event, ImageData, PermissionDecision, PermissionRequest, ResultInfo,
     SlashCommand, ToolResult, Usage,
 };
+pub use mcp::{McpServer, McpTransport, secret_var, unique_keys};
 pub use tools::find_tool;
 
 /// The model API wire formats Zedpilot can speak or translate between.
@@ -210,6 +212,8 @@ pub struct SpawnRequest {
     /// Extra environment for the harness process (e.g. a provider credential
     /// for [`Binding::Native`]).
     pub env: Vec<(String, String)>,
+    /// MCP servers to give the agent, secrets resolved.
+    pub mcp_servers: Vec<McpServer>,
 }
 
 pub type EventStream = UnboundedReceiver<Event>;

@@ -27,10 +27,15 @@ A **provider** is where models come from; a **harness** is the agent CLI that do
 | OpenAI-compatible endpoint | base URL + API key | via gateway | via gateway | direct (BYOK) |
 
 - **Settings → Providers** shows each provider's account, status and models, with *Sign in*, *Sign out*, *Refresh*, and *Edit* / *Remove* for endpoints. Presets fill in common endpoints such as OpenRouter.
-- **Settings → Harnesses** shows which CLIs are installed and which providers each one can use. *MCP servers* and *General* are placeholders for now.
+- **Settings → Harnesses** shows which CLIs are installed and which providers each one can use.
+- **Settings → MCP servers** lists the MCP servers every harness gets: a local command (stdio) with environment variables, or a remote URL (streamable HTTP) with headers. Each can be switched off; changes apply to new sessions. *General* is a placeholder for now.
 - The composer lists only harnesses that are installed and have a connected provider, and only models from those providers. The last harness and model used become the defaults for new sessions. The harness is fixed once a session has messages; the model can still change.
 
-Secrets live in the system keychain: the GitHub token under `dev.zedpilot.github`, endpoint API keys under `dev.zedpilot.provider.<id>`. Subscription sign-ins are owned by the CLIs themselves.
+Secrets live in the system keychain (macOS Keychain, Windows Credential Manager, the Secret Service on Linux): the GitHub token under `dev.zedpilot.github`, endpoint API keys under `dev.zedpilot.provider.<id>`, and MCP environment variable and header values under `dev.zedpilot.mcp.<id>` (`mcp.json` only holds their names). Subscription sign-ins are owned by the CLIs themselves.
+
+Secrets reach the harnesses through the process environment or stdin, never the command line: Claude Code gets an `--mcp-config` file of `${ZP_MCP_…}` references it expands from its environment, Codex gets `-c` overrides naming variables (`env_vars`, `env_http_headers`), and Copilot CLI gets the servers over ACP.
+
+On Linux without a Secret Service (no GNOME Keyring, or KWallet without its Secret Service enabled), secrets fall back to the kernel keyring: in memory only, forgotten on reboot. Settings shows a warning when that happens. Keys saved by versions before the Secret Service switch were in the kernel keyring and need to be entered again.
 
 ## Features
 
@@ -54,6 +59,7 @@ flowchart LR
 |---|---|
 | `agent_core` | Shared vocabulary: `HarnessKind`, `ProviderKind`, the `route(harness, provider)` compatibility matrix, the `Harness`/`Session` traits, models, modes, and the agent event stream. |
 | `providers` | The `Provider` trait (sign in/out, connect → account + models + optional gateway `Upstream`), the four implementations, the endpoint `Registry`, and `launch`, which turns a provider connection plus a route into a harness `Binding`. |
+| `secrets` | The OS keychain (`keyring`), with the Linux kernel-keyring fallback. |
 | `copilot_auth` | GitHub device-flow login, keychain storage, Copilot token exchange/refresh, user and model listing. |
 | `copilot_proxy` | The local gateway (secret-protected). Serves `/v1/messages`, `/v1/responses` and `/v1/chat/completions` for every connected upstream, translating between the Messages, Responses and Chat Completions wire formats where an upstream lacks one. |
 | `claude_harness` | Drives `claude -p` in stream-json mode: permission prompts over the control protocol, interrupt / set-model / set-mode. |

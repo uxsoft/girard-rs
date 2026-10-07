@@ -11,9 +11,11 @@ use std::{
 };
 
 use agent_core::{
-    AgentProcess, Binding, ContentBlock, Event, EventStream, Harness, HarnessKind, ModeInfo,
-    PermissionDecision, PermissionRequest, ResultInfo, SpawnRequest, ToolResult, Usage, WireApi,
+    AgentProcess, Binding, ContentBlock, Event, EventStream, Harness, HarnessKind, McpServer,
+    McpTransport, ModeInfo, PermissionDecision, PermissionRequest, ResultInfo, SpawnRequest,
+    ToolResult, Usage, WireApi,
     rpc::{Incoming, RpcClient},
+    secret_var, unique_keys,
 };
 use anyhow::{Result, bail};
 use futures::channel::mpsc as fmpsc;
@@ -130,6 +132,9 @@ impl Harness for CodexHarness {
                 PROVIDER_ID.to_string()
             }
         };
+        let (mcp_config, mcp_env) = mcp_overrides(&req.mcp_servers);
+        config.extend(mcp_config);
+        cmd_env.extend(mcp_env);
         let mut cmd = account::command(&binary, &config);
         cmd.current_dir(&req.cwd);
         cmd.envs(req.env.iter().cloned()).envs(cmd_env);
@@ -163,6 +168,52 @@ impl Harness for CodexHarness {
 
 fn toml_str(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_default()
+}
+
+/// `-c` overrides adding `servers` to Codex's `mcp_servers`, and the
+/// environment carrying their secret values. The overrides end up on the
+/// command line, so they only name variables, never values: a stdio server's
+/// env is forwarded by name with `env_vars`, an HTTP server's headers are read
+/// from `env_http_headers` variables.
+fn mcp_overrides(servers: &[McpServer]) -> (Vec<String>, Vec<(String, String)>) {
+    let mut config = Vec::new();
+    let mut env: Vec<(String, String)> = Vec::new();
+    for (ix, (server, key)) in servers.iter().zip(unique_keys(servers)).enumerate() {
+        let p = format!("mcp_servers.{key}");
+        match &server.transport {
+            McpTransport::Stdio { command, args, env: vars } => {
+                config.push(format!("{p}.command={}", toml_str(command)));
+                config.push(format!("{p}.args={}", json!(args)));
+                if !vars.is_empty() {
+                    let names: Vec<&String> = vars.iter().map(|(name, _)| name).collect();
+                    config.push(format!("{p}.env_vars={}", json!(names)));
+                }
+                for (name, value) in vars {
+                    // Codex forwards variables under their own name, so two
+                    // servers can't give the same one different values.
+                    if env.iter().any(|(n, _)| n == name) {
+                        tracing::warn!("MCP env var {name} is set by more than one server");
+                    } else {
+                        env.push((name.clone(), value.clone()));
+                    }
+                }
+            }
+            McpTransport::Http { url, headers } => {
+                config.push(format!("{p}.url={}", toml_str(url)));
+                if !headers.is_empty() {
+                    let table: Vec<String> = headers
+                        .iter()
+                        .map(|(name, _)| {
+                            format!("{} = {}", toml_str(name), toml_str(&secret_var(ix, name)))
+                        })
+                        .collect();
+                    config.push(format!("{p}.env_http_headers={{ {} }}", table.join(", ")));
+                }
+                env.extend(server.secret_env(ix));
+            }
+        }
+    }
+    (config, env)
 }
 
 enum Command {
@@ -561,6 +612,7 @@ impl Driver {
             results: vec![ToolResult {
                 tool_use_id: id.to_string(),
                 content,
+                images: Vec::new(),
                 is_error,
             }],
         });
@@ -702,6 +754,50 @@ fn file_change_input(item: &Value) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mcp_overrides_keep_secrets_off_the_command_line() {
+        use agent_core::{McpServer, McpTransport};
+        let servers = [
+            McpServer {
+                name: "GitHub".into(),
+                transport: McpTransport::Stdio {
+                    command: "npx".into(),
+                    args: vec!["-y".into(), "@x/github".into()],
+                    env: vec![("GITHUB_TOKEN".into(), "ghp_secret".into())],
+                },
+            },
+            McpServer {
+                name: "docs".into(),
+                transport: McpTransport::Http {
+                    url: "https://mcp.example.com".into(),
+                    headers: vec![("Authorization".into(), "Bearer tok_secret".into())],
+                },
+            },
+        ];
+        let (config, env) = super::mcp_overrides(&servers);
+        assert_eq!(
+            config,
+            [
+                r#"mcp_servers.github.command="npx""#,
+                r#"mcp_servers.github.args=["-y","@x/github"]"#,
+                r#"mcp_servers.github.env_vars=["GITHUB_TOKEN"]"#,
+                r#"mcp_servers.docs.url="https://mcp.example.com""#,
+                r#"mcp_servers.docs.env_http_headers={ "Authorization" = "ZP_MCP_1_AUTHORIZATION" }"#,
+            ]
+        );
+        assert!(config.iter().all(|c| !c.contains("secret")));
+        assert_eq!(
+            env,
+            [
+                ("GITHUB_TOKEN".to_string(), "ghp_secret".to_string()),
+                (
+                    "ZP_MCP_1_AUTHORIZATION".to_string(),
+                    "Bearer tok_secret".to_string()
+                ),
+            ]
+        );
+    }
+
     use super::*;
 
     #[test]

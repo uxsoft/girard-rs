@@ -84,6 +84,7 @@ impl Harness for ClaudeHarness {
             proxy,
             settings_env,
             runtime_dir: req.runtime_dir,
+            mcp_servers: req.mcp_servers,
             extra_args: Vec::new(),
         })?;
         Ok((Box::new(process), events))

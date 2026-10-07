@@ -1,0 +1,357 @@
+//! The card for an agent's `AskUserQuestion`: one question at a time, each
+//! option on its own line plus a free-text answer, Back / Next, and nothing
+//! sent until Submit.
+
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, IconName, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    input::{Input, InputEvent, InputState},
+    v_flex,
+};
+use gpui_kit::component::{Disableable as _, StyledExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use serde_json::Value;
+
+use crate::{
+    chat::{card, decided},
+    session::Session,
+    store::{ChatItem, Decision},
+};
+
+struct Question {
+    header: String,
+    text: String,
+    /// `(label, description)`.
+    options: Vec<(String, String)>,
+    multi: bool,
+}
+
+impl Question {
+    fn parse(v: &Value) -> Self {
+        let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
+        Self {
+            header: s(&v["header"]),
+            text: s(&v["question"]),
+            options: v["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|o| (s(&o["label"]), s(&o["description"])))
+                .collect(),
+            multi: v["multiSelect"].as_bool().unwrap_or(false),
+        }
+    }
+}
+
+pub struct QuestionCard {
+    session: Entity<Session>,
+    ix: usize,
+    questions: Vec<Question>,
+    step: usize,
+    /// The options picked for each question.
+    picked: Vec<Vec<usize>>,
+    /// The free-text answer for each question.
+    other: Vec<Entity<InputState>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl QuestionCard {
+    pub fn new(
+        session: Entity<Session>,
+        ix: usize,
+        input: &Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let questions: Vec<Question> = input["questions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(Question::parse)
+            .collect();
+        let other: Vec<Entity<InputState>> = questions
+            .iter()
+            .map(|_| cx.new(|cx| InputState::new(window, cx).placeholder("Something else…")))
+            .collect();
+        let subscriptions = other
+            .iter()
+            .enumerate()
+            .map(|(q, state)| {
+                cx.subscribe_in(state, window, move |this, state, event, window, cx| {
+                    match event {
+                        InputEvent::Change => {
+                            // Typing an answer of your own replaces a single
+                            // choice.
+                            if !this.questions[q].multi && !state.read(cx).value().is_empty() {
+                                this.picked[q].clear();
+                            }
+                            cx.notify();
+                        }
+                        InputEvent::PressEnter { .. } => this.advance(window, cx),
+                        _ => {}
+                    }
+                })
+            })
+            .collect();
+        Self {
+            session,
+            ix,
+            picked: vec![Vec::new(); questions.len()],
+            questions,
+            step: 0,
+            other,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn other_text(&self, q: usize, cx: &App) -> String {
+        self.other[q].read(cx).value().trim().to_string()
+    }
+
+    /// The answer to question `q`, if it has one.
+    fn answer(&self, q: usize, cx: &App) -> Option<String> {
+        let mut parts: Vec<String> = self.picked[q]
+            .iter()
+            .map(|&o| self.questions[q].options[o].0.clone())
+            .collect();
+        let other = self.other_text(q, cx);
+        if !other.is_empty() {
+            parts.push(other);
+        }
+        (!parts.is_empty()).then(|| parts.join(", "))
+    }
+
+    fn pick(&mut self, q: usize, o: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = &mut self.picked[q];
+        if self.questions[q].multi {
+            match picked.iter().position(|&p| p == o) {
+                Some(at) => {
+                    picked.remove(at);
+                }
+                None => picked.push(o),
+            }
+        } else {
+            *picked = vec![o];
+            self.other[q].update(cx, |i, cx| i.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Next question, or Submit on the last one.
+    fn advance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.answer(self.step, cx).is_none() {
+            return;
+        }
+        if self.step + 1 < self.questions.len() {
+            self.step += 1;
+            cx.notify();
+        } else {
+            self.submit(window, cx);
+        }
+    }
+
+    fn submit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let answers: Option<Vec<String>> = (0..self.questions.len())
+            .map(|q| self.answer(q, cx))
+            .collect();
+        if let Some(answers) = answers {
+            let ix = self.ix;
+            self.session
+                .update(cx, |s, cx| s.submit_answers(ix, answers, cx));
+        }
+    }
+
+    fn render_option(
+        &self,
+        q: usize,
+        o: usize,
+        theme: &gpui_kit::component::Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let question = &self.questions[q];
+        let (label, description) = &question.options[o];
+        let selected = self.picked[q].contains(&o);
+        let indicator = match (question.multi, selected) {
+            (true, true) => Lucide::SquareCheck,
+            (true, false) => Lucide::Square,
+            (false, true) => Lucide::CircleCheck,
+            (false, false) => Lucide::Circle,
+        };
+        h_flex()
+            .id(("option", q * 1000 + o))
+            .w_full()
+            .gap_2()
+            .items_start()
+            .px_3()
+            .py_2()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(if selected { theme.ring } else { theme.border })
+            .when(selected, |d| d.bg(theme.accent))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.muted))
+            .child(
+                Icon::new(indicator)
+                    .small()
+                    .mt_0p5()
+                    .text_color(if selected {
+                        theme.primary
+                    } else {
+                        theme.muted_foreground
+                    }),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_sm().font_medium().child(label.clone()))
+                    .when(!description.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(description.clone()),
+                        )
+                    }),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| this.pick(q, o, window, cx)))
+    }
+
+    /// What was answered, once the card is no longer pending.
+    fn render_summary(
+        &self,
+        answers: &[Option<String>],
+        theme: &gpui_kit::component::Theme,
+    ) -> impl IntoElement {
+        v_flex().gap_1().children(
+            self.questions
+                .iter()
+                .zip(answers)
+                .map(|(question, answer)| {
+                    v_flex()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(question.text.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .child(answer.clone().unwrap_or_else(|| "—".into())),
+                        )
+                }),
+        )
+    }
+}
+
+impl Render for QuestionCard {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let s = self.session.read(cx);
+        let harness = s.record.harness;
+        let (answers, decision) = match s.record.items.get(self.ix) {
+            Some(ChatItem::Question {
+                answers, decision, ..
+            }) => (answers.clone(), *decision),
+            _ => (Vec::new(), Decision::Cancelled),
+        };
+        let pending = decision == Decision::Pending;
+        let header = h_flex()
+            .gap_2()
+            .child(Icon::new(IconName::Info).small().text_color(theme.info))
+            .child(
+                div()
+                    .flex_1()
+                    .font_semibold()
+                    .child(format!("{} has a question", harness.label())),
+            );
+        if !pending || self.questions.is_empty() {
+            return card(&theme, false)
+                .child(header)
+                .child(self.render_summary(&answers, &theme))
+                .child(decided(&theme, decision));
+        }
+
+        let q = self.step.min(self.questions.len() - 1);
+        let question = &self.questions[q];
+        let total = self.questions.len();
+        let last = q + 1 == total;
+        let answered = self.answer(q, cx).is_some();
+        let all_answered = (0..total).all(|q| self.answer(q, cx).is_some());
+        let mut options = Vec::new();
+        for o in 0..question.options.len() {
+            options.push(self.render_option(q, o, &theme, cx).into_any_element());
+        }
+        card(&theme, true)
+            .child(header.when(total > 1, |h| {
+                h.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("{} of {total}", q + 1)),
+                )
+            }))
+            .when(!question.header.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .font_semibold()
+                        .text_color(theme.muted_foreground)
+                        .child(question.header.to_uppercase()),
+                )
+            })
+            .child(div().text_sm().child(question.text.clone()))
+            .when(question.multi, |d| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("Pick any that apply."),
+                )
+            })
+            .child(
+                v_flex()
+                    .gap_1()
+                    .children(options)
+                    .child(Input::new(&self.other[q]).small()),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .when(q > 0, |d| {
+                        d.child(
+                            Button::new("question-back")
+                                .icon(IconName::ChevronLeft)
+                                .label("Back")
+                                .small()
+                                .ghost()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.step = this.step.saturating_sub(1);
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(if last {
+                        Button::new("question-submit")
+                            .label("Submit")
+                            .small()
+                            .primary()
+                            .disabled(!all_answered)
+                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
+                    } else {
+                        Button::new("question-next")
+                            .label("Next")
+                            .icon(IconName::ChevronRight)
+                            .small()
+                            .primary()
+                            .disabled(!answered)
+                            .on_click(cx.listener(|this, _, window, cx| this.advance(window, cx)))
+                    }),
+            )
+    }
+}

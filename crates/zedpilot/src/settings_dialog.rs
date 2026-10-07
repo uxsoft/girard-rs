@@ -1,5 +1,5 @@
-//! The settings dialog: providers to sign in to, the installed harnesses, and
-//! (later) MCP servers and general preferences.
+//! The settings dialog: providers to sign in to, the installed harnesses, MCP
+//! servers, and (later) general preferences.
 
 use std::collections::HashSet;
 
@@ -21,6 +21,8 @@ use providers::{LoginPrompt, PRESETS, Provider};
 
 use crate::{
     harnesses,
+    mcp::McpHub,
+    mcp_settings::{McpSettings, keychain_warning},
     provider_hub::{self, ProviderHub, ProviderStatus},
 };
 
@@ -40,6 +42,7 @@ struct EndpointForm {
 
 pub struct SettingsDialog {
     hub: Entity<ProviderHub>,
+    mcp: Entity<McpSettings>,
     tab: usize,
     form: Option<EndpointForm>,
     /// Providers whose model list is shown.
@@ -48,7 +51,12 @@ pub struct SettingsDialog {
 }
 
 impl SettingsDialog {
-    pub fn new(hub: Entity<ProviderHub>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        hub: Entity<ProviderHub>,
+        mcp: Entity<McpHub>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let observe = cx.observe(&hub, |_, _, cx| cx.notify());
         let tab = std::env::var("ZEDPILOT_DEV_SETTINGS")
             .ok()
@@ -57,6 +65,7 @@ impl SettingsDialog {
             .unwrap_or(0);
         Self {
             hub,
+            mcp: cx.new(|cx| McpSettings::new(mcp, cx)),
             tab,
             form: None,
             expanded: HashSet::new(),
@@ -199,6 +208,7 @@ impl SettingsDialog {
                      Pick the harness and model per session in the composer.",
                 ),
         );
+        list = list.children(keychain_warning(theme));
         for p in &providers {
             let editing = self
                 .form
@@ -824,6 +834,7 @@ impl Render for SettingsDialog {
         let content = match self.tab {
             0 => self.render_providers(&theme, cx),
             1 => self.render_harnesses(&theme, cx),
+            2 => self.mcp.clone().into_any_element(),
             ix => self.render_placeholder(TABS[ix], &theme),
         };
         v_flex()

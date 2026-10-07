@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use agent_core::{HarnessKind, SlashCommand};
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, Theme,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Side, Sizable as _, Theme,
     button::{Button, ButtonVariant, ButtonVariants as _},
     h_flex,
     input::{
@@ -14,47 +14,29 @@ use gpui_kit::component::{
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     message_scroller::MessageScroller,
     scroll::ScrollableElement as _,
-    searchable_list::{SearchableGroup, SearchableListItem, SearchableVec},
-    select::{Select, SelectEvent, SelectState},
     spinner::Spinner,
     v_flex,
 };
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{StyledExt as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::{
+    assets::BrandIcon,
     chat,
     clone_dialog::{CloneDialog, CloneDialogEvent},
     commands::{self, Query},
     harnesses,
+    mcp::McpHub,
     provider_hub::{HubEvent, ModelChoice, ProviderHub},
+    send_button::SendButton,
     session::{Session, SessionEvent, SpawnContext, Status},
     settings_dialog::SettingsDialog,
     store::{self, ProjectRecord, SessionDefaults, SessionRecord, Settings},
 };
 
-// MARK: Select items
-
-#[derive(Clone)]
-pub struct HarnessItem {
-    kind: HarnessKind,
-    title: SharedString,
-    disabled: bool,
-}
-
-impl SearchableListItem for HarnessItem {
-    type Value = HarnessKind;
-    fn title(&self) -> SharedString {
-        self.title.clone()
-    }
-    fn value(&self) -> &HarnessKind {
-        &self.kind
-    }
-    fn disabled(&self) -> bool {
-        self.disabled
-    }
-}
+// MARK: Pickers
 
 /// A model of a particular provider.
 #[derive(Clone, Debug, PartialEq)]
@@ -63,94 +45,38 @@ pub struct ModelKey {
     model: SharedString,
 }
 
-#[derive(Clone)]
-pub struct ModelItem {
-    key: ModelKey,
-    title: SharedString,
-    provider_name: SharedString,
+fn harness_icon(kind: HarnessKind) -> Icon {
+    Icon::new(match kind {
+        HarnessKind::ClaudeCode => BrandIcon::Claude,
+        HarnessKind::Codex => BrandIcon::OpenAi,
+        HarnessKind::CopilotCli => BrandIcon::Copilot,
+    })
 }
 
-impl SearchableListItem for ModelItem {
-    type Value = ModelKey;
-    fn title(&self) -> SharedString {
-        self.title.clone()
-    }
-    fn display_title(&self) -> Option<AnyElement> {
-        Some(
-            h_flex()
-                .gap_1()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .child(self.title.clone())
-                .child(div().opacity(0.55).child(self.provider_name.clone()))
-                .into_any_element(),
-        )
-    }
-    fn value(&self) -> &ModelKey {
-        &self.key
-    }
-    fn matches(&self, query: &str) -> bool {
-        let query = query.to_lowercase();
-        [&self.title, &self.provider_name, &self.key.model]
-            .iter()
-            .any(|s| s.to_lowercase().contains(&query))
+/// The logo of the model's maker, or a generic chip.
+fn model_icon(id: &str) -> Icon {
+    match BrandIcon::for_model(id) {
+        Some(brand) => Icon::new(brand),
+        None => Icon::new(Lucide::Cpu),
     }
 }
 
-type ModelGroups = SearchableVec<SearchableGroup<ModelItem>>;
-
-/// The models grouped by provider, keeping their order.
-fn model_groups(choices: &[ModelChoice]) -> ModelGroups {
-    let mut groups: Vec<SearchableGroup<ModelItem>> = Vec::new();
-    let mut provider: Option<&str> = None;
-    for c in choices {
-        if provider != Some(c.provider_id.as_str()) {
-            groups.push(SearchableGroup::new(c.provider_name.clone()));
-            provider = Some(&c.provider_id);
-        }
-        let title = match c.model.multiplier {
-            Some(x) if x != 1.0 => format!("{} · {x}x", c.model.display_name()),
-            _ => c.model.display_name().to_string(),
-        };
-        if let Some(group) = groups.last_mut() {
-            group.items.push(ModelItem {
-                key: ModelKey {
-                    provider: c.provider_id.clone().into(),
-                    model: c.model.id.clone().into(),
-                },
-                title: title.into(),
-                provider_name: c.provider_name.clone().into(),
-            });
-        }
-    }
-    SearchableVec::new(groups)
+fn mode_icon(id: &str) -> Icon {
+    Icon::new(match id {
+        "plan" => Lucide::ListTodo,
+        "acceptEdits" => Lucide::FilePen,
+        "auto" | "autopilot" => Lucide::Zap,
+        "full-access" => Lucide::ShieldOff,
+        "read-only" => Lucide::Eye,
+        _ => Lucide::Hand,
+    })
 }
 
-#[derive(Clone)]
-pub struct ModeItem {
-    id: SharedString,
-    title: SharedString,
-}
-
-impl SearchableListItem for ModeItem {
-    type Value = SharedString;
-    fn title(&self) -> SharedString {
-        self.title.clone()
+fn model_title(model: &agent_core::ModelInfo) -> String {
+    match model.multiplier {
+        Some(x) if x != 1.0 => format!("{} · {x}x", model.display_name()),
+        _ => model.display_name().to_string(),
     }
-    fn value(&self) -> &SharedString {
-        &self.id
-    }
-}
-
-fn mode_items(harness: HarnessKind) -> Vec<ModeItem> {
-    harnesses::get(harness)
-        .modes()
-        .into_iter()
-        .map(|m| ModeItem {
-            id: m.id.into(),
-            title: m.label.into(),
-        })
-        .collect()
 }
 
 /// Compact age of a timestamp for the sidebar: "now", "5m", "3h", "2d", "4w".
@@ -183,6 +109,7 @@ impl Completion {
 
 pub struct Workspace {
     hub: Entity<ProviderHub>,
+    mcp: Entity<McpHub>,
     projects: Vec<ProjectRecord>,
     sessions: Vec<Entity<Session>>,
     active: Option<Entity<Session>>,
@@ -193,15 +120,13 @@ pub struct Workspace {
     /// Escape hides the popup until the composer text changes.
     completion_dismissed: bool,
     completion_scroll: ScrollHandle,
-    harness_select: Entity<SelectState<Vec<HarnessItem>>>,
-    model_select: Entity<SelectState<ModelGroups>>,
-    mode_select: Entity<SelectState<Vec<ModeItem>>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = cx.new(ProviderHub::new);
+        let mcp = cx.new(McpHub::new);
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 12)
@@ -210,17 +135,9 @@ impl Workspace {
                 )
                 .submit_on_enter(true)
         });
-        let harness_select =
-            cx.new(|cx| SelectState::new(Vec::<HarnessItem>::new(), None, window, cx));
-        let model_select = cx.new(|cx| {
-            SelectState::new(model_groups(&[]), None, window, cx).searchable(true)
-        });
-        let mode_select = cx.new(|cx| SelectState::new(Vec::<ModeItem>::new(), None, window, cx));
-
         let mut subs = vec![
             cx.observe_in(&hub, window, |this, _, window, cx| {
                 this.fill_missing_model(cx);
-                this.refresh_selects(window, cx);
                 this.send_dev_prompt(window, cx);
                 cx.notify();
             }),
@@ -234,36 +151,6 @@ impl Workspace {
                     InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
                     InputEvent::Change => this.composer_changed(window, cx),
                     _ => {}
-                },
-            ),
-            cx.subscribe_in(
-                &harness_select,
-                window,
-                |this, _, event: &SelectEvent<Vec<HarnessItem>>, window, cx| {
-                    let SelectEvent::Confirm(Some(kind)) = event else {
-                        return;
-                    };
-                    this.apply_harness(*kind, window, cx);
-                },
-            ),
-            cx.subscribe_in(
-                &model_select,
-                window,
-                |this, _, event: &SelectEvent<ModelGroups>, window, cx| {
-                    let SelectEvent::Confirm(Some(key)) = event else {
-                        return;
-                    };
-                    this.apply_model(key.clone(), window, cx);
-                },
-            ),
-            cx.subscribe_in(
-                &mode_select,
-                window,
-                |this, _, event: &SelectEvent<Vec<ModeItem>>, _, cx| {
-                    let SelectEvent::Confirm(Some(mode)) = event else {
-                        return;
-                    };
-                    this.apply_mode(mode.to_string(), cx);
                 },
             ),
         ];
@@ -302,8 +189,9 @@ impl Workspace {
             }
         }
 
-        let mut this = Self {
+        Self {
             hub,
+            mcp,
             projects,
             sessions,
             active,
@@ -312,13 +200,8 @@ impl Workspace {
             completion_ix: 0,
             completion_dismissed: false,
             completion_scroll: ScrollHandle::new(),
-            harness_select,
-            model_select,
-            mode_select,
             _subscriptions: subs,
-        };
-        this.refresh_selects(window, cx);
-        this
+        }
     }
 
     fn watch_session(
@@ -331,10 +214,10 @@ impl Workspace {
             cx.subscribe_in(
                 session,
                 window,
-                |this, session, event: &SessionEvent, window, cx| match event {
+                |this, session, event: &SessionEvent, _window, cx| match event {
                     SessionEvent::ModeChanged => {
                         if this.active.as_ref() == Some(session) {
-                            this.refresh_selects(window, cx);
+                            cx.notify();
                         }
                     }
                     SessionEvent::CommandsChanged => {
@@ -385,7 +268,8 @@ impl Workspace {
     }
 
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let view = cx.new(|cx| SettingsDialog::new(self.hub.clone(), window, cx));
+        let view =
+            cx.new(|cx| SettingsDialog::new(self.hub.clone(), self.mcp.clone(), window, cx));
         window.open_dialog(cx, move |dialog, _, _| {
             dialog.title("Settings").w(px(760.)).child(view.clone())
         });
@@ -481,58 +365,9 @@ impl Workspace {
         }
     }
 
-    /// Point the harness / model / mode pickers at the active session.
-    fn refresh_selects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (harness, provider, model, mode) = match &self.active {
-            Some(s) => {
-                let r = &s.read(cx).record;
-                (r.harness, r.provider.clone(), r.model.clone(), r.mode.clone())
-            }
-            None => {
-                let d = self.defaults(cx);
-                (d.harness, d.provider, d.model, d.mode)
-            }
-        };
-        let hub = self.hub.read(cx);
-        let harness_items: Vec<HarnessItem> = HarnessKind::ALL
-            .into_iter()
-            .map(|kind| {
-                let installed = harnesses::binary(kind).is_some();
-                let usable = hub.harness_usable(kind);
-                let title = match (installed, usable) {
-                    (false, _) => format!("{} (not installed)", kind.label()),
-                    (true, false) => format!("{} (no provider)", kind.label()),
-                    (true, true) => kind.label().to_string(),
-                };
-                HarnessItem {
-                    kind,
-                    title: title.into(),
-                    disabled: !(installed && usable),
-                }
-            })
-            .collect();
-        let models = model_groups(&hub.models_for(harness));
-        self.harness_select.update(cx, |s, cx| {
-            s.set_items(harness_items, window, cx);
-            s.set_selected_value(&harness, window, cx);
-        });
-        self.model_select.update(cx, |s, cx| {
-            s.set_items(models, window, cx);
-            let key = ModelKey {
-                provider: provider.into(),
-                model: model.unwrap_or_default().into(),
-            };
-            s.set_selected_value(&key, window, cx);
-        });
-        self.mode_select.update(cx, |s, cx| {
-            s.set_items(mode_items(harness), window, cx);
-            s.set_selected_value(&SharedString::from(mode), window, cx);
-        });
-    }
-
     /// Use `kind` for the active session (before it started) and as the
     /// default for new ones.
-    fn apply_harness(&mut self, kind: HarnessKind, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_harness(&mut self, kind: HarnessKind, cx: &mut Context<Self>) {
         self.settings.last_harness = Some(kind);
         self.save_settings();
         if let Some(session) = self.active.clone() {
@@ -555,11 +390,11 @@ impl Workspace {
                 });
             }
         }
-        self.refresh_selects(window, cx);
+        cx.notify();
     }
 
     /// Use `key` for the active session and as the default for new ones.
-    fn apply_model(&mut self, key: ModelKey, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_model(&mut self, key: ModelKey, cx: &mut Context<Self>) {
         let (provider, model) = (key.provider.to_string(), key.model.to_string());
         self.settings.last_provider = Some(provider.clone());
         self.settings.last_model = Some(model.clone());
@@ -567,7 +402,7 @@ impl Workspace {
         if let Some(s) = &self.active {
             s.update(cx, |s, cx| s.set_model(provider, model, cx));
         }
-        self.refresh_selects(window, cx);
+        cx.notify();
     }
 
     /// Use `mode` for the active session and as the default for new ones.
@@ -578,6 +413,7 @@ impl Workspace {
         if let Some(s) = &self.active {
             s.update(cx, |s, cx| s.set_mode(mode, cx));
         }
+        cx.notify();
     }
 
     fn activate(&mut self, session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) {
@@ -585,7 +421,6 @@ impl Workspace {
         self.save_settings();
         self.active = Some(session);
         self.fill_missing_model(cx);
-        self.refresh_selects(window, cx);
         self.composer.update(cx, |c, cx| c.focus(window, cx));
         cx.notify();
     }
@@ -831,9 +666,12 @@ impl Workspace {
                 _ => format!("Pick a model {} can use.", r.harness.label()),
             });
         }
-        self.hub
+        let mut ctx = self
+            .hub
             .read(cx)
-            .spawn_context(r.harness, &r.provider, r.model.as_deref())
+            .spawn_context(r.harness, &r.provider, r.model.as_deref())?;
+        (ctx.mcp_servers, ctx.mcp_skipped) = self.mcp.read(cx).resolved();
+        Ok(ctx)
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -895,7 +733,6 @@ impl Workspace {
                     return;
                 };
                 self.apply_mode(plan, cx);
-                self.refresh_selects(window, cx);
                 session.update(cx, |s, cx| s.info("Enabled plan mode".into(), cx));
                 if args.is_empty() {
                     self.composer
@@ -964,7 +801,6 @@ impl Workspace {
                 provider: choice.provider_id.clone().into(),
                 model: choice.model.id.clone().into(),
             },
-            window,
             cx,
         );
         session.update(cx, |s, cx| s.info(label, cx));
@@ -1564,7 +1400,6 @@ impl Workspace {
             None => cwd.display().to_string(),
         };
         let empty = s.record.items.is_empty();
-        let started = s.record.started();
         let harness_label = s.record.harness.label();
         let count = s.record.items.len();
         let scroller_state = s.scroller.clone();
@@ -1641,12 +1476,13 @@ impl Workspace {
                     MessageScroller::new(
                         SharedString::from(format!("scroller-{sid}")),
                         scroller_state,
-                        move |ix, _, cx| {
+                        move |ix, window, cx| {
                             let gap = chat::gap_before(&renderer_session, ix, cx);
                             div().w_full().flex().justify_center().px_4().pt(gap).child(
                                 div().w_full().max_w(px(860.)).child(chat::render_item(
                                     &renderer_session,
                                     ix,
+                                    window,
                                     cx,
                                 )),
                             )
@@ -1726,46 +1562,20 @@ impl Workspace {
                     )
                     .child(
                         h_flex()
-                            .gap_2()
-                            .child(
-                                Select::new(&self.harness_select)
-                                    .small()
-                                    .w(px(150.))
-                                    .menu_width(px(220.))
-                                    .disabled(started)
-                                    .placeholder("Agent"),
-                            )
-                            .child(
-                                Select::new(&self.model_select)
-                                    .small()
-                                    .w(px(260.))
-                                    .menu_width(px(340.))
-                                    .search_placeholder("Search models")
-                                    .placeholder("Model"),
-                            )
-                            .child(Select::new(&self.mode_select).small().w(px(140.)))
+                            .gap_0p5()
+                            .children(self.render_pickers(cx))
                             .child(div().flex_1())
-                            .child(if busy {
-                                Button::new("stop")
-                                    .icon(IconName::Square)
-                                    .label("Stop")
-                                    .small()
-                                    .danger()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                            .child(
+                                SendButton::new("send", busy)
+                                    .on_send(cx.listener(|this, _, window, cx| {
+                                        this.send(window, cx)
+                                    }))
+                                    .on_stop(cx.listener(|this, _, _, cx| {
                                         if let Some(s) = &this.active {
                                             s.update(cx, |s, _| s.interrupt());
                                         }
-                                    }))
-                            } else {
-                                Button::new("send")
-                                    .icon(IconName::ArrowUp)
-                                    .label("Send")
-                                    .small()
-                                    .primary()
-                                    .on_click(
-                                        cx.listener(|this, _, window, cx| this.send(window, cx)),
-                                    )
-                            }),
+                                    })),
+                            ),
                     ),
             );
 
@@ -1777,6 +1587,155 @@ impl Workspace {
             .child(transcript)
             .child(composer)
             .into_any_element()
+    }
+
+    /// Ghost buttons picking the active session's harness, model and mode.
+    fn render_pickers(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(session) = &self.active else {
+            return Vec::new();
+        };
+        let record = &session.read(cx).record;
+        let (harness, started) = (record.harness, record.started());
+        let current = ModelKey {
+            provider: record.provider.clone().into(),
+            model: record.model.clone().unwrap_or_default().into(),
+        };
+        let mode = record.mode.clone();
+        let hub = self.hub.read(cx);
+        let harnesses: Vec<(HarnessKind, String, bool)> = HarnessKind::ALL
+            .into_iter()
+            .map(|kind| {
+                let installed = harnesses::binary(kind).is_some();
+                let usable = hub.harness_usable(kind);
+                let title = match (installed, usable) {
+                    (false, _) => format!("{} (not installed)", kind.label()),
+                    (true, false) => format!("{} (no provider)", kind.label()),
+                    (true, true) => kind.label().to_string(),
+                };
+                (kind, title, installed && usable)
+            })
+            .collect();
+        let models = hub.models_for(harness);
+        let model_label = models
+            .iter()
+            .find(|c| c.provider_id == *current.provider && c.model.id == *current.model)
+            .map(|c| c.model.display_name().to_string())
+            .or_else(|| record.model.clone())
+            .unwrap_or_else(|| "Model".into());
+        let modes = harnesses::get(harness).modes();
+        let mode_label = modes
+            .iter()
+            .find(|m| m.id == mode)
+            .map(|m| m.label.clone())
+            .unwrap_or_else(|| mode.clone());
+        let this = cx.entity().downgrade();
+
+        let harness_button = Button::new("harness-picker")
+            .ghost()
+            .small()
+            .icon(harness_icon(harness))
+            .label(harness.label())
+            .dropdown_caret(true)
+            .disabled(started)
+            .tooltip(if started {
+                "The agent can't change once the session started"
+            } else {
+                "Agent"
+            })
+            .dropdown_menu({
+                let this = this.clone();
+                move |mut menu, _, _| {
+                    // Keep the logos; the check goes on the right.
+                    menu = menu.check_side(Side::Right);
+                    for (kind, title, enabled) in &harnesses {
+                        let (this, kind) = (this.clone(), *kind);
+                        menu = menu.item(
+                            PopupMenuItem::new(title.clone())
+                                .icon(harness_icon(kind))
+                                .checked(kind == harness)
+                                .disabled(!enabled)
+                                .on_click(move |_, _, cx| {
+                                    this.update(cx, |this, cx| this.apply_harness(kind, cx))
+                                        .ok();
+                                }),
+                        );
+                    }
+                    menu
+                }
+            });
+
+        let model_button = Button::new("model-picker")
+            .ghost()
+            .small()
+            .icon(model_icon(&current.model))
+            .label(model_label)
+            .dropdown_caret(true)
+            .tooltip("Model")
+            .dropdown_menu({
+                let this = this.clone();
+                move |mut menu, _, _| {
+                    menu = menu
+                        .check_side(Side::Right)
+                        .scrollable(true)
+                        .max_h(px(420.))
+                        .min_w(px(260.));
+                    let mut provider: Option<&str> = None;
+                    for c in &models {
+                        if provider != Some(c.provider_id.as_str()) {
+                            if provider.is_some() {
+                                menu = menu.separator();
+                            }
+                            menu = menu.label(c.provider_name.clone());
+                            provider = Some(&c.provider_id);
+                        }
+                        let key = ModelKey {
+                            provider: c.provider_id.clone().into(),
+                            model: c.model.id.clone().into(),
+                        };
+                        let this = this.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(model_title(&c.model))
+                                .icon(model_icon(&c.model.id))
+                                .checked(key == current)
+                                .on_click(move |_, _, cx| {
+                                    let key = key.clone();
+                                    this.update(cx, |this, cx| this.apply_model(key, cx)).ok();
+                                }),
+                        );
+                    }
+                    menu
+                }
+            });
+
+        let mode_button = Button::new("mode-picker")
+            .ghost()
+            .small()
+            .icon(mode_icon(&mode))
+            .label(mode_label)
+            .dropdown_caret(true)
+            .tooltip("Mode")
+            .dropdown_menu(move |mut menu, _, _| {
+                menu = menu.check_side(Side::Right);
+                for m in &modes {
+                    let (this, id) = (this.clone(), m.id.clone());
+                    menu = menu.item(
+                        PopupMenuItem::new(m.label.clone())
+                            .icon(mode_icon(&m.id))
+                            .checked(m.id == mode)
+                            .on_click(move |_, _, cx| {
+                                let id = id.clone();
+                                this.update(cx, |this, cx| this.apply_mode(id, cx)).ok();
+                            }),
+                    );
+                }
+                menu
+            });
+
+        vec![
+            harness_button.into_any_element(),
+            model_button.into_any_element(),
+            mode_button.into_any_element(),
+        ]
     }
 
     fn render_completion(

@@ -1,10 +1,17 @@
+mod assets;
 mod chat;
 mod clone_dialog;
 mod commands;
 mod github;
 mod harnesses;
+mod http;
+mod markdown;
+mod mcp;
+mod mcp_settings;
 mod provider_hub;
+mod question_card;
 mod runtime;
+mod send_button;
 mod session;
 mod settings_dialog;
 mod store;
@@ -25,7 +32,8 @@ fn main() {
     runtime::rt();
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::AllAssets)
+        .with_assets(assets::Assets)
+        .with_http_client(std::sync::Arc::new(http::ReqwestHttpClient::new()))
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
             gpui_kit::component::Theme::sync_system_appearance(None, cx);

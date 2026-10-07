@@ -14,10 +14,21 @@ pub enum ContentBlock {
     },
 }
 
+/// An image a tool returned, e.g. a screenshot or a picture file it read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImageData {
+    /// MIME type, e.g. `image/png`.
+    pub media_type: String,
+    /// Base64-encoded bytes.
+    pub data: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolResult {
     pub tool_use_id: String,
     pub content: String,
+    #[serde(default)]
+    pub images: Vec<ImageData>,
     pub is_error: bool,
 }
 
