@@ -577,7 +577,7 @@ pub fn migrate(
                         .items
                         .iter()
                         .find_map(|i| {
-                            if let ChatItem::User { text } = i {
+                            if let ChatItem::User { text, .. } = i {
                                 Some(text.clone())
                             } else {
                                 None
@@ -1072,6 +1072,7 @@ mod tests {
         let mut old = SessionRecord::new(&r.project, SessionDefaults::default());
         old.title = "Old task".into();
         old.items.push(ChatItem::User {
+            presentation: None,
             text: "task".into(),
         });
         old.harness_session_id = Some("old-resume".into());

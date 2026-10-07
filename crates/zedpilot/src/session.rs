@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use crate::{
     harnesses, runtime,
-    store::{self, ChatItem, Decision, NoticeKind, SessionRecord},
+    store::{self, ChatItem, ChatPresentation, Decision, NoticeKind, SessionRecord},
 };
 
 /// Everything needed to launch the session's harness against its provider.
@@ -58,6 +58,27 @@ pub enum SessionEvent {
     TurnFinished,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueuedMessage {
+    pub text: String,
+    pub presentation: Option<ChatPresentation>,
+}
+
+impl From<String> for QueuedMessage {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            presentation: None,
+        }
+    }
+}
+
+impl From<&str> for QueuedMessage {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
 pub struct Session {
     pub record: SessionRecord,
     /// Slash commands reported by this session's harness process.
@@ -71,7 +92,7 @@ pub struct Session {
     busy: bool,
     deletion_detached: bool,
     /// Messages written while the agent was working, sent one per turn.
-    pub queue: Vec<String>,
+    pub queue: Vec<QueuedMessage>,
     queue_ready: bool,
     /// The turn was interrupted to steer: send the next queued message even
     /// though it ends as interrupted.
@@ -79,11 +100,13 @@ pub struct Session {
     killing: bool,
     got_init: bool,
     last_error: Option<String>,
+    /// First item of the dispatched turn, excluding previously saved history.
+    turn_start: Option<usize>,
     streaming_text: Option<usize>,
     streaming_thinking: Option<usize>,
     tool_index: HashMap<String, usize>,
     stderr_tail: VecDeque<String>,
-    /// Indices of expanded tool / thinking rows.
+    /// Indices of expanded transcript disclosures.
     pub expanded: HashSet<usize>,
     pub scroller: Entity<MessageScrollerState>,
     touched: Option<usize>,
@@ -125,6 +148,7 @@ impl Session {
             killing: false,
             got_init: false,
             last_error: None,
+            turn_start: None,
             streaming_text: None,
             streaming_thinking: None,
             tool_index,
@@ -168,7 +192,7 @@ impl Session {
             && self.queue.is_empty()
             && matches!(self.record.items.iter().rev().find(|item| matches!(item,
                 ChatItem::Assistant { .. } | ChatItem::User { .. })),
-                Some(ChatItem::Assistant { text }) if text.trim_end().ends_with("<wisp_merge_ready/>"))
+                Some(ChatItem::Assistant { text, .. }) if text.trim_end().ends_with("<wisp_merge_ready/>"))
     }
 
     pub fn plan_ready(&self) -> bool {
@@ -249,6 +273,26 @@ impl Session {
 
     /// Sends `text`, or queues it while the agent is working.
     pub fn send(&mut self, text: String, spawn: &SpawnContext, cx: &mut Context<Self>) {
+        self.send_message(text.into(), spawn, cx);
+    }
+
+    pub fn send_merge_instructions(
+        &mut self,
+        text: String,
+        spawn: &SpawnContext,
+        cx: &mut Context<Self>,
+    ) {
+        self.send_message(
+            QueuedMessage {
+                text,
+                presentation: Some(ChatPresentation::MergeInstructions),
+            },
+            spawn,
+            cx,
+        );
+    }
+
+    fn send_message(&mut self, text: QueuedMessage, spawn: &SpawnContext, cx: &mut Context<Self>) {
         if self.read_only() {
             return;
         }
@@ -304,8 +348,11 @@ impl Session {
             return self.dispatch(text, spawn, cx);
         }
         match &self.process {
-            Some(p) if p.steer(&text) => {
-                self.push(ChatItem::User { text });
+            Some(p) if p.steer(&text.text) => {
+                self.push(ChatItem::User {
+                    text: text.text,
+                    presentation: text.presentation,
+                });
                 self.changed(cx);
                 self.save();
             }
@@ -322,10 +369,11 @@ impl Session {
     pub fn unqueue(&mut self, ix: usize, cx: &mut Context<Self>) -> Option<String> {
         let text = (ix < self.queue.len()).then(|| self.queue.remove(ix));
         cx.notify();
-        text
+        text.map(|message| message.text)
     }
 
-    fn dispatch(&mut self, text: String, spawn: &SpawnContext, cx: &mut Context<Self>) {
+    fn dispatch(&mut self, message: QueuedMessage, spawn: &SpawnContext, cx: &mut Context<Self>) {
+        let QueuedMessage { text, presentation } = message;
         if self.read_only() {
             return;
         }
@@ -386,7 +434,8 @@ impl Session {
             };
             p.send_user_message(&message);
         }
-        self.push(ChatItem::User { text });
+        self.turn_start = Some(self.record.items.len());
+        self.push(ChatItem::User { text, presentation });
         self.busy = true;
         self.queue_ready = false;
         self.last_error = None;
@@ -478,6 +527,7 @@ impl Session {
             p.kill();
         }
         self.busy = false;
+        self.turn_start = None;
         self.queue_ready = false;
         self.cancel_pending();
         self.changed(cx);
@@ -739,6 +789,32 @@ impl Session {
         self.save();
     }
 
+    fn capture_merge_ready(&mut self) {
+        let Some(start) = self.turn_start else { return };
+        if self.record.ticket_stage != Some(crate::kanban::Stage::Merge) {
+            return;
+        }
+        let Some(ix) = self
+            .record
+            .items
+            .iter()
+            .enumerate()
+            .skip(start)
+            .rev()
+            .find_map(|(ix, item)| {
+                matches!(item, ChatItem::User { .. } | ChatItem::Assistant { .. }).then_some(ix)
+            })
+        else {
+            return;
+        };
+        if let ChatItem::Assistant { text, presentation } = &mut self.record.items[ix]
+            && text.trim_end().ends_with("<wisp_merge_ready/>")
+        {
+            *presentation = Some(ChatPresentation::MergeReady);
+            self.touch(ix);
+        }
+    }
+
     fn capture_plan(&mut self) {
         if self.record.ticket_stage != Some(crate::kanban::Stage::Planning) {
             return;
@@ -750,7 +826,7 @@ impl Session {
             .rev()
             .take_while(|i| !matches!(i, ChatItem::User { .. } | ChatItem::Question { .. }))
         {
-            if let ChatItem::Assistant { text } = item
+            if let ChatItem::Assistant { text, .. } = item
                 && let Some(plan) = crate::kanban::extract_plan(text)
             {
                 self.record.final_plan = Some(plan);
@@ -866,13 +942,14 @@ impl Session {
                     Some(ix) => ix,
                     None => {
                         let ix = self.push(ChatItem::Assistant {
+                            presentation: None,
                             text: String::new(),
                         });
                         self.streaming_text = Some(ix);
                         ix
                     }
                 };
-                if let Some(ChatItem::Assistant { text: t }) = self.record.items.get_mut(ix) {
+                if let Some(ChatItem::Assistant { text: t, .. }) = self.record.items.get_mut(ix) {
                     t.push_str(&text);
                 }
                 self.touch(ix);
@@ -906,10 +983,16 @@ impl Session {
                     match block {
                         ContentBlock::Text(text) if !nested => {
                             if let Some(ix) = self.streaming_text.take() {
-                                self.record.items[ix] = ChatItem::Assistant { text };
+                                self.record.items[ix] = ChatItem::Assistant {
+                                    text,
+                                    presentation: None,
+                                };
                                 self.touch(ix);
                             } else if !text.trim().is_empty() {
-                                self.push(ChatItem::Assistant { text });
+                                self.push(ChatItem::Assistant {
+                                    text,
+                                    presentation: None,
+                                });
                             }
                         }
                         ContentBlock::Thinking(text) if !nested => {
@@ -1063,6 +1146,7 @@ impl Session {
                     return;
                 }
                 self.record.items.clear();
+                self.turn_start = None;
                 self.tool_index.clear();
                 self.expanded.clear();
                 self.streaming_text = None;
@@ -1074,7 +1158,9 @@ impl Session {
             Event::Result(info) => {
                 if !info.is_error && info.subtype != "interrupted" {
                     self.capture_plan();
+                    self.capture_merge_ready();
                 }
+                self.turn_start = None;
                 self.busy = false;
                 // A stopped or failed turn keeps the queue for the user to
                 // decide on; steering stopped it on purpose.
@@ -1130,6 +1216,7 @@ impl Session {
                     self.record.harness.id()
                 );
                 self.process = None;
+                self.turn_start = None;
                 self._events = None;
                 let was_busy = std::mem::take(&mut self.busy);
                 self.steering = false;
@@ -1317,6 +1404,7 @@ mod agent_tests {
         requests: Vec<SpawnRequest>,
         messages: Vec<String>,
         kills: usize,
+        accepts_steering: bool,
     }
     struct FakeHarness(HarnessKind, Arc<Mutex<Observed>>);
     struct FakeProcess(
@@ -1326,6 +1414,14 @@ mod agent_tests {
     impl AgentProcess for FakeProcess {
         fn send_user_message(&self, text: &str) {
             self.0.lock().unwrap().messages.push(text.into());
+        }
+        fn steer(&self, text: &str) -> bool {
+            let mut observed = self.0.lock().unwrap();
+            if !observed.accepts_steering {
+                return false;
+            }
+            observed.messages.push(text.into());
+            true
         }
         fn respond_permission(&self, _: &str, _: PermissionDecision) {}
         fn interrupt(&self) {}
@@ -1410,6 +1506,106 @@ mod agent_tests {
     }
 
     #[gpui_kit::test]
+    fn merge_messages_preserve_payloads_and_tag_only_successful_new_responses(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::{kanban::Stage, store::ChatPresentation};
+        let temp = tempfile::tempdir().unwrap();
+        let _data = TestDataDir::new(temp.path().join("data"));
+        for kind in HarnessKind::ALL {
+            let observed = Arc::new(Mutex::new(Observed::default()));
+            let project = ProjectRecord::new("Project".into(), temp.path().into());
+            let mut record = SessionRecord::new(
+                &project,
+                SessionDefaults {
+                    harness: kind,
+                    provider: "test".into(),
+                    model: None,
+                    mode: "auto".into(),
+                },
+            );
+            record.ticket_stage = Some(Stage::Merge);
+            record.items.push(ChatItem::Assistant {
+                text: "Old <wisp_merge_ready/>".into(),
+                presentation: None,
+            });
+            let spawn = SpawnContext {
+                harness: Arc::new(FakeHarness(kind, observed.clone())),
+                binding: Binding::Native,
+                env: vec![],
+                mcp_servers: vec![],
+                mcp_skipped: vec![],
+                agent_context: None,
+            };
+            let session = cx.new(|cx| Session::new(record, cx));
+            session.update(cx, |s, cx| {
+                // A result without a newly dispatched turn must not restyle history.
+                s.handle_event(result(false), cx);
+                assert!(matches!(s.record.items[0], ChatItem::Assistant { presentation: None, .. }));
+                let prompt = "Merge prompt with **literal** instructions";
+                s.send_merge_instructions(prompt.into(), &spawn, cx);
+                assert_eq!(observed.lock().unwrap().messages.last().unwrap(), prompt);
+                assert!(matches!(s.record.items.last(), Some(ChatItem::User { presentation: Some(ChatPresentation::MergeInstructions), .. })));
+                s.send_merge_instructions("Retry instructions".into(), &spawn, cx);
+                assert_eq!(s.queue[0].presentation, Some(ChatPresentation::MergeInstructions));
+                // FakeProcess cannot steer, so the tagged message stays queued until dispatch.
+                s.steer(0, &spawn, cx);
+                assert_eq!(s.queue[0].presentation, Some(ChatPresentation::MergeInstructions));
+                s.handle_event(result(false), cx);
+                s.send_queued(&spawn, cx);
+                assert_eq!(observed.lock().unwrap().messages.last().unwrap(), "Retry instructions");
+                assert!(matches!(s.record.items.last(), Some(ChatItem::User { presentation: Some(ChatPresentation::MergeInstructions), .. })));
+                s.handle_event(Event::TextDelta { parent_tool_use_id: None, text: "Checked. <wisp_merge_".into() }, cx);
+                s.handle_event(Event::TextDelta { parent_tool_use_id: None, text: "ready/> \n".into() }, cx);
+                let ready_ix = s.record.items.len() - 1;
+                assert!(matches!(s.record.items[ready_ix], ChatItem::Assistant { presentation: None, .. }));
+                s.handle_event(Event::Assistant {
+                    message_id: None, parent_tool_use_id: None,
+                    content: vec![agent_core::ContentBlock::Text("Checked. <wisp_merge_ready/> \n".into())],
+                }, cx);
+                assert_eq!(s.record.items.len() - 1, ready_ix);
+                s.handle_event(result(false), cx);
+                assert!(matches!(s.record.items[ready_ix], ChatItem::Assistant { presentation: Some(ChatPresentation::MergeReady), .. }));
+                assert!(s.merge_ready());
+                assert!(!s.expanded.contains(&ready_ix));
+                s.toggle_expanded(ready_ix, cx);
+                assert!(s.expanded.contains(&ready_ix));
+                s.toggle_expanded(ready_ix, cx);
+                assert!(!s.expanded.contains(&ready_ix));
+
+                observed.lock().unwrap().accepts_steering = true;
+                s.send("Check again".into(), &spawn, cx);
+                let conflict_prompt = format!("Resolve this pending merge in this chat. {}", crate::kanban::MERGE_INSTRUCTIONS);
+                s.send_merge_instructions(conflict_prompt.clone(), &spawn, cx);
+                s.steer(0, &spawn, cx);
+                assert!(s.queue.is_empty());
+                assert_eq!(observed.lock().unwrap().messages.last(), Some(&conflict_prompt));
+                assert!(matches!(s.record.items.last(), Some(ChatItem::User { presentation: Some(ChatPresentation::MergeInstructions), .. })));
+                s.handle_event(result(false), cx);
+                assert!(!s.merge_ready());
+
+                for (text, error, interrupted, stage, expected) in [
+                    ("<wisp_merge_ready/>", false, false, Stage::Merge, true),
+                    ("<wisp_merge_ready/>", true, false, Stage::Merge, false),
+                    ("<wisp_merge_ready/>", false, true, Stage::Merge, false),
+                    ("Quoted <wisp_merge_ready/> marker", false, false, Stage::Merge, false),
+                    ("<wisp_merge_ready/>", false, false, Stage::InProgress, false),
+                ] {
+                    s.record.ticket_stage = Some(stage);
+                    s.send(prompt.into(), &spawn, cx);
+                    assert!(matches!(s.record.items.last(), Some(ChatItem::User { presentation: None, .. })));
+                    let ix = s.push(ChatItem::Assistant { text: text.into(), presentation: None });
+                    let mut event = result(error);
+                    if interrupted && let Event::Result(info) = &mut event { info.subtype = "interrupted".into(); }
+                    s.handle_event(event, cx);
+                    assert!(matches!(&s.record.items[ix], ChatItem::Assistant { presentation, .. } if presentation.is_some() == expected));
+                }
+                s.stop(cx);
+            });
+        }
+    }
+
+    #[gpui_kit::test]
     fn kanban_plan_gate_and_read_only_sessions(cx: &mut TestAppContext) {
         use crate::{kanban::Stage, store::Decision};
         let temp = tempfile::tempdir().unwrap();
@@ -1441,12 +1637,14 @@ mod agent_tests {
                 s.send("Plan this work".into(), &spawn, cx);
                 assert_eq!(s.record.title, "Ticket title");
                 s.push(ChatItem::Assistant {
+                    presentation: None,
                     text: "I am still investigating".into(),
                 });
                 s.handle_event(result(false), cx);
                 assert!(!s.plan_ready());
                 s.send("Produce a final plan".into(), &spawn, cx);
                 s.push(ChatItem::Assistant {
+                    presentation: None,
                     text: "<wisp_plan>Build it, then test it.</wisp_plan>".into(),
                 });
                 s.handle_event(result(false), cx);
@@ -1465,6 +1663,7 @@ mod agent_tests {
                 assert!(!s.plan_ready());
                 s.handle_event(result(false), cx);
                 s.push(ChatItem::Assistant {
+                    presentation: None,
                     text: "<wisp_plan>Revised plan</wisp_plan>".into(),
                 });
                 s.handle_event(result(false), cx);
@@ -1479,6 +1678,7 @@ mod agent_tests {
                 s.submit_answers(q, vec!["One".into()], cx);
                 assert!(!s.plan_ready());
                 s.push(ChatItem::Assistant {
+                    presentation: None,
                     text: "<wisp_plan>Confirmed plan</wisp_plan>".into(),
                 });
                 s.handle_event(result(false), cx);
@@ -1493,6 +1693,7 @@ mod agent_tests {
                 s.send("Merge this ticket in this chat".into(), &spawn, cx);
                 assert!(!s.read_only());
                 s.push(ChatItem::Assistant {
+                    presentation: None,
                     text: "Which side should I keep?".into(),
                 });
                 s.handle_event(result(false), cx);
@@ -1502,6 +1703,7 @@ mod agent_tests {
                 );
                 s.send("Keep the new implementation".into(), &spawn, cx);
                 s.push(ChatItem::Assistant {
+                    presentation: None,
                     text: "Resolved and checked. <wisp_merge_ready/>".into(),
                 });
                 s.handle_event(result(false), cx);
@@ -1520,7 +1722,7 @@ mod agent_tests {
                     !s.read_only(),
                     "Git synchronization must not disable the chat"
                 );
-                assert_eq!(s.queue, ["Check the resolution again"]);
+                assert_eq!(s.queue, ["Check the resolution again".into()]);
                 s.send_queued(&spawn, cx);
                 s.steer(0, &spawn, cx);
                 assert_eq!(observed.lock().unwrap().messages.len(), before);
@@ -1606,7 +1808,7 @@ mod agent_tests {
                     2
                 );
                 assert!(s.record.items.iter().any(
-                    |i| matches!(i, ChatItem::User { text } if text == "Remember my preference")
+                    |i| matches!(i, ChatItem::User { text, .. } if text == "Remember my preference")
                 ));
                 s.send("/compact".into(), &spawn, cx);
                 s.handle_event(result(false), cx);
