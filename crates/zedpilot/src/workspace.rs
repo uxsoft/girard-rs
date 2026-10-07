@@ -256,8 +256,9 @@ impl Workspace {
             }
             if let Some(ticket) = tickets.iter().find(|t| t.session_id == record.id) {
                 record.ticket_stage = Some(ticket.stage);
-                record.workflow_blocked =
-                    !ticket.prepared || ticket.stage == crate::kanban::Stage::Done;
+                record.workflow_blocked = ticket.deletion_pending
+                    || !ticket.prepared
+                    || ticket.stage == crate::kanban::Stage::Done;
             }
         }
         if workflow_error.is_some() {
@@ -1077,30 +1078,94 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if session.read(cx).record.project_master || session.read(cx).record.ticket_stage.is_some()
-        {
-            window.push_notification("Project sessions are managed through Kanban.", cx);
+        if self.session_is_master(session.read(cx)) {
+            window.push_notification("Master cannot be deleted", cx);
             return;
         }
-        session.update(cx, |s, cx| s.stop(cx));
+        if let Some(ticket) = self
+            .tickets
+            .iter()
+            .find(|t| t.session_id == session.read(cx).id())
+        {
+            let id = ticket.id.clone();
+            self.delete_ticket(&id, window, cx);
+            return;
+        }
+        if !session.read(cx).deletion_idle() {
+            window.push_notification(
+                "Stop the agent and resolve pending input or queued messages before deleting",
+                cx,
+            );
+            return;
+        }
+        let title = session.read(cx).record.title.clone();
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let this = this.clone();
+            let session = session.clone();
+            dialog
+                .title(format!("Delete “{title}”?"))
+                .description(
+                    "Permanently deletes this session and its chat history. This cannot be undone.",
+                )
+                .ok_text("Delete")
+                .ok_variant(ButtonVariant::Danger)
+                .show_cancel(true)
+                .on_ok(move |_, window, cx| {
+                    this.update(cx, |this, cx| {
+                        this.delete_unlinked_session_now(session.clone(), window, cx)
+                    })
+                    .ok();
+                    true
+                })
+        });
+    }
+
+    fn delete_unlinked_session_now(
+        &mut self,
+        session: Entity<Session>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.sessions.contains(&session) {
+            return;
+        }
+        if self.session_is_master(session.read(cx))
+            || !session.read(cx).deletion_idle()
+            || self
+                .tickets
+                .iter()
+                .any(|t| t.session_id == session.read(cx).id())
+        {
+            window.push_notification(
+                "Session changed; reopen Delete to check its current state.",
+                cx,
+            );
+            return;
+        }
+        session.update(cx, |s, cx| s.detach_for_deletion(cx));
         let (id, project_id) = {
             let r = &session.read(cx).record;
             (r.id.clone(), r.project_id.clone())
         };
-        if let Err(err) = store::delete_session(&id) {
-            tracing::warn!("{err:#}");
+        if let Err(error) = store::delete_session(&id) {
+            session.update(cx, |s, cx| s.restore_after_delete_failure(cx));
+            window.push_notification(format!("Could not delete session: {error:#}"), cx);
+            return;
         }
         self.sessions.retain(|s| s != &session);
+        if self.settings.active_session.as_deref() == Some(&id) {
+            self.settings.active_session = None;
+        }
         if self.active.as_ref() == Some(&session) {
             self.active = None;
-            // Prefer another session of the same project.
-            let next = project_id
-                .and_then(|p| self.project_sessions(&p, cx).into_iter().next())
-                .or_else(|| self.sessions.first().cloned());
-            if let Some(next) = next {
+            if let Some(project) = project_id.filter(|p| self.project(p).is_some()) {
+                self.open_board(&project, cx);
+            } else if let Some(next) = self.sessions.first().cloned() {
                 self.activate(next, window, cx);
             }
         }
+        self.save_settings();
         cx.notify();
     }
 
@@ -2280,7 +2345,7 @@ impl Workspace {
                     .min_w(px(20.))
                     .child(
                         div()
-                            .group_hover(group.clone(), |d| d.invisible())
+                            .when(!self.session_is_master(s), |d| d.group_hover(group.clone(), |d| d.invisible()))
                             .map(|d| {
                                 if needs_input {
                                     d.px_1p5()
@@ -2295,7 +2360,7 @@ impl Workspace {
                                 }
                             }),
                     )
-                    .child(
+                    .when(!self.session_is_master(s), |d| d.child(
                         div()
                             .absolute()
                             .right_0()
@@ -2310,9 +2375,9 @@ impl Workspace {
                                     .xsmall()
                                     .ghost()
                                     .disabled(
-                                        s.record.project_master || s.record.ticket_stage.is_some(),
+                                        !s.deletion_idle() || self.tickets.iter().find(|t| t.session_id == s.id()).is_some_and(|t| self.ticket_delete_reason(t, cx).is_some()),
                                     )
-                                    .tooltip("Delete session")
+                                    .tooltip(self.tickets.iter().find(|t| t.session_id == s.id()).map(|t| self.ticket_delete_reason(t, cx).unwrap_or("Delete ticket and session")).unwrap_or(if s.deletion_idle() { "Delete session" } else { "Stop the agent and resolve pending input or queued messages before deleting" }))
                                     .on_click(cx.listener({
                                         let session = session.clone();
                                         move |this, _, window, cx| {
@@ -2321,7 +2386,7 @@ impl Workspace {
                                         }
                                     })),
                             ),
-                    ),
+                    )),
             )
             .on_click(cx.listener({
                 let session = session.clone();

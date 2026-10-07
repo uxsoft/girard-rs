@@ -69,6 +69,7 @@ pub struct Session {
     /// (resuming the conversation) once the current turn ends.
     restart_after_turn: bool,
     busy: bool,
+    deletion_detached: bool,
     /// Messages written while the agent was working, sent one per turn.
     pub queue: Vec<String>,
     queue_ready: bool,
@@ -117,6 +118,7 @@ impl Session {
             process_provider: String::new(),
             restart_after_turn: false,
             busy: false,
+            deletion_detached: false,
             queue: Vec::new(),
             queue_ready: false,
             steering: false,
@@ -153,7 +155,9 @@ impl Session {
     }
 
     pub fn read_only(&self) -> bool {
-        self.record.workflow_blocked || self.record.ticket_stage == Some(crate::kanban::Stage::Done)
+        self.deletion_detached
+            || self.record.workflow_blocked
+            || self.record.ticket_stage == Some(crate::kanban::Stage::Done)
     }
 
     pub fn merge_ready(&self) -> bool {
@@ -477,6 +481,25 @@ impl Session {
         self.queue_ready = false;
         self.cancel_pending();
         self.changed(cx);
+    }
+
+    pub fn deletion_idle(&self) -> bool {
+        !self.busy && !self.has_pending() && self.queue.is_empty() && !self.workflow_running
+    }
+
+    /// Detach callbacks before deleting persistence so late events cannot recreate it.
+    pub fn detach_for_deletion(&mut self, cx: &mut Context<Self>) {
+        self.deletion_detached = true;
+        self._events = None;
+        self.stop(cx);
+        self.record.workflow_blocked = true;
+        cx.notify();
+    }
+
+    pub fn restore_after_delete_failure(&mut self, cx: &mut Context<Self>) {
+        self.deletion_detached = false;
+        self.record.workflow_blocked = false;
+        cx.notify();
     }
 
     /// Uses `provider`'s `model` from now on. When the running process can't
@@ -1197,6 +1220,9 @@ impl Session {
     }
 
     pub fn save(&self) {
+        if self.deletion_detached {
+            return;
+        }
         if let Err(err) = store::save_session(&self.record) {
             tracing::warn!("{err:#}");
         }
@@ -1340,6 +1366,47 @@ mod agent_tests {
             num_turns: 1,
             usage: Usage::default(),
         })
+    }
+
+    #[gpui_kit::test]
+    fn deletion_requires_idle_and_detached_sessions_cannot_recreate_records(
+        cx: &mut TestAppContext,
+    ) {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = TestDataDir::new(temp.path().join("data"));
+        let project = ProjectRecord::new("Project".into(), temp.path().into());
+        let record = SessionRecord::new(&project, SessionDefaults::default());
+        let session = cx.new(|cx| Session::new(record, cx));
+        session.update(cx, |s, cx| {
+            assert!(s.deletion_idle());
+            s.busy = true;
+            assert!(!s.deletion_idle());
+            s.busy = false;
+            s.workflow_running = true;
+            assert!(!s.deletion_idle());
+            s.workflow_running = false;
+            s.queue.push("next".into());
+            assert!(!s.deletion_idle());
+            s.queue.clear();
+            s.record.items.push(ChatItem::Question {
+                request_id: "pending".into(),
+                input: serde_json::json!({}),
+                answers: vec![],
+                decision: crate::store::Decision::Pending,
+            });
+            assert!(!s.deletion_idle());
+            s.record.items.clear();
+            s.last_error = Some("Agent failed".into());
+            assert!(s.deletion_idle());
+            s.save();
+            assert_eq!(crate::store::load_sessions().len(), 1);
+            s.detach_for_deletion(cx);
+            crate::store::delete_session(s.id()).unwrap();
+            s.save();
+            s.info("late notification".into(), cx);
+            assert!(crate::store::load_sessions().is_empty());
+            assert!(s.read_only());
+        });
     }
 
     #[gpui_kit::test]
