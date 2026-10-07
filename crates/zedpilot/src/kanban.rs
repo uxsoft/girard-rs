@@ -8,6 +8,21 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+pub const MERGE_INSTRUCTIONS: &str = "Prepare this ticket for merging in its current worktree. Commit the ticket changes, fetch the configured target branch, and merge that target into the current checkout. If a merge is already pending, resolve it and commit it first. Run relevant checks. Discuss ambiguous conflicts with the user in this chat and wait for their answer. Do not push, switch branches, modify the Master checkout, or remove the worktree; Wisp handles final integration and synchronization. Only when all conflicts are resolved, checks pass, and the worktree is clean, finish your response with <wisp_merge_ready/>.";
+
+pub fn merge_prompt(project: &ProjectRecord, ticket: &Ticket) -> Result<String> {
+    let branch = ticket
+        .target
+        .clone()
+        .map(Ok)
+        .unwrap_or_else(|| target(project))?;
+    Ok(format!(
+        "Merge this ticket using this chat. The target is branch {branch:?} on remote {:?}. You are working in {}.\n\n{MERGE_INSTRUCTIONS}",
+        project.remote,
+        ticket.worktree.display()
+    ))
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Stage {
     #[default]
@@ -563,6 +578,37 @@ mod tests {
             )
         }
     }
+    #[test]
+    fn agent_prepared_merge_is_finalized_without_losing_target_changes() {
+        let r = Repo::new();
+        let mut t = r.ticket();
+        prepare(&r.project, &mut t).unwrap();
+        t.stage = Stage::Merge;
+        let prompt = merge_prompt(&r.project, &t).unwrap();
+        assert!(prompt.contains("branch \"main\" on remote \"origin\""));
+        assert!(prompt.contains("<wisp_merge_ready/>"));
+        std::fs::write(t.worktree.join("feature.txt"), "ticket").unwrap();
+        git(&t.worktree, &["add", "."]).unwrap();
+        git(&t.worktree, &["commit", "-m", "Agent commits ticket"]).unwrap();
+        std::fs::write(r.project.path.join("target.txt"), "target").unwrap();
+        git(&r.project.path, &["add", "."]).unwrap();
+        git(&r.project.path, &["commit", "-m", "Target advances"]).unwrap();
+        git(&r.project.path, &["push", "origin", "main"]).unwrap();
+        // The chat agent performs integration before Wisp synchronizes Master.
+        git(&t.worktree, &["fetch", "origin", "main"]).unwrap();
+        git(&t.worktree, &["merge", "--no-edit", "FETCH_HEAD"]).unwrap();
+        let prepared = head(&t.worktree).unwrap();
+        merge(&r.project, &mut t).unwrap();
+        assert_eq!(t.stage, Stage::Done);
+        git(
+            &r.project.path,
+            &["merge-base", "--is-ancestor", &prepared, "HEAD"],
+        )
+        .unwrap();
+        assert!(r.project.path.join("feature.txt").exists());
+        assert!(r.project.path.join("target.txt").exists());
+    }
+
     #[test]
     fn full_workflow_is_isolated_and_retryable() {
         let r = Repo::new();

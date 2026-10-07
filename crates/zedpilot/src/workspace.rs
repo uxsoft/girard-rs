@@ -257,9 +257,7 @@ impl Workspace {
             if let Some(ticket) = tickets.iter().find(|t| t.session_id == record.id) {
                 record.ticket_stage = Some(ticket.stage);
                 record.workflow_blocked = !ticket.prepared
-                    || ticket.stage == crate::kanban::Stage::Done
-                    || (ticket.stage == crate::kanban::Stage::Merge
-                        && ticket.step != crate::kanban::MergeStep::Integrate);
+                    || ticket.stage == crate::kanban::Stage::Done;
             }
         }
         if workflow_error.is_some() {
@@ -1159,7 +1157,7 @@ impl Workspace {
         if r.ticket_stage == Some(crate::kanban::Stage::Planning) {
             ctx.agent_context = Some(crate::kanban::PLAN_INSTRUCTIONS.into());
         } else if r.ticket_stage == Some(crate::kanban::Stage::Merge) {
-            ctx.agent_context = Some("Resolve the pending merge in this ticket worktree and run relevant checks. Commit the resolved merge. Do not push, switch branches, modify Master, or remove the worktree; Wisp manages integration and synchronization.".into());
+            ctx.agent_context = Some(crate::kanban::MERGE_INSTRUCTIONS.into());
         }
         if r.ticket_stage.is_some() && r.harness_session_id.is_none() && !r.items.is_empty() {
             let history = r
