@@ -605,8 +605,7 @@ impl Workspace {
             return div().into_any_element();
         };
         let theme = cx.theme().clone();
-        let id = project.id.clone();
-        let settings_id = id.clone();
+        let settings_id = project.id.clone();
         let header = h_flex()
             .px_4()
             .py_3()
@@ -641,16 +640,6 @@ impl Workspace {
                     .label("Repository settings")
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.repository_settings(settings_id.clone(), window, cx)
-                    })),
-            )
-            .child(
-                Button::new("add-ticket")
-                    .primary()
-                    .small()
-                    .icon(IconName::Plus)
-                    .label("New ticket")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.edit_ticket(&id, None, window, cx)
                     })),
             );
         let mut columns = h_flex().h_full().items_start().gap_3().p_4();
@@ -844,6 +833,7 @@ impl Workspace {
                 .gap_3()
                 .child(
                     h_flex()
+                        .flex_shrink_0()
                         .gap_2()
                         .child(div().text_sm().font_semibold().child(stage.label()))
                         .child(
@@ -853,6 +843,21 @@ impl Workspace {
                                 .child(count.to_string()),
                         ),
                 )
+                .when(stage == Stage::Todo, |column| {
+                    let id = project.id.clone();
+                    column.child(
+                        h_flex().flex_shrink_0().child(
+                            Button::new("add-ticket")
+                                .primary()
+                                .small()
+                                .icon(IconName::Plus)
+                                .label("New ticket")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.edit_ticket(&id, None, window, cx)
+                                })),
+                        ),
+                    )
+                })
                 .child(
                     div()
                         .id(SharedString::from(format!(
