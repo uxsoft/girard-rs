@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::consts::{
-    COPILOT_TOKEN_URL, DEFAULT_API_BASE, EDITOR_PLUGIN_VERSION, EDITOR_VERSION, GITHUB_USER_URL,
+    COPILOT_TOKEN_URL, COPILOT_USER_URL, DEFAULT_API_BASE, EDITOR_PLUGIN_VERSION, EDITOR_VERSION,
+    GITHUB_USER_URL,
 };
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -82,6 +83,22 @@ pub async fn fetch_user(http: &reqwest::Client, oauth_token: &str) -> Result<Git
         .get(GITHUB_USER_URL)
         .header("authorization", format!("token {oauth_token}"))
         .header("accept", "application/vnd.github+json")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?)
+}
+
+/// The account's Copilot plan and quotas (`copilot_plan`, `quota_snapshots`,
+/// `quota_reset_date`), as raw JSON: the shape changes as billing does.
+pub async fn fetch_quota(http: &reqwest::Client, oauth_token: &str) -> Result<serde_json::Value> {
+    Ok(http
+        .get(COPILOT_USER_URL)
+        .header("authorization", format!("token {oauth_token}"))
+        .header("accept", "application/json")
+        .header("editor-version", EDITOR_VERSION)
+        .header("editor-plugin-version", EDITOR_PLUGIN_VERSION)
         .send()
         .await?
         .error_for_status()?

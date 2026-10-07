@@ -8,7 +8,9 @@ use anyhow::{Context as _, Result};
 use copilot_proxy::{MESSAGES_PATH, OpenAiUpstream, Upstream};
 use futures::future::BoxFuture;
 
-use crate::{Connection, DEV_ID, Provider, model_info, registry::EndpointConfig};
+use crate::{
+    Connection, DEV_ID, Provider, USAGE_TIMEOUT, Usage, model_info, registry::EndpointConfig, usage,
+};
 
 const KEY_ACCOUNT: &str = "api-key";
 
@@ -81,6 +83,31 @@ impl Provider for OpenAiCompatibleProvider {
                 direct: Some((self.config.base_url.clone(), key)),
                 env: Vec::new(),
             }))
+        })
+    }
+
+    /// Only OpenRouter reports usage, for the key's spend and limit.
+    fn usage(&self) -> BoxFuture<'_, Result<Option<Usage>>> {
+        Box::pin(async move {
+            if host(&self.config.base_url) != "openrouter.ai" {
+                return Ok(None);
+            }
+            let id = self.config.id.clone();
+            let key = crate::blocking(move || load_key(&id)).await?.unwrap_or_default();
+            let url = format!("{}/key", self.config.base_url.trim_end_matches('/'));
+            let v: serde_json::Value = reqwest::Client::new()
+                .get(&url)
+                .bearer_auth(key)
+                .timeout(USAGE_TIMEOUT)
+                .send()
+                .await?
+                .error_for_status()
+                .context("Could not read OpenRouter usage")?
+                .json()
+                .await?;
+            let mut result = Usage::new(None, None);
+            usage::parse_openrouter_key(&v, &mut result);
+            Ok(Some(result))
         })
     }
 

@@ -18,12 +18,14 @@ const RING: f32 = 40.;
 
 type Handler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// Sends the message, or, while the agent is working, stops it. A ring
-/// ripples out of the stop button for as long as it's busy.
+/// Sends the message, or, while the agent is working, stops it (or queues
+/// the message once one is written). A ring ripples out of the button for as
+/// long as it's busy.
 #[derive(IntoElement)]
 pub struct SendButton {
     id: ElementId,
     busy: bool,
+    queue: bool,
     on_send: Option<Handler>,
     on_stop: Option<Handler>,
 }
@@ -33,9 +35,16 @@ impl SendButton {
         Self {
             id: id.into(),
             busy,
+            queue: false,
             on_send: None,
             on_stop: None,
         }
+    }
+
+    /// While busy, offer to queue the message instead of stopping.
+    pub fn queue(mut self, queue: bool) -> Self {
+        self.queue = queue;
+        self
     }
 
     pub fn on_send(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
@@ -52,8 +61,8 @@ impl SendButton {
 impl RenderOnce for SendButton {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let danger = theme.danger;
-        let (color, foreground) = if self.busy {
+        let stop = self.busy && !self.queue;
+        let (color, foreground) = if stop {
             (theme.danger, theme.danger_foreground)
         } else {
             (theme.primary, theme.primary_foreground)
@@ -70,17 +79,15 @@ impl RenderOnce for SendButton {
             .foreground(foreground)
             .hover(shade(0.12))
             .active(shade(0.2));
-        let handler = if self.busy {
-            self.on_stop
-        } else {
-            self.on_send
-        };
+        let handler = if stop { self.on_stop } else { self.on_send };
         let button = Button::new(self.id.clone())
             .rounded(px(BUTTON / 2.))
             .custom(variant)
             .map(|b| {
-                if self.busy {
+                if stop {
                     b.icon(IconName::Square).tooltip("Stop")
+                } else if self.busy {
+                    b.icon(IconName::ArrowUp).tooltip("Queue")
                 } else {
                     b.icon(IconName::ArrowUp).tooltip("Send")
                 }
@@ -100,7 +107,7 @@ impl RenderOnce for SendButton {
                         .absolute()
                         .rounded_full()
                         .border_2()
-                        .border_color(danger)
+                        .border_color(color)
                         .with_animation(
                             (self.id, "ring"),
                             Animation::new(Duration::from_millis(1400))

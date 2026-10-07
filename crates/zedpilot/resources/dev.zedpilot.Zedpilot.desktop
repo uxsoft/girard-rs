@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Wisp
+Comment=Run coding agents side by side
+Exec=zedpilot
+Icon=dev.zedpilot.Zedpilot
+StartupWMClass=dev.zedpilot.Zedpilot
+Terminal=false
+Categories=Development;

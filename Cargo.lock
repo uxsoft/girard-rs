@@ -5488,11 +5488,14 @@ version = "0.1.0"
 dependencies = [
  "agent_core",
  "anyhow",
+ "chrono",
  "claude_harness",
  "codex_harness",
  "copilot_auth",
  "copilot_proxy",
+ "dirs 6.0.0",
  "futures",
+ "reqwest",
  "secrets",
  "serde",
  "serde_json",
@@ -9183,6 +9186,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "winresource"
+version = "0.1.31"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0986a8b1d586b7d3e4fe3d9ea39fb451ae22869dcea4aa109d287a374d866087"
+dependencies = [
+ "toml 1.1.6+spec-1.1.0",
+ "version_check",
+]
+
+[[package]]
 name = "wio"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9606,6 +9619,7 @@ dependencies = [
  "futures",
  "gpui-component",
  "gpui-kit",
+ "image",
  "imagesize 0.13.0",
  "open",
  "providers",
@@ -9618,6 +9632,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "winresource",
 ]
 
 [[package]]

@@ -1,4 +1,4 @@
-//! End-to-end check: Codex -> Zedpilot gateway -> GitHub Copilot.
+//! End-to-end check: Codex -> Wisp gateway -> GitHub Copilot.
 //!
 //! `cargo run -p codex_harness --example smoke -- [model] [prompt]`
 

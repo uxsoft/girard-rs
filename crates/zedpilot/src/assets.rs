@@ -117,10 +117,22 @@ impl IconNamed for BrandIcon {
     }
 }
 
+/// Wisp's own logo, in full color.
+pub const APP_ICON: &str = "app/icon.svg";
+const APP_ICON_SVG: &[u8] = include_bytes!("../assets/app/icon.svg");
+
+/// The logo as a rounded tile. Drawn as an image: icons are single-color.
+pub fn app_logo(size: Pixels) -> Img {
+    img(APP_ICON).size(size).flex_shrink_0().rounded(size * 0.22)
+}
+
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if path == APP_ICON {
+            return Ok(Some(Cow::Borrowed(APP_ICON_SVG)));
+        }
         match BrandIcon::ALL.iter().find(|i| i.asset_path() == path) {
             Some(icon) => Ok(Some(Cow::Borrowed(icon.svg()))),
             None => AllAssets.load(path),
@@ -133,6 +145,7 @@ impl AssetSource for Assets {
             BrandIcon::ALL
                 .iter()
                 .map(|i| i.asset_path())
+                .chain([APP_ICON])
                 .filter(|p| p.starts_with(path))
                 .map(SharedString::from),
         );
@@ -142,7 +155,7 @@ impl AssetSource for Assets {
 
 #[cfg(test)]
 mod tests {
-    use super::{Assets, BrandIcon};
+    use super::{APP_ICON, Assets, BrandIcon};
     use gpui_kit::AssetSource as _;
     use gpui_kit::assets::IconName;
 
@@ -152,6 +165,8 @@ mod tests {
             let svg = Assets.load(icon.asset_path()).unwrap().unwrap();
             assert!(svg.starts_with(b"<svg"), "{icon:?}");
         }
+        let logo = Assets.load(APP_ICON).unwrap().unwrap();
+        assert!(logo.starts_with(b"<svg"));
         let stock = IconName::Cpu.path();
         assert!(Assets.load(&stock).unwrap().is_some());
     }

@@ -492,7 +492,7 @@ impl Driver {
             }
             Incoming::Request { id, method, .. } => {
                 tracing::debug!("copilot acp: unsupported request {method}");
-                self.rpc.respond_error(id, -32601, "not supported by Zedpilot");
+                self.rpc.respond_error(id, -32601, "not supported by Wisp");
             }
             _ => {}
         }

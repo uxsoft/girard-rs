@@ -1,11 +1,11 @@
 //! Slash commands for the composer: the harness's own list, plus the few that
-//! Zedpilot runs itself so its mode and model pickers stay in sync.
+//! Wisp runs itself so its mode and model pickers stay in sync.
 
 use agent_core::SlashCommand;
 
 use crate::provider_hub::ModelChoice;
 
-/// `(name, description, argument hint)` of the commands Zedpilot handles.
+/// `(name, description, argument hint)` of the commands Wisp handles.
 /// They take precedence over the harness's commands of the same name.
 const LOCAL: [(&str, &str, &str); 2] = [
     ("model", "Set the AI model for this session", "[model]"),
@@ -20,7 +20,7 @@ pub fn is_local(name: &str) -> bool {
     LOCAL.iter().any(|(n, ..)| *n == name)
 }
 
-/// Zedpilot's and the harness's commands, sorted by name.
+/// Wisp's and the harness's commands, sorted by name.
 pub fn merged(harness: &[SlashCommand]) -> Vec<SlashCommand> {
     let mut all: Vec<SlashCommand> = LOCAL
         .iter()

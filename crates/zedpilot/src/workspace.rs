@@ -1,8 +1,9 @@
 //! The main window: session sidebar, transcript and composer.
 
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use agent_core::{HarnessKind, SlashCommand};
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Side, Sizable as _, Theme,
     button::{Button, ButtonVariant, ButtonVariants as _},
@@ -13,17 +14,17 @@ use gpui_kit::component::{
     },
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     message_scroller::MessageScroller,
+    popover::Popover,
     scroll::ScrollableElement as _,
     spinner::Spinner,
     v_flex,
 };
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{StyledExt as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::{
-    assets::BrandIcon,
+    assets::{BrandIcon, app_logo},
     chat,
     clone_dialog::{CloneDialog, CloneDialogEvent},
     commands::{self, Query},
@@ -34,6 +35,7 @@ use crate::{
     session::{Session, SessionEvent, SpawnContext, Status},
     settings_dialog::SettingsDialog,
     store::{self, ProjectRecord, SessionDefaults, SessionRecord, Settings},
+    usage_panel::{UsagePanel, provider_icon},
 };
 
 // MARK: Pickers
@@ -110,6 +112,8 @@ impl Completion {
 pub struct Workspace {
     hub: Entity<ProviderHub>,
     mcp: Entity<McpHub>,
+    /// Plan usage popovers of the sidebar's provider logos.
+    usage_panels: HashMap<String, Entity<UsagePanel>>,
     projects: Vec<ProjectRecord>,
     sessions: Vec<Entity<Session>>,
     active: Option<Entity<Session>>,
@@ -192,6 +196,7 @@ impl Workspace {
         Self {
             hub,
             mcp,
+            usage_panels: HashMap::new(),
             projects,
             sessions,
             active,
@@ -214,7 +219,7 @@ impl Workspace {
             cx.subscribe_in(
                 session,
                 window,
-                |this, session, event: &SessionEvent, _window, cx| match event {
+                |this, session, event: &SessionEvent, window, cx| match event {
                     SessionEvent::ModeChanged => {
                         if this.active.as_ref() == Some(session) {
                             cx.notify();
@@ -233,6 +238,10 @@ impl Workspace {
                         }
                         cx.notify();
                     }
+                    SessionEvent::SendQueued => match this.spawn_context(session, cx) {
+                        Ok(ctx) => session.update(cx, |s, cx| s.send_queued(&ctx, cx)),
+                        Err(err) => window.push_notification(err, cx),
+                    },
                 },
             ),
         ]
@@ -268,8 +277,7 @@ impl Workspace {
     }
 
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let view =
-            cx.new(|cx| SettingsDialog::new(self.hub.clone(), self.mcp.clone(), window, cx));
+        let view = cx.new(|cx| SettingsDialog::new(self.hub.clone(), self.mcp.clone(), window, cx));
         window.open_dialog(cx, move |dialog, _, _| {
             dialog.title("Settings").w(px(760.)).child(view.clone())
         });
@@ -550,11 +558,15 @@ impl Workspace {
             }
         };
         let on_enter = submit.clone();
-        let sub = cx.subscribe_in(&input, window, move |_, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = event {
-                on_enter(window, cx);
-            }
-        });
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            move |_, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    on_enter(window, cx);
+                }
+            },
+        );
         self._subscriptions.push(sub);
         window.open_dialog(cx, move |dialog, _, _| {
             let submit = submit.clone();
@@ -582,7 +594,7 @@ impl Workspace {
             alert
                 .title(format!("Remove “{name}”?"))
                 .description(format!(
-                    "Removes the project and its {count} session{} from Zedpilot. Files on disk are not touched.",
+                    "Removes the project and its {count} session{} from Wisp. Files on disk are not touched.",
                     if count == 1 { "" } else { "s" }
                 ))
                 .ok_text("Remove")
@@ -596,7 +608,12 @@ impl Workspace {
         });
     }
 
-    fn remove_project_now(&mut self, project_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn remove_project_now(
+        &mut self,
+        project_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         for session in self.project_sessions(project_id, cx) {
             self.delete_session(session, window, cx);
         }
@@ -666,10 +683,10 @@ impl Workspace {
                 _ => format!("Pick a model {} can use.", r.harness.label()),
             });
         }
-        let mut ctx = self
-            .hub
-            .read(cx)
-            .spawn_context(r.harness, &r.provider, r.model.as_deref())?;
+        let mut ctx =
+            self.hub
+                .read(cx)
+                .spawn_context(r.harness, &r.provider, r.model.as_deref())?;
         (ctx.mcp_servers, ctx.mcp_skipped) = self.mcp.read(cx).resolved();
         Ok(ctx)
     }
@@ -713,7 +730,119 @@ impl Workspace {
         session.update(cx, |s, cx| s.send(text, &ctx, cx));
     }
 
-    /// The commands Zedpilot handles so its pickers stay in sync with them.
+    /// Sends queued message `ix` now, steering the turn in progress.
+    fn steer_queued(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.active.clone() else {
+            return;
+        };
+        match self.spawn_context(&session, cx) {
+            Ok(ctx) => session.update(cx, |s, cx| s.steer(ix, &ctx, cx)),
+            Err(err) => window.push_notification(err, cx),
+        }
+    }
+
+    /// Takes queued message `ix` back into the composer, ahead of any draft.
+    fn edit_queued(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.active.clone() else {
+            return;
+        };
+        let Some(text) = session.update(cx, |s, cx| s.unqueue(ix, cx)) else {
+            return;
+        };
+        self.composer.update(cx, |c, cx| {
+            let draft = c.value().trim().to_string();
+            let value = if draft.is_empty() {
+                text
+            } else {
+                format!("{text}\n\n{draft}")
+            };
+            c.set_value(value, window, cx);
+            c.focus(window, cx);
+        });
+    }
+
+    fn render_queue(
+        &self,
+        queue: &[String],
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        queue
+            .iter()
+            .enumerate()
+            .map(|(ix, text)| {
+                v_flex()
+                    .id(SharedString::from(format!("queued-{ix}")))
+                    .gap_1()
+                    .px_3()
+                    .py_2()
+                    .rounded(theme.radius_lg)
+                    .border_1()
+                    .border_dashed()
+                    .border_color(theme.border)
+                    .bg(theme.muted.opacity(0.4))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_start()
+                            .child(
+                                Icon::new(Lucide::Clock)
+                                    .xsmall()
+                                    .mt_0p5()
+                                    .text_color(theme.muted_foreground),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .line_clamp(3)
+                                    .child(text.clone()),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                Button::new(SharedString::from(format!("steer-{ix}")))
+                                    .icon(Icon::new(Lucide::CornerDownRight))
+                                    .label("Steer")
+                                    .xsmall()
+                                    .ghost()
+                                    .tooltip("Send now, into the running turn")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.steer_queued(ix, window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!("edit-{ix}")))
+                                    .icon(Icon::new(Lucide::Pencil))
+                                    .label("Edit")
+                                    .xsmall()
+                                    .ghost()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.edit_queued(ix, window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!("unqueue-{ix}")))
+                                    .icon(Icon::new(Lucide::X))
+                                    .label("Cancel")
+                                    .xsmall()
+                                    .ghost()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(s) = &this.active {
+                                            s.update(cx, |s, cx| s.unqueue(ix, cx));
+                                        }
+                                    })),
+                            ),
+                    )
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    /// The commands Wisp handles so its pickers stay in sync with them.
     fn run_local_command(
         &mut self,
         name: &str,
@@ -726,10 +855,7 @@ impl Workspace {
             "plan" => {
                 let harness = session.read(cx).record.harness;
                 let Some(plan) = harnesses::get(harness).plan_mode() else {
-                    window.push_notification(
-                        format!("{} has no plan mode.", harness.label()),
-                        cx,
-                    );
+                    window.push_notification(format!("{} has no plan mode.", harness.label()), cx);
                     return;
                 };
                 self.apply_mode(plan, cx);
@@ -810,7 +936,7 @@ impl Workspace {
 
     // MARK: Slash commands
 
-    /// Zedpilot's commands plus the active session's harness commands (or the
+    /// Wisp's commands plus the active session's harness commands (or the
     /// last list that harness reported, until the session has its own).
     fn available_commands(&self, cx: &App) -> Vec<SlashCommand> {
         let Some(session) = &self.active else {
@@ -885,14 +1011,16 @@ impl Workspace {
             // Highlight a command typed out by hand once it's complete.
             if !has_tokens
                 && let Some(Query::Argument { command, .. }) = commands::query(&text)
-                && self.available_commands(cx).iter().any(|c| c.name == command)
+                && self
+                    .available_commands(cx)
+                    .iter()
+                    .any(|c| c.name == command)
             {
                 let command = command.to_string();
                 self.composer.update(cx, |c, cx| {
                     let cursor = c.cursor_position();
                     let token = InlineToken::new(command.clone(), format!("/{command}"));
-                    if c
-                        .replace_range_with_token(0..command.len() + 1, token, window, cx)
+                    if c.replace_range_with_token(0..command.len() + 1, token, window, cx)
                         .is_ok()
                     {
                         c.set_cursor_position(cursor, window, cx);
@@ -907,7 +1035,8 @@ impl Workspace {
         let Some(len) = self.completion(cx).map(|c| c.len()) else {
             return false;
         };
-        self.completion_ix = (self.completion_ix as isize + delta).rem_euclid(len as isize) as usize;
+        self.completion_ix =
+            (self.completion_ix as isize + delta).rem_euclid(len as isize) as usize;
         self.completion_scroll.scroll_to_item(self.completion_ix);
         cx.notify();
         true
@@ -915,7 +1044,12 @@ impl Workspace {
 
     /// Takes the highlighted suggestion. With `run`, the command is executed
     /// right away (Enter); otherwise it is completed for arguments (Tab).
-    fn accept_completion(&mut self, run: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn accept_completion(
+        &mut self,
+        run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(completion) = self.completion(cx) else {
             return false;
         };
@@ -1050,8 +1184,8 @@ impl Workspace {
                     .px_3()
                     .py_2()
                     .gap_2()
-                    .child(Icon::new(IconName::Bot).small().text_color(theme.primary))
-                    .child(div().font_semibold().child("Zedpilot")),
+                    .child(app_logo(px(18.)))
+                    .child(div().font_semibold().child("Wisp")),
             )
             .child(
                 div()
@@ -1064,69 +1198,79 @@ impl Workspace {
             .child(self.render_sidebar_footer(&theme, cx))
     }
 
-    /// The connected providers, and the way to settings.
-    fn render_sidebar_footer(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    /// A logo per connected provider, opening its plan usage, and the way to
+    /// settings.
+    fn render_sidebar_footer(&mut self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let hub = self.hub.read(cx);
-        let connected: Vec<(String, String)> = hub
+        let connected: Vec<(Arc<dyn providers::Provider>, String)> = hub
             .providers()
             .iter()
-            .filter_map(|p| Some((p.name(), hub.connection(p.id())?.account.clone())))
+            .filter_map(|p| Some((p.clone(), hub.connection(p.id())?.account.clone())))
             .collect();
-        let (title, detail) = match connected.as_slice() {
-            [] if hub.checking() => ("Connecting…".to_string(), None),
-            [] => (
-                "No provider connected".to_string(),
-                Some("Open settings to sign in".to_string()),
-            ),
-            [(name, account)] => (name.clone(), Some(account.clone())),
-            many => (
-                format!("{} providers", many.len()),
-                Some(
-                    many.iter()
-                        .map(|(name, _)| name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                ),
-            ),
+        let empty = match connected.is_empty() {
+            true if hub.checking() => Some(("Connecting…", None)),
+            true => Some(("No provider connected", Some("Open settings to sign in"))),
+            false => None,
         };
-        h_flex()
-            .px_3()
-            .py_2()
-            .gap_2()
+        let mut row = h_flex()
+            .px_2()
+            .py_1p5()
+            .gap_0p5()
             .border_t_1()
-            .border_color(theme.sidebar_border)
-            .child(
+            .border_color(theme.sidebar_border);
+        if let Some((title, detail)) = empty {
+            row = row.child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        div()
-                            .text_sm()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .overflow_hidden()
-                            .child(title),
-                    )
+                    .px_1()
+                    .child(div().text_sm().truncate().child(title))
                     .when_some(detail, |d, detail| {
                         d.child(
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .overflow_hidden()
+                                .truncate()
                                 .child(detail),
                         )
                     }),
-            )
-            .child(
-                Button::new("settings")
-                    .icon(IconName::Settings)
-                    .small()
-                    .ghost()
-                    .tooltip("Settings (⌘,)")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
-            )
+            );
+        }
+        for (provider, account) in connected {
+            let id = provider.id().to_string();
+            let hub = self.hub.clone();
+            let panel = self
+                .usage_panels
+                .entry(id.clone())
+                .or_insert_with(|| cx.new(|cx| UsagePanel::new(hub.clone(), id.clone(), cx)))
+                .clone();
+            row = row.child(
+                Popover::new(SharedString::from(format!("usage-{id}")))
+                    .anchor(Anchor::BottomLeft)
+                    .w(px(300.))
+                    .on_open_change(move |open, _, cx| {
+                        if *open {
+                            hub.update(cx, |hub, cx| hub.refresh_usage(&id, false, cx));
+                        }
+                    })
+                    .trigger(
+                        Button::new(SharedString::from(format!("provider-{}", provider.id())))
+                            .icon(provider_icon(&*provider))
+                            .small()
+                            .ghost()
+                            .tooltip(format!("{} · {account}", provider.name())),
+                    )
+                    .content(move |_, _, _| panel.clone()),
+            );
+        }
+        row.child(div().flex_1()).child(
+            Button::new("settings")
+                .icon(IconName::Settings)
+                .small()
+                .ghost()
+                .tooltip("Settings (⌘,)")
+                .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
+        )
     }
 
     /// The actions offered for a project, both in its `⋯` menu and on right-click.
@@ -1142,7 +1286,8 @@ impl Workspace {
             let action = |f: fn(&mut Workspace, String, &mut Window, &mut Context<Workspace>)| {
                 let (this, id) = (this.clone(), id.clone());
                 move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                    this.update(cx, |this, cx| f(this, id.clone(), window, cx)).ok();
+                    this.update(cx, |this, cx| f(this, id.clone(), window, cx))
+                        .ok();
                 }
             };
             let path = path.clone();
@@ -1294,7 +1439,9 @@ impl Workspace {
                 d.bg(theme.sidebar_accent)
                     .text_color(theme.sidebar_accent_foreground)
             })
-            .when(!active, |d| d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5))))
+            .when(!active, |d| {
+                d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
+            })
             .child(div().w(px(12.)).flex().justify_center().child(indicator))
             .child(
                 div()
@@ -1364,7 +1511,7 @@ impl Workspace {
                 .justify_center()
                 .gap_3()
                 .text_color(theme.muted_foreground)
-                .child(Icon::new(IconName::FolderOpen).large())
+                .child(app_logo(px(72.)))
                 .child("Create a project to start an agent session")
                 .child(
                     h_flex()
@@ -1392,10 +1539,16 @@ impl Workspace {
 
         let s = session.read(cx);
         let busy = s.is_busy();
+        let queue = s.queue.clone();
         let status = s.status();
         let title = s.record.title.clone();
         let cwd = s.record.cwd.clone();
-        let location = match s.record.project_id.as_deref().and_then(|id| self.project(id)) {
+        let location = match s
+            .record
+            .project_id
+            .as_deref()
+            .and_then(|id| self.project(id))
+        {
             Some(p) => format!("{} · {}", p.name, cwd.display()),
             None => cwd.display().to_string(),
         };
@@ -1461,8 +1614,10 @@ impl Workspace {
                 .flex_1()
                 .items_center()
                 .justify_center()
+                .gap_3()
                 .text_sm()
                 .text_color(theme.muted_foreground)
+                .child(app_logo(px(48.)).opacity(0.6))
                 .child(format!(
                     "Describe a task and {harness_label} will work on it in this folder."
                 ))
@@ -1499,6 +1654,8 @@ impl Workspace {
         let completion = self
             .completion(cx)
             .map(|c| self.render_completion(c, &theme, cx));
+        let queued = self.render_queue(&queue, &theme, cx);
+        let has_draft = !self.composer.read(cx).value().trim().is_empty();
         let composer = div()
             .w_full()
             .flex()
@@ -1508,73 +1665,78 @@ impl Workspace {
             .pt_2()
             .child(
                 v_flex()
-                    .relative()
                     .w_full()
                     .max_w(px(860.))
                     .gap_2()
-                    .p_2()
-                    .rounded(theme.radius_lg)
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.background)
-                    // While the slash-command popup is open it owns these keys.
-                    .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
-                        if this.move_completion(-1, cx) {
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
-                        if this.move_completion(1, cx) {
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
-                        if this.accept_completion(false, window, cx) {
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .capture_action(cx.listener(|this, action: &Enter, window, cx| {
-                        if !action.shift && this.accept_completion(true, window, cx) {
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .capture_action(cx.listener(|this, _: &Escape, _, cx| {
-                        if this.completion(cx).is_some() {
-                            this.completion_dismissed = true;
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
-                    }))
-                    .when_some(completion, |d, popup| d.child(popup))
+                    .children(queued)
                     .child(
-                        Textarea::new(&self.composer)
-                            .appearance(false)
-                            .token(|token, _, cx| {
-                                let primary = cx.theme().primary;
-                                InputToken::new(token)
-                                    .font_family(cx.theme().mono_font_family.clone())
-                                    .when(!token.is_selected(), |t| {
-                                        t.text_color(primary)
-                                            .bg(primary.opacity(0.12))
-                                            .border_color(primary.opacity(0.35))
-                                    })
-                            }),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_0p5()
-                            .children(self.render_pickers(cx))
-                            .child(div().flex_1())
+                        v_flex()
+                            .relative()
+                            .w_full()
+                            .gap_2()
+                            .p_2()
+                            .rounded(theme.radius_lg)
+                            .border_1()
+                            .border_color(theme.border)
+                            .bg(theme.background)
+                            // While the slash-command popup is open it owns these keys.
+                            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                                if this.move_completion(-1, cx) {
+                                    cx.stop_propagation();
+                                }
+                            }))
+                            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                                if this.move_completion(1, cx) {
+                                    cx.stop_propagation();
+                                }
+                            }))
+                            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                                if this.accept_completion(false, window, cx) {
+                                    cx.stop_propagation();
+                                }
+                            }))
+                            .capture_action(cx.listener(|this, action: &Enter, window, cx| {
+                                if !action.shift && this.accept_completion(true, window, cx) {
+                                    cx.stop_propagation();
+                                }
+                            }))
+                            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
+                                if this.completion(cx).is_some() {
+                                    this.completion_dismissed = true;
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }
+                            }))
+                            .when_some(completion, |d, popup| d.child(popup))
+                            .child(Textarea::new(&self.composer).appearance(false).token(
+                                |token, _, cx| {
+                                    let primary = cx.theme().primary;
+                                    InputToken::new(token)
+                                        .font_family(cx.theme().mono_font_family.clone())
+                                        .when(!token.is_selected(), |t| {
+                                            t.text_color(primary)
+                                                .bg(primary.opacity(0.12))
+                                                .border_color(primary.opacity(0.35))
+                                        })
+                                },
+                            ))
                             .child(
-                                SendButton::new("send", busy)
-                                    .on_send(cx.listener(|this, _, window, cx| {
-                                        this.send(window, cx)
-                                    }))
-                                    .on_stop(cx.listener(|this, _, _, cx| {
-                                        if let Some(s) = &this.active {
-                                            s.update(cx, |s, _| s.interrupt());
-                                        }
-                                    })),
+                                h_flex()
+                                    .gap_0p5()
+                                    .children(self.render_pickers(cx))
+                                    .child(div().flex_1())
+                                    .child(
+                                        SendButton::new("send", busy)
+                                            .queue(busy && has_draft)
+                                            .on_send(cx.listener(|this, _, window, cx| {
+                                                this.send(window, cx)
+                                            }))
+                                            .on_stop(cx.listener(|this, _, _, cx| {
+                                                if let Some(s) = &this.active {
+                                                    s.update(cx, |s, _| s.interrupt());
+                                                }
+                                            })),
+                                    ),
                             ),
                     ),
             );
@@ -1795,38 +1957,45 @@ impl Workspace {
             .text_color(theme.popover_foreground)
             .shadow_md()
             .text_sm()
-            .children(rows.into_iter().enumerate().map(|(i, (title, hint, detail))| {
-                h_flex()
-                    .id(("completion", i))
-                    .w_full()
-                    .h(px(28.))
-                    .gap_3()
-                    .px_2()
-                    .rounded(theme.radius)
-                    .cursor_pointer()
-                    .when(i == selected, |d| {
-                        d.bg(theme.accent).text_color(theme.accent_foreground)
-                    })
-                    .when(i != selected, |d| d.hover(|d| d.bg(theme.accent.opacity(0.5))))
-                    .child(
+            .children(
+                rows.into_iter()
+                    .enumerate()
+                    .map(|(i, (title, hint, detail))| {
                         h_flex()
-                            .flex_shrink_0()
-                            .gap_1()
+                            .id(("completion", i))
+                            .w_full()
+                            .h(px(28.))
+                            .gap_3()
+                            .px_2()
+                            .rounded(theme.radius)
+                            .cursor_pointer()
+                            .when(i == selected, |d| {
+                                d.bg(theme.accent).text_color(theme.accent_foreground)
+                            })
+                            .when(i != selected, |d| {
+                                d.hover(|d| d.bg(theme.accent.opacity(0.5)))
+                            })
                             .child(
-                                div()
-                                    .when(is_commands, |d| {
-                                        d.font_family(mono.clone()).text_color(theme.primary)
-                                    })
-                                    .child(title),
+                                h_flex()
+                                    .flex_shrink_0()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .when(is_commands, |d| {
+                                                d.font_family(mono.clone())
+                                                    .text_color(theme.primary)
+                                            })
+                                            .child(title),
+                                    )
+                                    .when(!hint.is_empty(), |d| d.child(muted(hint))),
                             )
-                            .when(!hint.is_empty(), |d| d.child(muted(hint))),
-                    )
-                    .child(div().flex_1().min_w_0().child(muted(detail)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.completion_ix = i;
-                        this.accept_completion(false, window, cx);
-                    }))
-            }))
+                            .child(div().flex_1().min_w_0().child(muted(detail)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.completion_ix = i;
+                                this.accept_completion(false, window, cx);
+                            }))
+                    }),
+            )
             .into_any_element()
     }
 }
@@ -1855,7 +2024,9 @@ impl Render for Workspace {
                         .label("Open settings")
                         .xsmall()
                         .ghost()
-                        .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
+                        ),
                 )
         });
         root.child(
@@ -1876,7 +2047,10 @@ impl Workspace {
     fn banner(&self, cx: &App) -> Option<(String, bool)> {
         let hub = self.hub.read(cx);
         if let Some(err) = hub.gateway_error() {
-            return Some((format!("The local model gateway failed to start: {err}"), true));
+            return Some((
+                format!("The local model gateway failed to start: {err}"),
+                true,
+            ));
         }
         if hub.checking() && hub.connected_count() == 0 {
             return None;

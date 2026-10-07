@@ -1,4 +1,4 @@
-# Zedpilot
+# Wisp
 
 A desktop agent orchestrator in the spirit of the GitHub Copilot app, built in Rust with [GPUI](https://www.gpui.rs/) (via `gpui-kit`).
 Sign in with your **Claude**, **ChatGPT** or **GitHub Copilot** subscription — or add any **OpenAI-compatible endpoint** (OpenRouter, a local server, …) — and run multiple coding agents side by side, each in its own folder. Every session picks its own **harness** (Claude Code, Codex or Copilot CLI) and **model**.
@@ -8,16 +8,16 @@ Sign in with your **Claude**, **ChatGPT** or **GitHub Copilot** subscription —
 ```sh
 mise install          # Rust toolchain + Claude Code CLI
 mise run run          # build & launch (debug)
-mise run bundle       # macOS: target/release/Zedpilot.app
+mise run bundle       # macOS: target/release/Wisp.app
 ```
 
-1. Open **Settings** (gear in the sidebar footer, **⌘,** or *Zedpilot → Settings…*) and, on the **Providers** tab, sign in to one or more subscriptions or add an endpoint.
+1. Open **Settings** (gear in the sidebar footer, **⌘,** or *Wisp → Settings…*) and, on the **Providers** tab, sign in to one or more subscriptions or add an endpoint.
 2. Click **+** and pick a folder to start a session.
 3. In the composer choose a harness, a model and a mode, type a task, press **Enter**.
 
 ## Providers and harnesses
 
-A **provider** is where models come from; a **harness** is the agent CLI that does the work. They are independent: any harness can use any provider whose models it can reach, either natively or through Zedpilot's local gateway.
+A **provider** is where models come from; a **harness** is the agent CLI that does the work. They are independent: any harness can use any provider whose models it can reach, either natively or through Wisp's local gateway.
 
 | Provider | Sign-in | Claude Code | Codex | Copilot CLI |
 |---|---|---|---|---|
@@ -90,6 +90,14 @@ cargo run -p claude_harness --example smoke -- --model claude-sonnet-4.5       #
 ```
 
 Dev-only hooks (active only with `ZEDPILOT_DEV_UPSTREAM`, which adds a *Dev upstream* provider): `ZEDPILOT_DEV_PROMPT` auto-sends a prompt on startup, `ZEDPILOT_DEV_AUTO_ALLOW` auto-approves permission prompts. `ZEDPILOT_DEV_SETTINGS=<tab index>` opens Settings on that tab at launch.
+
+## App icon and packaging
+
+The icon's source is `crates/zedpilot/assets/app/icon.svg`. `mise run icons` (needs `rsvg-convert` and ImageMagick) renders it into the committed files in `crates/zedpilot/resources/`. Each platform picks the icon up differently:
+
+- **macOS**: `mise run bundle` builds `Wisp.app` with `AppIcon.icns`, made from `icon-macos-1024.png`. A plain `cargo run` shows the generic icon.
+- **Windows**: `build.rs` embeds `icon.ico` in the executable. That covers Explorer, the taskbar and the window.
+- **Linux**: the window's app id is `dev.zedpilot.Zedpilot`, and desktops look the icon up through the matching `.desktop` file. `mise run install-linux` installs the binary, desktop entry and icons under `~/.local`. After that, dev builds get the icon too. X11 also receives the icon directly from the window.
 
 ## Notes
 

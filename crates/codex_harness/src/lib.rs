@@ -4,16 +4,12 @@
 
 pub mod account;
 
-use std::{
-    collections::HashMap,
-    path::PathBuf,
-    sync::Arc,
-};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use agent_core::{
     AgentProcess, Binding, ContentBlock, Event, EventStream, Harness, HarnessKind, McpServer,
-    McpTransport, ModeInfo, PermissionDecision, PermissionRequest, ResultInfo, SpawnRequest,
-    ToolResult, Usage, WireApi,
+    McpTransport, ModeInfo, PermissionDecision, PermissionRequest, ResultInfo, SlashCommand,
+    SpawnRequest, ToolResult, Usage, WireApi,
     rpc::{Incoming, RpcClient},
     secret_var, unique_keys,
 };
@@ -38,15 +34,31 @@ struct Mode {
     description: &'static str,
     approval: &'static str,
     sandbox: &'static str,
+    /// Who answers approval requests: `user`, or Codex's own `auto_review`
+    /// subagent.
+    reviewer: &'static str,
+    /// Codex collaboration mode: `default` or `plan`.
+    collaboration: &'static str,
 }
 
-const MODES: [Mode; 3] = [
+const MODES: [Mode; 4] = [
     Mode {
         id: "auto",
         label: "Auto",
-        description: "Edit and run commands in the workspace; ask before anything outside it",
+        description: "Edit and run commands in the workspace; Codex reviews anything outside it",
         approval: "on-request",
         sandbox: "workspace-write",
+        reviewer: "auto_review",
+        collaboration: "default",
+    },
+    Mode {
+        id: "plan",
+        label: "Plan",
+        description: "Explore and propose a plan for approval before making changes",
+        approval: "on-request",
+        sandbox: "read-only",
+        reviewer: "user",
+        collaboration: "plan",
     },
     Mode {
         id: "read-only",
@@ -54,6 +66,8 @@ const MODES: [Mode; 3] = [
         description: "Read files and answer questions; ask before any change",
         approval: "on-request",
         sandbox: "read-only",
+        reviewer: "user",
+        collaboration: "default",
     },
     Mode {
         id: "full-access",
@@ -61,8 +75,13 @@ const MODES: [Mode; 3] = [
         description: "No sandbox and no approvals. Use with care",
         approval: "never",
         sandbox: "danger-full-access",
+        reviewer: "user",
+        collaboration: "default",
     },
 ];
+
+/// Sent after the user approves a plan, as Codex's own TUI does.
+const IMPLEMENT_PLAN: &str = "Implement the plan.";
 
 fn mode(id: &str) -> &'static Mode {
     MODES.iter().find(|m| m.id == id).unwrap_or(&MODES[0])
@@ -98,11 +117,14 @@ impl Harness for CodexHarness {
     fn normalize_mode(&self, mode: &str) -> String {
         match mode {
             m if MODES.iter().any(|x| x.id == m) => m,
-            "plan" => "read-only",
             "bypassPermissions" | "bypass_permissions" => "full-access",
             _ => "auto",
         }
         .to_string()
+    }
+
+    fn plan_mode(&self) -> Option<String> {
+        Some("plan".into())
     }
 
     fn spawn(&self, req: SpawnRequest) -> Result<(Box<dyn AgentProcess>, EventStream)> {
@@ -145,6 +167,8 @@ impl Harness for CodexHarness {
             rpc: rpc.clone(),
             events: events_tx,
             thread_id: String::new(),
+            cwd: req.cwd.clone(),
+            model_provider: Some(model_provider),
             turn_id: None,
             mode: self.normalize_mode(&req.mode),
             model: req.model.clone(),
@@ -154,8 +178,10 @@ impl Harness for CodexHarness {
             usage: Usage::default(),
             last_text: None,
             last_error: None,
+            proposed_plan: None,
+            implement_plan: false,
         };
-        tokio::spawn(driver.run(req, Some(model_provider), incoming, cmd_rx));
+        tokio::spawn(driver.run(req, incoming, cmd_rx));
         Ok((
             Box::new(CodexProcess {
                 rpc,
@@ -181,7 +207,11 @@ fn mcp_overrides(servers: &[McpServer]) -> (Vec<String>, Vec<(String, String)>) 
     for (ix, (server, key)) in servers.iter().zip(unique_keys(servers)).enumerate() {
         let p = format!("mcp_servers.{key}");
         match &server.transport {
-            McpTransport::Stdio { command, args, env: vars } => {
+            McpTransport::Stdio {
+                command,
+                args,
+                env: vars,
+            } => {
                 config.push(format!("{p}.command={}", toml_str(command)));
                 config.push(format!("{p}.args={}", json!(args)));
                 if !vars.is_empty() {
@@ -218,6 +248,7 @@ fn mcp_overrides(servers: &[McpServer]) -> (Vec<String>, Vec<(String, String)>) 
 
 enum Command {
     Send(String),
+    Steer(String),
     Permission(String, PermissionDecision),
     Interrupt,
     Mode(String),
@@ -232,6 +263,11 @@ pub struct CodexProcess {
 impl AgentProcess for CodexProcess {
     fn send_user_message(&self, text: &str) {
         let _ = self.commands.send(Command::Send(text.to_string()));
+    }
+
+    fn steer(&self, text: &str) -> bool {
+        let _ = self.commands.send(Command::Steer(text.to_string()));
+        true
     }
 
     fn respond_permission(&self, request_id: &str, decision: PermissionDecision) {
@@ -269,12 +305,17 @@ enum Pending {
     Approval(Value),
     /// `item/tool/requestUserInput`: question text → question id.
     Questions(Value, Vec<(String, String)>),
+    /// A proposed plan shown for approval. Codex has no request for it: the
+    /// turn is already over, so approving starts the next one.
+    Plan,
 }
 
 struct Driver {
     rpc: Arc<RpcClient>,
     events: fmpsc::UnboundedSender<Event>,
     thread_id: String,
+    cwd: PathBuf,
+    model_provider: Option<String>,
     turn_id: Option<String>,
     mode: String,
     model: Option<String>,
@@ -285,6 +326,10 @@ struct Driver {
     usage: Usage,
     last_text: Option<String>,
     last_error: Option<String>,
+    /// The plan proposed in this turn, offered for approval when it ends.
+    proposed_plan: Option<String>,
+    /// A plan was approved: implement it once the new mode is set.
+    implement_plan: bool,
 }
 
 impl Driver {
@@ -295,11 +340,10 @@ impl Driver {
     async fn run(
         mut self,
         req: SpawnRequest,
-        model_provider: Option<String>,
         mut incoming: mpsc::UnboundedReceiver<Incoming>,
         mut commands: mpsc::UnboundedReceiver<Command>,
     ) {
-        if let Err(e) = self.start(&req, model_provider).await {
+        if let Err(e) = self.start(&req).await {
             self.emit(Event::Stderr(format!("{e:#}")));
             self.rpc.kill();
         }
@@ -324,17 +368,28 @@ impl Driver {
         }
     }
 
-    async fn start(&mut self, req: &SpawnRequest, model_provider: Option<String>) -> Result<()> {
+    async fn start(&mut self, req: &SpawnRequest) -> Result<()> {
         account::initialize(&self.rpc).await?;
+        self.start_thread(req.resume.as_deref(), false).await?;
+        self.emit(Event::Commands(vec![SlashCommand {
+            name: "clear".into(),
+            description: "Clear the conversation and start a fresh Codex thread".into(),
+            argument_hint: String::new(),
+        }]));
+        Ok(())
+    }
+
+    async fn start_thread(&mut self, resume: Option<&str>, reset: bool) -> Result<()> {
         let m = mode(&self.mode);
         let mut params = json!({
-            "cwd": req.cwd,
+            "cwd": self.cwd,
             "model": self.model,
-            "modelProvider": model_provider,
+            "modelProvider": self.model_provider,
             "approvalPolicy": m.approval,
+            "approvalsReviewer": m.reviewer,
             "sandbox": m.sandbox,
         });
-        let resp = match &req.resume {
+        let resp = match resume {
             Some(id) => {
                 params["threadId"] = json!(id);
                 params["excludeTurns"] = json!(true);
@@ -342,15 +397,34 @@ impl Driver {
             }
             None => self.rpc.request("thread/start", params).await?,
         };
-        self.thread_id = resp["thread"]["id"].as_str().unwrap_or_default().to_string();
-        if self.thread_id.is_empty() {
+        let thread_id = resp["thread"]["id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        if thread_id.is_empty() {
             bail!("Codex did not return a thread id");
         }
+        self.thread_id = thread_id;
+        if reset {
+            self.turn_id = None;
+            self.pending.clear();
+            self.files.clear();
+            self.usage = Usage::default();
+            self.last_text = None;
+            self.last_error = None;
+            self.proposed_plan = None;
+            self.implement_plan = false;
+            self.emit(Event::ConversationReset);
+        }
         let model = resp["model"].as_str().unwrap_or_default().to_string();
+        // A collaboration mode needs the model spelled out.
+        if self.model.is_none() && !model.is_empty() {
+            self.model = Some(model.clone());
+        }
         self.emit(Event::Init {
             session_id: self.thread_id.clone(),
             model,
-            cwd: req.cwd.display().to_string(),
+            cwd: self.cwd.display().to_string(),
             permission_mode: self.mode.clone(),
             tools: Vec::new(),
         });
@@ -359,32 +433,8 @@ impl Driver {
 
     async fn command(&mut self, cmd: Command) {
         match cmd {
-            Command::Send(text) => {
-                if self.thread_id.is_empty() {
-                    return;
-                }
-                self.last_text = None;
-                self.last_error = None;
-                self.usage = Usage::default();
-                let m = mode(&self.mode);
-                let params = json!({
-                    "threadId": self.thread_id,
-                    "input": [{"type": "text", "text": text, "text_elements": []}],
-                    "model": self.model,
-                    "approvalPolicy": m.approval,
-                    "sandboxPolicy": sandbox_policy(m.sandbox),
-                });
-                if let Err(e) = self.rpc.request("turn/start", params).await {
-                    self.emit(Event::Result(ResultInfo {
-                        subtype: "error".into(),
-                        is_error: true,
-                        result: Some(format!("{e:#}")),
-                        duration_ms: 0,
-                        num_turns: 0,
-                        usage: Usage::default(),
-                    }));
-                }
-            }
+            Command::Send(text) => self.send(text).await,
+            Command::Steer(text) => self.steer(text).await,
             Command::Permission(id, decision) => self.respond(&id, decision),
             Command::Interrupt => {
                 if let Some(turn) = &self.turn_id {
@@ -394,8 +444,86 @@ impl Driver {
                     );
                 }
             }
-            Command::Mode(m) => self.mode = mode(&m).id.to_string(),
+            Command::Mode(m) => {
+                self.mode = mode(&m).id.to_string();
+                if std::mem::take(&mut self.implement_plan) {
+                    self.send(IMPLEMENT_PLAN.into()).await;
+                }
+            }
             Command::Model(m) => self.model = Some(m),
+        }
+    }
+
+    /// Adds `text` to the running turn, or starts one if it just ended.
+    async fn steer(&mut self, text: String) {
+        // Slash commands are client actions, never input to a running model.
+        if text.trim() == "/clear" && self.turn_id.is_some() {
+            self.emit(Event::ControlError {
+                error: "Wait for the current turn to finish before clearing the conversation"
+                    .into(),
+            });
+            return;
+        }
+        let Some(turn) = self.turn_id.clone() else {
+            return self.send(text).await;
+        };
+        let params = json!({
+            "threadId": self.thread_id,
+            "expectedTurnId": turn,
+            "input": [{"type": "text", "text": text, "text_elements": []}],
+        });
+        if let Err(e) = self.rpc.request("turn/steer", params).await {
+            tracing::debug!("codex: steer failed, sending instead: {e:#}");
+            self.send(text).await;
+        }
+    }
+
+    async fn send(&mut self, text: String) {
+        if self.thread_id.is_empty() {
+            return;
+        }
+        if text.trim() == "/clear" {
+            let result = self.start_thread(None, true).await;
+            self.emit(Event::Result(ResultInfo {
+                subtype: if result.is_ok() { "success" } else { "error" }.into(),
+                is_error: result.is_err(),
+                result: result.err().map(|e| format!("{e:#}")),
+                duration_ms: 0,
+                num_turns: 0,
+                usage: Usage::default(),
+            }));
+            return;
+        }
+        self.last_text = None;
+        self.last_error = None;
+        self.proposed_plan = None;
+        self.usage = Usage::default();
+        let m = mode(&self.mode);
+        let mut params = json!({
+            "threadId": self.thread_id,
+            "input": [{"type": "text", "text": text, "text_elements": []}],
+            "model": self.model,
+            "approvalPolicy": m.approval,
+            "approvalsReviewer": m.reviewer,
+            "sandboxPolicy": sandbox_policy(m.sandbox),
+        });
+        // The collaboration mode sticks to the thread, so every turn sets it.
+        // Null instructions select Codex's built-in ones for the mode.
+        if let Some(model) = &self.model {
+            params["collaborationMode"] = json!({
+                "mode": m.collaboration,
+                "settings": {"model": model, "reasoning_effort": null, "developer_instructions": null},
+            });
+        }
+        if let Err(e) = self.rpc.request("turn/start", params).await {
+            self.emit(Event::Result(ResultInfo {
+                subtype: "error".into(),
+                is_error: true,
+                result: Some(format!("{e:#}")),
+                duration_ms: 0,
+                num_turns: 0,
+                usage: Usage::default(),
+            }));
         }
     }
 
@@ -408,7 +536,9 @@ impl Driver {
                 let decision = match decision {
                     PermissionDecision::Allow { .. } => "accept",
                     PermissionDecision::AllowAlways { .. } => "acceptForSession",
-                    PermissionDecision::Deny { interrupt: true, .. } => "cancel",
+                    PermissionDecision::Deny {
+                        interrupt: true, ..
+                    } => "cancel",
                     PermissionDecision::Deny { .. } => "decline",
                 };
                 self.rpc.respond(id, json!({"decision": decision}));
@@ -423,6 +553,11 @@ impl Driver {
                     }
                 }
                 self.rpc.respond(id, json!({"answers": answers}));
+            }
+            // Approval is followed by the mode switch, which starts the
+            // implementation in the new mode.
+            Pending::Plan => {
+                self.implement_plan = matches!(decision, PermissionDecision::Allow { .. });
             }
         }
     }
@@ -485,7 +620,10 @@ impl Driver {
                     .flatten()
                     .map(|q| {
                         let text = q["question"].as_str().unwrap_or_default().to_string();
-                        map.push((text.clone(), q["id"].as_str().unwrap_or_default().to_string()));
+                        map.push((
+                            text.clone(),
+                            q["id"].as_str().unwrap_or_default().to_string(),
+                        ));
                         json!({
                             "question": text,
                             "header": q["header"],
@@ -516,12 +654,20 @@ impl Driver {
             _ => {
                 tracing::debug!("codex: unsupported request {method}");
                 self.rpc
-                    .respond_error(id, -32601, "not supported by Zedpilot");
+                    .respond_error(id, -32601, "not supported by Wisp");
             }
         }
     }
 
     fn notification(&mut self, method: &str, params: &Value) {
+        // Notifications from the previous thread may still be queued when
+        // /clear creates its replacement.
+        if params["threadId"]
+            .as_str()
+            .is_some_and(|id| id != self.thread_id)
+        {
+            return;
+        }
         match method {
             "turn/started" => {
                 self.turn_id = params["turn"]["id"].as_str().map(str::to_string);
@@ -535,8 +681,13 @@ impl Driver {
                     .map(str::to_string)
                     .or(self.last_error.take());
                 let is_error = status == "failed";
-                let result = if is_error { error } else { self.last_text.take() };
+                let result = if is_error {
+                    error
+                } else {
+                    self.last_text.take()
+                };
                 let usage = std::mem::take(&mut self.usage);
+                let plan = self.proposed_plan.take().filter(|_| !is_error);
                 self.emit(Event::Result(ResultInfo {
                     subtype: match status {
                         "completed" => "success",
@@ -550,12 +701,29 @@ impl Driver {
                     num_turns: 1,
                     usage,
                 }));
+                // After the result, which cancels whatever is still pending.
+                if let Some(plan) = plan {
+                    let request_id = self.request_id();
+                    self.pending.insert(request_id.clone(), Pending::Plan);
+                    self.emit(Event::PermissionRequest(PermissionRequest {
+                        request_id,
+                        tool_name: "ExitPlanMode".into(),
+                        tool_use_id: None,
+                        input: json!({"plan": plan}),
+                        decision_reason: None,
+                        blocked_path: None,
+                        permission_suggestions: Value::Null,
+                    }));
+                }
             }
             "thread/tokenUsage/updated" => {
                 let t = &params["tokenUsage"]["last"];
                 let cached = t["cachedInputTokens"].as_u64().unwrap_or(0);
                 self.usage = Usage {
-                    input_tokens: t["inputTokens"].as_u64().unwrap_or(0).saturating_sub(cached),
+                    input_tokens: t["inputTokens"]
+                        .as_u64()
+                        .unwrap_or(0)
+                        .saturating_sub(cached),
                     output_tokens: t["outputTokens"].as_u64().unwrap_or(0),
                     cache_read_input_tokens: cached,
                     cache_creation_input_tokens: 0,
@@ -678,12 +846,8 @@ impl Driver {
                 }
             }
             "plan" => {
-                if let Some(text) = item["text"].as_str() {
-                    self.emit(Event::Assistant {
-                        message_id: Some(id.to_string()),
-                        parent_tool_use_id: None,
-                        content: vec![ContentBlock::Text(text.to_string())],
-                    });
+                if let Some(text) = item["text"].as_str().filter(|t| !t.trim().is_empty()) {
+                    self.proposed_plan = Some(text.to_string());
                 }
             }
             "commandExecution" => {
@@ -754,6 +918,134 @@ fn file_change_input(item: &Value) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use futures::StreamExt;
+
+    fn test_driver(script: &str) -> (Driver, EventStream, mpsc::UnboundedReceiver<Incoming>) {
+        let mut command = tokio::process::Command::new("sh");
+        command.arg("-c").arg(script);
+        let (rpc, incoming) = RpcClient::spawn(command).unwrap();
+        let (events, stream) = fmpsc::unbounded();
+        let driver = Driver {
+            rpc,
+            events,
+            thread_id: "old-thread".into(),
+            cwd: PathBuf::from("/workspace/project"),
+            model_provider: Some("custom-provider".into()),
+            turn_id: None,
+            mode: "plan".into(),
+            model: Some("selected-model".into()),
+            pending: HashMap::new(),
+            next_request: 0,
+            files: HashMap::new(),
+            usage: Usage::default(),
+            last_text: None,
+            last_error: None,
+            proposed_plan: None,
+            implement_plan: false,
+        };
+        (driver, stream, incoming)
+    }
+
+    async fn captured_request(incoming: &mut mpsc::UnboundedReceiver<Incoming>) -> Value {
+        match incoming.recv().await.unwrap() {
+            Incoming::Notification { method, params } => {
+                assert_eq!(method, "captured");
+                params
+            }
+            other => panic!("expected captured request, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn clear_starts_a_fresh_thread_and_followups_use_it() {
+        // Capture the actual wire requests, without a model or Codex install.
+        let script = r#"
+            read -r line
+            printf '{"method":"captured","params":%s}\n' "$line"
+            echo '{"id":1,"result":{"thread":{"id":"fresh-thread"},"model":"selected-model"}}'
+            read -r line
+            printf '{"method":"captured","params":%s}\n' "$line"
+            echo '{"id":2,"result":{}}'
+        "#;
+        let (mut driver, mut events, mut incoming) = test_driver(script);
+        driver.pending.insert("plan-approval".into(), Pending::Plan);
+        driver.proposed_plan = Some("old plan".into());
+        driver.implement_plan = true;
+        driver
+            .files
+            .insert("old-file".into(), json!({"diff": "old"}));
+        driver.last_text = Some("old response".into());
+        driver.usage.input_tokens = 123;
+
+        driver.send(" /clear\n".into()).await;
+        let request = captured_request(&mut incoming).await;
+        assert_eq!(request["method"], "thread/start");
+        assert_eq!(request["params"]["cwd"], "/workspace/project");
+        assert_eq!(request["params"]["modelProvider"], "custom-provider");
+        assert_eq!(request["params"]["model"], "selected-model");
+        assert_eq!(request["params"]["sandbox"], "read-only");
+        assert!(request["params"].get("threadId").is_none());
+        assert!(matches!(
+            events.next().await,
+            Some(Event::ConversationReset)
+        ));
+        match events.next().await.unwrap() {
+            Event::Init {
+                session_id,
+                permission_mode,
+                ..
+            } => {
+                assert_eq!(session_id, "fresh-thread");
+                assert_eq!(permission_mode, "plan");
+            }
+            other => panic!("expected init, got {other:?}"),
+        }
+        match events.next().await.unwrap() {
+            Event::Result(info) => {
+                assert!(!info.is_error);
+                assert_eq!(info.num_turns, 0);
+            }
+            other => panic!("expected result, got {other:?}"),
+        }
+        assert!(driver.pending.is_empty());
+        assert!(driver.files.is_empty());
+        assert!(driver.proposed_plan.is_none());
+        assert!(!driver.implement_plan);
+        assert!(driver.last_text.is_none());
+        assert_eq!(driver.usage.input_tokens, 0);
+
+        driver.notification(
+            "turn/started",
+            &json!({"threadId": "old-thread", "turn": {"id": "old-turn"}}),
+        );
+        assert!(driver.turn_id.is_none());
+        driver.send("new question".into()).await;
+        let followup = captured_request(&mut incoming).await;
+        assert_eq!(followup["method"], "turn/start");
+        assert_eq!(followup["params"]["threadId"], "fresh-thread");
+        assert_eq!(followup["params"]["input"][0]["text"], "new question");
+        driver.rpc.kill();
+    }
+
+    #[tokio::test]
+    async fn failed_clear_preserves_the_existing_thread() {
+        let script =
+            r#"read -r line; echo '{"id":1,"error":{"code":-1,"message":"cannot start thread"}}'"#;
+        let (mut driver, mut events, _) = test_driver(script);
+        driver.last_text = Some("keep this response".into());
+        driver.send("/clear".into()).await;
+        assert_eq!(driver.thread_id, "old-thread");
+        assert_eq!(driver.last_text.as_deref(), Some("keep this response"));
+        match events.next().await.unwrap() {
+            Event::Result(info) => {
+                assert!(info.is_error);
+                assert!(info.result.unwrap().contains("cannot start thread"));
+            }
+            other => panic!("expected error without resetting the transcript, got {other:?}"),
+        }
+        driver.rpc.kill();
+    }
+
     #[test]
     fn mcp_overrides_keep_secrets_off_the_command_line() {
         use agent_core::{McpServer, McpTransport};
@@ -804,7 +1096,7 @@ mod tests {
     fn normalizes_modes() {
         let h = CodexHarness;
         assert_eq!(h.normalize_mode("full-access"), "full-access");
-        assert_eq!(h.normalize_mode("plan"), "read-only");
+        assert_eq!(h.normalize_mode("plan"), "plan");
         assert_eq!(h.normalize_mode("manual"), "auto");
         assert_eq!(h.default_mode(), "auto");
     }

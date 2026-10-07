@@ -74,6 +74,12 @@ pub enum ChatItem {
         num_turns: u64,
         input_tokens: u64,
         output_tokens: u64,
+        /// Part of `input_tokens` read from the prompt cache.
+        #[serde(default)]
+        cached_tokens: u64,
+        /// When the turn ended (missing in older transcripts).
+        #[serde(default)]
+        at: Option<DateTime<Utc>>,
     },
     Notice {
         kind: NoticeKind,
@@ -324,6 +330,41 @@ pub fn delete_session(id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Copilot CLI's token use with the Copilot provider since `since`, from
+/// Wisp's transcripts (Copilot CLI keeps no token log of its own).
+pub fn copilot_tally(since: DateTime<Utc>) -> providers::api_cost::Tally {
+    use providers::api_cost::{Tally, TokenCount};
+    let mut tally = Tally::default();
+    for record in load_sessions() {
+        if record.provider != providers::COPILOT_ID || record.harness != HarnessKind::CopilotCli {
+            continue;
+        }
+        let model = record.model.clone().unwrap_or_else(|| "unknown".into());
+        for item in &record.items {
+            if let ChatItem::Result {
+                input_tokens,
+                output_tokens,
+                cached_tokens,
+                at: Some(at),
+                ..
+            } = item
+                && *at >= since
+            {
+                tally.add(
+                    &model,
+                    TokenCount {
+                        input: input_tokens.saturating_sub(*cached_tokens),
+                        output: *output_tokens,
+                        cache_read: *cached_tokens,
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+    }
+    tally
+}
+
 pub fn load_sessions() -> Vec<SessionRecord> {
     let Ok(entries) = std::fs::read_dir(sessions_dir()) else {
         return Vec::new();
@@ -365,7 +406,9 @@ impl Settings {
     /// Moves settings of older versions (Claude Code only) to their new place.
     fn migrate(mut self) -> Self {
         if let Some(mode) = self.last_mode.take() {
-            self.last_modes.entry(HarnessKind::ClaudeCode).or_insert(mode);
+            self.last_modes
+                .entry(HarnessKind::ClaudeCode)
+                .or_insert(mode);
         }
         let commands = std::mem::take(&mut self.last_commands);
         if !commands.is_empty() {

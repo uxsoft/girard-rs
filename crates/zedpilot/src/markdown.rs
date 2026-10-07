@@ -25,6 +25,26 @@ pub fn markdown(id: impl Into<ElementId>, text: impl Into<SharedString>, cwd: &P
         .on_link_click(move |url, _, _, cx| open_link(url, &links, cx))
 }
 
+/// Markdown that renders `text` exactly as typed: punctuation escaped, line
+/// breaks kept, and indentation that can't turn into a code block.
+pub fn plain_text_markdown(text: &str) -> String {
+    text.lines()
+        .map(|line| {
+            let indent = line.len() - line.trim_start_matches(' ').len();
+            let mut out = "\u{a0}".repeat(indent);
+            for c in line[indent..].chars() {
+                if c.is_ascii_punctuation() {
+                    out.push('\\');
+                }
+                out.push(c);
+            }
+            out
+        })
+        .collect::<Vec<_>>()
+        // A trailing backslash is a hard line break.
+        .join("\\\n")
+}
+
 fn is_url(s: &str) -> bool {
     s.split_once(':').is_some_and(|(scheme, rest)| {
         scheme.len() > 1
@@ -90,7 +110,17 @@ fn open_link(link: &str, cwd: &Path, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_url, local_path};
+    use super::{is_url, local_path, plain_text_markdown};
+
+    #[test]
+    fn escapes_plain_text() {
+        assert_eq!(plain_text_markdown("# not *bold*"), r"\# not \*bold\*");
+        assert_eq!(plain_text_markdown("a\nb"), "a\\\nb");
+        assert_eq!(
+            plain_text_markdown("    code"),
+            "\u{a0}\u{a0}\u{a0}\u{a0}code"
+        );
+    }
     use std::path::{Path, PathBuf};
 
     #[test]

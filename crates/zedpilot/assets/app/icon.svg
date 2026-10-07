@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="500" height="500" viewBox="0 0 500 500"><title>Wisp 10-orbiting-light</title><defs><mask id="shape"><rect width="500" height="500" fill="white"/></mask></defs><path fill="#800000" d="M0 0h500v125H0z"/><path fill="#dc143c" d="M0 125h500v125H0z"/><path fill="#ff4500" d="M0 250h500v125H0z"/><path fill="#ff8c00" d="M0 375h500v125H0z"/><g fill="#fff" mask="url(#shape)">
+ <circle cx="250" cy="250" r="63"/>
+ <path d="M249 81C172 99 125 162 133 231C138 277 167 307 197 318C166 290 153 259 157 228C164 166 211 121 270 120C300 118 321 127 340 141C321 98 287 78 249 81Z"/>
+ <path d="M387 216C402 290 359 363 289 382C243 395 204 381 182 357C219 373 251 373 278 357C332 328 356 269 337 214C328 186 310 168 291 154C337 157 372 178 387 216Z"/>
+ <path d="M143 381C183 414 242 427 290 410C252 450 180 446 143 381Z"/>
+ <circle cx="116" cy="299" r="13"/><circle cx="361" cy="110" r="9"/><circle cx="318" cy="425" r="7"/>
+ </g></svg>

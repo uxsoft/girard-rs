@@ -14,8 +14,14 @@ run = "cargo clippy --workspace --all-targets"
 [tasks.test]
 run = "cargo test --workspace"
 [tasks.bundle]
-description = "Build target/release/Zedpilot.app (macOS)"
+description = "Build target/release/Wisp.app (macOS)"
 run = "scripts/bundle-macos.sh release"
+[tasks.icons]
+description = "Render the app icon SVG into the per-platform icons"
+run = "scripts/gen-icons.sh"
+[tasks.install-linux]
+description = "Install Wisp for this user with its desktop entry and icon (Linux)"
+run = "scripts/install-linux.sh"
 [tasks.fake-upstream]
 description = "Offline fake Anthropic API on :8765 for UI development"
 run = "python3 scripts/fake_anthropic.py 8765"

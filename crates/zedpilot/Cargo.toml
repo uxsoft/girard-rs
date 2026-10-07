@@ -52,3 +52,9 @@ gpui-component = { version = "0.7", features = [
 dirs = "6"
 open = "5"
 chrono = { version = "0.4", features = ["serde"] }
+# Same major as GPUI's, for the window icon.
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[build-dependencies]
+# Embeds the icon in Windows builds (see build.rs); unused elsewhere.
+winresource = "0.1"

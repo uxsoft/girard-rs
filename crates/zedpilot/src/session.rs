@@ -51,6 +51,8 @@ pub enum PermissionChoice {
 pub enum SessionEvent {
     ModeChanged,
     CommandsChanged,
+    /// The turn ended and the next queued message should be sent.
+    SendQueued,
 }
 
 pub struct Session {
@@ -64,6 +66,11 @@ pub struct Session {
     /// (resuming the conversation) once the current turn ends.
     restart_after_turn: bool,
     busy: bool,
+    /// Messages written while the agent was working, sent one per turn.
+    pub queue: Vec<String>,
+    /// The turn was interrupted to steer: send the next queued message even
+    /// though it ends as interrupted.
+    steering: bool,
     killing: bool,
     got_init: bool,
     last_error: Option<String>,
@@ -99,6 +106,8 @@ impl Session {
             process_provider: String::new(),
             restart_after_turn: false,
             busy: false,
+            queue: Vec::new(),
+            steering: false,
             killing: false,
             got_init: false,
             last_error: None,
@@ -157,7 +166,57 @@ impl Session {
         self.record.harness.label()
     }
 
+    /// Sends `text`, or queues it while the agent is working.
     pub fn send(&mut self, text: String, spawn: &SpawnContext, cx: &mut Context<Self>) {
+        if self.busy {
+            self.queue.push(text);
+            cx.notify();
+            return;
+        }
+        self.dispatch(text, spawn, cx);
+    }
+
+    /// Sends the next queued message.
+    pub fn send_queued(&mut self, spawn: &SpawnContext, cx: &mut Context<Self>) {
+        if !self.busy && !self.queue.is_empty() {
+            let text = self.queue.remove(0);
+            self.dispatch(text, spawn, cx);
+        }
+    }
+
+    /// Sends queued message `ix` now: into the running turn when the harness
+    /// can take it, otherwise by interrupting the turn and sending it next.
+    pub fn steer(&mut self, ix: usize, spawn: &SpawnContext, cx: &mut Context<Self>) {
+        if ix >= self.queue.len() {
+            return;
+        }
+        let text = self.queue.remove(ix);
+        if !self.busy {
+            return self.dispatch(text, spawn, cx);
+        }
+        match &self.process {
+            Some(p) if p.steer(&text) => {
+                self.push(ChatItem::User { text });
+                self.changed(cx);
+                self.save();
+            }
+            _ => {
+                self.queue.insert(0, text);
+                self.steering = true;
+                self.interrupt();
+                cx.notify();
+            }
+        }
+    }
+
+    /// Takes queued message `ix` out of the queue.
+    pub fn unqueue(&mut self, ix: usize, cx: &mut Context<Self>) -> Option<String> {
+        let text = (ix < self.queue.len()).then(|| self.queue.remove(ix));
+        cx.notify();
+        text
+    }
+
+    fn dispatch(&mut self, text: String, spawn: &SpawnContext, cx: &mut Context<Self>) {
         if let Err(err) = self.ensure_started(spawn, cx) {
             self.notice(
                 NoticeKind::Error,
@@ -395,12 +454,7 @@ impl Session {
     }
 
     /// Approve the plan (switching to `mode`) or reject it to keep planning.
-    pub fn respond_plan(
-        &mut self,
-        ix: usize,
-        approve: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn respond_plan(&mut self, ix: usize, approve: Option<String>, cx: &mut Context<Self>) {
         let Some(ChatItem::Plan {
             request_id,
             input,
@@ -424,6 +478,9 @@ impl Session {
                         },
                     );
                 }
+                // Harnesses whose plan ends the turn (Codex) start the
+                // implementation as a new one.
+                self.busy = true;
                 self.set_mode(mode, cx);
             }
             None => {
@@ -738,6 +795,14 @@ impl Session {
             }
             Event::Result(info) => {
                 self.busy = false;
+                // A stopped or failed turn keeps the queue for the user to
+                // decide on; steering stopped it on purpose.
+                let steering = std::mem::take(&mut self.steering);
+                if !self.queue.is_empty()
+                    && (steering || !info.is_error && info.subtype != "interrupted")
+                {
+                    cx.emit(SessionEvent::SendQueued);
+                }
                 self.streaming_text = None;
                 self.streaming_thinking = None;
                 self.cancel_pending();
@@ -761,6 +826,8 @@ impl Session {
                             + info.usage.cache_read_input_tokens
                             + info.usage.cache_creation_input_tokens,
                         output_tokens: info.usage.output_tokens,
+                        cached_tokens: info.usage.cache_read_input_tokens,
+                        at: Some(chrono::Utc::now()),
                     });
                 }
                 if self.restart_after_turn {
@@ -784,6 +851,7 @@ impl Session {
                 self.process = None;
                 self._events = None;
                 let was_busy = std::mem::take(&mut self.busy);
+                self.steering = false;
                 self.cancel_pending();
                 if !self.killing && (was_busy || code.is_some_and(|c| c != 0)) {
                     let tail = self

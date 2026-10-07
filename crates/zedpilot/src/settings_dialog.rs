@@ -785,7 +785,7 @@ impl SettingsDialog {
                             .text_sm()
                             .text_color(theme.muted_foreground)
                             .child(
-                                "The coding agents Zedpilot drives. Each session picks one; \
+                                "The coding agents Wisp drives. Each session picks one; \
                                  its models come from the providers it can use.",
                             ),
                     )

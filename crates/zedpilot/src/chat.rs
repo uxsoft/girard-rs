@@ -1,5 +1,8 @@
 //! Rendering of transcript rows.
 
+use gpui_kit::base::TextView;
+use gpui_kit::component::StyledExt as _;
+use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -7,14 +10,13 @@ use gpui_kit::component::{
     spinner::Spinner,
     v_flex,
 };
-use gpui_kit::component::StyledExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
 
 use crate::{
     harnesses,
-    markdown::markdown,
+    markdown::{markdown, plain_text_markdown},
     question_card::QuestionCard,
     session::{PermissionChoice, Session, pretty_json, tool_summary},
     store::{ChatItem, Decision, NoticeKind, SavedImage},
@@ -99,7 +101,10 @@ fn mono_block(text: String, cx: &App) -> Div {
 pub fn gap_before(session: &Entity<Session>, ix: usize, cx: &App) -> Pixels {
     let items = &session.read(cx).record.items;
     let compact = |item: Option<&ChatItem>| {
-        matches!(item, Some(ChatItem::Tool { .. } | ChatItem::Thinking { .. }))
+        matches!(
+            item,
+            Some(ChatItem::Tool { .. } | ChatItem::Thinking { .. })
+        )
     };
     match items.get(ix) {
         _ if ix == 0 => px(0.),
@@ -134,21 +139,43 @@ pub fn render_item(
     };
 
     match item {
-        ChatItem::User { text } => h_flex()
-            .w_full()
-            .justify_end()
-            .child(
-                div()
-                    .max_w(relative(0.85))
-                    .px_3()
-                    .py_2()
-                    .rounded(theme.radius_lg)
-                    .bg(theme.secondary)
-                    .text_color(theme.secondary_foreground)
-                    .text_sm()
-                    .child(text),
-            )
-            .into_any_element(),
+        ChatItem::User { text } => {
+            let group = SharedString::from(format!("user-{sid}-{ix}"));
+            v_flex()
+                .group(group.clone())
+                .w_full()
+                .items_end()
+                .gap_1()
+                .child(
+                    div()
+                        .max_w(relative(0.85))
+                        .px_3()
+                        .py_2()
+                        .rounded(theme.radius_lg)
+                        .bg(theme.secondary)
+                        .text_color(theme.secondary_foreground)
+                        .text_sm()
+                        .child(
+                            TextView::markdown(
+                                SharedString::from(format!("user-text-{sid}-{ix}")),
+                                plain_text_markdown(&text),
+                            )
+                            .selectable(true),
+                        ),
+                )
+                // Shown while the pointer is over the message.
+                .child(
+                    div()
+                        .opacity(0.)
+                        .group_hover(group, |s| s.opacity(1.))
+                        .child(
+                            Clipboard::new(SharedString::from(format!("user-copy-{sid}-{ix}")))
+                                .tooltip("Copy message")
+                                .value(text),
+                        ),
+                )
+                .into_any_element()
+        }
 
         ChatItem::Assistant { text } => div()
             .w_full()
@@ -266,15 +293,11 @@ pub fn render_item(
                         .on_click(toggle),
                 )
                 .when(!images.is_empty(), |d| {
-                    d.child(
-                        h_flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .pl_2()
-                            .children(images.iter().enumerate().map(|(i, image)| {
-                                thumbnail(format!("tool-image-{sid}-{ix}-{i}").into(), image, cx)
-                            })),
-                    )
+                    d.child(h_flex().flex_wrap().gap_2().pl_2().children(
+                        images.iter().enumerate().map(|(i, image)| {
+                            thumbnail(format!("tool-image-{sid}-{ix}-{i}").into(), image, cx)
+                        }),
+                    ))
                 })
                 .when(expanded, |d| {
                     d.child(
@@ -388,13 +411,11 @@ pub fn render_item(
                         .child(Icon::new(IconName::Map).small().text_color(theme.info))
                         .child(div().font_semibold().child("Plan ready for review")),
                 )
-                .child(
-                    div().text_sm().child(markdown(
-                        SharedString::from(format!("plan-{sid}-{ix}")),
-                        plan,
-                        &cwd,
-                    )),
-                )
+                .child(div().text_sm().child(markdown(
+                    SharedString::from(format!("plan-{sid}-{ix}")),
+                    plan,
+                    &cwd,
+                )))
                 .child(if pending {
                     // Most autonomous first; the plan mode itself is what
                     // "Keep planning" stays in.
@@ -446,6 +467,7 @@ pub fn render_item(
             num_turns,
             input_tokens,
             output_tokens,
+            ..
         } => h_flex()
             .w_full()
             .justify_center()
@@ -511,10 +533,7 @@ pub(crate) fn card(theme: &gpui_kit::component::Theme, pending: bool) -> Div {
         .text_color(theme.foreground)
 }
 
-pub(crate) fn decided(
-    theme: &gpui_kit::component::Theme,
-    decision: Decision,
-) -> AnyElement {
+pub(crate) fn decided(theme: &gpui_kit::component::Theme, decision: Decision) -> AnyElement {
     div()
         .text_xs()
         .text_color(theme.muted_foreground)
