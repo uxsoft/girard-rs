@@ -13,7 +13,6 @@ use gpui_kit::component::{
         MoveDown, MoveUp, Textarea, TextareaState,
     },
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
-    message_scroller::MessageScroller,
     popover::Popover,
     scroll::ScrollableElement as _,
     spinner::Spinner,
@@ -258,9 +257,7 @@ impl Workspace {
             if let Some(ticket) = tickets.iter().find(|t| t.session_id == record.id) {
                 record.ticket_stage = Some(ticket.stage);
                 record.workflow_blocked = !ticket.prepared
-                    || ticket.stage == crate::kanban::Stage::Done
-                    || (ticket.stage == crate::kanban::Stage::Merge
-                        && ticket.step != crate::kanban::MergeStep::Integrate);
+                    || ticket.stage == crate::kanban::Stage::Done;
             }
         }
         if workflow_error.is_some() {
@@ -1160,7 +1157,7 @@ impl Workspace {
         if r.ticket_stage == Some(crate::kanban::Stage::Planning) {
             ctx.agent_context = Some(crate::kanban::PLAN_INSTRUCTIONS.into());
         } else if r.ticket_stage == Some(crate::kanban::Stage::Merge) {
-            ctx.agent_context = Some("Resolve the pending merge in this ticket worktree and run relevant checks. Commit the resolved merge. Do not push, switch branches, modify Master, or remove the worktree; Wisp manages integration and synchronization.".into());
+            ctx.agent_context = Some(crate::kanban::MERGE_INSTRUCTIONS.into());
         }
         if r.ticket_stage.is_some() && r.harness_session_id.is_none() && !r.items.is_empty() {
             let history = r
@@ -2222,11 +2219,6 @@ impl Workspace {
             Some(p) => format!("{} · {}", p.name, cwd.display()),
             None => cwd.display().to_string(),
         };
-        let empty = s.record.items.is_empty();
-        let harness_label = s.record.harness.label();
-        let count = s.record.items.len();
-        let scroller_state = s.scroller.clone();
-        let sid = s.record.id.clone();
         let status_text = match status {
             Status::Idle => "Idle",
             Status::Working => "Working",
@@ -2291,47 +2283,7 @@ impl Workspace {
                     }),
             );
 
-        let transcript: AnyElement = if empty {
-            v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(app_logo(px(48.)).opacity(0.6))
-                .child(format!(
-                    "Describe a task and {harness_label} will work on it in this folder."
-                ))
-                .into_any_element()
-        } else {
-            let renderer_session = session.clone();
-            div()
-                .flex_1()
-                .min_h_0()
-                .child(
-                    MessageScroller::new(
-                        SharedString::from(format!("scroller-{sid}")),
-                        scroller_state,
-                        move |ix, window, cx| {
-                            let gap = chat::gap_before(&renderer_session, ix, cx);
-                            div().w_full().flex().justify_center().px_4().pt(gap).child(
-                                div().w_full().max_w(px(860.)).child(chat::render_item(
-                                    &renderer_session,
-                                    ix,
-                                    window,
-                                    cx,
-                                )),
-                            )
-                        },
-                    )
-                    // Rows space themselves (see `chat::gap_before`).
-                    .with_row_style(StyleRefinement::default().pb_0())
-                    .size_full(),
-                )
-                .into_any_element()
-        };
-        let _ = count;
+        let transcript = chat::transcript(&session);
 
         let completion = self
             .completion(cx)

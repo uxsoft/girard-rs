@@ -87,6 +87,10 @@ pub struct Session {
     pub scroller: Entity<MessageScrollerState>,
     touched: Option<usize>,
     _events: Option<Task<()>>,
+    _scroller_subscription: Subscription,
+    /// Accept chat messages while Wisp finishes Git synchronization, but do not
+    /// run a harness concurrently with changes to its checkout.
+    pub workflow_running: bool,
 }
 
 impl EventEmitter<SessionEvent> for Session {}
@@ -103,6 +107,9 @@ impl Session {
                 _ => None,
             })
             .collect();
+        let scroller = cx.new(|cx| MessageScrollerState::new(count, cx));
+        // Scroll/jump state also invalidates the cached transcript view.
+        let scroller_subscription = cx.observe(&scroller, |_, _, cx| cx.notify());
         Self {
             record,
             commands: Vec::new(),
@@ -121,9 +128,11 @@ impl Session {
             tool_index,
             stderr_tail: VecDeque::new(),
             expanded: HashSet::new(),
-            scroller: cx.new(|cx| MessageScrollerState::new(count, cx)),
+            scroller,
             touched: None,
             _events: None,
+            _scroller_subscription: scroller_subscription,
+            workflow_running: false,
         }
     }
 
@@ -145,6 +154,17 @@ impl Session {
 
     pub fn read_only(&self) -> bool {
         self.record.workflow_blocked || self.record.ticket_stage == Some(crate::kanban::Stage::Done)
+    }
+
+    pub fn merge_ready(&self) -> bool {
+        self.record.ticket_stage == Some(crate::kanban::Stage::Merge)
+            && self.status() == Status::Idle
+            && self.queue_ready
+            && !self.workflow_running
+            && self.queue.is_empty()
+            && matches!(self.record.items.iter().rev().find(|item| matches!(item,
+                ChatItem::Assistant { .. } | ChatItem::User { .. })),
+                Some(ChatItem::Assistant { text }) if text.trim_end().ends_with("<wisp_merge_ready/>"))
     }
 
     pub fn plan_ready(&self) -> bool {
@@ -228,7 +248,7 @@ impl Session {
         if self.read_only() {
             return;
         }
-        if self.busy {
+        if self.busy || self.workflow_running {
             if self.record.ticket_stage == Some(crate::kanban::Stage::Planning) {
                 self.record.final_plan = None;
                 if let Some(ix) = self.record.items.iter().rposition(|i| {
@@ -252,12 +272,12 @@ impl Session {
     }
 
     pub fn can_continue_queue(&self) -> bool {
-        self.queue_ready && !self.busy && !self.queue.is_empty()
+        self.queue_ready && !self.busy && !self.workflow_running && !self.queue.is_empty()
     }
 
     /// Sends the next queued message.
     pub fn send_queued(&mut self, spawn: &SpawnContext, cx: &mut Context<Self>) {
-        if !self.busy && !self.queue.is_empty() {
+        if !self.busy && !self.workflow_running && !self.queue.is_empty() {
             let text = self.queue.remove(0);
             self.dispatch(text, spawn, cx);
         }
@@ -272,7 +292,7 @@ impl Session {
         if self.record.ticket_stage == Some(crate::kanban::Stage::Planning) {
             self.record.final_plan = None;
         }
-        if ix >= self.queue.len() {
+        if self.workflow_running || ix >= self.queue.len() {
             return;
         }
         let text = self.queue.remove(ix);
@@ -376,6 +396,10 @@ impl Session {
         anyhow::ensure!(
             !self.read_only(),
             "This session is locked by its ticket workflow"
+        );
+        anyhow::ensure!(
+            !self.workflow_running,
+            "Repository synchronization is still running"
         );
         if self.process.is_none() {
             self.start(spawn, cx)?;
@@ -1396,6 +1420,57 @@ mod agent_tests {
                 assert_eq!(s.record.ticket_stage, Some(Stage::InProgress));
                 assert_eq!(s.record.mode, "auto");
                 s.handle_event(result(false), cx);
+                s.stop(cx);
+                s.record.ticket_stage = Some(Stage::Merge);
+                s.record.workflow_blocked = false;
+                s.send("Merge this ticket in this chat".into(), &spawn, cx);
+                assert!(!s.read_only());
+                s.push(ChatItem::Assistant {
+                    text: "Which side should I keep?".into(),
+                });
+                s.handle_event(result(false), cx);
+                assert!(
+                    !s.merge_ready(),
+                    "a question must not trigger synchronization"
+                );
+                s.send("Keep the new implementation".into(), &spawn, cx);
+                s.push(ChatItem::Assistant {
+                    text: "Resolved and checked. <wisp_merge_ready/>".into(),
+                });
+                s.handle_event(result(false), cx);
+                assert!(s.merge_ready());
+                s.queue.push("One more correction".into());
+                assert!(
+                    !s.merge_ready(),
+                    "user feedback takes precedence over finalization"
+                );
+                s.queue.clear();
+                s.stop(cx);
+                s.workflow_running = true;
+                let before = observed.lock().unwrap().messages.len();
+                s.send("Check the resolution again".into(), &spawn, cx);
+                assert!(
+                    !s.read_only(),
+                    "Git synchronization must not disable the chat"
+                );
+                assert_eq!(s.queue, ["Check the resolution again"]);
+                s.send_queued(&spawn, cx);
+                s.steer(0, &spawn, cx);
+                assert_eq!(observed.lock().unwrap().messages.len(), before);
+                assert_eq!(
+                    s.queue.len(),
+                    1,
+                    "messages wait while Git owns the checkout"
+                );
+                s.workflow_running = false;
+                s.send_queued(&spawn, cx);
+                assert!(s.queue.is_empty());
+                assert_eq!(observed.lock().unwrap().messages.len(), before + 1);
+                s.handle_event(result(false), cx);
+                assert!(
+                    !s.merge_ready(),
+                    "an earlier ready marker cannot approve a new turn"
+                );
                 s.stop(cx);
                 s.record.ticket_stage = Some(Stage::Done);
                 let before = observed.lock().unwrap().messages.len();

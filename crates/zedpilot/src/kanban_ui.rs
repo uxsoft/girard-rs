@@ -302,7 +302,7 @@ impl Workspace {
                     return;
                 }
                 *self.tickets.iter_mut().find(|t| t.id == id).unwrap() = changed;
-                self.run_ticket_operation(id, true, window, cx);
+                self.start_merge_chat(id, window, cx);
             }
             _ => {}
         }
@@ -352,6 +352,59 @@ impl Workspace {
         }
         self.activate(session, window, cx);
     }
+    fn start_merge_chat(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workflow_error.is_some() || self.ticket_operations.contains(id) {
+            return;
+        }
+        let Some(ticket) = self.tickets.iter().find(|t| t.id == id).cloned() else {
+            return;
+        };
+        let Some(project) = self.project(&ticket.project_id).cloned() else {
+            return;
+        };
+        let Some(session) = self.ticket_session(&ticket, cx) else {
+            return;
+        };
+        if session.read(cx).is_busy()
+            || session.read(cx).status() == Status::NeedsInput
+            || !session.read(cx).queue.is_empty()
+            || self.project_merge_busy(&project.id, Some(id), cx)
+        {
+            window.push_notification(
+                "Finish the active turns and pending questions before merging.",
+                cx,
+            );
+            return;
+        }
+        // Once integration has been pushed, retry only the remaining app-owned
+        // synchronization/cleanup steps, without asking the agent to edit it.
+        if !matches!(ticket.step, MergeStep::Commit | MergeStep::Integrate) {
+            self.run_ticket_operation(id, true, window, cx);
+            return;
+        }
+        let prompt = match kanban::merge_prompt(&project, &ticket) {
+            Ok(prompt) => prompt,
+            Err(error) => {
+                window.push_notification(format!("Cannot start merge: {error:#}"), cx);
+                return;
+            }
+        };
+        session.update(cx, |s, cx| {
+            s.record.ticket_stage = Some(Stage::Merge);
+            s.record.workflow_blocked = false;
+            s.save();
+            cx.notify();
+        });
+        match self.spawn_context(&session, cx) {
+            Ok(ctx) => {
+                self.merge_assisting.insert(ticket.id);
+                session.update(cx, |s, cx| s.send(prompt, &ctx, cx));
+                self.activate(session, window, cx);
+            }
+            Err(error) => window.push_notification(error, cx),
+        }
+    }
+
     fn project_merge_busy(&self, project: &str, own: Option<&str>, cx: &App) -> bool {
         self.project_sessions(project, cx).iter().any(|s| {
             s.read(cx).record.project_master
@@ -392,14 +445,19 @@ impl Workspace {
             return;
         }
         if let Some(s) = self.ticket_session(&ticket, cx) {
-            if s.read(cx).is_busy() || s.read(cx).status() == Status::NeedsInput {
+            if s.read(cx).is_busy()
+                || s.read(cx).status() == Status::NeedsInput
+                || !s.read(cx).queue.is_empty()
+            {
                 window.push_notification("Wait for the session to finish before retrying.", cx);
                 return;
             }
             s.update(cx, |s, cx| {
                 s.stop(cx);
-                s.record.workflow_blocked = true;
+                s.record.workflow_blocked = !merging;
+                s.workflow_running = merging;
                 s.save();
+                cx.notify();
             });
         }
         if merging {
@@ -507,10 +565,9 @@ impl Workspace {
         };
         if let Some(session) = &session {
             session.update(cx, |s, cx| {
+                s.workflow_running = false;
                 s.record.ticket_stage = Some(ticket.stage);
-                s.record.workflow_blocked = !ticket.prepared
-                    || ticket.stage == Stage::Done
-                    || (ticket.stage == Stage::Merge && ticket.step != MergeStep::Integrate);
+                s.record.workflow_blocked = !ticket.prepared || ticket.stage == Stage::Done;
                 s.save();
                 cx.notify();
             });
@@ -534,8 +591,16 @@ impl Workspace {
                             return;
                         }
                         self.merge_assisting.insert(ticket.id.clone());
-                        session.update(cx, |s, cx| s.send(
-                            "Resolve this pending merge, run the relevant checks, and commit the resolution. Ask me if the correct resolution is unclear.".into(), &ctx, cx));
+                        session.update(cx, |s, cx| {
+                            s.send(
+                                format!(
+                                    "Resolve this pending merge in this chat. {}",
+                                    kanban::MERGE_INSTRUCTIONS
+                                ),
+                                &ctx,
+                                cx,
+                            )
+                        });
                         self.activate(session, window, cx);
                     }
                     Err(error) => window.push_notification(error, cx),
@@ -577,7 +642,7 @@ impl Workspace {
         else {
             return;
         };
-        if !self.merge_assisting.remove(&ticket.id) {
+        if ticket.stage != Stage::Merge {
             return;
         }
         // TurnFinished is emitted before Session clears busy; defer to the next UI update.
@@ -592,7 +657,8 @@ impl Workspace {
                     .iter()
                     .find(|t| t.id == id)
                     .and_then(|t| this.ticket_session(t, cx));
-                if session.is_some_and(|s| s.read(cx).status() == Status::Idle) {
+                if session.is_some_and(|s| s.read(cx).merge_ready()) {
+                    this.merge_assisting.remove(&id);
                     this.run_ticket_operation(&id, true, window, cx);
                 }
             })
@@ -605,8 +671,7 @@ impl Workspace {
             return div().into_any_element();
         };
         let theme = cx.theme().clone();
-        let id = project.id.clone();
-        let settings_id = id.clone();
+        let settings_id = project.id.clone();
         let header = h_flex()
             .px_4()
             .py_3()
@@ -641,16 +706,6 @@ impl Workspace {
                     .label("Repository settings")
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.repository_settings(settings_id.clone(), window, cx)
-                    })),
-            )
-            .child(
-                Button::new("add-ticket")
-                    .primary()
-                    .small()
-                    .icon(IconName::Plus)
-                    .label("New ticket")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.edit_ticket(&id, None, window, cx)
                     })),
             );
         let mut columns = h_flex().h_full().items_start().gap_3().p_4();
@@ -797,7 +852,11 @@ impl Workspace {
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.run_ticket_operation(&id, stage == Stage::Merge, window, cx);
+                                if stage == Stage::Merge {
+                                    this.start_merge_chat(&id, window, cx);
+                                } else {
+                                    this.run_ticket_operation(&id, false, window, cx);
+                                }
                             })),
                     );
                 } else if let Some(next) = stage.next() {
@@ -859,6 +918,7 @@ impl Workspace {
                 .gap_3()
                 .child(
                     h_flex()
+                        .flex_shrink_0()
                         .gap_2()
                         .child(div().text_sm().font_semibold().child(stage.label()))
                         .child(
@@ -868,6 +928,21 @@ impl Workspace {
                                 .child(count.to_string()),
                         ),
                 )
+                .when(stage == Stage::Todo, |column| {
+                    let id = project.id.clone();
+                    column.child(
+                        h_flex().flex_shrink_0().child(
+                            Button::new("add-ticket")
+                                .primary()
+                                .small()
+                                .icon(IconName::Plus)
+                                .label("New ticket")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.edit_ticket(&id, None, window, cx)
+                                })),
+                        ),
+                    )
+                })
                 .child(
                     div()
                         .id(SharedString::from(format!(
