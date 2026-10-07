@@ -75,7 +75,7 @@ pub async fn connect(oauth_token: String) -> Result<Connection> {
     })
 }
 
-fn family_best<'a>(models: &'a [Model], family: &str) -> Option<&'a Model> {
+pub fn family_best<'a>(models: &'a [Model], family: &str) -> Option<&'a Model> {
     models
         .iter()
         .filter(|m| m.id.contains(family))

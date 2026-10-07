@@ -37,6 +37,15 @@ pub struct ResultInfo {
     pub usage: Usage,
 }
 
+/// A slash command Claude Code accepts in this session (built-in, skill or
+/// user/project command), as reported in its `initialize` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlashCommand {
+    pub name: String,
+    pub description: String,
+    pub argument_hint: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PermissionRequest {
     pub request_id: String,
@@ -90,6 +99,10 @@ pub enum Event {
     ControlError {
         error: String,
     },
+    /// The slash commands available in this session.
+    Commands(Vec<SlashCommand>),
+    /// The conversation was cleared (`/clear`); a new `Init` follows.
+    ConversationReset,
     Result(ResultInfo),
     /// Any other `system` message (status, compaction, hooks...).
     System {
@@ -256,8 +269,25 @@ pub(crate) fn parse_line(line: &str) -> Option<Parsed> {
         "control_cancel_request" => Parsed::Event(Event::PermissionCancelled {
             request_id: s(&v["request_id"]).unwrap_or_default(),
         }),
+        "conversation_reset" => Parsed::Event(Event::ConversationReset),
         "control_response" => {
             let r = &v["response"];
+            if let Some(commands) = r["response"]["commands"].as_array()
+                && r["subtype"] != "error"
+            {
+                return Some(Parsed::Event(Event::Commands(
+                    commands
+                        .iter()
+                        .filter_map(|c| {
+                            Some(SlashCommand {
+                                name: s(&c["name"])?,
+                                description: s(&c["description"]).unwrap_or_default(),
+                                argument_hint: s(&c["argumentHint"]).unwrap_or_default(),
+                            })
+                        })
+                        .collect(),
+                )));
+            }
             Parsed::ControlResponse {
                 request_id: s(&r["request_id"]).unwrap_or_default(),
                 error: if r["subtype"] == "error" {
@@ -312,6 +342,26 @@ mod tests {
         assert_eq!(p.request_id, "r1");
         assert_eq!(p.tool_name, "Write");
         assert_eq!(p.tool_use_id.as_deref(), Some("t9"));
+    }
+
+    #[test]
+    fn parses_commands_and_reset() {
+        let e = event(
+            r#"{"type":"control_response","response":{"subtype":"success","request_id":"zp_1","response":{"commands":[{"name":"compact","description":"Clear history but keep a summary","argumentHint":"<instructions>"},{"name":"clear","description":"Clear conversation"}],"pid":1}}}"#,
+        );
+        let Event::Commands(cmds) = e else { panic!() };
+        assert_eq!(cmds.len(), 2);
+        assert_eq!(cmds[0].name, "compact");
+        assert_eq!(cmds[0].argument_hint, "<instructions>");
+        assert_eq!(cmds[1].argument_hint, "");
+        assert_eq!(
+            event(r#"{"type":"conversation_reset","new_conversation_id":"c2","trigger":"clear"}"#),
+            Event::ConversationReset
+        );
+        assert!(matches!(
+            parse_line(r#"{"type":"control_response","response":{"subtype":"success","request_id":"zp_2","response":{}}}"#),
+            Some(Parsed::ControlResponse { error: None, .. })
+        ));
     }
 
     #[test]

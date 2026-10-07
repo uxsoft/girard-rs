@@ -10,7 +10,7 @@ use anyhow::Result;
 use chrono::Utc;
 use claude_harness::{
     ClaudeProcess, ContentBlock, Event, PermissionDecision, PermissionMode, ProxyEndpoint,
-    SpawnOptions,
+    SlashCommand, SpawnOptions,
 };
 use futures::StreamExt as _;
 use gpui_kit::component::message_scroller::MessageScrollerState;
@@ -47,10 +47,13 @@ pub enum PermissionChoice {
 
 pub enum SessionEvent {
     ModeChanged,
+    CommandsChanged,
 }
 
 pub struct Session {
     pub record: SessionRecord,
+    /// Slash commands reported by this session's Claude Code process.
+    pub commands: Vec<SlashCommand>,
     process: Option<ClaudeProcess>,
     busy: bool,
     killing: bool,
@@ -83,6 +86,7 @@ impl Session {
             .collect();
         Self {
             record,
+            commands: Vec::new(),
             process: None,
             busy: false,
             killing: false,
@@ -140,9 +144,7 @@ impl Session {
     // MARK: Commands
 
     pub fn send(&mut self, text: String, spawn: &SpawnContext, cx: &mut Context<Self>) {
-        if self.process.is_none()
-            && let Err(err) = self.start(spawn, cx)
-        {
+        if let Err(err) = self.ensure_started(spawn, cx) {
             self.notice(
                 NoticeKind::Error,
                 format!("Failed to start Claude Code: {err:#}"),
@@ -171,6 +173,26 @@ impl Session {
         self.push(ChatItem::User { text });
         self.busy = true;
         self.last_error = None;
+        self.changed(cx);
+        self.save();
+    }
+
+    /// Starts Claude Code if it isn't running. Starting is local (no model
+    /// request) and reports the session's slash commands.
+    pub fn ensure_started(&mut self, spawn: &SpawnContext, cx: &mut Context<Self>) -> Result<()> {
+        if self.process.is_none() {
+            self.start(spawn, cx)?;
+        }
+        Ok(())
+    }
+
+    pub fn has_process(&self) -> bool {
+        self.process.is_some()
+    }
+
+    /// Adds an informational line to the transcript.
+    pub fn info(&mut self, text: String, cx: &mut Context<Self>) {
+        self.notice(NoticeKind::Info, text);
         self.changed(cx);
         self.save();
     }
@@ -600,6 +622,26 @@ impl Session {
                     }
                 }
             }
+            Event::ControlError { error } => {
+                self.notice(
+                    NoticeKind::Error,
+                    format!("Claude Code rejected the request: {error}"),
+                );
+            }
+            Event::Commands(commands) => {
+                self.commands = commands;
+                cx.emit(SessionEvent::CommandsChanged);
+            }
+            Event::ConversationReset => {
+                self.record.items.clear();
+                self.tool_index.clear();
+                self.expanded.clear();
+                self.streaming_text = None;
+                self.streaming_thinking = None;
+                self.touched = None;
+                self.notice(NoticeKind::Info, "Conversation cleared".into());
+                self.save();
+            }
             Event::Result(info) => {
                 self.busy = false;
                 self.streaming_text = None;
@@ -614,15 +656,19 @@ impl Session {
                     self.last_error = Some(msg.clone());
                     self.notice(NoticeKind::Error, msg);
                 }
-                self.push(ChatItem::Result {
-                    is_error: info.is_error,
-                    duration_ms: info.duration_ms,
-                    num_turns: info.num_turns,
-                    input_tokens: info.usage.input_tokens
-                        + info.usage.cache_read_input_tokens
-                        + info.usage.cache_creation_input_tokens,
-                    output_tokens: info.usage.output_tokens,
-                });
+                // Slash commands like /clear or /context finish without a model
+                // turn; a "0 turns · 0 tokens" footer would just be noise.
+                if info.num_turns > 0 || info.is_error {
+                    self.push(ChatItem::Result {
+                        is_error: info.is_error,
+                        duration_ms: info.duration_ms,
+                        num_turns: info.num_turns,
+                        input_tokens: info.usage.input_tokens
+                            + info.usage.cache_read_input_tokens
+                            + info.usage.cache_creation_input_tokens,
+                        output_tokens: info.usage.output_tokens,
+                    });
+                }
                 self.save();
             }
             Event::Stderr(line) => {

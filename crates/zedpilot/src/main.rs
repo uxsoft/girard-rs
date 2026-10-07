@@ -1,4 +1,5 @@
 mod chat;
+mod commands;
 mod connection;
 mod runtime;
 mod session;

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Utc};
-use claude_harness::PermissionMode;
+use claude_harness::{PermissionMode, SlashCommand};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -119,6 +119,10 @@ pub struct Settings {
     pub last_model: Option<String>,
     pub last_mode: Option<PermissionMode>,
     pub active_session: Option<String>,
+    /// The most recent slash-command list from any session, shown until the
+    /// active session's own process reports one.
+    #[serde(default)]
+    pub last_commands: Vec<SlashCommand>,
 }
 
 pub fn data_dir() -> PathBuf {

@@ -8,7 +8,9 @@
 mod events;
 mod process;
 
-pub use events::{ContentBlock, Event, PermissionRequest, ResultInfo, ToolResult, Usage};
+pub use events::{
+    ContentBlock, Event, PermissionRequest, ResultInfo, SlashCommand, ToolResult, Usage,
+};
 pub use process::{
     ClaudeProcess, PermissionDecision, PermissionMode, ProxyEndpoint, SpawnOptions,
     find_claude_binary,

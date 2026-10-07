@@ -2,13 +2,16 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use claude_harness::PermissionMode;
-use copilot_auth::DeviceCode;
+use claude_harness::{PermissionMode, SlashCommand};
+use copilot_auth::{DeviceCode, Model};
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _,
+    ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, Theme,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{InputEvent, Textarea, TextareaState},
+    input::{
+        Enter, Escape, IndentInline, InlineToken, InputEvent, InputToken, MoveDown, MoveUp,
+        Textarea, TextareaState,
+    },
     message_scroller::MessageScroller,
     scroll::ScrollableElement as _,
     searchable_list::SearchableListItem,
@@ -22,6 +25,7 @@ use gpui_kit::*;
 
 use crate::{
     chat,
+    commands::{self, Query},
     connection::{self, Connection},
     runtime::on_tokio,
     session::{Session, SessionEvent, SpawnContext, Status},
@@ -90,6 +94,22 @@ fn model_items(conn: &Connection) -> Vec<ModelItem> {
 
 // MARK: Auth state
 
+/// What the slash-command popup above the composer offers.
+enum Completion {
+    Commands(Vec<SlashCommand>),
+    /// Arguments of `/model`, standing in for Claude Code's model picker.
+    Models(Vec<Model>),
+}
+
+impl Completion {
+    fn len(&self) -> usize {
+        match self {
+            Self::Commands(c) => c.len(),
+            Self::Models(m) => m.len(),
+        }
+    }
+}
+
 enum Auth {
     Checking,
     SignedOut { error: Option<String> },
@@ -104,6 +124,11 @@ pub struct Workspace {
     active: Option<Entity<Session>>,
     settings: Settings,
     composer: Entity<TextareaState>,
+    /// Highlighted row of the slash-command popup.
+    completion_ix: usize,
+    /// Escape hides the popup until the composer text changes.
+    completion_dismissed: bool,
+    completion_scroll: ScrollHandle,
     model_select: Entity<SelectState<Vec<ModelItem>>>,
     mode_select: Entity<SelectState<Vec<ModeItem>>>,
     connect_task: Option<Task<()>>,
@@ -123,16 +148,16 @@ impl Workspace {
         });
         let model_select = cx.new(|cx| SelectState::new(Vec::<ModelItem>::new(), None, window, cx));
         let mode_select =
-            cx.new(|cx| SelectState::new(mode_items(), Some(IndexPath::new(1)), window, cx));
+            cx.new(|cx| SelectState::new(mode_items(), Some(IndexPath::new(0)), window, cx));
 
         let mut subs = vec![
             cx.subscribe_in(
                 &composer,
                 window,
-                |this, _, event: &InputEvent, window, cx| {
-                    if let InputEvent::PressEnter { shift: false, .. } = event {
-                        this.send(window, cx);
-                    }
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
+                    InputEvent::Change => this.composer_changed(window, cx),
+                    _ => {}
                 },
             ),
             cx.subscribe_in(
@@ -142,11 +167,7 @@ impl Workspace {
                     let SelectEvent::Confirm(Some(id)) = event else {
                         return;
                     };
-                    this.settings.last_model = Some(id.to_string());
-                    this.save_settings();
-                    if let Some(s) = &this.active {
-                        s.update(cx, |s, cx| s.set_model(id.to_string(), cx));
-                    }
+                    this.apply_model(id.to_string(), cx);
                 },
             ),
             cx.subscribe_in(
@@ -156,11 +177,7 @@ impl Workspace {
                     let SelectEvent::Confirm(Some(mode)) = event else {
                         return;
                     };
-                    this.settings.last_mode = Some(*mode);
-                    this.save_settings();
-                    if let Some(s) = &this.active {
-                        s.update(cx, |s, cx| s.set_mode(*mode, cx));
-                    }
+                    this.apply_mode(*mode, cx);
                 },
             ),
         ];
@@ -192,6 +209,9 @@ impl Workspace {
             active,
             settings,
             composer,
+            completion_ix: 0,
+            completion_dismissed: false,
+            completion_scroll: ScrollHandle::new(),
             model_select,
             mode_select,
             connect_task: None,
@@ -218,6 +238,14 @@ impl Workspace {
                         if this.active.as_ref() == Some(session) {
                             this.sync_selects(window, cx);
                         }
+                    }
+                    SessionEvent::CommandsChanged => {
+                        let commands = session.read(cx).commands.clone();
+                        if !commands.is_empty() && commands != this.settings.last_commands {
+                            this.settings.last_commands = commands;
+                            this.save_settings();
+                        }
+                        cx.notify();
                     }
                 },
             ),
@@ -411,6 +439,24 @@ impl Workspace {
         self.settings.last_mode.unwrap_or_default()
     }
 
+    /// Use `id` for the active session and as the default for new ones.
+    fn apply_model(&mut self, id: String, cx: &mut Context<Self>) {
+        self.settings.last_model = Some(id.clone());
+        self.save_settings();
+        if let Some(s) = &self.active {
+            s.update(cx, |s, cx| s.set_model(id, cx));
+        }
+    }
+
+    /// Use `mode` for the active session and as the default for new ones.
+    fn apply_mode(&mut self, mode: PermissionMode, cx: &mut Context<Self>) {
+        self.settings.last_mode = Some(mode);
+        self.save_settings();
+        if let Some(s) = &self.active {
+            s.update(cx, |s, cx| s.set_mode(mode, cx));
+        }
+    }
+
     fn activate(&mut self, session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.active_session = Some(session.read(cx).id().to_string());
         self.save_settings();
@@ -493,6 +539,24 @@ impl Workspace {
         if text.is_empty() {
             return;
         }
+        if let Some((name, args)) = commands::parse(&text)
+            && commands::is_local(name)
+        {
+            let (name, args) = (name.to_string(), args.to_string());
+            self.run_local_command(&name, args, &session, window, cx);
+            return;
+        }
+        self.send_text(text, &session, window, cx);
+    }
+
+    /// Sends `text` as a prompt; Claude Code itself runs any slash command in it.
+    fn send_text(
+        &mut self,
+        text: String,
+        session: &Entity<Session>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let ctx = match self.spawn_context() {
             Ok(ctx) => ctx,
             Err(err) => {
@@ -503,6 +567,202 @@ impl Workspace {
         self.composer
             .update(cx, |c, cx| c.set_value("", window, cx));
         session.update(cx, |s, cx| s.send(text, &ctx, cx));
+    }
+
+    /// The commands Zedpilot handles so its pickers stay in sync with them.
+    fn run_local_command(
+        &mut self,
+        name: &str,
+        args: String,
+        session: &Entity<Session>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match name {
+            "plan" => {
+                self.apply_mode(PermissionMode::Plan, cx);
+                session.update(cx, |s, cx| s.info("Enabled plan mode".into(), cx));
+                if args.is_empty() {
+                    self.composer
+                        .update(cx, |c, cx| c.set_value("", window, cx));
+                } else {
+                    self.send_text(args, session, window, cx);
+                }
+            }
+            "model" => {
+                let Some(conn) = self.connection().cloned() else {
+                    return;
+                };
+                let choices = || {
+                    conn.models
+                        .iter()
+                        .map(|m| m.id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                if args.is_empty() {
+                    window.push_notification(
+                        format!("Usage: /model <name>. Available: {}", choices()),
+                        cx,
+                    );
+                    return;
+                }
+                let Some(model) = commands::resolve_model(&conn.models, &args) else {
+                    window.push_notification(
+                        format!("No Copilot model matches \"{args}\". Available: {}", choices()),
+                        cx,
+                    );
+                    return;
+                };
+                let label = format!("Set model to {}", model.display_name());
+                self.apply_model(model.id.clone(), cx);
+                self.sync_selects(window, cx);
+                session.update(cx, |s, cx| s.info(label, cx));
+                self.composer
+                    .update(cx, |c, cx| c.set_value("", window, cx));
+            }
+            _ => {}
+        }
+    }
+
+    // MARK: Slash commands
+
+    /// Zedpilot's commands plus the active session's Claude Code commands
+    /// (or the last list any session reported, until it has its own).
+    fn available_commands(&self, cx: &App) -> Vec<SlashCommand> {
+        let claude = self
+            .active
+            .as_ref()
+            .map(|s| &s.read(cx).commands)
+            .filter(|c| !c.is_empty())
+            .unwrap_or(&self.settings.last_commands);
+        commands::merged(claude)
+    }
+
+    fn completion(&self, cx: &App) -> Option<Completion> {
+        if self.completion_dismissed || self.active.is_none() {
+            return None;
+        }
+        let text = self.composer.read(cx).value();
+        let completion = match commands::query(&text)? {
+            Query::Command(query) => {
+                let all = self.available_commands(cx);
+                Completion::Commands(
+                    commands::matching(&all, query)
+                        .into_iter()
+                        .cloned()
+                        .collect(),
+                )
+            }
+            Query::Argument {
+                command: "model",
+                arg,
+            } => Completion::Models(
+                commands::matching_models(&self.connection()?.models, arg)
+                    .into_iter()
+                    .cloned()
+                    .collect(),
+            ),
+            Query::Argument { .. } => return None,
+        };
+        (completion.len() > 0).then_some(completion)
+    }
+
+    fn composer_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.completion_ix = 0;
+        self.completion_dismissed = false;
+        self.completion_scroll.scroll_to_item(0);
+        let (text, has_tokens) = {
+            let c = self.composer.read(cx);
+            (c.value(), !c.tokens().is_empty())
+        };
+        if text.starts_with('/') {
+            // Starting Claude Code makes no model request and reports the
+            // folder's own commands (project commands, skills).
+            if let Some(session) = self.active.clone()
+                && !session.read(cx).has_process()
+                && let Ok(ctx) = self.spawn_context()
+            {
+                session.update(cx, |s, cx| {
+                    if let Err(err) = s.ensure_started(&ctx, cx) {
+                        tracing::warn!("prestarting claude: {err:#}");
+                    }
+                });
+            }
+            // Highlight a command typed out by hand once it's complete.
+            if !has_tokens
+                && let Some(Query::Argument { command, .. }) = commands::query(&text)
+                && self.available_commands(cx).iter().any(|c| c.name == command)
+            {
+                let command = command.to_string();
+                self.composer.update(cx, |c, cx| {
+                    let cursor = c.cursor_position();
+                    let token = InlineToken::new(command.clone(), format!("/{command}"));
+                    if c
+                        .replace_range_with_token(0..command.len() + 1, token, window, cx)
+                        .is_ok()
+                    {
+                        c.set_cursor_position(cursor, window, cx);
+                    }
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn move_completion(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
+        let Some(len) = self.completion(cx).map(|c| c.len()) else {
+            return false;
+        };
+        self.completion_ix = (self.completion_ix as isize + delta).rem_euclid(len as isize) as usize;
+        self.completion_scroll.scroll_to_item(self.completion_ix);
+        cx.notify();
+        true
+    }
+
+    /// Takes the highlighted suggestion. With `run`, the command is executed
+    /// right away (Enter); otherwise it is completed for arguments (Tab).
+    fn accept_completion(&mut self, run: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(completion) = self.completion(cx) else {
+            return false;
+        };
+        let ix = self.completion_ix.min(completion.len() - 1);
+        match completion {
+            Completion::Commands(commands) => {
+                let name = commands[ix].name.clone();
+                // A bare `/model` opens the model list, like Claude Code's picker.
+                if run && name != "model" {
+                    self.composer
+                        .update(cx, |c, cx| c.set_value(format!("/{name}"), window, cx));
+                    self.send(window, cx);
+                } else {
+                    self.set_command(&name, "", window, cx);
+                }
+            }
+            Completion::Models(models) => {
+                let id = models[ix].id.clone();
+                self.set_command("model", &id, window, cx);
+                if run {
+                    self.send(window, cx);
+                }
+            }
+        }
+        true
+    }
+
+    /// Replaces the composer text with `/name ` (highlighted) and `args`.
+    fn set_command(&mut self, name: &str, args: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer.update(cx, |c, cx| {
+            c.set_value("", window, cx);
+            let token = InlineToken::new(name.to_string(), format!("/{name}"));
+            if c.replace_with_token(token, window, cx).is_err() {
+                c.insert(format!("/{name}"), window, cx);
+            }
+            c.insert(format!(" {args}"), window, cx);
+            c.focus(window, cx);
+        });
+        self.completion_ix = 0;
+        cx.notify();
     }
 
     // MARK: Render
@@ -898,6 +1158,9 @@ impl Workspace {
         };
         let _ = count;
 
+        let completion = self
+            .completion(cx)
+            .map(|c| self.render_completion(c, &theme, cx));
         let composer = div()
             .w_full()
             .flex()
@@ -907,6 +1170,7 @@ impl Workspace {
             .pt_2()
             .child(
                 v_flex()
+                    .relative()
                     .w_full()
                     .max_w(px(860.))
                     .gap_2()
@@ -915,7 +1179,49 @@ impl Workspace {
                     .border_1()
                     .border_color(theme.border)
                     .bg(theme.background)
-                    .child(Textarea::new(&self.composer).appearance(false))
+                    // While the slash-command popup is open it owns these keys.
+                    .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                        if this.move_completion(-1, cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                        if this.move_completion(1, cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                        if this.accept_completion(false, window, cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .capture_action(cx.listener(|this, action: &Enter, window, cx| {
+                        if !action.shift && this.accept_completion(true, window, cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .capture_action(cx.listener(|this, _: &Escape, _, cx| {
+                        if this.completion(cx).is_some() {
+                            this.completion_dismissed = true;
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }))
+                    .when_some(completion, |d, popup| d.child(popup))
+                    .child(
+                        Textarea::new(&self.composer)
+                            .appearance(false)
+                            .token(|token, _, cx| {
+                                let primary = cx.theme().primary;
+                                InputToken::new(token)
+                                    .font_family(cx.theme().mono_font_family.clone())
+                                    .when(!token.is_selected(), |t| {
+                                        t.text_color(primary)
+                                            .bg(primary.opacity(0.12))
+                                            .border_color(primary.opacity(0.35))
+                                    })
+                            }),
+                    )
                     .child(
                         h_flex()
                             .gap_2()
@@ -958,6 +1264,92 @@ impl Workspace {
             .child(header)
             .child(transcript)
             .child(composer)
+            .into_any_element()
+    }
+
+    fn render_completion(
+        &self,
+        completion: Completion,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let selected = self.completion_ix.min(completion.len() - 1);
+        let mono = theme.mono_font_family.clone();
+        let muted = |text: String| {
+            div()
+                .text_color(theme.muted_foreground)
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .overflow_hidden()
+                .child(text)
+        };
+        let rows: Vec<(String, String, String)> = match &completion {
+            Completion::Commands(commands) => commands
+                .iter()
+                .map(|c| {
+                    (
+                        format!("/{}", c.name),
+                        c.argument_hint.clone(),
+                        c.description.lines().next().unwrap_or("").to_string(),
+                    )
+                })
+                .collect(),
+            Completion::Models(models) => models
+                .iter()
+                .map(|m| (m.display_name().to_string(), String::new(), m.id.clone()))
+                .collect(),
+        };
+        let is_commands = matches!(completion, Completion::Commands(_));
+        div()
+            .id("slash-completion")
+            .absolute()
+            .bottom_full()
+            .left_0()
+            .right_0()
+            .mb_1()
+            .max_h(px(8. * 28. + 10.))
+            .overflow_y_scroll()
+            .track_scroll(&self.completion_scroll)
+            .p_1()
+            .rounded(theme.radius_lg)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .shadow_md()
+            .text_sm()
+            .children(rows.into_iter().enumerate().map(|(i, (title, hint, detail))| {
+                h_flex()
+                    .id(("completion", i))
+                    .w_full()
+                    .h(px(28.))
+                    .gap_3()
+                    .px_2()
+                    .rounded(theme.radius)
+                    .cursor_pointer()
+                    .when(i == selected, |d| {
+                        d.bg(theme.accent).text_color(theme.accent_foreground)
+                    })
+                    .when(i != selected, |d| d.hover(|d| d.bg(theme.accent.opacity(0.5))))
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .when(is_commands, |d| {
+                                        d.font_family(mono.clone()).text_color(theme.primary)
+                                    })
+                                    .child(title),
+                            )
+                            .when(!hint.is_empty(), |d| d.child(muted(hint))),
+                    )
+                    .child(div().flex_1().min_w_0().child(muted(detail)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.completion_ix = i;
+                        this.accept_completion(false, window, cx);
+                    }))
+            }))
             .into_any_element()
     }
 }
