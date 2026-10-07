@@ -1164,8 +1164,8 @@ impl Workspace {
                 .items
                 .iter()
                 .filter_map(|i| match i {
-                    store::ChatItem::User { text } => Some(format!("User: {text}")),
-                    store::ChatItem::Assistant { text } => Some(format!("Assistant: {text}")),
+                    store::ChatItem::User { text, .. } => Some(format!("User: {text}")),
+                    store::ChatItem::Assistant { text, .. } => Some(format!("Assistant: {text}")),
                     _ => None,
                 })
                 .collect::<Vec<_>>()
@@ -1260,7 +1260,7 @@ impl Workspace {
 
     fn render_queue(
         &self,
-        queue: &[String],
+        queue: &[crate::session::QueuedMessage],
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -1291,7 +1291,7 @@ impl Workspace {
                                     .min_w_0()
                                     .text_sm()
                                     .line_clamp(3)
-                                    .child(text.clone()),
+                                    .child(text.text.clone()),
                             ),
                     )
                     .child(
