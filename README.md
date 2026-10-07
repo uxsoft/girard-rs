@@ -13,7 +13,7 @@ mise run bundle       # macOS: target/release/Wisp.app
 
 1. Open **Settings** (gear in the sidebar footer, **⌘,** or *Wisp → Settings…*) and, on the **Providers** tab, sign in to one or more subscriptions or add an endpoint.
 2. Click **+** next to Projects and pick or clone a repository. Each project has **Kanban** and **Master**.
-3. Open **Kanban**, click **New ticket**, and enter a title, prompt, harness, model, and execution mode. Click a To Do ticket to edit it.
+3. Open **Kanban**, click **New ticket**, and enter a title, prompt, harness, model, and execution mode. Click **Edit** on a To Do ticket to update it.
 4. Move the ticket to **Planning** to create its branch, worktree, and planning session. Answer the agent’s questions and review its final plan.
 5. Move it to **In Progress** to approve the plan and start implementation. Discuss follow-ups in the same session.
 6. Move it to **Merge** to commit the work, merge into the configured target, push, and fast-forward Master. Successful tickets move to **Done** after their worktree is removed.

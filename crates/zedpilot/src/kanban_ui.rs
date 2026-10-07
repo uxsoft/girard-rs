@@ -765,6 +765,21 @@ impl Workspace {
                             .child(error.clone()),
                     );
                 }
+                if stage == Stage::Todo {
+                    let id = ticket.id.clone();
+                    let project_id = ticket.project_id.clone();
+                    card = card.child(
+                        Button::new(SharedString::from(format!("edit-{id}")))
+                            .ghost()
+                            .small()
+                            .disabled(working)
+                            .label("Edit")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.edit_ticket(&project_id, Some(id.clone()), window, cx);
+                            })),
+                    );
+                }
                 let retry = (!ticket.prepared && stage != Stage::Todo)
                     || stage == Stage::Merge
                     || (stage == Stage::Planning && !ticket.initial_sent);
