@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wisp · buttons (Tint)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600&amp;display=swap">
+<style>
+/* Wisp design language, round 3 · D Tint. Tokens are documented in DESIGN.md. */
+.light {
+  --bg: #FFFFFF; --text: #0D0D0D; --muted: #5D5D5D; --line: #E6E6E6;
+  --p-bg: #FFE6BA; --p-fg: #7A4500; --p-hover: #FFDB9C; --p-active: #FFD085;
+  --s-bg: #F0F0F0; --s-hover: #E8E8E8; --s-active: #E0E0E0;
+  --g-hover: rgba(0,0,0,.05);
+  --accent: #FFA500; --on-accent: #1A1100;
+}
+.dark {
+  --bg: #1F1F1F; --text: #ECECEC; --muted: #B4B4B4; --line: #333333;
+  --p-bg: #45310C; --p-fg: #FFC266; --p-hover: #543B0F; --p-active: #614512;
+  --s-bg: #2F2F2F; --s-hover: #383838; --s-active: #404040;
+  --g-hover: rgba(255,255,255,.08);
+  --accent: #FFA500; --on-accent: #1A1100;
+}
+body { margin: 0; padding: 40px 48px; background: #FFFFFF; color: #0D0D0D; font: 13px/1.5 Figtree, system-ui, sans-serif; }
+h1 { margin: 0 0 4px; font-size: 22px; font-weight: 600; letter-spacing: -.01em; }
+.lede { margin: 0 0 24px; color: #5D5D5D; }
+.panels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+@media (max-width: 900px) { .panels { grid-template-columns: minmax(0, 1fr); } body { padding: 24px 16px; } }
+.panel { display: flex; flex-direction: column; gap: 16px; padding: 20px; border-radius: 10px; background: var(--bg); color: var(--text); box-shadow: inset 0 0 0 1px var(--line); }
+.panel h2 { margin: 0; font-size: 12px; font-weight: 500; color: var(--muted); }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.row .label { width: 84px; font-size: 12px; color: var(--muted); }
+/* Every button is a flat fill: no border, highlight or shadow. */
+.btn { height: 28px; padding: 0 12px; border: 0; border-radius: 6px; font: 500 12.5px Figtree, system-ui, sans-serif; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.btn.xs { height: 24px; padding: 0 8px; font-size: 12px; }
+.btn.icon { width: 28px; padding: 0; justify-content: center; }
+.primary { background: var(--p-bg); color: var(--p-fg); }
+.primary:hover, .primary.is-hover { background: var(--p-hover); }
+.primary:active { background: var(--p-active); }
+.secondary { background: var(--s-bg); color: var(--text); }
+.secondary:hover, .secondary.is-hover { background: var(--s-hover); }
+.secondary:active { background: var(--s-active); }
+.ghost { background: transparent; color: var(--muted); }
+.ghost:hover, .ghost.is-hover { background: var(--g-hover); color: var(--text); }
+.send { background: var(--accent); color: var(--on-accent); }
+.send:hover { background: #F5A000; }
+.btn:disabled { opacity: .4; cursor: default; }
+</style>
+</head>
+<body>
+<h1>Flat buttons · Tint</h1>
+<p class="lede">No gradients, highlights or shadows. 28px (small) or 24px (xsmall) high, 6px corners, 12.5px/500 text. One primary per group: primary, then secondary, then ghost.</p>
+
+<div class="panels">
+  <section class="panel light" aria-label="Light">
+    <h2>Light</h2>
+    <div class="row"><span class="label">Primary</span>
+      <button class="btn primary" type="button">Allow</button>
+      <button class="btn primary is-hover" type="button">Hover</button>
+      <button class="btn primary" type="button" disabled>Disabled</button>
+      <button class="btn xs primary" type="button">Steer</button>
+    </div>
+    <div class="row"><span class="label">Secondary</span>
+      <button class="btn secondary" type="button">Always allow</button>
+      <button class="btn secondary is-hover" type="button">Hover</button>
+      <button class="btn xs secondary" type="button">Retry</button>
+    </div>
+    <div class="row"><span class="label">Ghost</span>
+      <button class="btn ghost" type="button">Deny</button>
+      <button class="btn ghost is-hover" type="button">Hover</button>
+      <button class="btn xs ghost" type="button">Edit</button>
+      <button class="btn xs ghost" type="button">Cancel</button>
+    </div>
+    <div class="row"><span class="label">Icon</span>
+      <button class="btn icon ghost" type="button" aria-label="New session">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>
+      </button>
+      <button class="btn icon secondary" type="button" aria-label="Stop">
+        <svg width="10" height="10" viewBox="0 0 12 12"><rect width="12" height="12" rx="2" fill="currentColor"></rect></svg>
+      </button>
+      <button class="btn icon send" type="button" aria-label="Send">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"></path><path d="m5 12 7-7 7 7"></path></svg>
+      </button>
+    </div>
+  </section>
+
+  <section class="panel dark" aria-label="Dark">
+    <h2>Dark</h2>
+    <div class="row"><span class="label">Primary</span>
+      <button class="btn primary" type="button">Allow</button>
+      <button class="btn primary is-hover" type="button">Hover</button>
+      <button class="btn primary" type="button" disabled>Disabled</button>
+      <button class="btn xs primary" type="button">Steer</button>
+    </div>
+    <div class="row"><span class="label">Secondary</span>
+      <button class="btn secondary" type="button">Always allow</button>
+      <button class="btn secondary is-hover" type="button">Hover</button>
+      <button class="btn xs secondary" type="button">Retry</button>
+    </div>
+    <div class="row"><span class="label">Ghost</span>
+      <button class="btn ghost" type="button">Deny</button>
+      <button class="btn ghost is-hover" type="button">Hover</button>
+      <button class="btn xs ghost" type="button">Edit</button>
+      <button class="btn xs ghost" type="button">Cancel</button>
+    </div>
+    <div class="row"><span class="label">Icon</span>
+      <button class="btn icon ghost" type="button" aria-label="New session">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>
+      </button>
+      <button class="btn icon secondary" type="button" aria-label="Stop">
+        <svg width="10" height="10" viewBox="0 0 12 12"><rect width="12" height="12" rx="2" fill="currentColor"></rect></svg>
+      </button>
+      <button class="btn icon send" type="button" aria-label="Send">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"></path><path d="m5 12 7-7 7 7"></path></svg>
+      </button>
+    </div>
+  </section>
+</div>
+</body>
+</html>

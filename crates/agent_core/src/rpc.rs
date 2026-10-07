@@ -22,11 +22,21 @@ use tokio::{
 /// A message the agent sent us unprompted.
 #[derive(Debug, Clone)]
 pub enum Incoming {
-    Notification { method: String, params: Value },
+    Notification {
+        method: String,
+        params: Value,
+    },
     /// Must be answered with [`RpcClient::respond`] or [`RpcClient::respond_error`].
-    Request { id: Value, method: String, params: Value },
+    Request {
+        id: Value,
+        method: String,
+        params: Value,
+    },
     /// The process exited (stdout closed). Carries the tail of stderr.
-    Closed { code: Option<i32>, stderr: String },
+    Closed {
+        code: Option<i32>,
+        stderr: String,
+    },
 }
 
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>;
@@ -113,7 +123,10 @@ impl RpcClient {
                         let result = match msg.get("error").filter(|e| !e.is_null()) {
                             Some(err) => Err(anyhow!(
                                 "{}",
-                                err["message"].as_str().map(str::to_string).unwrap_or_else(|| err.to_string())
+                                err["message"]
+                                    .as_str()
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|| err.to_string())
                             )),
                             None => Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
                         };
@@ -129,7 +142,9 @@ impl RpcClient {
             let child = reader_child.lock().unwrap().take();
             let code = match child {
                 Some(mut child) => {
-                    match tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await {
+                    match tokio::time::timeout(std::time::Duration::from_secs(3), child.wait())
+                        .await
+                    {
                         Ok(Ok(status)) => status.code(),
                         _ => {
                             let _ = child.start_kill();

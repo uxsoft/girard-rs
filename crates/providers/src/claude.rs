@@ -27,7 +27,12 @@ fn claude_credentials() -> Result<Value> {
     #[cfg(target_os = "macos")]
     {
         let out = std::process::Command::new("security")
-            .args(["find-generic-password", "-s", "Claude Code-credentials", "-w"])
+            .args([
+                "find-generic-password",
+                "-s",
+                "Claude Code-credentials",
+                "-w",
+            ])
             .output();
         if let Ok(out) = out
             && out.status.success()
@@ -78,8 +83,10 @@ fn parse_status(v: &Value) -> Option<(String, Option<String>)> {
     }
     let method = v["authMethod"].as_str().unwrap_or_default();
     // API keys, third-party clouds and helper tokens aren't the subscription.
-    if matches!(method, "none" | "third_party" | "api_key" | "apiKey" | "apiKeyHelper")
-        || v["apiProvider"].as_str().is_some_and(|p| p != "firstParty")
+    if matches!(
+        method,
+        "none" | "third_party" | "api_key" | "apiKey" | "apiKeyHelper"
+    ) || v["apiProvider"].as_str().is_some_and(|p| p != "firstParty")
     {
         return None;
     }
@@ -100,7 +107,11 @@ fn models() -> Vec<ModelInfo> {
         ("sonnet", "Claude Sonnet", "Latest Sonnet"),
         ("opus", "Claude Opus", "Latest Opus"),
         ("haiku", "Claude Haiku", "Latest Haiku"),
-        ("opusplan", "Opus Plan", "Opus in plan mode, Sonnet otherwise"),
+        (
+            "opusplan",
+            "Opus Plan",
+            "Opus in plan mode, Sonnet otherwise",
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -261,13 +272,20 @@ mod tests {
     #[test]
     fn parses_auth_status() {
         assert_eq!(
-            parse_status(&json!({"loggedIn": true, "authMethod": "third_party", "apiProvider": "bedrock"})),
+            parse_status(
+                &json!({"loggedIn": true, "authMethod": "third_party", "apiProvider": "bedrock"})
+            ),
             None
         );
-        assert_eq!(parse_status(&json!({"loggedIn": false, "authMethod": "none"})), None);
         assert_eq!(
-            parse_status(&json!({"loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty",
-                "email": "a@b.c", "subscriptionType": "max"})),
+            parse_status(&json!({"loggedIn": false, "authMethod": "none"})),
+            None
+        );
+        assert_eq!(
+            parse_status(
+                &json!({"loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty",
+                "email": "a@b.c", "subscriptionType": "max"})
+            ),
             Some(("a@b.c".into(), Some("max".into())))
         );
     }

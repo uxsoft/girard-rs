@@ -135,7 +135,13 @@ mod tests {
         .unwrap();
         let models = picker_models(&all);
         assert_eq!(models.len(), 2);
-        assert!(models.iter().find(|m| m.id == "claude-sonnet-5").unwrap().is_default);
+        assert!(
+            models
+                .iter()
+                .find(|m| m.id == "claude-sonnet-5")
+                .unwrap()
+                .is_default
+        );
         assert_eq!(plan_label("free_limited_copilot"), "Free limited copilot");
     }
 }

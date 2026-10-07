@@ -97,8 +97,31 @@ fn data_url_image(url: &str) -> Option<Arc<Image>> {
     Some(Arc::new(Image::from_bytes(format, bytes)))
 }
 
+/// Desktop launchers accept filenames, without editor line/column suffixes.
+fn local_link_path(link: &str, cwd: &Path) -> Option<PathBuf> {
+    let path = local_path(link, cwd)?;
+    // A literal filename containing colons still takes precedence.
+    if path.exists() {
+        return Some(path);
+    }
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return Some(path);
+    };
+    let mut filename = name;
+    for _ in 0..2 {
+        let Some((prefix, suffix)) = filename.rsplit_once(':') else {
+            break;
+        };
+        if prefix.is_empty() || suffix.is_empty() || !suffix.bytes().all(|c| c.is_ascii_digit()) {
+            break;
+        }
+        filename = prefix;
+    }
+    Some(path.with_file_name(filename))
+}
+
 fn open_link(link: &str, cwd: &Path, cx: &mut App) {
-    match local_path(link, cwd) {
+    match local_link_path(link, cwd) {
         Some(path) => {
             if let Err(err) = open::that(&path) {
                 tracing::warn!("Couldn't open {}: {err}", path.display());
@@ -110,7 +133,39 @@ fn open_link(link: &str, cwd: &Path, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_url, local_path, plain_text_markdown};
+    use super::{is_url, local_link_path, local_path, plain_text_markdown};
+
+    #[test]
+    fn file_links_drop_editor_locations() {
+        let cwd = Path::new("/repo");
+        for link in [
+            "README.md:18",
+            "/repo/README.md:18:4",
+            "file:///repo/README.md:18#L18",
+        ] {
+            assert_eq!(
+                local_link_path(link, cwd),
+                Some(PathBuf::from("/repo/README.md"))
+            );
+        }
+        assert_eq!(
+            local_link_path("notes:today.md", cwd),
+            Some(cwd.join("notes:today.md"))
+        );
+        assert_eq!(local_link_path("https://example.com:8080/a:18", cwd), None);
+        assert_eq!(
+            local_path("chart.png:18", cwd),
+            Some(cwd.join("chart.png:18"))
+        );
+    }
+
+    #[test]
+    fn file_links_preserve_existing_colon_filenames() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("notes:18");
+        std::fs::write(&path, "notes").unwrap();
+        assert_eq!(local_link_path("notes:18", directory.path()), Some(path));
+    }
 
     #[test]
     fn escapes_plain_text() {

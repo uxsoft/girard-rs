@@ -20,9 +20,15 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|| "Run `echo hello` in the shell, then reply with exactly: done".into());
 
     let oauth = copilot_auth::store::load_oauth_token()?.context("not signed in to Copilot")?;
-    let session = Arc::new(copilot_auth::CopilotSession::new(copilot_auth::http_client(), oauth));
+    let session = Arc::new(copilot_auth::CopilotSession::new(
+        copilot_auth::http_client(),
+        oauth,
+    ));
     let gateway = copilot_proxy::start().await?;
-    gateway.set_upstream("copilot", Arc::new(copilot_proxy::CopilotUpstream::new(session)));
+    gateway.set_upstream(
+        "copilot",
+        Arc::new(copilot_proxy::CopilotUpstream::new(session)),
+    );
 
     let cwd = std::env::temp_dir().join("zedpilot-codex-smoke");
     std::fs::create_dir_all(&cwd)?;
@@ -53,7 +59,12 @@ async fn main() -> anyhow::Result<()> {
             Event::TextDelta { .. } | Event::ThinkingDelta { .. } => {}
             Event::PermissionRequest(req) => {
                 println!("permission: {} {}", req.tool_name, req.input);
-                proc.respond_permission(&req.request_id, PermissionDecision::Allow { updated_input: req.input.clone() });
+                proc.respond_permission(
+                    &req.request_id,
+                    PermissionDecision::Allow {
+                        updated_input: req.input.clone(),
+                    },
+                );
             }
             Event::Result(info) => {
                 println!("{ev:?}");

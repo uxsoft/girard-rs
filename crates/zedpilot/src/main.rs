@@ -1,14 +1,19 @@
 // Release builds on Windows are GUI apps: no console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent_settings;
+mod agents;
 mod assets;
 mod chat;
 mod clone_dialog;
 mod commands;
+mod design;
 mod github;
 mod harnesses;
 mod http;
 mod markdown;
+mod kanban;
+mod ticket_dialog;
 mod mcp;
 mod mcp_settings;
 mod provider_hub;
@@ -54,7 +59,7 @@ fn main() {
         .with_http_client(std::sync::Arc::new(http::ReqwestHttpClient::new()))
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
-            gpui_kit::component::Theme::sync_system_appearance(None, cx);
+            design::init(cx);
 
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.bind_keys([
@@ -96,6 +101,9 @@ fn main() {
                 cx.new(|cx| workspace::Workspace::new(window, cx))
             }) {
                 Ok((window, workspace)) => {
+                    window
+                        .update(cx, |_, window, _| design::follow_system_appearance(window))
+                        .ok();
                     // Dev-only: open settings (at tab N) on launch, for scripted UI checks.
                     if std::env::var_os("ZEDPILOT_DEV_SETTINGS").is_some() {
                         window

@@ -262,7 +262,9 @@ mod tests {
             Event::ConversationReset
         );
         assert!(matches!(
-            parse_line(r#"{"type":"control_response","response":{"subtype":"success","request_id":"zp_2","response":{}}}"#),
+            parse_line(
+                r#"{"type":"control_response","response":{"subtype":"success","request_id":"zp_2","response":{}}}"#
+            ),
             Some(Parsed::ControlResponse { error: None, .. })
         ));
     }

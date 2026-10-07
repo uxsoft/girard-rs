@@ -16,7 +16,8 @@ use gpui_kit::*;
 use serde_json::Value;
 
 use crate::{
-    chat::{card, decided},
+    chat::{card, decided, icon_tile},
+    design,
     session::Session,
     store::{ChatItem, Decision},
 };
@@ -174,6 +175,7 @@ impl QuestionCard {
         let question = &self.questions[q];
         let (label, description) = &question.options[o];
         let selected = self.picked[q].contains(&o);
+        let brand = design::brand(cx);
         let indicator = match (question.multi, selected) {
             (true, true) => Lucide::SquareCheck,
             (true, false) => Lucide::Square,
@@ -189,16 +191,16 @@ impl QuestionCard {
             .py_2()
             .rounded(theme.radius)
             .border_1()
-            .border_color(if selected { theme.ring } else { theme.border })
-            .when(selected, |d| d.bg(theme.accent))
+            .border_color(if selected { brand.accent } else { theme.border })
+            .when(selected, |d| d.bg(brand.accent_soft))
             .cursor_pointer()
-            .hover(|s| s.bg(theme.muted))
+            .when(!selected, |d| d.hover(|s| s.bg(theme.muted)))
             .child(
                 Icon::new(indicator)
                     .small()
                     .mt_0p5()
                     .text_color(if selected {
-                        theme.primary
+                        brand.accent_text
                     } else {
                         theme.muted_foreground
                     }),
@@ -262,7 +264,7 @@ impl Render for QuestionCard {
         let pending = decision == Decision::Pending;
         let header = h_flex()
             .gap_2()
-            .child(Icon::new(IconName::Info).small().text_color(theme.info))
+            .child(icon_tile(IconName::Info, &design::brand(cx)))
             .child(
                 div()
                     .flex_1()

@@ -91,9 +91,12 @@ impl Registry {
             Arc::new(ClaudeProvider),
             Arc::new(ChatGptProvider),
         ];
-        providers.extend(self.config.endpoints.iter().map(|c| {
-            Arc::new(OpenAiCompatibleProvider::new(c.clone())) as Arc<dyn Provider>
-        }));
+        providers.extend(
+            self.config
+                .endpoints
+                .iter()
+                .map(|c| Arc::new(OpenAiCompatibleProvider::new(c.clone())) as Arc<dyn Provider>),
+        );
         self.providers = providers;
     }
 

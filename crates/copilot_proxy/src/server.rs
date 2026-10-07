@@ -310,7 +310,10 @@ async fn messages(
     };
     let flavor = p.upstream.flavor();
     let Prepared {
-        creds, models, mut req, ..
+        creds,
+        models,
+        mut req,
+        ..
     } = p;
     let requested = req["model"].as_str().unwrap_or_default().to_string();
     if flavor == Flavor::Copilot
@@ -404,8 +407,16 @@ async fn responses_route(
     let model = p.req["model"].as_str().unwrap_or_default().to_string();
     let initiator = responses_initiator(&p.req);
     if serves(flavor, &model, &p.models, RESPONSES_PATH) {
-        return forward_openai(&st, flavor, &p.creds, RESPONSES_PATH, p.req, initiator, &model)
-            .await;
+        return forward_openai(
+            &st,
+            flavor,
+            &p.creds,
+            RESPONSES_PATH,
+            p.req,
+            initiator,
+            &model,
+        )
+        .await;
     }
     let streaming = p.req["stream"].as_bool().unwrap_or(false);
     let (body, ctx) = responses::request_to_chat(&p.req);
@@ -532,9 +543,14 @@ pub(crate) fn repair_openai_request(req: &mut Value, message: &str) -> bool {
         return remove_path(req, &path);
     }
     let lower = message.to_ascii_lowercase();
-    let about_param = ["unsupported parameter", "unknown parameter", "unrecognized request argument", "not supported"]
-        .iter()
-        .any(|p| lower.contains(p));
+    let about_param = [
+        "unsupported parameter",
+        "unknown parameter",
+        "unrecognized request argument",
+        "not supported",
+    ]
+    .iter()
+    .any(|p| lower.contains(p));
     if !about_param {
         return false;
     }
@@ -846,9 +862,15 @@ mod tests {
     #[test]
     fn repairs_openai_requests() {
         let mut req = json!({"model": "m", "parallel_tool_calls": true, "stream_options": {"include_usage": true}});
-        assert!(repair_openai_request(&mut req, "Unsupported parameter: 'parallel_tool_calls'"));
+        assert!(repair_openai_request(
+            &mut req,
+            "Unsupported parameter: 'parallel_tool_calls'"
+        ));
         assert!(req.get("parallel_tool_calls").is_none());
-        assert!(repair_openai_request(&mut req, "stream_options.include_usage: Extra inputs are not permitted"));
+        assert!(repair_openai_request(
+            &mut req,
+            "stream_options.include_usage: Extra inputs are not permitted"
+        ));
         assert!(req["stream_options"].get("include_usage").is_none());
         assert!(!repair_openai_request(&mut req, "model 'm' not found"));
         assert!(!repair_openai_request(&mut req, "rate limited"));

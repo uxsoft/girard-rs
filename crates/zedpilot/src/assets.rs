@@ -123,7 +123,10 @@ const APP_ICON_SVG: &[u8] = include_bytes!("../assets/app/icon.svg");
 
 /// The logo as a rounded tile. Drawn as an image: icons are single-color.
 pub fn app_logo(size: Pixels) -> Img {
-    img(APP_ICON).size(size).flex_shrink_0().rounded(size * 0.22)
+    img(APP_ICON)
+        .size(size)
+        .flex_shrink_0()
+        .rounded(size * 0.22)
 }
 
 pub struct Assets;

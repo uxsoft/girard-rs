@@ -10,11 +10,13 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-/// Diameter of the button.
-const BUTTON: f32 = 32.;
+use crate::design;
+
+/// Side of the (square) button.
+const BUTTON: f32 = 28.;
 /// How far the ring ripples out while busy; the element always takes this
 /// much room so swapping send for stop doesn't shift the toolbar.
-const RING: f32 = 40.;
+const RING: f32 = 36.;
 
 type Handler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -61,27 +63,31 @@ impl SendButton {
 impl RenderOnce for SendButton {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
+        let brand = design::brand(cx);
+        let radius = theme.radius;
         let stop = self.busy && !self.queue;
-        let (color, foreground) = if stop {
-            (theme.danger, theme.danger_foreground)
+        // Flat: send is the solid brand orange, stop a quiet gray fill.
+        let variant = if stop {
+            ButtonCustomVariant::new(cx)
+                .color(theme.secondary)
+                .foreground(theme.secondary_foreground)
+                .hover(theme.secondary_hover)
+                .active(theme.secondary_active)
         } else {
-            (theme.primary, theme.primary_foreground)
+            let darker = |amount: f32| Hsla {
+                l: (brand.accent.l - amount).clamp(0., 1.),
+                ..brand.accent
+            };
+            ButtonCustomVariant::new(cx)
+                .color(brand.accent)
+                .foreground(brand.on_accent)
+                .hover(darker(0.04))
+                .active(darker(0.08))
         };
-        // The theme's hover shades are barely different from the base color;
-        // shift lightness noticeably, toward the background's opposite.
-        let toward = if theme.is_dark() { 1. } else { -1. };
-        let shade = |amount: f32| Hsla {
-            l: (color.l + toward * amount).clamp(0., 1.),
-            ..color
-        };
-        let variant = ButtonCustomVariant::new(cx)
-            .color(color)
-            .foreground(foreground)
-            .hover(shade(0.12))
-            .active(shade(0.2));
         let handler = if stop { self.on_stop } else { self.on_send };
         let button = Button::new(self.id.clone())
-            .rounded(px(BUTTON / 2.))
+            .size(px(BUTTON))
+            .rounded(radius)
             .custom(variant)
             .map(|b| {
                 if stop {
@@ -105,9 +111,9 @@ impl RenderOnce for SendButton {
                 this.child(
                     div()
                         .absolute()
-                        .rounded_full()
+                        .rounded(radius + px(2.))
                         .border_2()
-                        .border_color(color)
+                        .border_color(brand.accent)
                         .with_animation(
                             (self.id, "ring"),
                             Animation::new(Duration::from_millis(1400))

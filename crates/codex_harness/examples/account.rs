@@ -5,7 +5,12 @@ async fn main() -> anyhow::Result<()> {
     let server = codex_harness::AppServer::start().await?;
     println!("account: {:?}", server.account().await?);
     for m in server.models().await? {
-        println!("{}{} — {}", m.id, if m.is_default { " (default)" } else { "" }, m.name);
+        println!(
+            "{}{} — {}",
+            m.id,
+            if m.is_default { " (default)" } else { "" },
+            m.name
+        );
     }
     Ok(())
 }

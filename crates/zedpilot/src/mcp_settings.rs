@@ -36,7 +36,7 @@ pub fn keychain_warning(theme: &Theme) -> Option<AnyElement> {
                     .small()
                     .text_color(theme.warning),
             )
-            .child(div().flex_1().child(
+            .child(div().flex_1().min_w_0().whitespace_normal().child(
                 "No system keyring (Secret Service) is running, so API keys and MCP values \
                  are kept in memory and forgotten when you restart the computer. Install \
                  GNOME Keyring, or enable KWallet's Secret Service, to keep them.",
@@ -76,6 +76,7 @@ struct McpForm {
 pub struct McpSettings {
     hub: Entity<McpHub>,
     form: Option<McpForm>,
+    pub read_only: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -85,6 +86,7 @@ impl McpSettings {
         Self {
             hub,
             form: None,
+            read_only: false,
             _subscriptions: vec![observe],
         }
     }
@@ -149,6 +151,9 @@ impl McpSettings {
     }
 
     fn open_form(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         let existing = id
             .as_deref()
             .and_then(|id| self.hub.read(cx).server(id).cloned());
@@ -282,6 +287,9 @@ impl McpSettings {
     }
 
     fn save(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         let Some(form) = &mut self.form else {
             return;
         };
@@ -553,6 +561,7 @@ impl McpSettings {
                             .small()
                             .primary()
                             .loading(form.saving)
+                            .disabled(self.read_only)
                             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                     ),
             )
@@ -579,7 +588,7 @@ impl Render for McpSettings {
                 .is_some_and(|f| f.id.as_deref() == Some(&s.id));
             list = list.child(match &form {
                 Some(form) if editing => self.render_form(form, &theme, cx),
-                _ => self.render_server(s, form.is_some(), &theme, cx),
+                _ => self.render_server(s, form.is_some() || self.read_only, &theme, cx),
             });
         }
         match &form {
@@ -593,7 +602,9 @@ impl Render for McpSettings {
                         Button::new("mcp-add")
                             .icon(IconName::Plus)
                             .label("Add MCP server")
+                            .disabled(self.read_only)
                             .small()
+                            .secondary()
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.open_form(None, window, cx)),
                             ),

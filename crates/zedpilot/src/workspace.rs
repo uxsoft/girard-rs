@@ -23,12 +23,17 @@ use gpui_kit::component::{StyledExt as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+#[path = "kanban_ui.rs"]
+mod kanban_ui;
+
 use crate::{
+    agent_settings::{AgentSettings, AgentSettingsEvent},
+    agents::{self, AgentConfig, AgentHub, AgentRecord},
     assets::{BrandIcon, app_logo},
     chat,
     clone_dialog::{CloneDialog, CloneDialogEvent},
     commands::{self, Query},
-    harnesses,
+    design, harnesses,
     mcp::McpHub,
     provider_hub::{HubEvent, ModelChoice, ProviderHub},
     send_button::SendButton,
@@ -112,9 +117,17 @@ impl Completion {
 pub struct Workspace {
     hub: Entity<ProviderHub>,
     mcp: Entity<McpHub>,
+    agents: Entity<AgentHub>,
+    agent_revisions: HashMap<String, (u64, u64, u64)>,
+    pending_agent_defaults: HashMap<String, SessionDefaults>,
     /// Plan usage popovers of the sidebar's provider logos.
     usage_panels: HashMap<String, Entity<UsagePanel>>,
     projects: Vec<ProjectRecord>,
+    tickets: Vec<crate::kanban::Ticket>,
+    workflow_error: Option<String>,
+    ticket_focus: HashMap<String, FocusHandle>,
+    ticket_operations: std::collections::HashSet<String>,
+    merge_assisting: std::collections::HashSet<String>,
     sessions: Vec<Entity<Session>>,
     active: Option<Entity<Session>>,
     settings: Settings,
@@ -131,6 +144,7 @@ impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = cx.new(ProviderHub::new);
         let mcp = cx.new(McpHub::new);
+        let agents = cx.new(AgentHub::new);
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 12)
@@ -140,6 +154,14 @@ impl Workspace {
                 .submit_on_enter(true)
         });
         let mut subs = vec![
+            cx.observe_in(&mcp, window, |this, _, window, cx| {
+                this.refresh_agents(window, cx);
+                cx.notify();
+            }),
+            cx.observe_in(&agents, window, |this, _, window, cx| {
+                this.refresh_agents(window, cx);
+                cx.notify();
+            }),
             cx.observe_in(&hub, window, |this, _, window, cx| {
                 this.fill_missing_model(cx);
                 this.send_dev_prompt(window, cx);
@@ -162,6 +184,40 @@ impl Workspace {
         let settings = store::load_settings();
         let mut projects = store::load_projects();
         let mut records = store::load_sessions();
+        let registry = agents::load_registry();
+        for agent in registry.iter().filter(|a| !a.removed) {
+            if !records.iter().any(|r| r.id == agent.session_id) {
+                let project =
+                    ProjectRecord::new(store::folder_name(&agent.path), agent.path.clone());
+                let mut recovered = SessionRecord::new(
+                    &project,
+                    SessionDefaults {
+                        harness: settings.last_harness.unwrap_or_default(),
+                        provider: settings
+                            .last_provider
+                            .clone()
+                            .unwrap_or_else(|| providers::COPILOT_ID.into()),
+                        model: settings.last_model.clone(),
+                        mode: String::new(),
+                    },
+                );
+                recovered.id = agent.session_id.clone();
+                recovered.project_id = None;
+                recovered.agent_id = Some(agent.id.clone());
+                recovered.mode = harnesses::get(recovered.harness).default_mode();
+                recovered.title = project.name;
+                if let Err(e) = store::save_session(&recovered) {
+                    tracing::warn!("Cannot recover agent chat: {e:#}");
+                }
+                records.push(recovered);
+            }
+        }
+        // Removed agents retain their transcript without appearing as orphan projects.
+        records.retain(|r| {
+            r.agent_id
+                .as_ref()
+                .is_none_or(|id| registry.iter().any(|a| &a.id == id && !a.removed))
+        });
         let changed = store::assign_projects(&mut projects, &mut records);
         if !changed.is_empty() {
             for &ix in &changed {
@@ -171,6 +227,47 @@ impl Workspace {
             }
             if let Err(err) = store::save_projects(&projects) {
                 tracing::warn!("{err:#}");
+            }
+        }
+        let (mut tickets, mut workflow_error) = match crate::kanban::load() {
+            Ok(tickets) => (tickets, None),
+            Err(error) => (
+                Vec::new(),
+                Some(format!("Cannot load Kanban records: {error:#}")),
+            ),
+        };
+        let defaults = SessionDefaults {
+            harness: settings.last_harness.unwrap_or_default(),
+            provider: settings
+                .last_provider
+                .clone()
+                .unwrap_or_else(|| providers::COPILOT_ID.into()),
+            model: settings.last_model.clone(),
+            mode: harnesses::get(settings.last_harness.unwrap_or_default()).default_mode(),
+        };
+        if workflow_error.is_none()
+            && let Err(error) =
+                crate::kanban::migrate(&mut projects, &mut records, &mut tickets, defaults)
+        {
+            workflow_error = Some(format!("Kanban migration failed: {error:#}"));
+        }
+        for record in &mut records {
+            if record.project_master {
+                record.workflow_blocked = false;
+            }
+            if let Some(ticket) = tickets.iter().find(|t| t.session_id == record.id) {
+                record.ticket_stage = Some(ticket.stage);
+                record.workflow_blocked = !ticket.prepared
+                    || ticket.stage == crate::kanban::Stage::Done
+                    || (ticket.stage == crate::kanban::Stage::Merge
+                        && ticket.step != crate::kanban::MergeStep::Integrate);
+            }
+        }
+        if workflow_error.is_some() {
+            for record in &mut records {
+                if record.project_id.is_some() {
+                    record.workflow_blocked = true;
+                }
             }
         }
         let sessions: Vec<Entity<Session>> = records
@@ -185,6 +282,7 @@ impl Workspace {
             .as_ref()
             .and_then(|id| sessions.iter().find(|s| s.read(cx).id() == id))
             .or(sessions.first())
+            .filter(|_| settings.active_board.is_none())
             .cloned();
 
         for kind in HarnessKind::ALL {
@@ -193,11 +291,27 @@ impl Workspace {
             }
         }
 
+        cx.spawn_in(window, async move |this, cx| {
+            this.update_in(cx, |this, window, cx| {
+                this.prepare_migrated_tickets(window, cx)
+            })
+            .ok();
+        })
+        .detach();
+
         Self {
             hub,
             mcp,
+            agents,
+            agent_revisions: HashMap::new(),
+            pending_agent_defaults: HashMap::new(),
             usage_panels: HashMap::new(),
             projects,
+            tickets,
+            workflow_error,
+            ticket_focus: HashMap::new(),
+            ticket_operations: Default::default(),
+            merge_assisting: Default::default(),
             sessions,
             active,
             settings,
@@ -215,11 +329,29 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> [Subscription; 2] {
         [
-            cx.observe(session, |_, _, cx| cx.notify()),
+            cx.observe(session, |this, session, cx| {
+                let (id, busy) = {
+                    let s = session.read(cx);
+                    (s.record.agent_id.clone(), s.is_busy())
+                };
+                if let Some(id) = id {
+                    this.agents.update(cx, |h, cx| h.set_busy(&id, busy, cx));
+                }
+                cx.notify();
+            }),
             cx.subscribe_in(
                 session,
                 window,
                 |this, session, event: &SessionEvent, window, cx| match event {
+                    SessionEvent::TurnFinished => {
+                        this.ticket_turn_finished(session, window, cx);
+                        if let Some(id) = session.read(cx).record.agent_id.clone() {
+                            this.agents.update(cx, |h, cx| {
+                                h.set_busy(&id, false, cx);
+                                h.request_sync(&id, false, cx);
+                            });
+                        }
+                    }
                     SessionEvent::ModeChanged => {
                         if this.active.as_ref() == Some(session) {
                             cx.notify();
@@ -239,8 +371,16 @@ impl Workspace {
                         cx.notify();
                     }
                     SessionEvent::SendQueued => match this.spawn_context(session, cx) {
-                        Ok(ctx) => session.update(cx, |s, cx| s.send_queued(&ctx, cx)),
-                        Err(err) => window.push_notification(err, cx),
+                        Ok(ctx) => {
+                            this.mark_agent_busy(session, true, cx);
+                            session.update(cx, |s, cx| s.send_queued(&ctx, cx));
+                            this.mark_agent_busy(session, session.read(cx).is_busy(), cx);
+                        }
+                        Err(err) => {
+                            if session.read(cx).record.agent_id.is_none() {
+                                window.push_notification(err, cx);
+                            }
+                        }
                     },
                 },
             ),
@@ -274,6 +414,288 @@ impl Workspace {
         self.composer
             .update(cx, |c, cx| c.set_value(prompt, window, cx));
         self.send(window, cx);
+    }
+
+    fn mark_agent_busy(&mut self, session: &Entity<Session>, busy: bool, cx: &mut Context<Self>) {
+        if let Some(id) = session.read(cx).record.agent_id.clone() {
+            self.agents.update(cx, |h, cx| h.set_busy(&id, busy, cx));
+        }
+    }
+
+    fn remember_agent_defaults(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = &self.active {
+            let r = &session.read(cx).record;
+            if let Some(id) = &r.agent_id {
+                self.pending_agent_defaults.insert(
+                    id.clone(),
+                    SessionDefaults {
+                        harness: r.harness,
+                        provider: r.provider.clone(),
+                        model: r.model.clone(),
+                        mode: r.mode.clone(),
+                    },
+                );
+            }
+        }
+    }
+
+    fn flush_agent_defaults(&mut self, cx: &mut Context<Self>) {
+        let updates = self
+            .pending_agent_defaults
+            .iter()
+            .filter_map(|(id, defaults)| {
+                let agent = self.agents.read(cx).entry_for(id)?;
+                if agent.busy || agent.syncing {
+                    return None;
+                }
+                let mut config = agent.snapshot.as_ref()?.config.clone();
+                config.harness = defaults.harness;
+                config.provider = Some(defaults.provider.clone());
+                config.model = defaults.model.clone();
+                config.mode = Some(defaults.mode.clone());
+                let original =
+                    std::fs::read_to_string(agent.record.path.join("agent.json")).ok()?;
+                Some((id.clone(), config, original))
+            })
+            .collect::<Vec<_>>();
+        for (id, config, original) in updates {
+            self.pending_agent_defaults.remove(&id);
+            let Ok(text) = serde_json::to_string_pretty(&config) else {
+                continue;
+            };
+            let task = self.agents.update(cx, |h, cx| {
+                h.save_file(&id, "agent.json".into(), text, Some(original), cx)
+            });
+            cx.spawn(async move |_, _| {
+                if let Err(e) = task.await {
+                    tracing::error!("Cannot save agent defaults: {e:#}");
+                }
+            })
+            .detach();
+        }
+    }
+
+    fn refresh_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_agent_defaults(cx);
+        let updates: Vec<_> = self
+            .agents
+            .read(cx)
+            .entries
+            .iter()
+            .filter_map(|e| {
+                e.snapshot.as_ref().map(|s| {
+                    (
+                        e.record.clone(),
+                        s.clone(),
+                        e.syncing,
+                        e.busy,
+                        e.mcp.read(cx).revision(),
+                    )
+                })
+            })
+            .collect();
+        for (agent, snapshot, syncing, busy, mcp_revision) in updates {
+            let revision = (
+                snapshot.revision,
+                mcp_revision,
+                self.mcp.read(cx).revision(),
+            );
+            let Some(session) = self
+                .sessions
+                .iter()
+                .find(|s| s.read(cx).id() == agent.session_id)
+                .cloned()
+            else {
+                continue;
+            };
+            if !syncing && !busy && self.agent_revisions.get(&agent.id) != Some(&revision) {
+                self.agent_revisions.insert(agent.id.clone(), revision);
+                session.update(cx, |s, cx| {
+                    let config = &snapshot.config;
+                    if s.record.harness != config.harness {
+                        // Different CLIs cannot share a harness conversation ID.
+                        s.stop(cx);
+                        s.record.harness_session_id = None;
+                        s.record.harness = config.harness;
+                        s.record.mode = harnesses::get(config.harness).default_mode();
+                    }
+                    if let Some(provider) = &config.provider {
+                        s.record.provider = provider.clone();
+                    }
+                    if let Some(model) = &config.model {
+                        s.record.model = Some(model.clone());
+                    }
+                    if let Some(mode) = &config.mode {
+                        s.record.mode = mode.clone();
+                    }
+                    s.record.title = config.name.clone();
+                    s.configuration_changed(cx);
+                    s.save();
+                });
+            }
+            if !syncing
+                && !busy
+                && session.read(cx).can_continue_queue()
+                && let Ok(ctx) = self.spawn_context(&session, cx)
+            {
+                self.mark_agent_busy(&session, true, cx);
+                session.update(cx, |s, cx| s.send_queued(&ctx, cx));
+                self.mark_agent_busy(&session, session.read(cx).is_busy(), cx);
+            }
+        }
+        let _ = window;
+    }
+
+    fn open_agent_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let parent = store::data_dir().join("agents");
+        let view = cx.new(|cx| CloneDialog::for_agent(parent, window, cx));
+        self._subscriptions.push(
+            cx.subscribe_in(&view, window, |this, _, event, window, cx| {
+                let CloneDialogEvent::Done { name, path, .. } = event;
+                window.close_dialog(cx);
+                this.add_agent(name.clone(), path.clone(), window, cx);
+            }),
+        );
+        window.open_dialog(cx, move |d, _, _| {
+            d.title("New agent · choose a repository")
+                .w(px(600.))
+                .child(view.clone())
+        });
+    }
+
+    fn add_agent(
+        &mut self,
+        name: String,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = self
+            .agents
+            .read(cx)
+            .entries
+            .iter()
+            .find(|a| a.record.path == path)
+            .map(|a| a.record.session_id.clone())
+        {
+            if let Some(s) = self
+                .sessions
+                .iter()
+                .find(|s| s.read(cx).id() == id)
+                .cloned()
+            {
+                self.activate(s, window, cx);
+            }
+            return;
+        }
+        let defaults = self.defaults(cx);
+        let config = AgentConfig {
+            name,
+            harness: defaults.harness,
+            provider: Some(defaults.provider.clone()),
+            model: defaults.model.clone(),
+            mode: Some(defaults.mode.clone()),
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let folder = path.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { agents::initialize(&folder, &config) })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                let snapshot = match result {
+                    Ok(s) => s,
+                    Err(e) => {
+                        window.push_notification(format!("Cannot create agent: {e:#}"), cx);
+                        return;
+                    }
+                };
+                let existing = agents::load_registry().into_iter().find(|a| a.path == path);
+                let id = existing
+                    .as_ref()
+                    .map(|a| a.id.clone())
+                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                let record = existing
+                    .as_ref()
+                    .and_then(|a| {
+                        store::load_sessions()
+                            .into_iter()
+                            .find(|s| s.id == a.session_id)
+                    })
+                    .unwrap_or_else(|| {
+                        let project =
+                            ProjectRecord::new(snapshot.config.name.clone(), path.clone());
+                        let mut r = SessionRecord::new(&project, defaults);
+                        r.project_id = None;
+                        r.agent_id = Some(id.clone());
+                        r.title = snapshot.config.name.clone();
+                        r
+                    });
+                let agent = AgentRecord {
+                    id,
+                    path,
+                    session_id: record.id.clone(),
+                    removed: false,
+                };
+                if let Err(e) = store::save_session(&record) {
+                    window.push_notification(format!("Cannot save agent chat: {e:#}"), cx);
+                    return;
+                }
+                if let Err(e) = this.agents.update(cx, |h, cx| h.add(agent, cx)) {
+                    window.push_notification(format!("Cannot register agent: {e:#}"), cx);
+                    return;
+                }
+                let session = cx.new(|cx| Session::new(record, cx));
+                this._subscriptions
+                    .extend(Self::watch_session(&session, window, cx));
+                this.sessions.insert(0, session.clone());
+                this.activate(session, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn open_agent_settings(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.new(|cx| {
+            AgentSettings::new(
+                self.agents.clone(),
+                self.mcp.clone(),
+                id.clone(),
+                window,
+                cx,
+            )
+        });
+        self._subscriptions.push(cx.subscribe_in(&view, window, move |this, _, event: &AgentSettingsEvent, window, cx| {
+            let session_id = this.agents.read(cx).entry_for(&id).map(|a| a.record.session_id.clone());
+            let session = session_id.and_then(|sid| this.sessions.iter().find(|s| s.read(cx).id() == sid).cloned());
+            match event {
+                AgentSettingsEvent::GenerateIcon(prompt) => {
+                    if let Some(s) = session {
+                        this.activate(s.clone(), window, cx);
+                        let request = format!("Generate or replace my icon.svg with a self-contained SVG icon based on this description: {prompt}. Use a square viewBox and vector paths/shapes. Do not use external resources or embedded images. Write icon.svg in this repository.");
+                        this.send_text(request, &s, window, cx);
+                    }
+                }
+                AgentSettingsEvent::Remove => {
+                    if let Some(s) = session {
+                        s.update(cx, |s, cx| s.stop(cx));
+                        if let Err(e) = this.agents.update(cx, |h, cx| h.remove(&id, cx)) { window.push_notification(format!("Cannot remove agent: {e:#}"), cx); return; }
+                        this.sessions.retain(|candidate| candidate != &s);
+                        if this.active.as_ref() == Some(&s) {
+                            this.active = None;
+                            this.settings.active_session = None;
+                            if let Some(next) = this.sessions.first().cloned() { this.activate(next, window, cx); }
+                            else { this.save_settings(); }
+                        }
+                    }
+                }
+            }
+            cx.notify();
+        }));
+        window.open_dialog(cx, move |d, _, _| {
+            d.title("Agent settings").w(px(760.)).child(view.clone())
+        });
     }
 
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -398,6 +820,7 @@ impl Workspace {
                 });
             }
         }
+        self.remember_agent_defaults(cx);
         cx.notify();
     }
 
@@ -410,6 +833,7 @@ impl Workspace {
         if let Some(s) = &self.active {
             s.update(cx, |s, cx| s.set_model(provider, model, cx));
         }
+        self.remember_agent_defaults(cx);
         cx.notify();
     }
 
@@ -421,10 +845,12 @@ impl Workspace {
         if let Some(s) = &self.active {
             s.update(cx, |s, cx| s.set_mode(mode, cx));
         }
+        self.remember_agent_defaults(cx);
         cx.notify();
     }
 
     fn activate(&mut self, session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.active_board = None;
         self.settings.active_session = Some(session.read(cx).id().to_string());
         self.save_settings();
         self.active = Some(session);
@@ -501,26 +927,8 @@ impl Workspace {
             }
         };
         self.save_projects();
-        self.new_session_in(&id, window, cx);
-    }
-
-    fn new_session_in(&mut self, project_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.project(project_id) else {
-            return;
-        };
-        let record = SessionRecord::new(project, self.defaults(cx));
-        if let Some(p) = self.projects.iter_mut().find(|p| p.id == project_id)
-            && p.collapsed
-        {
-            p.collapsed = false;
-            self.save_projects();
-        }
-        let session = cx.new(|cx| Session::new(record, cx));
-        session.read(cx).save();
-        let subs = Self::watch_session(&session, window, cx);
-        self._subscriptions.extend(subs);
-        self.sessions.insert(0, session.clone());
-        self.activate(session, window, cx);
+        self.ensure_master(&id, window, cx);
+        self.open_board(&id, cx);
     }
 
     fn toggle_project(&mut self, project_id: &str, cx: &mut Context<Self>) {
@@ -614,8 +1022,28 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.tickets.iter().any(|t| {
+            t.project_id == project_id
+                && (self.ticket_operations.contains(&t.id) || self.merge_assisting.contains(&t.id))
+        }) {
+            window.push_notification("Wait for project operations to finish.", cx);
+            return;
+        }
         for session in self.project_sessions(project_id, cx) {
-            self.delete_session(session, window, cx);
+            session.update(cx, |s, cx| s.stop(cx));
+            let _ = store::delete_session(session.read(cx).id());
+            self.sessions.retain(|s| s != &session);
+            if self.active.as_ref() == Some(&session) {
+                self.active = None;
+            }
+        }
+        for ticket in self.tickets.iter().filter(|t| t.project_id == project_id) {
+            let _ = crate::kanban::remove(&ticket.id);
+        }
+        self.tickets.retain(|t| t.project_id != project_id);
+        if self.settings.active_board.as_deref() == Some(project_id) {
+            self.settings.active_board = None;
+            self.save_settings();
         }
         self.projects.retain(|p| p.id != project_id);
         self.save_projects();
@@ -652,6 +1080,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if session.read(cx).record.project_master || session.read(cx).record.ticket_stage.is_some()
+        {
+            window.push_notification("Project sessions are managed through Kanban.", cx);
+            return;
+        }
         session.update(cx, |s, cx| s.stop(cx));
         let (id, project_id) = {
             let r = &session.read(cx).record;
@@ -677,6 +1110,9 @@ impl Workspace {
     /// How to launch `session`'s harness with its provider and model.
     fn spawn_context(&self, session: &Entity<Session>, cx: &App) -> Result<SpawnContext, String> {
         let r = &session.read(cx).record;
+        if session.read(cx).read_only() {
+            return Err("This session is locked. Open Kanban to continue its workflow.".into());
+        }
         if r.model.is_none() {
             return Err(match self.hub.read(cx).connected_count() {
                 0 => "Connect a provider in Settings → Providers first.".to_string(),
@@ -687,7 +1123,62 @@ impl Workspace {
             self.hub
                 .read(cx)
                 .spawn_context(r.harness, &r.provider, r.model.as_deref())?;
-        (ctx.mcp_servers, ctx.mcp_skipped) = self.mcp.read(cx).resolved();
+        if let Some(id) = &r.agent_id {
+            let agent = self
+                .agents
+                .read(cx)
+                .entry_for(id)
+                .ok_or("Agent is no longer registered.")?;
+            if agent.syncing {
+                return Err("Repository sync is in progress. Send again when it finishes.".into());
+            }
+            if !agent.mcp.read(cx).ready() || !self.mcp.read(cx).ready() {
+                return Err(
+                    "MCP secret values are still loading. Send again when they are ready.".into(),
+                );
+            }
+            let snapshot = agent.snapshot.as_ref().ok_or_else(|| {
+                agent
+                    .error
+                    .clone()
+                    .unwrap_or("Agent configuration is loading.".into())
+            })?;
+            let excluded = snapshot
+                .mcp
+                .servers
+                .iter()
+                .map(|s| s.id.clone())
+                .collect::<Vec<_>>();
+            (ctx.mcp_servers, ctx.mcp_skipped) = self.mcp.read(cx).resolved_excluding(&excluded);
+            let (own, skipped) = agent.mcp.read(cx).resolved();
+            ctx.mcp_servers.extend(own);
+            ctx.mcp_skipped.extend(skipped);
+            ctx.agent_context = Some(snapshot.context.clone());
+        } else {
+            (ctx.mcp_servers, ctx.mcp_skipped) = self.mcp.read(cx).resolved();
+        }
+        if r.ticket_stage == Some(crate::kanban::Stage::Planning) {
+            ctx.agent_context = Some(crate::kanban::PLAN_INSTRUCTIONS.into());
+        } else if r.ticket_stage == Some(crate::kanban::Stage::Merge) {
+            ctx.agent_context = Some("Resolve the pending merge in this ticket worktree and run relevant checks. Commit the resolved merge. Do not push, switch branches, modify Master, or remove the worktree; Wisp manages integration and synchronization.".into());
+        }
+        if r.ticket_stage.is_some() && r.harness_session_id.is_none() && !r.items.is_empty() {
+            let history = r
+                .items
+                .iter()
+                .filter_map(|i| match i {
+                    store::ChatItem::User { text } => Some(format!("User: {text}")),
+                    store::ChatItem::Assistant { text } => Some(format!("Assistant: {text}")),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            ctx.agent_context = Some(format!(
+                "{}\nPrevious conversation (historical context):\n{}",
+                ctx.agent_context.unwrap_or_default(),
+                history
+            ));
+        }
         Ok(ctx)
     }
 
@@ -695,6 +1186,9 @@ impl Workspace {
         let Some(session) = self.active.clone() else {
             return;
         };
+        if session.read(cx).read_only() {
+            return;
+        }
         let text = self.composer.read(cx).value().trim().to_string();
         if text.is_empty() {
             return;
@@ -727,7 +1221,9 @@ impl Workspace {
         };
         self.composer
             .update(cx, |c, cx| c.set_value("", window, cx));
+        self.mark_agent_busy(session, true, cx);
         session.update(cx, |s, cx| s.send(text, &ctx, cx));
+        self.mark_agent_busy(session, session.read(cx).is_busy(), cx);
     }
 
     /// Sends queued message `ix` now, steering the turn in progress.
@@ -736,7 +1232,11 @@ impl Workspace {
             return;
         };
         match self.spawn_context(&session, cx) {
-            Ok(ctx) => session.update(cx, |s, cx| s.steer(ix, &ctx, cx)),
+            Ok(ctx) => {
+                self.mark_agent_busy(&session, true, cx);
+                session.update(cx, |s, cx| s.steer(ix, &ctx, cx));
+                self.mark_agent_busy(&session, session.read(cx).is_busy(), cx);
+            }
             Err(err) => window.push_notification(err, cx),
         }
     }
@@ -776,11 +1276,8 @@ impl Workspace {
                     .gap_1()
                     .px_3()
                     .py_2()
-                    .rounded(theme.radius_lg)
-                    .border_1()
-                    .border_dashed()
-                    .border_color(theme.border)
-                    .bg(theme.muted.opacity(0.4))
+                    .rounded(px(8.))
+                    .bg(theme.muted)
                     .child(
                         h_flex()
                             .gap_2()
@@ -808,7 +1305,7 @@ impl Workspace {
                                     .icon(Icon::new(Lucide::CornerDownRight))
                                     .label("Steer")
                                     .xsmall()
-                                    .ghost()
+                                    .primary()
                                     .tooltip("Send now, into the running turn")
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.steer_queued(ix, window, cx)
@@ -1137,21 +1634,132 @@ impl Workspace {
             )
         };
 
-        let mut list = v_flex()
-            .gap_0p5()
-            .p_2()
-            .child(section("Agents"))
-            .child(hint("Coming soon"))
-            .child(
-                section("Projects").child(
-                    Button::new("add-project")
-                        .icon(IconName::Plus)
-                        .xsmall()
-                        .ghost()
-                        .tooltip("Add project")
-                        .dropdown_menu(add_menu),
-                ),
+        let mut list = v_flex().gap_0p5().p_2().child(
+            section("Agents").child(
+                Button::new("add-agent")
+                    .icon(IconName::Plus)
+                    .xsmall()
+                    .ghost()
+                    .tooltip("New agent")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.open_agent_picker(window, cx)),
+                    ),
+            ),
+        );
+        let entries: Vec<_> = self
+            .agents
+            .read(cx)
+            .entries
+            .iter()
+            .map(|e| {
+                (
+                    e.record.id.clone(),
+                    e.record.session_id.clone(),
+                    e.snapshot.clone(),
+                    e.error.clone(),
+                    e.sync_status.clone(),
+                )
+            })
+            .collect();
+        if entries.is_empty() {
+            list = list.child(hint("Pick a repository to create an agent"));
+        }
+        for (id, session_id, snapshot, error, sync_status) in entries {
+            let session = self
+                .sessions
+                .iter()
+                .find(|s| s.read(cx).id() == session_id)
+                .cloned();
+            let name = snapshot
+                .as_ref()
+                .map(|s| s.config.name.clone())
+                .unwrap_or_else(|| "Loading agent…".into());
+            let active = session
+                .as_ref()
+                .is_some_and(|s| self.active.as_ref() == Some(s));
+            let status = session
+                .as_ref()
+                .map(|s| s.read(cx).status())
+                .unwrap_or(Status::Idle);
+            let detail = error
+                .or_else(|| snapshot.as_ref().and_then(|s| s.icon_error.clone()))
+                .unwrap_or(sync_status);
+            let settings_id = id.clone();
+            list = list.child(
+                h_flex()
+                    .id(SharedString::from(format!("agent-{id}")))
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded(theme.radius)
+                    .cursor_pointer()
+                    .when(active, |d| d.bg(theme.sidebar_accent))
+                    .when(!active, |d| {
+                        d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
+                    })
+                    .child(match snapshot.and_then(|s| s.icon) {
+                        Some(path) => img(path).size(px(22.)).flex_shrink_0().into_any_element(),
+                        None => Icon::new(Lucide::Bot).small().into_any_element(),
+                    })
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .overflow_hidden()
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .overflow_hidden()
+                                    .child(detail),
+                            ),
+                    )
+                    .when(status == Status::Working, |d| {
+                        d.child(Spinner::new().xsmall().color(design::brand(cx).accent))
+                    })
+                    .when(status == Status::NeedsInput, |d| {
+                        d.child(div().text_xs().child("Review"))
+                    })
+                    .when(status == Status::Error, |d| {
+                        d.child(div().text_xs().text_color(theme.danger).child("Error"))
+                    })
+                    .child(
+                        Button::new(SharedString::from(format!("settings-{id}")))
+                            .icon(IconName::Settings)
+                            .xsmall()
+                            .ghost()
+                            .tooltip("Agent settings")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.open_agent_settings(settings_id.clone(), window, cx);
+                            })),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(session) = &session {
+                            this.activate(session.clone(), window, cx);
+                        }
+                    })),
             );
+        }
+        list = list.child(
+            section("Projects").child(
+                Button::new("add-project")
+                    .icon(IconName::Plus)
+                    .xsmall()
+                    .ghost()
+                    .tooltip("Add project")
+                    .dropdown_menu(add_menu),
+            ),
+        );
         let mut projects = self.projects.clone();
         projects.sort_by_key(|p| p.name.to_lowercase());
         if projects.is_empty() {
@@ -1162,7 +1770,24 @@ impl Workspace {
             if project.collapsed {
                 continue;
             }
-            let sessions = self.project_sessions(&project.id, cx);
+            let board_id = project.id.clone();
+            list = list.child(
+                Button::new(SharedString::from(format!("board-{}", project.id)))
+                    .ghost()
+                    .small()
+                    .w_full()
+                    .justify_start()
+                    .pl(px(26.))
+                    .icon(Icon::new(Lucide::Columns3).xsmall())
+                    .label("Kanban")
+                    .when(
+                        self.settings.active_board.as_deref() == Some(&project.id),
+                        |b| b.bg(theme.sidebar_accent),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_board(&board_id, cx))),
+            );
+            let mut sessions = self.project_sessions(&project.id, cx);
+            sessions.sort_by_key(|s| !s.read(cx).record.project_master);
             if sessions.is_empty() {
                 list = list.child(hint("No sessions").pl(px(30.)));
             }
@@ -1292,11 +1917,9 @@ impl Workspace {
             };
             let path = path.clone();
             menu.item(
-                PopupMenuItem::new("New session")
+                PopupMenuItem::new("Open Kanban")
                     .icon(IconName::Plus)
-                    .on_click(action(|this, id, window, cx| {
-                        this.new_session_in(&id, window, cx)
-                    })),
+                    .on_click(action(|this, id, _window, cx| this.open_board(&id, cx))),
             )
             .item(PopupMenuItem::new("Rename…").on_click(action(Workspace::rename_project)))
             .item(
@@ -1383,10 +2006,10 @@ impl Workspace {
                             .icon(IconName::Plus)
                             .xsmall()
                             .ghost()
-                            .tooltip("New session")
+                            .tooltip("Open Kanban")
                             .on_click(cx.listener({
                                 let id = id.clone();
-                                move |this, _, window, cx| this.new_session_in(&id, window, cx)
+                                move |this, _, _window, cx| this.open_board(&id, cx)
                             })),
                     )
                     .child(
@@ -1410,17 +2033,28 @@ impl Workspace {
         let s = session.read(cx);
         let active = self.active.as_ref() == Some(session);
         let status = s.status();
-        let dot = match status {
-            Status::Idle => theme.muted_foreground.opacity(0.4),
-            Status::Working => theme.info,
-            Status::NeedsInput => theme.warning,
-            Status::Error => theme.danger,
+        let brand = design::brand(cx);
+        // Orange means "live": a spinner while working, a ring when the
+        // session waits for you. Idle sessions show nothing.
+        let indicator: AnyElement = match status {
+            Status::Working => Spinner::new()
+                .xsmall()
+                .color(brand.accent)
+                .into_any_element(),
+            Status::NeedsInput => div()
+                .size(px(7.))
+                .rounded_full()
+                .border_1()
+                .border_color(brand.accent)
+                .into_any_element(),
+            Status::Error => div()
+                .size(px(7.))
+                .rounded_full()
+                .bg(theme.danger)
+                .into_any_element(),
+            Status::Idle => div().size(px(7.)).into_any_element(),
         };
-        let indicator: AnyElement = if status == Status::Working {
-            Spinner::new().xsmall().color(theme.info).into_any_element()
-        } else {
-            div().size(px(7.)).rounded_full().bg(dot).into_any_element()
-        };
+        let needs_input = status == Status::NeedsInput;
         let title = s.record.title.clone();
         let age = ago(s.record.updated_at);
         let key = session.entity_id().as_u64();
@@ -1465,10 +2099,20 @@ impl Workspace {
                     .min_w(px(20.))
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
                             .group_hover(group.clone(), |d| d.invisible())
-                            .child(age),
+                            .map(|d| {
+                                if needs_input {
+                                    d.px_1p5()
+                                        .rounded(px(4.))
+                                        .bg(brand.accent_soft)
+                                        .text_color(brand.accent_text)
+                                        .text_xs()
+                                        .font_semibold()
+                                        .child("Review")
+                                } else {
+                                    d.text_xs().text_color(theme.muted_foreground).child(age)
+                                }
+                            }),
                     )
                     .child(
                         div()
@@ -1484,6 +2128,9 @@ impl Workspace {
                                     )
                                     .xsmall()
                                     .ghost()
+                                    .disabled(
+                                        s.record.project_master || s.record.ticket_stage.is_some(),
+                                    )
                                     .tooltip("Delete session")
                                     .on_click(cx.listener({
                                         let session = session.clone();
@@ -1503,6 +2150,14 @@ impl Workspace {
     }
 
     fn render_main(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(id) = self
+            .settings
+            .active_board
+            .clone()
+            .filter(|id| self.project(id).is_some())
+        {
+            return self.render_board(&id, cx);
+        }
         let theme = cx.theme().clone();
         let Some(session) = self.active.clone() else {
             return v_flex()
@@ -1512,10 +2167,18 @@ impl Workspace {
                 .gap_3()
                 .text_color(theme.muted_foreground)
                 .child(app_logo(px(72.)))
-                .child("Create a project to start an agent session")
+                .child("Create an agent or project to start chatting")
                 .child(
                     h_flex()
                         .gap_2()
+                        .child(
+                            Button::new("empty-agent")
+                                .label("New agent")
+                                .secondary()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_agent_picker(window, cx)
+                                })),
+                        )
                         .child(
                             Button::new("empty-folder")
                                 .primary()
@@ -1529,6 +2192,7 @@ impl Workspace {
                             Button::new("empty-clone")
                                 .icon(IconName::Github)
                                 .label("Clone from GitHub")
+                                .secondary()
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_clone_dialog(window, cx)
                                 })),
@@ -1541,7 +2205,13 @@ impl Workspace {
         let busy = s.is_busy();
         let queue = s.queue.clone();
         let status = s.status();
-        let title = s.record.title.clone();
+        let agent_id = s.record.agent_id.clone();
+        let title = agent_id
+            .as_ref()
+            .and_then(|id| self.agents.read(cx).entry_for(id))
+            .and_then(|e| e.snapshot.as_ref())
+            .map(|s| s.config.name.clone())
+            .unwrap_or_else(|| s.record.title.clone());
         let cwd = s.record.cwd.clone();
         let location = match s
             .record
@@ -1598,6 +2268,18 @@ impl Workspace {
                     .text_color(theme.muted_foreground)
                     .child(status_text),
             )
+            .when_some(agent_id, |d, id| {
+                d.child(
+                    Button::new("agent-config")
+                        .icon(IconName::Settings)
+                        .small()
+                        .ghost()
+                        .tooltip("Agent settings")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_agent_settings(id.clone(), window, cx)
+                        })),
+                )
+            })
             .child(
                 Button::new("reveal")
                     .icon(IconName::FolderOpen)
@@ -1710,13 +2392,13 @@ impl Workspace {
                             .when_some(completion, |d, popup| d.child(popup))
                             .child(Textarea::new(&self.composer).appearance(false).token(
                                 |token, _, cx| {
-                                    let primary = cx.theme().primary;
+                                    let brand = design::brand(cx);
                                     InputToken::new(token)
                                         .font_family(cx.theme().mono_font_family.clone())
                                         .when(!token.is_selected(), |t| {
-                                            t.text_color(primary)
-                                                .bg(primary.opacity(0.12))
-                                                .border_color(primary.opacity(0.35))
+                                            t.text_color(brand.accent_text)
+                                                .bg(brand.accent_soft)
+                                                .border_color(brand.accent_soft)
                                         })
                                 },
                             ))
@@ -1747,7 +2429,16 @@ impl Workspace {
             .h_full()
             .child(header)
             .child(transcript)
-            .child(composer)
+            .child(if session.read(cx).read_only() {
+                div()
+                    .p_3()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("Session is read-only. Open Kanban for workflow status and recovery.")
+                    .into_any_element()
+            } else {
+                composer.into_any_element()
+            })
             .into_any_element()
     }
 
@@ -1870,6 +2561,7 @@ impl Workspace {
             });
 
         let mode_button = Button::new("mode-picker")
+            .disabled(record.ticket_stage == Some(crate::kanban::Stage::Planning))
             .ghost()
             .small()
             .icon(mode_icon(&mode))
@@ -1908,6 +2600,7 @@ impl Workspace {
     ) -> AnyElement {
         let selected = self.completion_ix.min(completion.len() - 1);
         let mono = theme.mono_font_family.clone();
+        let accent_text = design::brand(cx).accent_text;
         let muted = |text: String| {
             div()
                 .text_color(theme.muted_foreground)
@@ -1982,8 +2675,7 @@ impl Workspace {
                                     .child(
                                         div()
                                             .when(is_commands, |d| {
-                                                d.font_family(mono.clone())
-                                                    .text_color(theme.primary)
+                                                d.font_family(mono.clone()).text_color(accent_text)
                                             })
                                             .child(title),
                                     )
@@ -2073,5 +2765,103 @@ impl Workspace {
             ));
         }
         None
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod agent_ui_tests {
+    use super::Workspace;
+    use crate::{agent_settings::AgentSettings, assets::Assets, design};
+    use gpui_kit::component::{Theme, ThemeMode, WindowExt as _};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, HeadlessAppContext, ParentElement as _, px, size};
+    use std::{path::PathBuf, sync::Arc, time::Duration};
+
+    /// Run against an isolated, seeded data directory; never touch real app data.
+    #[test]
+    #[ignore = "requires Vulkan and ZEDPILOT_DATA_DIR with an isolated agent fixture"]
+    fn agent_ui_preview() {
+        let data = PathBuf::from(
+            std::env::var("ZEDPILOT_DATA_DIR").expect("Set isolated ZEDPILOT_DATA_DIR"),
+        );
+        assert!(data.to_string_lossy().contains("target/agent-ui-test"));
+        crate::agents::seed_preview(&data).unwrap();
+        let output = data.join("screenshots");
+        std::fs::create_dir_all(&output).unwrap();
+        for (width, height) in [(1240., 820.), (760., 600.)] {
+            for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+                let mut cx = HeadlessAppContext::with_platform(
+                    Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+                    Arc::new(Assets),
+                    gpui_kit::platform::current_headless_renderer,
+                );
+                cx.update(|cx| {
+                    gpui_kit::init(cx);
+                    design::init(cx);
+                    Theme::change(mode, None, cx);
+                });
+                let mut workspace = None;
+                let handle = cx
+                    .open_window(size(px(width), px(height)), |window, cx| {
+                        let view = cx.new(|cx| Workspace::new(window, cx));
+                        workspace = Some(view.clone());
+                        cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+                    })
+                    .unwrap();
+                let workspace = workspace.unwrap();
+                cx.run_until_parked();
+                cx.advance_clock(Duration::from_secs(4));
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.run_until_parked();
+                cx.capture_screenshot(handle.into())
+                    .unwrap()
+                    .save(output.join(format!("agents-{appearance}-{width}.png")))
+                    .unwrap();
+                let settings = cx
+                    .update_window(handle.into(), |_, window, cx| {
+                        workspace.update(cx, |w, cx| {
+                            let id = w
+                                .agents
+                                .read(cx)
+                                .entries
+                                .first()
+                                .expect("Seed an agent fixture")
+                                .record
+                                .id
+                                .clone();
+                            cx.new(|cx| {
+                                AgentSettings::new(w.agents.clone(), w.mcp.clone(), id, window, cx)
+                            })
+                        })
+                    })
+                    .unwrap();
+                cx.update_window(handle.into(), |_, window, cx| {
+                    let settings = settings.clone();
+                    window.open_dialog(cx, move |d, _, _| {
+                        d.title("Agent settings")
+                            .w(px(720.))
+                            .child(settings.clone())
+                    });
+                })
+                .unwrap();
+                for tab in 0..6 {
+                    cx.update_window(handle.into(), |_, window, cx| {
+                        settings.update(cx, |s, cx| s.preview_tab(tab, window, cx));
+                        window.render_frame(cx);
+                    })
+                    .unwrap();
+                    cx.run_until_parked();
+                    cx.advance_clock(Duration::from_millis(250));
+                    cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                        .unwrap();
+                    cx.capture_screenshot(handle.into())
+                        .unwrap()
+                        .save(output.join(format!("settings-{tab}-{appearance}-{width}.png")))
+                        .unwrap();
+                }
+            }
+        }
     }
 }

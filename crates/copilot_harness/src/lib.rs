@@ -23,7 +23,11 @@ pub fn find_copilot_binary() -> Option<PathBuf> {
 const MODE_URI: &str = "https://agentclientprotocol.com/protocol/session-modes#";
 
 const MODES: [(&str, &str, &str); 3] = [
-    ("agent", "Agent", "Ask before running commands or editing files"),
+    (
+        "agent",
+        "Agent",
+        "Ask before running commands or editing files",
+    ),
     ("plan", "Plan", "Plan multi-step work before making changes"),
     (
         "autopilot",
@@ -682,7 +686,11 @@ fn tool_content(content: &Value) -> String {
 /// Maps an ACP tool call onto a Claude Code tool name and input.
 fn map_tool(call: &Value) -> (String, Value) {
     let raw = &call["rawInput"];
-    let mut input = if raw.is_object() { raw.clone() } else { json!({}) };
+    let mut input = if raw.is_object() {
+        raw.clone()
+    } else {
+        json!({})
+    };
     let path = raw["path"]
         .as_str()
         .or_else(|| raw["file_path"].as_str())
@@ -735,7 +743,9 @@ mod tests {
         assert_eq!(h.normalize_mode("acceptEdits"), "agent");
         assert_eq!(h.normalize_mode("full-access"), "autopilot");
         assert_eq!(
-            current_mode(&json!({"configOptions": [{"id": "mode", "currentValue": format!("{MODE_URI}autopilot")}]})),
+            current_mode(
+                &json!({"configOptions": [{"id": "mode", "currentValue": format!("{MODE_URI}autopilot")}]})
+            ),
             Some("autopilot".into())
         );
     }

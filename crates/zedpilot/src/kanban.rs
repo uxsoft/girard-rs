@@ -1,0 +1,764 @@
+//! Persisted ticket state and restartable Git operations. No UI or model calls.
+use crate::{
+    agents::git,
+    store::{self, ChatItem, ProjectRecord, SessionDefaults, SessionRecord},
+};
+use agent_core::HarnessKind;
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Stage {
+    #[default]
+    Todo,
+    Planning,
+    InProgress,
+    Merge,
+    Done,
+}
+impl Stage {
+    pub const ALL: [Self; 5] = [
+        Self::Todo,
+        Self::Planning,
+        Self::InProgress,
+        Self::Merge,
+        Self::Done,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Todo => "To Do",
+            Self::Planning => "Planning",
+            Self::InProgress => "In Progress",
+            Self::Merge => "Merge",
+            Self::Done => "Done",
+        }
+    }
+    pub fn next(self) -> Option<Self> {
+        match self {
+            Self::Todo => Some(Self::Planning),
+            Self::Planning => Some(Self::InProgress),
+            Self::InProgress => Some(Self::Merge),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MergeStep {
+    #[default]
+    Commit,
+    Integrate,
+    Push,
+    UpdateMaster,
+    Cleanup,
+    Complete,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Ticket {
+    pub id: String,
+    pub project_id: String,
+    pub title: String,
+    pub prompt: String,
+    pub harness: HarnessKind,
+    pub provider: String,
+    pub model: Option<String>,
+    pub execution_mode: String,
+    pub stage: Stage,
+    pub session_id: String,
+    pub worktree: PathBuf,
+    pub branch: String,
+    pub base: Option<String>,
+    pub prepared: bool,
+    pub initial_sent: bool,
+    #[serde(default)]
+    pub conflict_prompt_sent: bool,
+    pub step: MergeStep,
+    pub integration: Option<String>,
+    pub target: Option<String>,
+    pub error: Option<String>,
+}
+impl Ticket {
+    pub fn new(
+        project: &ProjectRecord,
+        title: String,
+        prompt: String,
+        defaults: SessionDefaults,
+    ) -> Self {
+        let id = uuid::Uuid::new_v4().to_string();
+        Self {
+            worktree: store::data_dir()
+                .join("worktrees")
+                .join(&project.id)
+                .join(&id),
+            branch: format!("wisp/{id}"),
+            id,
+            project_id: project.id.clone(),
+            title,
+            prompt,
+            harness: defaults.harness,
+            provider: defaults.provider,
+            model: defaults.model,
+            execution_mode: defaults.mode,
+            stage: Stage::Todo,
+            session_id: uuid::Uuid::new_v4().to_string(),
+            base: None,
+            prepared: false,
+            initial_sent: false,
+            conflict_prompt_sent: false,
+            step: MergeStep::Commit,
+            integration: None,
+            target: None,
+            error: None,
+        }
+    }
+    pub fn defaults(&self) -> SessionDefaults {
+        SessionDefaults {
+            harness: self.harness,
+            provider: self.provider.clone(),
+            model: self.model.clone(),
+            mode: self.execution_mode.clone(),
+        }
+    }
+    pub fn save(&self) -> Result<()> {
+        store::write_atomic(&ticket_path(&self.id), &serde_json::to_vec_pretty(self)?)
+    }
+}
+fn ticket_path(id: &str) -> PathBuf {
+    store::data_dir().join("tickets").join(format!("{id}.json"))
+}
+pub fn load() -> Result<Vec<Ticket>> {
+    let dir = store::data_dir().join("tickets");
+    if !dir.exists() {
+        return Ok(vec![]);
+    }
+    let mut out = vec![];
+    for entry in std::fs::read_dir(dir)? {
+        let p = entry?.path();
+        if p.extension().is_some_and(|e| e == "json") {
+            out.push(
+                serde_json::from_slice(&std::fs::read(&p)?)
+                    .with_context(|| format!("Reading {}", p.display()))?,
+            );
+        }
+    }
+    out.sort_by(|a: &Ticket, b| a.id.cmp(&b.id));
+    Ok(out)
+}
+pub fn remove(id: &str) -> Result<()> {
+    std::fs::remove_file(ticket_path(id)).context("Removing ticket metadata")
+}
+fn text(path: &Path, args: &[&str]) -> Result<String> {
+    Ok(String::from_utf8(git(path, args)?)?.trim().to_string())
+}
+fn head(path: &Path) -> Result<String> {
+    text(path, &["rev-parse", "HEAD"])
+}
+fn clean(path: &Path) -> Result<bool> {
+    Ok(git(path, &["status", "--porcelain", "--untracked-files=all"])?.is_empty())
+}
+pub fn target(project: &ProjectRecord) -> Result<String> {
+    let branch = if let Some(b) = &project.target_branch {
+        b.clone()
+    } else {
+        let reference = text(&project.path, &["symbolic-ref", &format!("refs/remotes/{}/HEAD",project.remote)])
+            .context("Set the merge target in Kanban → Repository settings; the remote default branch is unknown")?;
+        reference
+            .strip_prefix(&format!("refs/remotes/{}/", project.remote))
+            .context("Invalid remote default branch")?
+            .to_string()
+    };
+    git(&project.path, &["check-ref-format", "--branch", &branch])?;
+    ensure!(!branch.starts_with('-'), "Invalid target branch");
+    ensure!(
+        !project.remote.starts_with('-') && !project.remote.is_empty(),
+        "Invalid remote"
+    );
+    Ok(branch)
+}
+pub fn prepare(project: &ProjectRecord, ticket: &mut Ticket) -> Result<()> {
+    if ticket.prepared {
+        ensure!(
+            ticket.worktree.join(".git").exists(),
+            "Ticket worktree is missing"
+        );
+        return Ok(());
+    }
+    if ticket.base.is_none() {
+        let branch = target(project)?;
+        // Fetch before recording the immutable starting point.
+        git(&project.path, &["fetch", &project.remote, &branch])?;
+        ticket.base = Some(text(&project.path, &["rev-parse", "FETCH_HEAD"])?);
+        ticket.save()?;
+    }
+    let path = ticket.worktree.to_str().context("Non-UTF8 worktree path")?;
+    if ticket.worktree.join(".git").exists() {
+        ensure!(
+            text(&ticket.worktree, &["symbolic-ref", "--short", "HEAD"])? == ticket.branch,
+            "Unexpected branch in ticket worktree"
+        );
+    } else {
+        if let Some(parent) = ticket.worktree.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let reference = format!("refs/heads/{}", ticket.branch);
+        if git(&project.path, &["show-ref", "--verify", &reference]).is_ok() {
+            git(&project.path, &["worktree", "add", path, &ticket.branch])?;
+        } else {
+            git(
+                &project.path,
+                &[
+                    "worktree",
+                    "add",
+                    "-b",
+                    &ticket.branch,
+                    path,
+                    ticket.base.as_deref().unwrap(),
+                ],
+            )?;
+        }
+    }
+    ticket.prepared = true;
+    ticket.error = None;
+    ticket.save()
+}
+pub fn master_ready(project: &ProjectRecord, branch: &str) -> Result<()> {
+    ensure!(
+        text(&project.path, &["symbolic-ref", "--short", "HEAD"])? == branch,
+        "Master must be on {branch}; switch its branch before merging"
+    );
+    ensure!(
+        clean(&project.path)?,
+        "Master has uncommitted files; commit or move them before merging"
+    );
+    Ok(())
+}
+fn checkpoint(ticket: &mut Ticket, step: MergeStep) -> Result<()> {
+    ticket.step = step;
+    ticket.save()
+}
+/// Each phase reconciles Git state, so a crash between a side effect and its checkpoint is safe.
+pub fn merge(project: &ProjectRecord, ticket: &mut Ticket) -> Result<()> {
+    if ticket.target.is_none() {
+        ticket.target = Some(target(project)?);
+        ticket.save()?;
+    }
+    let branch = ticket.target.clone().unwrap();
+    master_ready(project, &branch)?;
+    let path = &ticket.worktree.clone();
+    if ticket.step == MergeStep::Commit {
+        if !clean(path)? {
+            git(path, &["add", "--all"])?;
+            git(path, &["commit", "-m", &ticket.title])?;
+        }
+        checkpoint(ticket, MergeStep::Integrate)?;
+    }
+    if ticket.step == MergeStep::Integrate {
+        ensure!(
+            git(path, &["diff", "--name-only", "--diff-filter=U"])?.is_empty(),
+            "Resolve merge conflicts in the ticket session, commit, then Retry merge"
+        );
+        // A pending merge needs a commit, even when all conflicts have been staged.
+        if git(path, &["rev-parse", "--verify", "MERGE_HEAD"]).is_ok() {
+            bail!("Finish the merge commit in the ticket session, then Retry merge");
+        }
+        ensure!(
+            clean(path)?,
+            "Commit ticket changes before retrying the merge"
+        );
+        git(path, &["fetch", &project.remote, &branch])?;
+        let remote_head = text(path, &["rev-parse", "FETCH_HEAD"])?;
+        // Preserve locally committed Master work without rewriting it.
+        ensure!(
+            git(
+                path,
+                &[
+                    "merge-base",
+                    "--is-ancestor",
+                    &head(&project.path)?,
+                    &remote_head
+                ]
+            )
+            .is_ok(),
+            "Master has unpublished or diverged commits; synchronize Master first"
+        );
+        let ticket_head = text(path, &["rev-parse", &ticket.branch])?;
+        let current = head(path)?;
+        let detached = git(path, &["symbolic-ref", "--quiet", "HEAD"]).is_err();
+        // Reuse a completed integration after a crash or agent conflict resolution.
+        let integrated = detached
+            && git(
+                path,
+                &["merge-base", "--is-ancestor", &ticket_head, &current],
+            )
+            .is_ok()
+            && git(
+                path,
+                &["merge-base", "--is-ancestor", &remote_head, &current],
+            )
+            .is_ok();
+        if !integrated {
+            if !detached {
+                git(path, &["checkout", "--detach", &remote_head])?;
+            } else if git(path, &["merge-base", "--is-ancestor", &remote_head, "HEAD"]).is_err() {
+                git(
+                    path,
+                    &[
+                        "merge",
+                        "--no-ff",
+                        "-m",
+                        "Update merge target",
+                        &remote_head,
+                    ],
+                )?;
+            }
+            git(
+                path,
+                &[
+                    "merge",
+                    "--no-ff",
+                    "-m",
+                    &format!("Merge ticket: {}", ticket.title),
+                    &ticket.branch,
+                ],
+            )?;
+        }
+        ticket.integration = Some(head(path)?);
+        // Anchor detached integration commits across restarts and eventual cleanup.
+        git(
+            path,
+            &[
+                "update-ref",
+                &format!("refs/wisp/merges/{}", ticket.id),
+                ticket.integration.as_deref().unwrap(),
+            ],
+        )?;
+        checkpoint(ticket, MergeStep::Push)?;
+    }
+    if ticket.step == MergeStep::Push {
+        let commit = ticket
+            .integration
+            .as_deref()
+            .context("Missing integration commit")?;
+        if let Err(error) = git(
+            path,
+            &[
+                "push",
+                &project.remote,
+                &format!("{commit}:refs/heads/{branch}"),
+            ],
+        ) {
+            checkpoint(ticket, MergeStep::Integrate)?;
+            return Err(error);
+        }
+        checkpoint(ticket, MergeStep::UpdateMaster)?;
+    }
+    if ticket.step == MergeStep::UpdateMaster {
+        master_ready(project, &branch)?;
+        git(
+            &project.path,
+            &["pull", "--ff-only", &project.remote, &branch],
+        )?;
+        ensure!(
+            git(
+                &project.path,
+                &[
+                    "merge-base",
+                    "--is-ancestor",
+                    ticket
+                        .integration
+                        .as_deref()
+                        .context("Missing integration commit")?,
+                    "HEAD"
+                ]
+            )
+            .is_ok(),
+            "Master does not contain the ticket merge"
+        );
+        checkpoint(ticket, MergeStep::Cleanup)?;
+    }
+    if ticket.step == MergeStep::Cleanup {
+        if path.exists() {
+            ensure!(clean(path)?, "Worktree has remaining files; cleanup paused");
+            ensure!(
+                git(
+                    path,
+                    &["ls-files", "--others", "--ignored", "--exclude-standard"]
+                )?
+                .is_empty(),
+                "Worktree contains ignored files; remove or move them before retrying cleanup"
+            );
+            git(
+                &project.path,
+                &[
+                    "worktree",
+                    "remove",
+                    path.to_str().context("Non-UTF8 worktree path")?,
+                ],
+            )?;
+        }
+        ticket.stage = Stage::Done;
+        ticket.error = None;
+        checkpoint(ticket, MergeStep::Complete)?;
+    }
+    Ok(())
+}
+
+pub const PLAN_INSTRUCTIONS: &str = "This is a Kanban planning session. Investigate, interrogate the user about material uncertainties, and prepare a decision-complete plan. Do not implement. Ask questions through the harness question tool. Once all questions are resolved, return the complete final plan inside <wisp_plan> and </wisp_plan> tags, and use the native plan proposal mechanism if available. Remain in plan mode until the user moves the ticket to In Progress in Wisp. Every subsequent planning discussion requires a new final plan.";
+pub fn extract_plan(text: &str) -> Option<String> {
+    let (_, tail) = text.rsplit_once("<wisp_plan>")?;
+    let (plan, _) = tail.split_once("</wisp_plan>")?;
+    (!plan.trim().is_empty()).then(|| plan.trim().to_string())
+}
+
+/// Metadata migration; the UI prepares converted worktrees in the background before chats can run.
+pub fn migrate(
+    projects: &mut [ProjectRecord],
+    records: &mut Vec<SessionRecord>,
+    tickets: &mut Vec<Ticket>,
+    defaults: SessionDefaults,
+) -> Result<()> {
+    if !projects.iter().any(|p| p.master_session_id.is_none()) {
+        return Ok(());
+    }
+    let backup = store::data_dir().join("backups/pre-kanban.json");
+    if !backup.exists() {
+        store::write_atomic(
+            &backup,
+            &serde_json::to_vec_pretty(&(projects.to_vec(), records.clone()))?,
+        )?;
+    }
+    for project in projects
+        .iter_mut()
+        .filter(|p| p.master_session_id.is_none())
+    {
+        let master = records
+            .iter()
+            .filter(|r| r.project_id.as_deref() == Some(&project.id) && r.ticket_stage.is_none())
+            .max_by_key(|r| r.updated_at)
+            .map(|r| r.id.clone());
+        let master = master.unwrap_or_else(|| {
+            let r = SessionRecord::new(project, defaults.clone());
+            let id = r.id.clone();
+            records.push(r);
+            id
+        });
+        for record in records
+            .iter_mut()
+            .filter(|r| r.project_id.as_deref() == Some(&project.id))
+        {
+            if record.id == master {
+                record.title = "Master".into();
+                record.project_master = true;
+                record.workflow_blocked = false;
+            } else {
+                if !tickets.iter().any(|t| t.session_id == record.id) {
+                    let prompt = record
+                        .items
+                        .iter()
+                        .find_map(|i| {
+                            if let ChatItem::User { text } = i {
+                                Some(text.clone())
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or_else(|| record.title.clone());
+                    let mut ticket = Ticket::new(
+                        project,
+                        record.title.clone(),
+                        prompt,
+                        SessionDefaults {
+                            harness: record.harness,
+                            provider: record.provider.clone(),
+                            model: record.model.clone(),
+                            mode: record.mode.clone(),
+                        },
+                    );
+                    if Some(ticket.execution_mode.clone())
+                        == crate::harnesses::get(ticket.harness).plan_mode()
+                    {
+                        ticket.execution_mode =
+                            crate::harnesses::get(ticket.harness).default_mode();
+                    }
+                    ticket.stage = Stage::InProgress;
+                    ticket.session_id = record.id.clone();
+                    ticket.initial_sent = true;
+                    ticket.base = head(&project.path).ok();
+                    if ticket.base.is_none() {
+                        ticket.error = Some("Migration requires a committed Git checkout".into());
+                    }
+                    ticket.save()?;
+                    tickets.push(ticket);
+                }
+                let ticket = tickets.iter().find(|t| t.session_id == record.id).unwrap();
+                record.cwd = ticket.worktree.clone();
+                record.ticket_stage = Some(Stage::InProgress);
+                record.workflow_blocked = true;
+                record.harness_session_id = None;
+                record.mode = ticket.execution_mode.clone();
+            }
+            store::save_session(record)?;
+        }
+        project.master_session_id = Some(master);
+    }
+    store::save_projects(projects)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Repo {
+        _temp: tempfile::TempDir,
+        _data: store::TestDataDir,
+        project: ProjectRecord,
+        remote: PathBuf,
+    }
+    impl Repo {
+        fn new() -> Self {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            let data = store::TestDataDir::new(root.join("data"));
+            let remote = root.join("remote.git");
+            let checkout = root.join("checkout");
+            git(
+                root,
+                &[
+                    "init",
+                    "--bare",
+                    "--initial-branch=main",
+                    remote.to_str().unwrap(),
+                ],
+            )
+            .unwrap();
+            git(
+                root,
+                &[
+                    "clone",
+                    remote.to_str().unwrap(),
+                    checkout.to_str().unwrap(),
+                ],
+            )
+            .unwrap();
+            git(&checkout, &["config", "user.name", "Wisp test"]).unwrap();
+            git(&checkout, &["config", "user.email", "test@example.invalid"]).unwrap();
+            std::fs::write(checkout.join("file.txt"), "original\n").unwrap();
+            git(&checkout, &["add", "."]).unwrap();
+            git(&checkout, &["commit", "-m", "initial"]).unwrap();
+            git(&checkout, &["push", "-u", "origin", "main"]).unwrap();
+            git(&checkout, &["remote", "set-head", "origin", "main"]).unwrap();
+            let project = ProjectRecord::new("Test".into(), checkout);
+            Self {
+                _temp: temp,
+                _data: data,
+                project,
+                remote,
+            }
+        }
+        fn ticket(&self) -> Ticket {
+            Ticket::new(
+                &self.project,
+                "Build feature".into(),
+                "Implement feature".into(),
+                SessionDefaults::default(),
+            )
+        }
+    }
+    #[test]
+    fn full_workflow_is_isolated_and_retryable() {
+        let r = Repo::new();
+        let mut t = r.ticket();
+        prepare(&r.project, &mut t).unwrap();
+        let initial = head(&t.worktree).unwrap();
+        prepare(&r.project, &mut t).unwrap();
+        assert_eq!(head(&t.worktree).unwrap(), initial);
+        std::fs::write(t.worktree.join("feature.txt"), "done").unwrap();
+        assert!(!r.project.path.join("feature.txt").exists());
+        t.stage = Stage::Merge;
+        merge(&r.project, &mut t).unwrap();
+        assert_eq!(t.stage, Stage::Done);
+        assert!(!t.worktree.exists());
+        assert!(r.project.path.join("feature.txt").exists());
+        let merged = head(&r.project.path).unwrap();
+        assert_eq!(text(&r.remote, &["rev-parse", "main"]).unwrap(), merged);
+        assert_eq!(
+            text(
+                &r.project.path,
+                &["rev-list", "--parents", "-n", "1", "HEAD"]
+            )
+            .unwrap()
+            .split_whitespace()
+            .count(),
+            3
+        );
+        merge(&r.project, &mut t).unwrap();
+        assert_eq!(head(&r.project.path).unwrap(), merged);
+        assert_eq!(load().unwrap()[0].stage, Stage::Done);
+    }
+    #[test]
+    fn dirty_master_blocks_without_touching_work() {
+        let r = Repo::new();
+        let mut t = r.ticket();
+        prepare(&r.project, &mut t).unwrap();
+        std::fs::write(r.project.path.join("local.txt"), "keep").unwrap();
+        let original = head(&r.project.path).unwrap();
+        assert!(
+            merge(&r.project, &mut t)
+                .unwrap_err()
+                .to_string()
+                .contains("uncommitted")
+        );
+        assert_eq!(head(&r.project.path).unwrap(), original);
+        assert_eq!(
+            std::fs::read_to_string(r.project.path.join("local.txt")).unwrap(),
+            "keep"
+        );
+        assert!(t.worktree.exists());
+    }
+    #[test]
+    fn conflicts_preserve_worktree_and_accept_agent_resolution() {
+        let r = Repo::new();
+        let mut t = r.ticket();
+        prepare(&r.project, &mut t).unwrap();
+        std::fs::write(t.worktree.join("file.txt"), "ticket\n").unwrap();
+        std::fs::write(r.project.path.join("file.txt"), "main\n").unwrap();
+        git(&r.project.path, &["commit", "-am", "main change"]).unwrap();
+        git(&r.project.path, &["push"]).unwrap();
+        t.stage = Stage::Merge;
+        assert!(merge(&r.project, &mut t).is_err());
+        assert_eq!(t.step, MergeStep::Integrate);
+        assert!(
+            !git(&t.worktree, &["diff", "--name-only", "--diff-filter=U"])
+                .unwrap()
+                .is_empty()
+        );
+        std::fs::write(t.worktree.join("file.txt"), "resolved\n").unwrap();
+        git(&t.worktree, &["add", "file.txt"]).unwrap();
+        git(&t.worktree, &["commit", "-m", "resolve conflict"]).unwrap();
+        merge(&r.project, &mut t).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(r.project.path.join("file.txt")).unwrap(),
+            "resolved\n"
+        );
+    }
+    #[test]
+    fn push_failure_and_cleanup_failure_are_resumable() {
+        let r = Repo::new();
+        let mut t = r.ticket();
+        prepare(&r.project, &mut t).unwrap();
+        std::fs::write(t.worktree.join("new.txt"), "feature").unwrap();
+        git(
+            &r.project.path,
+            &[
+                "remote",
+                "set-url",
+                "--push",
+                "origin",
+                "/missing/wisp-test-remote",
+            ],
+        )
+        .unwrap();
+        assert!(merge(&r.project, &mut t).is_err());
+        assert_eq!(t.step, MergeStep::Integrate);
+        let integration = head(&t.worktree).unwrap();
+        git(
+            &r.project.path,
+            &[
+                "remote",
+                "set-url",
+                "--push",
+                "origin",
+                r.remote.to_str().unwrap(),
+            ],
+        )
+        .unwrap();
+        std::fs::write(t.worktree.join(".gitignore"), "cache/\n").unwrap();
+        git(&t.worktree, &["add", ".gitignore"]).unwrap();
+        git(&t.worktree, &["commit", "-m", "ignore cache"]).unwrap();
+        std::fs::create_dir(t.worktree.join("cache")).unwrap();
+        std::fs::write(t.worktree.join("cache/output"), "keep").unwrap();
+        assert!(
+            merge(&r.project, &mut t)
+                .unwrap_err()
+                .to_string()
+                .contains("ignored")
+        );
+        assert_eq!(t.step, MergeStep::Cleanup);
+        assert!(t.worktree.exists());
+        assert!(
+            git(
+                &r.project.path,
+                &["merge-base", "--is-ancestor", &integration, "HEAD"]
+            )
+            .is_ok()
+        );
+        std::fs::remove_file(t.worktree.join("cache/output")).unwrap();
+        std::fs::remove_dir(t.worktree.join("cache")).unwrap();
+        merge(&r.project, &mut t).unwrap();
+        assert_eq!(t.stage, Stage::Done);
+    }
+    #[test]
+    fn two_tickets_integrate_sequentially_from_the_same_base() {
+        let r = Repo::new();
+        let mut a = r.ticket();
+        let mut b = r.ticket();
+        prepare(&r.project, &mut a).unwrap();
+        prepare(&r.project, &mut b).unwrap();
+        std::fs::write(a.worktree.join("a"), "a").unwrap();
+        std::fs::write(b.worktree.join("b"), "b").unwrap();
+        merge(&r.project, &mut a).unwrap();
+        merge(&r.project, &mut b).unwrap();
+        assert!(r.project.path.join("a").exists());
+        assert!(r.project.path.join("b").exists());
+    }
+    #[test]
+    fn migration_preserves_history_and_uncommitted_files() {
+        let r = Repo::new();
+        let mut old = SessionRecord::new(&r.project, SessionDefaults::default());
+        old.title = "Old task".into();
+        old.items.push(ChatItem::User {
+            text: "task".into(),
+        });
+        old.harness_session_id = Some("old-resume".into());
+        let recent = SessionRecord::new(&r.project, SessionDefaults::default());
+        let master_id = recent.id.clone();
+        let old_id = old.id.clone();
+        let mut records = vec![old, recent];
+        let mut projects = vec![r.project.clone()];
+        let mut tickets = vec![];
+        std::fs::write(r.project.path.join("dirty"), "preserve").unwrap();
+        migrate(
+            &mut projects,
+            &mut records,
+            &mut tickets,
+            SessionDefaults::default(),
+        )
+        .unwrap();
+        assert_eq!(projects[0].master_session_id.as_ref(), Some(&master_id));
+        assert_eq!(tickets.len(), 1);
+        assert_eq!(tickets[0].session_id, old_id);
+        assert_eq!(records[0].items.len(), 1);
+        assert_eq!(records[0].harness_session_id, None);
+        prepare(&projects[0], &mut tickets[0]).unwrap();
+        assert!(!tickets[0].worktree.join("dirty").exists());
+        assert!(r.project.path.join("dirty").exists());
+        migrate(
+            &mut projects,
+            &mut records,
+            &mut tickets,
+            SessionDefaults::default(),
+        )
+        .unwrap();
+        assert_eq!(tickets.len(), 1);
+        assert!(store::data_dir().join("backups/pre-kanban.json").exists());
+    }
+    #[test]
+    fn explicit_plan_only() {
+        assert_eq!(extract_plan("ordinary response"), None);
+        assert_eq!(extract_plan("<wisp_plan>unfinished"), None);
+        assert_eq!(extract_plan("<wisp_plan> </wisp_plan>"), None);
+        assert_eq!(
+            extract_plan("<wisp_plan>Do the work</wisp_plan>"),
+            Some("Do the work".into())
+        );
+    }
+}

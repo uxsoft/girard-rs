@@ -62,7 +62,9 @@ impl Provider for OpenAiCompatibleProvider {
     fn connect(&self) -> BoxFuture<'_, Result<Option<Connection>>> {
         Box::pin(async move {
             let id = self.config.id.clone();
-            let key = crate::blocking(move || load_key(&id)).await?.unwrap_or_default();
+            let key = crate::blocking(move || load_key(&id))
+                .await?
+                .unwrap_or_default();
             let upstream = Arc::new(OpenAiUpstream::new(
                 &self.config.base_url,
                 &key,
@@ -93,7 +95,9 @@ impl Provider for OpenAiCompatibleProvider {
                 return Ok(None);
             }
             let id = self.config.id.clone();
-            let key = crate::blocking(move || load_key(&id)).await?.unwrap_or_default();
+            let key = crate::blocking(move || load_key(&id))
+                .await?
+                .unwrap_or_default();
             let url = format!("{}/key", self.config.base_url.trim_end_matches('/'));
             let v: serde_json::Value = reqwest::Client::new()
                 .get(&url)

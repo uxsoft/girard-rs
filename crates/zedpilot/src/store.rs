@@ -89,12 +89,23 @@ pub enum ChatItem {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SessionRecord {
+    #[serde(default)]
+    pub ticket_stage: Option<crate::kanban::Stage>,
+    #[serde(default)]
+    pub final_plan: Option<String>,
+    #[serde(default)]
+    pub project_master: bool,
+    #[serde(default)]
+    pub workflow_blocked: bool,
     pub id: String,
     pub title: String,
     pub cwd: PathBuf,
-    /// The project this session belongs to; its `cwd` is the project's path.
+    /// Owning project. Ticket sessions use a worktree; Master uses the project path.
     #[serde(default)]
     pub project_id: Option<String>,
+    /// Persistent agent ownership; agent transcripts remain local.
+    #[serde(default)]
+    pub agent_id: Option<String>,
     /// The agent CLI; fixed once the conversation has started.
     #[serde(default)]
     pub harness: HarnessKind,
@@ -134,8 +145,13 @@ impl SessionRecord {
         Self {
             id: uuid::Uuid::new_v4().to_string(),
             title: "New session".into(),
+            ticket_stage: None,
+            final_plan: None,
+            project_master: false,
+            workflow_blocked: false,
             cwd: project.path.clone(),
             project_id: Some(project.id.clone()),
+            agent_id: None,
             harness: defaults.harness,
             provider: defaults.provider,
             model: defaults.model,
@@ -151,6 +167,12 @@ impl SessionRecord {
 /// A named folder the user works in; sessions are listed under it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProjectRecord {
+    #[serde(default)]
+    pub master_session_id: Option<String>,
+    #[serde(default)]
+    pub target_branch: Option<String>,
+    #[serde(default = "default_remote")]
+    pub remote: String,
     pub id: String,
     pub name: String,
     pub path: PathBuf,
@@ -160,12 +182,19 @@ pub struct ProjectRecord {
     pub collapsed: bool,
 }
 
+fn default_remote() -> String {
+    "origin".into()
+}
+
 impl ProjectRecord {
     pub fn new(name: String, path: PathBuf) -> Self {
         Self {
             id: uuid::Uuid::new_v4().to_string(),
             name,
             path,
+            master_session_id: None,
+            target_branch: None,
+            remote: default_remote(),
             created_at: Utc::now(),
             collapsed: false,
         }
@@ -181,6 +210,9 @@ pub fn assign_projects(
 ) -> Vec<usize> {
     let mut changed = Vec::new();
     for (ix, session) in sessions.iter_mut().enumerate() {
+        if session.agent_id.is_some() {
+            continue;
+        }
         let known = session
             .project_id
             .as_ref()
@@ -233,6 +265,8 @@ pub struct Settings {
     #[serde(default, skip_serializing)]
     last_mode: Option<String>,
     pub active_session: Option<String>,
+    #[serde(default)]
+    pub active_board: Option<String>,
     /// The most recent slash-command list per harness, shown until the
     /// active session's own process reports one.
     #[serde(default)]
@@ -244,7 +278,33 @@ pub struct Settings {
     pub clone_dir: Option<PathBuf>,
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_DATA_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) struct TestDataDir(Option<PathBuf>);
+
+#[cfg(test)]
+impl TestDataDir {
+    pub fn new(path: PathBuf) -> Self {
+        Self(TEST_DATA_DIR.with(|current| current.replace(Some(path))))
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestDataDir {
+    fn drop(&mut self) {
+        TEST_DATA_DIR.with(|current| current.replace(self.0.take()));
+    }
+}
+
 pub fn data_dir() -> PathBuf {
+    #[cfg(test)]
+    if let Some(path) = TEST_DATA_DIR.with(|current| current.borrow().clone()) {
+        return path;
+    }
     std::env::var_os("ZEDPILOT_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
@@ -491,6 +551,20 @@ mod tests {
         let back = serde_json::to_value(&s).unwrap();
         assert!(back.get("last_mode").is_none());
         assert_eq!(back["last_modes"]["claude-code"], "Plan");
+    }
+
+    #[test]
+    fn agent_sessions_remain_independent_of_projects() {
+        let mut agent = session("/r/agent", None);
+        agent.agent_id = Some("agent-1".into());
+        let mut records = vec![agent];
+        let mut projects = Vec::new();
+        assert!(assign_projects(&mut projects, &mut records).is_empty());
+        assert!(projects.is_empty());
+        assert!(records[0].project_id.is_none());
+        let restored: SessionRecord =
+            serde_json::from_slice(&serde_json::to_vec(&records[0]).unwrap()).unwrap();
+        assert_eq!(restored.agent_id.as_deref(), Some("agent-1"));
     }
 
     #[test]

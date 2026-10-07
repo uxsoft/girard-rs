@@ -17,7 +17,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use providers::{Provider, Usage, UsageMeter, api_cost, money};
 
-use crate::{assets::BrandIcon, chat::human_tokens, provider_hub::ProviderHub};
+use crate::{assets::BrandIcon, chat::human_tokens, design, provider_hub::ProviderHub};
 
 /// The provider's logo: the brand for subscriptions, a globe for endpoints.
 pub fn provider_icon(provider: &dyn Provider) -> Icon {
@@ -69,7 +69,7 @@ impl UsagePanel {
         let color = match meter.used_percent {
             p if p >= 90. => theme.danger,
             p if p >= 75. => theme.warning,
-            _ => theme.primary,
+            _ => Hsla::from(rgb(design::ACCENT)),
         };
         v_flex()
             .gap_1()

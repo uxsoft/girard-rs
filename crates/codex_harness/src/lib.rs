@@ -653,8 +653,7 @@ impl Driver {
             }
             _ => {
                 tracing::debug!("codex: unsupported request {method}");
-                self.rpc
-                    .respond_error(id, -32601, "not supported by Wisp");
+                self.rpc.respond_error(id, -32601, "not supported by Wisp");
             }
         }
     }

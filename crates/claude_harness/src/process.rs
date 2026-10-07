@@ -15,9 +15,7 @@ use tokio::{
     sync::mpsc,
 };
 
-use agent_core::{
-    Event, McpServer, McpTransport, PermissionDecision, secret_var, unique_keys,
-};
+use agent_core::{Event, McpServer, McpTransport, PermissionDecision, secret_var, unique_keys};
 
 use crate::parse::{Parsed, parse_line};
 
@@ -63,9 +61,8 @@ impl PermissionMode {
 
     /// Parses a mode id, Claude Code's own values, or a stored legacy name.
     pub fn parse(value: &str) -> Option<Self> {
-        Self::from_cli(value).or_else(|| {
-            serde_json::from_value(serde_json::Value::String(value.to_string())).ok()
-        })
+        Self::from_cli(value)
+            .or_else(|| serde_json::from_value(serde_json::Value::String(value.to_string())).ok())
     }
 
     pub fn description(self) -> &'static str {
@@ -471,8 +468,17 @@ mod tests {
         for mode in PermissionMode::ALL {
             assert_eq!(PermissionMode::from_cli(mode.cli_value()), Some(mode));
         }
-        assert_eq!(PermissionMode::from_cli("default"), Some(PermissionMode::Manual));
-        assert_eq!(PermissionMode::parse("Autopilot"), Some(PermissionMode::Auto));
-        assert_eq!(PermissionMode::parse("acceptEdits"), Some(PermissionMode::AcceptEdits));
+        assert_eq!(
+            PermissionMode::from_cli("default"),
+            Some(PermissionMode::Manual)
+        );
+        assert_eq!(
+            PermissionMode::parse("Autopilot"),
+            Some(PermissionMode::Auto)
+        );
+        assert_eq!(
+            PermissionMode::parse("acceptEdits"),
+            Some(PermissionMode::AcceptEdits)
+        );
     }
 }

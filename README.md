@@ -12,8 +12,44 @@ mise run bundle       # macOS: target/release/Wisp.app
 ```
 
 1. Open **Settings** (gear in the sidebar footer, **⌘,** or *Wisp → Settings…*) and, on the **Providers** tab, sign in to one or more subscriptions or add an endpoint.
-2. Click **+** and pick a folder to start a session.
-3. In the composer choose a harness, a model and a mode, type a task, press **Enter**.
+2. Click **+** next to Projects and pick or clone a repository. Each project has **Kanban** and **Master**.
+3. Open **Kanban**, click **New ticket**, and enter a title, prompt, harness, model, and execution mode. Click a To Do ticket to edit it.
+4. Move the ticket to **Planning** to create its branch, worktree, and planning session. Answer the agent’s questions and review its final plan.
+5. Move it to **In Progress** to approve the plan and start implementation. Discuss follow-ups in the same session.
+6. Move it to **Merge** to commit the work, merge into the configured target, push, and fast-forward Master. Successful tickets move to **Done** after their worktree is removed.
+
+## Project Kanban
+
+The board is the only way to create project work sessions. **Master** is the project’s single persistent chat in its original checkout; every ticket session uses an isolated Git worktree and also appears under its project in the sidebar. Done transcripts are retained read-only. To Do cards open the Add/Edit dialog; started cards open their sessions. Drag cards or use **Move to…** buttons. Stages are forward-only.
+
+Planning requires an installed harness and connected model. Wisp forces plan mode and requires a captured final plan with no unanswered questions before implementation. Further planning feedback invalidates the previous plan. Execution uses the permission mode selected in the ticket dialog.
+
+**Repository settings** on the board selects the remote and target branch. The default is `origin` and its recorded default branch; configure the target explicitly if it cannot be detected. Master must be idle, clean, and on the target branch when merging. Wisp creates a merge commit in the ticket worktree, pushes without force, then pulls with `--ff-only` in Master. Conflicts open the ticket agent for resolution. Failed operations retain their progress and show **Retry merge**. Untracked or ignored files prevent cleanup until you move or remove them. Ticket branches and integration commit references are retained.
+
+On upgrade, existing metadata is backed up under `backups/pre-kanban.json` in the app data directory. The most recently used project chat becomes Master; other chats become In Progress tickets. Their transcripts and settings are preserved, but harness conversations restart in fresh worktrees based on the old committed checkout. Uncommitted files stay in Master. Converted worktrees are prepared in the background; failures show **Prepare session** for retry. After an interrupted initial planning request, use **Resume planning** rather than automatically repeating a model request.
+
+## Persistent agents
+
+The **Agents** section contains long-lived assistants, each with one persistent chat and a dedicated Git repository. Click **+** to select a repository from your signed-in GitHub CLI account or clone a repository URL. The agent runs in its checkout under the app data directory.
+
+The repository holds the agent's portable identity and knowledge:
+
+| File | Purpose |
+|---|---|
+| `agent.json` | Name and default harness, provider, model, and permission mode. |
+| `icon.svg` | Self-contained SVG icon, rendered with external resources disabled. |
+| `instructions.md` | Instructions supplied to the agent on each normal turn. |
+| `skills/<name>/SKILL.md` | Agent-owned skills, discovered through repository context. |
+| `mcp.json` | Agent-specific MCP definitions and secret names. |
+| `memory/*.md` | Durable memory; `memory/index.md` is included in each normal turn. |
+
+Agents can edit all of these files through chat, including their own name and icon. The settings button opens editors for identity, instructions, skills, MCP servers, and memory. **Generate icon** sends your description to the selected agent, asking it to write `icon.svg`. Model and mode changes in the composer also become repository defaults.
+
+Global MCP servers are inherited. An agent definition with the same server ID overrides the global definition; a disabled override excludes that server. MCP forms store secret values in an agent-specific system keychain namespace, never in the repository. After cloning on another machine, enter agent-specific secrets there.
+
+On startup, Wisp fetches `origin` and applies clean fast-forward updates on the current branch. After turns and settings saves, it commits all non-ignored changes and pushes; idle external edits are debounced. Failed pushes preserve local commits. Use **Repository → Retry sync** after correcting credentials, connectivity, or branch divergence. Wisp uses your Git identity and credentials and does not merge diverged branches or force-push.
+
+The full transcript stays local and survives restarts and harness context clearing. Harness resume and compaction keep the conversation going; Markdown memory carries durable knowledge. Changing harness starts a new CLI conversation while retaining the app transcript. **Remove from Wisp** preserves the checkout and chat history; selecting the same checkout again restores the agent.
 
 ## Providers and harnesses
 
@@ -90,6 +126,12 @@ cargo run -p claude_harness --example smoke -- --model claude-sonnet-4.5       #
 ```
 
 Dev-only hooks (active only with `ZEDPILOT_DEV_UPSTREAM`, which adds a *Dev upstream* provider): `ZEDPILOT_DEV_PROMPT` auto-sends a prompt on startup, `ZEDPILOT_DEV_AUTO_ALLOW` auto-approves permission prompts. `ZEDPILOT_DEV_SETTINGS=<tab index>` opens Settings on that tab at launch.
+
+For native agent UI screenshots on Linux with Vulkan available, run the opt-in headless rendering check. It creates local Git fixtures and PNGs under the isolated data directory:
+
+```sh
+ZEDPILOT_DATA_DIR="$PWD/target/agent-ui-test" cargo test -p zedpilot agent_ui_preview -- --ignored
+```
 
 ## App icon and packaging
 

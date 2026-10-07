@@ -15,7 +15,7 @@ use gpui_kit::*;
 use serde_json::Value;
 
 use crate::{
-    harnesses,
+    design, harnesses,
     markdown::{markdown, plain_text_markdown},
     question_card::QuestionCard,
     session::{PermissionChoice, Session, pretty_json, tool_summary},
@@ -130,6 +130,7 @@ pub fn render_item(
     let harness = s.record.harness;
     let cwd = s.record.cwd.clone();
     let theme = cx.theme().clone();
+    let brand = design::brand(cx);
 
     let toggle = {
         let session = session.clone();
@@ -152,8 +153,8 @@ pub fn render_item(
                         .px_3()
                         .py_2()
                         .rounded(theme.radius_lg)
-                        .bg(theme.secondary)
-                        .text_color(theme.secondary_foreground)
+                        .bg(theme.muted)
+                        .text_color(theme.foreground)
                         .text_sm()
                         .child(
                             TextView::markdown(
@@ -258,10 +259,8 @@ pub fn render_item(
                         .w_full()
                         .gap_2()
                         .px_2()
-                        .py_0p5()
+                        .py_1()
                         .rounded(theme.radius)
-                        .border_1()
-                        .border_color(theme.border)
                         .cursor_pointer()
                         .hover(|s| s.bg(theme.muted))
                         .text_xs()
@@ -343,11 +342,7 @@ pub fn render_item(
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(
-                            Icon::new(IconName::TriangleAlert)
-                                .small()
-                                .text_color(theme.warning),
-                        )
+                        .child(icon_tile(IconName::SquareTerminal, &brand))
                         .child(div().font_semibold().child(format!("Allow {tool_name}?"))),
                 )
                 .child(mono_block(
@@ -372,6 +367,7 @@ pub fn render_item(
                                 Button::new(("always", ix))
                                     .label("Always allow")
                                     .small()
+                                    .secondary()
                                     .on_click(respond(PermissionChoice::AllowAlways)),
                             )
                         })
@@ -408,8 +404,16 @@ pub fn render_item(
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(Icon::new(IconName::Map).small().text_color(theme.info))
-                        .child(div().font_semibold().child("Plan ready for review")),
+                        .child(icon_tile(IconName::Map, &brand))
+                        .child(div().font_semibold().child(
+                            if session.read(cx).record.ticket_stage
+                                == Some(crate::kanban::Stage::Planning)
+                            {
+                                "Plan ready · move ticket to In Progress"
+                            } else {
+                                "Plan ready for review"
+                            },
+                        )),
                 )
                 .child(div().text_sm().child(markdown(
                     SharedString::from(format!("plan-{sid}-{ix}")),
@@ -426,6 +430,10 @@ pub fn render_item(
                         .into_iter()
                         .rev()
                         .filter(|m| Some(&m.id) != plan_mode.as_ref())
+                        .filter(|_| {
+                            session.read(cx).record.ticket_stage
+                                != Some(crate::kanban::Stage::Planning)
+                        })
                         .collect();
                     h_flex()
                         .gap_2()
@@ -434,7 +442,7 @@ pub fn render_item(
                             Button::new(SharedString::from(format!("plan-{ix}-{}", m.id)))
                                 .label(format!("Approve · {}", m.label))
                                 .small()
-                                .when(i == 0, |b| b.primary())
+                                .map(|b| if i == 0 { b.primary() } else { b.secondary() })
                                 .on_click(respond(Some(m.id)))
                         }))
                         .child(
@@ -517,6 +525,7 @@ pub fn render_item(
     }
 }
 
+/// A flat card: hairline border, orange while it waits for the user.
 pub(crate) fn card(theme: &gpui_kit::component::Theme, pending: bool) -> Div {
     v_flex()
         .w_full()
@@ -525,12 +534,25 @@ pub(crate) fn card(theme: &gpui_kit::component::Theme, pending: bool) -> Div {
         .rounded(theme.radius_lg)
         .border_1()
         .border_color(if pending {
-            theme.warning.opacity(0.7)
+            Hsla::from(rgb(design::ACCENT)).opacity(0.55)
         } else {
             theme.border
         })
         .bg(theme.background)
         .text_color(theme.foreground)
+}
+
+/// A small icon on a soft orange tile, heading a card.
+pub(crate) fn icon_tile(icon: IconName, brand: &design::Brand) -> Div {
+    div()
+        .size(px(22.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .bg(brand.accent_soft)
+        .child(Icon::new(icon).xsmall().text_color(brand.accent_text))
 }
 
 pub(crate) fn decided(theme: &gpui_kit::component::Theme, decision: Decision) -> AnyElement {

@@ -533,6 +533,7 @@ impl ProviderHub {
             env,
             mcp_servers: Vec::new(),
             mcp_skipped: Vec::new(),
+            agent_context: None,
         })
     }
 }
