@@ -393,20 +393,14 @@ pub fn merge(project: &ProjectRecord, ticket: &mut Ticket) -> Result<()> {
     }
     if ticket.step == MergeStep::Cleanup {
         if path.exists() {
-            ensure!(clean(path)?, "Worktree has remaining files; cleanup paused");
-            ensure!(
-                git(
-                    path,
-                    &["ls-files", "--others", "--ignored", "--exclude-standard"]
-                )?
-                .is_empty(),
-                "Worktree contains ignored files; remove or move them before retrying cleanup"
-            );
+            // Integration is already published and present in Master. Discard all
+            // remaining ticket files, including ignored build artifacts.
             git(
                 &project.path,
                 &[
                     "worktree",
                     "remove",
+                    "--force",
                     path.to_str().context("Non-UTF8 worktree path")?,
                 ],
             )?;
@@ -687,7 +681,7 @@ mod tests {
         );
     }
     #[test]
-    fn push_failure_and_cleanup_failure_are_resumable() {
+    fn push_failure_is_resumable_and_ignored_files_are_removed() {
         let r = Repo::new();
         let mut t = r.ticket();
         prepare(&r.project, &mut t).unwrap();
@@ -722,14 +716,18 @@ mod tests {
         git(&t.worktree, &["commit", "-m", "ignore cache"]).unwrap();
         std::fs::create_dir(t.worktree.join("cache")).unwrap();
         std::fs::write(t.worktree.join("cache/output"), "keep").unwrap();
-        assert!(
-            merge(&r.project, &mut t)
-                .unwrap_err()
-                .to_string()
-                .contains("ignored")
+        merge(&r.project, &mut t).unwrap();
+        assert_eq!(t.stage, Stage::Done);
+        assert_eq!(t.step, MergeStep::Complete);
+        assert!(!t.worktree.exists());
+        assert_eq!(
+            std::fs::read_to_string(r.project.path.join("new.txt")).unwrap(),
+            "feature"
         );
-        assert_eq!(t.step, MergeStep::Cleanup);
-        assert!(t.worktree.exists());
+        assert_eq!(
+            head(&r.project.path).unwrap(),
+            text(&r.remote, &["rev-parse", "main"]).unwrap()
+        );
         assert!(
             git(
                 &r.project.path,
@@ -737,10 +735,64 @@ mod tests {
             )
             .is_ok()
         );
-        std::fs::remove_file(t.worktree.join("cache/output")).unwrap();
-        std::fs::remove_dir(t.worktree.join("cache")).unwrap();
+    }
+    #[test]
+    fn cleanup_discards_remaining_files_and_retries_removal_failure() {
+        let r = Repo::new();
+        let mut t = r.ticket();
+        prepare(&r.project, &mut t).unwrap();
+        t.stage = Stage::Merge;
+        let path = t.worktree.to_str().unwrap().to_owned();
+        git(&r.project.path, &["worktree", "lock", &path]).unwrap();
+        assert!(merge(&r.project, &mut t).is_err());
+        assert_eq!(t.step, MergeStep::Cleanup);
+        assert_eq!(t.stage, Stage::Merge);
+        assert!(t.worktree.exists());
+        let merged = head(&r.project.path).unwrap();
+        std::fs::write(t.worktree.join("file.txt"), "discard tracked edits").unwrap();
+        std::fs::write(t.worktree.join("untracked.txt"), "discard untracked").unwrap();
+        // Use the repository exclude file so Master stays clean during cleanup.
+        let exclude = text(&t.worktree, &["rev-parse", "--git-path", "info/exclude"]).unwrap();
+        std::fs::write(exclude, "cache/\n").unwrap();
+        std::fs::create_dir_all(t.worktree.join("cache/nested")).unwrap();
+        std::fs::write(t.worktree.join("cache/nested/output"), "discard ignored").unwrap();
+        git(&r.project.path, &["worktree", "unlock", &path]).unwrap();
         merge(&r.project, &mut t).unwrap();
         assert_eq!(t.stage, Stage::Done);
+        assert_eq!(t.step, MergeStep::Complete);
+        assert!(!t.worktree.exists());
+        assert!(
+            !text(&r.project.path, &["worktree", "list", "--porcelain"])
+                .unwrap()
+                .contains(&path)
+        );
+        assert_eq!(
+            std::fs::read_to_string(r.project.path.join("file.txt")).unwrap(),
+            "original\n"
+        );
+        assert!(!r.project.path.join("untracked.txt").exists());
+        assert!(!r.project.path.join("cache").exists());
+        assert_eq!(head(&r.project.path).unwrap(), merged);
+        merge(&r.project, &mut t).unwrap();
+        assert_eq!(head(&r.project.path).unwrap(), merged);
+    }
+    #[test]
+    fn cleanup_finishes_when_worktree_was_already_removed() {
+        let r = Repo::new();
+        let mut t = r.ticket();
+        prepare(&r.project, &mut t).unwrap();
+        t.stage = Stage::Merge;
+        let path = t.worktree.to_str().unwrap().to_owned();
+        git(&r.project.path, &["worktree", "lock", &path]).unwrap();
+        assert!(merge(&r.project, &mut t).is_err());
+        assert_eq!(t.step, MergeStep::Cleanup);
+        let merged = head(&r.project.path).unwrap();
+        git(&r.project.path, &["worktree", "unlock", &path]).unwrap();
+        git(&r.project.path, &["worktree", "remove", &path]).unwrap();
+        merge(&r.project, &mut t).unwrap();
+        assert_eq!(t.stage, Stage::Done);
+        assert_eq!(t.step, MergeStep::Complete);
+        assert_eq!(head(&r.project.path).unwrap(), merged);
     }
     #[test]
     fn two_tickets_integrate_sequentially_from_the_same_base() {
