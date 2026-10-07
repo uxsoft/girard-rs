@@ -1,0 +1,300 @@
+//! Shared vocabulary for Zedpilot's agent harnesses and model providers.
+//!
+//! A **provider** is where models come from (a Claude or ChatGPT subscription,
+//! GitHub Copilot, an OpenAI-compatible endpoint). A **harness** is the coding
+//! agent CLI that drives a conversation (Claude Code, Codex, Copilot CLI).
+//! [`route`] decides how a harness reaches a provider; harnesses translate
+//! their wire protocol into the common [`Event`] stream.
+
+mod events;
+pub mod rpc;
+mod tools;
+
+use std::path::PathBuf;
+
+use anyhow::Result;
+use futures::channel::mpsc::UnboundedReceiver;
+use serde::{Deserialize, Serialize};
+
+pub use events::{
+    AgentEvent, ContentBlock, Event, PermissionDecision, PermissionRequest, ResultInfo,
+    SlashCommand, ToolResult, Usage,
+};
+pub use tools::find_tool;
+
+/// The model API wire formats Zedpilot can speak or translate between.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WireApi {
+    /// Anthropic Messages (`/v1/messages`).
+    Messages,
+    /// OpenAI Responses (`/responses`).
+    Responses,
+    /// OpenAI Chat Completions (`/chat/completions`).
+    ChatCompletions,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProviderKind {
+    /// Claude Pro/Max subscription, signed in through Claude Code.
+    ClaudeSubscription,
+    /// ChatGPT Plus/Pro subscription, signed in through Codex.
+    ChatGpt,
+    /// GitHub Copilot subscription.
+    Copilot,
+    /// Any OpenAI-compatible endpoint with an API key (OpenRouter, ...).
+    OpenAiCompatible,
+}
+
+impl ProviderKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ClaudeSubscription => "Claude subscription",
+            Self::ChatGpt => "ChatGPT subscription",
+            Self::Copilot => "GitHub Copilot",
+            Self::OpenAiCompatible => "OpenAI-compatible",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HarnessKind {
+    #[default]
+    ClaudeCode,
+    Codex,
+    CopilotCli,
+}
+
+impl HarnessKind {
+    pub const ALL: [HarnessKind; 3] = [Self::ClaudeCode, Self::Codex, Self::CopilotCli];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude-code",
+            Self::Codex => "codex",
+            Self::CopilotCli => "copilot-cli",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|h| h.id() == id)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "Claude Code",
+            Self::Codex => "Codex",
+            Self::CopilotCli => "Copilot CLI",
+        }
+    }
+}
+
+/// How a harness reaches a provider's models.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    /// The harness signs in to the provider itself.
+    Native,
+    /// Through Zedpilot's local gateway, speaking this wire format.
+    Gateway(WireApi),
+    /// Straight to the provider's endpoint with its API key.
+    Direct(WireApi),
+}
+
+/// The compatibility matrix: which harness can use which provider, and how.
+pub fn route(harness: HarnessKind, provider: ProviderKind) -> Option<Route> {
+    use HarnessKind::*;
+    use ProviderKind::*;
+    match (harness, provider) {
+        (ClaudeCode, ClaudeSubscription) => Some(Route::Native),
+        (ClaudeCode, Copilot | OpenAiCompatible) => Some(Route::Gateway(WireApi::Messages)),
+        (Codex, ChatGpt) => Some(Route::Native),
+        (Codex, Copilot | OpenAiCompatible) => Some(Route::Gateway(WireApi::Responses)),
+        (CopilotCli, Copilot) => Some(Route::Native),
+        (CopilotCli, OpenAiCompatible) => Some(Route::Direct(WireApi::ChatCompletions)),
+        _ => None,
+    }
+}
+
+/// A model offered by a provider.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// Wire formats the provider serves this model on natively (empty: unknown).
+    #[serde(default)]
+    pub wires: Vec<WireApi>,
+    /// Premium-request multiplier (Copilot).
+    #[serde(default)]
+    pub multiplier: Option<f64>,
+    #[serde(default)]
+    pub is_default: bool,
+}
+
+impl ModelInfo {
+    pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            description: String::new(),
+            wires: Vec::new(),
+            multiplier: None,
+            is_default: false,
+        }
+    }
+
+    pub fn is_claude(&self) -> bool {
+        let id = self.id.rsplit('/').next().unwrap_or(&self.id);
+        id.starts_with("claude")
+    }
+
+    pub fn display_name(&self) -> &str {
+        if self.name.is_empty() {
+            &self.id
+        } else {
+            &self.name
+        }
+    }
+}
+
+/// A permission mode a harness supports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModeInfo {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+}
+
+impl ModeInfo {
+    pub fn new(id: &str, label: &str, description: &str) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            description: description.into(),
+        }
+    }
+}
+
+/// The concrete connection a harness process is launched with.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Binding {
+    /// Use the harness's own sign-in.
+    Native,
+    /// Send model traffic to `base_url`. For [`WireApi::Messages`] this is an
+    /// Anthropic base URL (without `/v1`); for the OpenAI wires it is the base
+    /// the API paths are appended to (usually ending in `/v1`).
+    Endpoint {
+        base_url: String,
+        api_key: String,
+        wire: WireApi,
+        /// Model for background tasks (titles, summaries, small subagents).
+        small_model: Option<String>,
+        /// Shown by harnesses that label their provider.
+        provider_name: String,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct SpawnRequest {
+    pub cwd: PathBuf,
+    pub model: Option<String>,
+    /// A mode id from [`Harness::modes`].
+    pub mode: String,
+    /// Harness conversation id to resume.
+    pub resume: Option<String>,
+    pub binding: Binding,
+    /// Scratch directory for per-process files.
+    pub runtime_dir: PathBuf,
+    /// Extra environment for the harness process (e.g. a provider credential
+    /// for [`Binding::Native`]).
+    pub env: Vec<(String, String)>,
+}
+
+pub type EventStream = UnboundedReceiver<Event>;
+
+/// A running harness process. Dropping it kills the process.
+pub trait AgentProcess: Send {
+    fn send_user_message(&self, text: &str);
+    fn respond_permission(&self, request_id: &str, decision: PermissionDecision);
+    fn interrupt(&self);
+    fn set_mode(&self, mode: &str);
+    /// Switches the model in place. Returns false when the harness has to be
+    /// restarted (and the conversation resumed) to change it.
+    fn set_model(&self, model: &str) -> bool;
+    fn kill(&self);
+}
+
+/// A coding agent CLI Zedpilot can drive.
+pub trait Harness: Send + Sync {
+    fn kind(&self) -> HarnessKind;
+
+    /// Path of the CLI, if installed.
+    fn binary(&self) -> Option<PathBuf>;
+
+    fn modes(&self) -> Vec<ModeInfo>;
+
+    fn default_mode(&self) -> String {
+        self.modes()
+            .first()
+            .map(|m| m.id.clone())
+            .unwrap_or_default()
+    }
+
+    /// Maps a stored mode id (possibly from another harness or an older
+    /// version) onto one this harness supports.
+    fn normalize_mode(&self, mode: &str) -> String {
+        if self.modes().iter().any(|m| m.id == mode) {
+            mode.to_string()
+        } else {
+            self.default_mode()
+        }
+    }
+
+    /// The mode in which the agent proposes a plan for approval, if any.
+    fn plan_mode(&self) -> Option<String> {
+        None
+    }
+
+    fn route(&self, provider: ProviderKind) -> Option<Route> {
+        route(self.kind(), provider)
+    }
+
+    /// Launches the CLI. Must be called from within a tokio runtime context.
+    fn spawn(&self, req: SpawnRequest) -> Result<(Box<dyn AgentProcess>, EventStream)>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matrix() {
+        use HarnessKind::*;
+        use ProviderKind::*;
+        assert_eq!(route(ClaudeCode, ClaudeSubscription), Some(Route::Native));
+        assert_eq!(route(Codex, ClaudeSubscription), None);
+        assert_eq!(route(ClaudeCode, ChatGpt), None);
+        assert_eq!(route(Codex, ChatGpt), Some(Route::Native));
+        assert_eq!(route(CopilotCli, Copilot), Some(Route::Native));
+        assert_eq!(
+            route(ClaudeCode, Copilot),
+            Some(Route::Gateway(WireApi::Messages))
+        );
+        assert_eq!(
+            route(Codex, OpenAiCompatible),
+            Some(Route::Gateway(WireApi::Responses))
+        );
+        for h in HarnessKind::ALL {
+            assert_eq!(HarnessKind::from_id(h.id()), Some(h));
+        }
+    }
+
+    #[test]
+    fn claude_detection() {
+        assert!(ModelInfo::new("anthropic/claude-sonnet-4.5", "").is_claude());
+        assert!(ModelInfo::new("claude-opus-4.1", "").is_claude());
+        assert!(!ModelInfo::new("gpt-5", "").is_claude());
+    }
+}

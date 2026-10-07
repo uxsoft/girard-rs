@@ -1,33 +1,33 @@
-//! One agent session: a folder, a transcript and (while active) a Claude Code
-//! child process.
+//! One agent session: a folder, a transcript and (while active) a harness
+//! child process (Claude Code, Codex or Copilot CLI).
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
-    path::PathBuf,
+    collections::{HashMap, HashSet, VecDeque},
+    sync::Arc,
 };
 
+use agent_core::{
+    AgentProcess, Binding, ContentBlock, Event, Harness, PermissionDecision, SlashCommand,
+    SpawnRequest,
+};
 use anyhow::Result;
 use chrono::Utc;
-use claude_harness::{
-    ClaudeProcess, ContentBlock, Event, PermissionDecision, PermissionMode, ProxyEndpoint,
-    SlashCommand, SpawnOptions,
-};
 use futures::StreamExt as _;
 use gpui_kit::component::message_scroller::MessageScrollerState;
 use gpui_kit::*;
 use serde_json::Value;
 
 use crate::{
-    runtime,
+    harnesses, runtime,
     store::{self, ChatItem, Decision, NoticeKind, SessionRecord},
 };
 
-/// Everything needed to launch Claude Code against the Copilot proxy.
+/// Everything needed to launch the session's harness against its provider.
 #[derive(Clone)]
 pub struct SpawnContext {
-    pub claude_path: PathBuf,
-    pub proxy: ProxyEndpoint,
-    pub settings_env: BTreeMap<String, String>,
+    pub harness: Arc<dyn Harness>,
+    pub binding: Binding,
+    pub env: Vec<(String, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,9 +52,14 @@ pub enum SessionEvent {
 
 pub struct Session {
     pub record: SessionRecord,
-    /// Slash commands reported by this session's Claude Code process.
+    /// Slash commands reported by this session's harness process.
     pub commands: Vec<SlashCommand>,
-    process: Option<ClaudeProcess>,
+    process: Option<Box<dyn AgentProcess>>,
+    /// The provider the running process was started with.
+    process_provider: String,
+    /// The model changed in a way the running process can't follow; restart
+    /// (resuming the conversation) once the current turn ends.
+    restart_after_turn: bool,
     busy: bool,
     killing: bool,
     got_init: bool,
@@ -88,6 +93,8 @@ impl Session {
             record,
             commands: Vec::new(),
             process: None,
+            process_provider: String::new(),
+            restart_after_turn: false,
             busy: false,
             killing: false,
             got_init: false,
@@ -143,11 +150,15 @@ impl Session {
 
     // MARK: Commands
 
+    fn harness_label(&self) -> &'static str {
+        self.record.harness.label()
+    }
+
     pub fn send(&mut self, text: String, spawn: &SpawnContext, cx: &mut Context<Self>) {
         if let Err(err) = self.ensure_started(spawn, cx) {
             self.notice(
                 NoticeKind::Error,
-                format!("Failed to start Claude Code: {err:#}"),
+                format!("Failed to start {}: {err:#}", self.harness_label()),
             );
             self.changed(cx);
             return;
@@ -177,7 +188,7 @@ impl Session {
         self.save();
     }
 
-    /// Starts Claude Code if it isn't running. Starting is local (no model
+    /// Starts the harness if it isn't running. Starting is local (no model
     /// request) and reports the session's slash commands.
     pub fn ensure_started(&mut self, spawn: &SpawnContext, cx: &mut Context<Self>) -> Result<()> {
         if self.process.is_none() {
@@ -201,22 +212,28 @@ impl Session {
         if !self.record.cwd.is_dir() {
             anyhow::bail!("folder {} does not exist", self.record.cwd.display());
         }
-        let opts = SpawnOptions {
-            claude_path: spawn.claude_path.clone(),
+        anyhow::ensure!(
+            spawn.harness.kind() == self.record.harness,
+            "spawn context is for {}, not {}",
+            spawn.harness.kind().label(),
+            self.harness_label()
+        );
+        let req = SpawnRequest {
             cwd: self.record.cwd.clone(),
             model: self.record.model.clone(),
-            mode: self.record.mode,
-            resume: self.record.claude_session_id.clone(),
-            proxy: Some(spawn.proxy.clone()),
-            settings_env: spawn.settings_env.clone(),
+            mode: spawn.harness.normalize_mode(&self.record.mode),
+            resume: self.record.harness_session_id.clone(),
+            binding: spawn.binding.clone(),
             runtime_dir: store::runtime_dir(),
-            extra_args: Vec::new(),
+            env: spawn.env.clone(),
         };
         let (process, mut events) = {
             let _guard = runtime::rt().enter();
-            ClaudeProcess::spawn(opts)?
+            spawn.harness.spawn(req)?
         };
         self.process = Some(process);
+        self.process_provider = self.record.provider.clone();
+        self.restart_after_turn = false;
         self.killing = false;
         self.got_init = false;
         self.stderr_tail.clear();
@@ -236,7 +253,7 @@ impl Session {
         }
     }
 
-    /// Stops the Claude Code process (e.g. on sign-out or deletion).
+    /// Stops the harness process (e.g. on sign-out or deletion).
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         if let Some(p) = self.process.take() {
             self.killing = true;
@@ -247,24 +264,66 @@ impl Session {
         self.changed(cx);
     }
 
-    pub fn set_model(&mut self, model: String, cx: &mut Context<Self>) {
-        if self.record.model.as_deref() == Some(model.as_str()) {
+    /// Uses `provider`'s `model` from now on. When the running process can't
+    /// switch in place it is restarted (resuming the conversation) after the
+    /// current turn.
+    pub fn set_model(&mut self, provider: String, model: String, cx: &mut Context<Self>) {
+        if self.record.provider == provider && self.record.model.as_deref() == Some(model.as_str())
+        {
             return;
         }
-        if let Some(p) = &self.process {
-            p.set_model(&model);
-        }
+        let in_place = match &self.process {
+            Some(p) => provider == self.process_provider && p.set_model(&model),
+            None => true,
+        };
+        self.record.provider = provider;
         self.record.model = Some(model);
+        if !in_place {
+            if self.busy {
+                self.restart_after_turn = true;
+            } else {
+                self.restart();
+            }
+        }
         self.save();
         cx.notify();
     }
 
-    pub fn set_mode(&mut self, mode: PermissionMode, cx: &mut Context<Self>) {
+    /// Switches to another harness; only before the conversation started.
+    pub fn set_harness(
+        &mut self,
+        harness: agent_core::HarnessKind,
+        mode: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.record.harness == harness || self.record.started() {
+            return;
+        }
+        self.restart();
+        self.record.harness = harness;
+        self.record.mode = mode;
+        self.commands.clear();
+        self.save();
+        cx.emit(SessionEvent::ModeChanged);
+        cx.emit(SessionEvent::CommandsChanged);
+        cx.notify();
+    }
+
+    /// Stops the process quietly; the next message starts (and resumes) it.
+    fn restart(&mut self) {
+        if let Some(p) = self.process.take() {
+            self.killing = true;
+            p.kill();
+        }
+        self.restart_after_turn = false;
+    }
+
+    pub fn set_mode(&mut self, mode: String, cx: &mut Context<Self>) {
         if self.record.mode == mode {
             return;
         }
         if let Some(p) = &self.process {
-            p.set_permission_mode(mode);
+            p.set_mode(&mode);
         }
         self.record.mode = mode;
         self.save();
@@ -332,7 +391,7 @@ impl Session {
     pub fn respond_plan(
         &mut self,
         ix: usize,
-        approve: Option<PermissionMode>,
+        approve: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let Some(ChatItem::Plan {
@@ -434,28 +493,43 @@ impl Session {
                 ..
             } => {
                 tracing::info!(
-                    "session {} init: model={model} mode={permission_mode}",
-                    self.record.id
+                    "session {} init: harness={} model={model} mode={permission_mode}",
+                    self.record.id,
+                    self.record.harness.id()
                 );
                 self.got_init = true;
-                self.record.claude_session_id = Some(session_id);
-                // Claude Code may refuse or override the requested mode
+                self.record.harness_session_id = Some(session_id);
+                let harness = harnesses::get(self.record.harness);
+                let requested = harness.normalize_mode(&self.record.mode);
+                let known = harness.modes().iter().any(|m| m.id == permission_mode);
+                // The harness may refuse or override the requested mode
                 // (e.g. auto mode unavailable); show the one actually in use.
-                if let Some(actual) = PermissionMode::from_cli(&permission_mode)
-                    && actual != self.record.mode
-                {
+                if known && permission_mode != requested {
                     self.notice(
                         NoticeKind::Info,
                         format!(
-                            "Claude Code started in {} mode instead of {}.",
-                            actual.label(),
-                            self.record.mode.label()
+                            "{} started in {} mode instead of {}.",
+                            self.harness_label(),
+                            harnesses::mode_label(self.record.harness, &permission_mode),
+                            harnesses::mode_label(self.record.harness, &requested),
                         ),
                     );
-                    self.record.mode = actual;
+                    self.record.mode = permission_mode;
+                    cx.emit(SessionEvent::ModeChanged);
+                } else if requested != self.record.mode {
+                    // Legacy or foreign mode ids: store the harness's own.
+                    self.record.mode = requested;
                     cx.emit(SessionEvent::ModeChanged);
                 }
                 self.save();
+            }
+            Event::ModeChanged { mode } => {
+                let harness = harnesses::get(self.record.harness);
+                if harness.modes().iter().any(|m| m.id == mode) && mode != self.record.mode {
+                    self.record.mode = mode;
+                    cx.emit(SessionEvent::ModeChanged);
+                    self.save();
+                }
             }
             Event::MessageStart {
                 parent_tool_use_id: None,
@@ -625,7 +699,7 @@ impl Session {
             Event::ControlError { error } => {
                 self.notice(
                     NoticeKind::Error,
-                    format!("Claude Code rejected the request: {error}"),
+                    format!("{} rejected the request: {error}", self.harness_label()),
                 );
             }
             Event::Commands(commands) => {
@@ -669,17 +743,24 @@ impl Session {
                         output_tokens: info.usage.output_tokens,
                     });
                 }
+                if self.restart_after_turn {
+                    self.restart();
+                }
                 self.save();
             }
             Event::Stderr(line) => {
-                tracing::debug!("claude stderr: {line}");
+                tracing::debug!("{} stderr: {line}", self.record.harness.id());
                 if self.stderr_tail.len() >= 12 {
                     self.stderr_tail.pop_front();
                 }
                 self.stderr_tail.push_back(line);
             }
             Event::Exited { code } => {
-                tracing::info!("session {} claude exited: {code:?}", self.record.id);
+                tracing::info!(
+                    "session {} {} exited: {code:?}",
+                    self.record.id,
+                    self.record.harness.id()
+                );
                 self.process = None;
                 self._events = None;
                 let was_busy = std::mem::take(&mut self.busy);
@@ -691,18 +772,19 @@ impl Session {
                         .cloned()
                         .collect::<Vec<_>>()
                         .join("\n");
-                    if !self.got_init && self.record.claude_session_id.is_some() {
+                    let label = self.harness_label();
+                    if !self.got_init && self.record.harness_session_id.is_some() {
                         // Usually: the conversation to resume no longer exists.
-                        self.record.claude_session_id = None;
+                        self.record.harness_session_id = None;
                         self.notice(
                             NoticeKind::Error,
                             format!(
-                                "Couldn't resume the previous Claude Code conversation; the next message starts a new one.\n\n{tail}"
+                                "Couldn't resume the previous {label} conversation; the next message starts a new one.\n\n{tail}"
                             ),
                         );
                     } else {
                         let msg = format!(
-                            "Claude Code exited unexpectedly (code {}).\n\n{tail}",
+                            "{label} exited unexpectedly (code {}).\n\n{tail}",
                             code.map_or("?".into(), |c| c.to_string())
                         );
                         self.last_error = Some(msg.clone());

@@ -54,9 +54,10 @@ async fn main() -> Result<()> {
                 .find(|m| m.id.contains("sonnet"))
                 .map(|m| m.id.clone());
         }
-        _proxy = copilot_proxy::start(upstream).await?;
+        _proxy = copilot_proxy::start().await?;
+        _proxy.set_upstream("copilot", upstream);
         ProxyEndpoint {
-            base_url: _proxy.base_url.clone(),
+            base_url: _proxy.anthropic_base("copilot"),
             secret: _proxy.secret.clone(),
         }
     };

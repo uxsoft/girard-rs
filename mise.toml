@@ -1,6 +1,8 @@
 [tools]
 rust = { version = "1.99", components = "clippy,rustfmt" }
 claude = "latest"
+"npm:@openai/codex" = "latest"
+"npm:@github/copilot" = "latest"
 
 [env]
 RUST_LOG = "zedpilot=info,copilot_proxy=info,claude_harness=info"

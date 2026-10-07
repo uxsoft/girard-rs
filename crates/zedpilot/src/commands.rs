@@ -1,13 +1,12 @@
-//! Slash commands for the composer: Claude Code's own list, plus the few that
+//! Slash commands for the composer: the harness's own list, plus the few that
 //! Zedpilot runs itself so its mode and model pickers stay in sync.
 
-use claude_harness::SlashCommand;
-use copilot_auth::Model;
+use agent_core::SlashCommand;
 
-use crate::connection::family_best;
+use crate::provider_hub::ModelChoice;
 
 /// `(name, description, argument hint)` of the commands Zedpilot handles.
-/// They take precedence over Claude Code's commands of the same name.
+/// They take precedence over the harness's commands of the same name.
 const LOCAL: [(&str, &str, &str); 2] = [
     ("model", "Set the AI model for this session", "[model]"),
     (
@@ -21,8 +20,8 @@ pub fn is_local(name: &str) -> bool {
     LOCAL.iter().any(|(n, ..)| *n == name)
 }
 
-/// Zedpilot's and Claude Code's commands, sorted by name.
-pub fn merged(claude: &[SlashCommand]) -> Vec<SlashCommand> {
+/// Zedpilot's and the harness's commands, sorted by name.
+pub fn merged(harness: &[SlashCommand]) -> Vec<SlashCommand> {
     let mut all: Vec<SlashCommand> = LOCAL
         .iter()
         .map(|(name, description, hint)| SlashCommand {
@@ -31,7 +30,7 @@ pub fn merged(claude: &[SlashCommand]) -> Vec<SlashCommand> {
             argument_hint: hint.to_string(),
         })
         .chain(
-            claude
+            harness
                 .iter()
                 .filter(|c| !c.name.starts_with("__") && !is_local(&c.name))
                 .cloned(),
@@ -84,31 +83,51 @@ pub fn query(text: &str) -> Option<Query<'_>> {
     }
 }
 
-/// Models whose id or name contains `arg`.
-pub fn matching_models<'a>(models: &'a [Model], arg: &str) -> Vec<&'a Model> {
+/// Models whose id, name or provider contains `arg`.
+pub fn matching_models<'a>(models: &'a [ModelChoice], arg: &str) -> Vec<&'a ModelChoice> {
     let arg = arg.to_lowercase();
     models
         .iter()
         .filter(|m| {
-            m.id.to_lowercase().contains(&arg) || m.display_name().to_lowercase().contains(&arg)
+            m.model.id.to_lowercase().contains(&arg)
+                || m.model.display_name().to_lowercase().contains(&arg)
+                || m.provider_name.to_lowercase().contains(&arg)
         })
         .collect()
 }
 
 /// Resolves a `/model` argument: an exact id, a family alias (`sonnet`,
-/// `opus`, `haiku`) or a unique-enough part of an id or name.
-pub fn resolve_model<'a>(models: &'a [Model], arg: &str) -> Option<&'a Model> {
+/// `opus`, `haiku`) or a unique-enough part of an id or name. Models of
+/// `provider` win ties.
+pub fn resolve_model<'a>(
+    models: &'a [ModelChoice],
+    provider: &str,
+    arg: &str,
+) -> Option<&'a ModelChoice> {
     let arg = arg.trim();
-    models
+    let lower = arg.to_lowercase();
+    let preferred = |hits: Vec<&'a ModelChoice>| {
+        hits.iter()
+            .find(|m| m.provider_id == provider)
+            .or(hits.first())
+            .copied()
+    };
+    let exact = models
         .iter()
-        .find(|m| m.id.eq_ignore_ascii_case(arg))
+        .filter(|m| m.model.id.eq_ignore_ascii_case(arg))
+        .collect();
+    preferred(exact)
         .or_else(|| {
-            ["sonnet", "opus", "haiku"]
-                .contains(&arg.to_lowercase().as_str())
-                .then(|| family_best(models, &arg.to_lowercase()))
-                .flatten()
+            if !["sonnet", "opus", "haiku"].contains(&lower.as_str()) {
+                return None;
+            }
+            // The newest of the family, per provider.
+            let mut family: Vec<&ModelChoice> =
+                models.iter().filter(|m| m.model.id.contains(&lower)).collect();
+            family.sort_by(|a, b| b.model.id.cmp(&a.model.id));
+            preferred(family)
         })
-        .or_else(|| matching_models(models, arg).into_iter().next())
+        .or_else(|| preferred(matching_models(models, arg)))
 }
 
 #[cfg(test)]
@@ -145,6 +164,29 @@ mod tests {
         assert_eq!(parse(" /plan  fix the bug \n"), Some(("plan", "fix the bug")));
         assert_eq!(parse("hello /plan"), None);
         assert_eq!(parse("/"), None);
+    }
+
+    #[test]
+    fn resolves_models_preferring_the_provider() {
+        let choice = |provider: &str, id: &str| ModelChoice {
+            provider_id: provider.into(),
+            provider_name: provider.into(),
+            model: agent_core::ModelInfo::new(id, id),
+        };
+        let models = [
+            choice("copilot", "claude-sonnet-4"),
+            choice("copilot", "claude-sonnet-4.5"),
+            choice("router", "claude-sonnet-4.5"),
+            choice("router", "gpt-5"),
+        ];
+        let pick = |provider, arg| {
+            resolve_model(&models, provider, arg).map(|m| (m.provider_id.as_str(), m.model.id.as_str()))
+        };
+        assert_eq!(pick("router", "sonnet"), Some(("router", "claude-sonnet-4.5")));
+        assert_eq!(pick("copilot", "sonnet"), Some(("copilot", "claude-sonnet-4.5")));
+        assert_eq!(pick("copilot", "GPT-5"), Some(("router", "gpt-5")));
+        assert_eq!(pick("copilot", "router"), Some(("router", "claude-sonnet-4.5")));
+        assert_eq!(pick("copilot", "nope"), None);
     }
 
     #[test]

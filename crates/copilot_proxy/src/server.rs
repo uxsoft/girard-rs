@@ -1,10 +1,13 @@
-use std::sync::Arc;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, RwLock},
+};
 
 use anyhow::Result;
 use axum::{
     Json, Router,
     body::{Body, Bytes},
-    extract::State,
+    extract::{Path, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -13,14 +16,47 @@ use futures::StreamExt;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
-use crate::{Upstream, UpstreamCredentials, translate};
-use copilot_auth::{Model, consts::copilot_api_headers};
+use crate::{
+    CHAT_PATH, Flavor, MESSAGES_PATH, RESPONSES_PATH, Upstream, UpstreamCredentials, responses,
+    translate,
+};
+use copilot_auth::Model;
 
-/// A running proxy. Dropping it shuts the server down.
+/// A running gateway. Dropping it shuts the server down.
 pub struct ProxyHandle {
     pub base_url: String,
     pub secret: String,
+    state: Shared,
     task: tokio::task::JoinHandle<()>,
+}
+
+impl ProxyHandle {
+    /// Serves `upstream` under `/p/<id>/`, replacing any previous one.
+    pub fn set_upstream(&self, id: &str, upstream: Arc<dyn Upstream>) {
+        self.state
+            .upstreams
+            .write()
+            .unwrap()
+            .insert(id.to_string(), upstream);
+    }
+
+    pub fn remove_upstream(&self, id: &str) {
+        self.state.upstreams.write().unwrap().remove(id);
+    }
+
+    pub fn has_upstream(&self, id: &str) -> bool {
+        self.state.upstreams.read().unwrap().contains_key(id)
+    }
+
+    /// Anthropic-style base URL for provider `id` (clients append `/v1/messages`).
+    pub fn anthropic_base(&self, id: &str) -> String {
+        format!("{}/p/{id}", self.base_url)
+    }
+
+    /// OpenAI-style base URL for provider `id` (clients append `/responses`, ...).
+    pub fn openai_base(&self, id: &str) -> String {
+        format!("{}/p/{id}/v1", self.base_url)
+    }
 }
 
 impl Drop for ProxyHandle {
@@ -30,51 +66,66 @@ impl Drop for ProxyHandle {
 }
 
 struct AppState {
-    upstream: Arc<dyn Upstream>,
+    upstreams: RwLock<HashMap<String, Arc<dyn Upstream>>>,
     http: reqwest::Client,
     secret: String,
     /// Upstream 400 messages already repaired, per model, replayed on later requests.
-    learned_fixes: std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>,
+    learned_fixes: Mutex<HashMap<String, Vec<String>>>,
 }
 
 type Shared = Arc<AppState>;
 
-/// Binds the proxy on a random localhost port. Must be called inside a tokio runtime.
-pub async fn start(upstream: Arc<dyn Upstream>) -> Result<ProxyHandle> {
+/// Binds the gateway on a random localhost port. Must be called inside a tokio runtime.
+pub async fn start() -> Result<ProxyHandle> {
     let secret = format!("zp-{}", uuid::Uuid::new_v4().simple());
     let state = Arc::new(AppState {
-        upstream,
+        upstreams: Default::default(),
         http: copilot_auth::http_client(),
         secret: secret.clone(),
         learned_fixes: Default::default(),
     });
     let app = Router::new()
-        .route("/v1/messages", post(messages))
-        .route("/v1/messages/count_tokens", post(count_tokens))
-        .route("/v1/models", get(models))
+        .route("/p/{provider}/v1/messages", post(messages))
+        .route("/p/{provider}/v1/messages/count_tokens", post(count_tokens))
+        .route("/p/{provider}/v1/models", get(models))
+        .route("/p/{provider}/v1/responses", post(responses_route))
+        .route("/p/{provider}/v1/chat/completions", post(chat))
         .fallback(fallback)
-        .with_state(state);
+        .with_state(state.clone());
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let task = tokio::spawn(async move {
         if let Err(e) = axum::serve(listener, app).await {
-            tracing::error!("proxy server stopped: {e}");
+            tracing::error!("gateway stopped: {e}");
         }
     });
-    tracing::info!("copilot proxy listening on http://{addr}");
+    tracing::info!("model gateway listening on http://{addr}");
     Ok(ProxyHandle {
         base_url: format!("http://{addr}"),
         secret,
+        state,
         task,
     })
 }
 
-fn anthropic_error(status: StatusCode, kind: &str, message: impl Into<String>) -> Response {
-    let body = json!({
-        "type": "error",
-        "error": { "type": kind, "message": message.into() }
-    });
+/// Which API's error shape the client expects.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Api {
+    Anthropic,
+    OpenAi,
+}
+
+fn api_error(api: Api, status: StatusCode, kind: &str, message: impl Into<String>) -> Response {
+    let message = message.into();
+    let body = match api {
+        Api::Anthropic => json!({ "type": "error", "error": { "type": kind, "message": message } }),
+        Api::OpenAi => json!({ "error": { "type": kind, "message": message, "code": null } }),
+    };
     (status, Json(body)).into_response()
+}
+
+fn anthropic_error(status: StatusCode, kind: &str, message: impl Into<String>) -> Response {
+    api_error(Api::Anthropic, status, kind, message)
 }
 
 fn authorized(st: &AppState, headers: &HeaderMap) -> bool {
@@ -86,11 +137,76 @@ fn authorized(st: &AppState, headers: &HeaderMap) -> bool {
     bearer == Some(st.secret.as_str()) || api_key == Some(st.secret.as_str())
 }
 
+/// The upstream, its credentials, its models and the parsed request body.
+struct Prepared {
+    upstream: Arc<dyn Upstream>,
+    creds: UpstreamCredentials,
+    models: Vec<Model>,
+    req: Value,
+}
+
+/// Checks the request; `Err` is the error response to send back.
+#[allow(clippy::result_large_err)]
+async fn prepare(
+    st: &AppState,
+    api: Api,
+    provider: &str,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<Prepared, Response> {
+    if !authorized(st, headers) {
+        return Err(api_error(
+            api,
+            StatusCode::UNAUTHORIZED,
+            "authentication_error",
+            "bad gateway secret",
+        ));
+    }
+    let upstream = st.upstreams.read().unwrap().get(provider).cloned();
+    let Some(upstream) = upstream else {
+        return Err(api_error(
+            api,
+            StatusCode::NOT_FOUND,
+            "not_found_error",
+            format!("provider {provider} is not signed in"),
+        ));
+    };
+    let req: Value = serde_json::from_slice(body).map_err(|e| {
+        api_error(
+            api,
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            e.to_string(),
+        )
+    })?;
+    let creds = upstream.credentials().await.map_err(|e| {
+        api_error(
+            api,
+            StatusCode::UNAUTHORIZED,
+            "authentication_error",
+            format!("{e:#}"),
+        )
+    })?;
+    let models = upstream.models().await.unwrap_or_else(|e| {
+        tracing::warn!("could not list models for {provider}: {e:#}");
+        Vec::new()
+    });
+    Ok(Prepared {
+        upstream,
+        creds,
+        models,
+        req,
+    })
+}
+
 /// Copilot bills a premium request only for user-initiated turns; follow-up
 /// turns that merely carry tool results are agent-initiated.
 fn initiator(req: &Value) -> &'static str {
     let last = req["messages"].as_array().and_then(|m| m.last());
     let Some(last) = last else { return "user" };
+    if last["role"] == "tool" {
+        return "agent";
+    }
     if last["role"] != "user" {
         return "agent";
     }
@@ -100,11 +216,28 @@ fn initiator(req: &Value) -> &'static str {
     }
 }
 
+/// [`initiator`] for an OpenAI Responses request.
+fn responses_initiator(req: &Value) -> &'static str {
+    let Some(last) = req["input"].as_array().and_then(|i| i.last()) else {
+        return "user";
+    };
+    match last["type"].as_str() {
+        Some("message") | None if last["role"] == "user" => "user",
+        _ => "agent",
+    }
+}
+
 /// Maps whatever model id Claude Code sends (Anthropic-style ids such as
 /// `claude-sonnet-4-5-20250929`, aliases, or Copilot ids) to a Copilot model id.
 pub(crate) fn resolve_model(requested: &str, models: &[Model]) -> Option<String> {
+    if models.iter().any(|m| m.id == requested) {
+        return None;
+    }
     let claude: Vec<&Model> = models.iter().filter(|m| m.is_claude()).collect();
-    if claude.is_empty() || claude.iter().any(|m| m.id == requested) {
+    let claude_like = ["claude", "opus", "sonnet", "haiku"]
+        .iter()
+        .any(|f| requested.contains(f));
+    if claude.is_empty() || !claude_like {
         return None;
     }
     let normalize = |s: &str| -> String {
@@ -130,65 +263,59 @@ pub(crate) fn resolve_model(requested: &str, models: &[Model]) -> Option<String>
     candidates.last().map(|m| m.id.clone())
 }
 
-fn uses_chat_completions(model: &str, models: &[Model]) -> bool {
-    models
-        .iter()
-        .find(|m| m.id == model)
-        .is_some_and(|m| !m.supported_endpoints.is_empty() && !m.supports_messages_api())
+/// Whether the upstream serves `model` on `path` natively.
+fn serves(flavor: Flavor, model: &str, models: &[Model], path: &str) -> bool {
+    match models.iter().find(|m| m.id == model) {
+        Some(m) if !m.supported_endpoints.is_empty() => {
+            m.supported_endpoints.iter().any(|e| e == path)
+        }
+        // Copilot lists endpoints for every model it can route; assume the
+        // native API for unknown models there, Chat Completions elsewhere.
+        _ => match flavor {
+            Flavor::Copilot => path != CHAT_PATH,
+            Flavor::OpenAi => path == CHAT_PATH,
+        },
+    }
 }
 
 fn upstream_request(
     st: &AppState,
+    flavor: Flavor,
     creds: &UpstreamCredentials,
     path: &str,
     initiator: &str,
 ) -> reqwest::RequestBuilder {
-    let mut req = st
-        .http
-        .post(format!("{}{}", creds.api_base, path))
-        .header("x-initiator", initiator)
-        .header("openai-intent", "conversation-agent")
-        .header("x-request-id", uuid::Uuid::new_v4().to_string());
-    for (k, v) in copilot_api_headers(&creds.token) {
-        req = req.header(k, v);
+    let mut req = st.http.post(format!("{}{}", creds.api_base, path));
+    for (k, v) in &creds.headers {
+        req = req.header(k.as_str(), v.as_str());
+    }
+    if flavor == Flavor::Copilot {
+        req = req
+            .header("x-initiator", initiator)
+            .header("openai-intent", "conversation-agent")
+            .header("x-request-id", uuid::Uuid::new_v4().to_string());
     }
     req
 }
 
-async fn messages(State(st): State<Shared>, headers: HeaderMap, body: Bytes) -> Response {
-    if !authorized(&st, &headers) {
-        return anthropic_error(
-            StatusCode::UNAUTHORIZED,
-            "authentication_error",
-            "bad proxy secret",
-        );
-    }
-    let mut req: Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(e) => {
-            return anthropic_error(
-                StatusCode::BAD_REQUEST,
-                "invalid_request_error",
-                e.to_string(),
-            );
-        }
+async fn messages(
+    State(st): State<Shared>,
+    Path(provider): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let p = match prepare(&st, Api::Anthropic, &provider, &headers, &body).await {
+        Ok(p) => p,
+        Err(r) => return r,
     };
-    let creds = match st.upstream.credentials().await {
-        Ok(c) => c,
-        Err(e) => {
-            return anthropic_error(
-                StatusCode::UNAUTHORIZED,
-                "authentication_error",
-                format!("{e:#}"),
-            );
-        }
-    };
-    let models = st.upstream.models().await.unwrap_or_else(|e| {
-        tracing::warn!("could not list models: {e:#}");
-        Vec::new()
-    });
+    let flavor = p.upstream.flavor();
+    let Prepared {
+        creds, models, mut req, ..
+    } = p;
     let requested = req["model"].as_str().unwrap_or_default().to_string();
-    if let Some(mapped) = resolve_model(&requested, &models) {
+    if flavor == Flavor::Copilot
+        && let Some(mapped) = resolve_model(&requested, &models)
+    {
         tracing::debug!("mapping model {requested} -> {mapped}");
         req["model"] = Value::String(mapped);
     }
@@ -196,11 +323,12 @@ async fn messages(State(st): State<Shared>, headers: HeaderMap, body: Bytes) -> 
     let initiator = initiator(&req);
     let streaming = req["stream"].as_bool().unwrap_or(false);
 
-    if uses_chat_completions(&model, &models) {
-        return chat_completions_fallback(&st, &creds, req, initiator, streaming, &model).await;
+    if !serves(flavor, &model, &models, MESSAGES_PATH) {
+        return chat_completions_fallback(&st, flavor, &creds, req, initiator, streaming, &model)
+            .await;
     }
 
-    let mut up = upstream_request(&st, &creds, "/v1/messages", initiator).header(
+    let mut up = upstream_request(&st, flavor, &creds, MESSAGES_PATH, initiator).header(
         "anthropic-version",
         headers
             .get("anthropic-version")
@@ -230,13 +358,10 @@ async fn messages(State(st): State<Shared>, headers: HeaderMap, body: Bytes) -> 
             }
         };
         if resp.status() != reqwest::StatusCode::BAD_REQUEST || attempt >= 4 {
-            return relay(resp, &model).await;
+            return relay(resp, &model, Api::Anthropic).await;
         }
         let text = resp.text().await.unwrap_or_default();
-        let message = serde_json::from_str::<Value>(&text)
-            .ok()
-            .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
-            .unwrap_or_else(|| text.clone());
+        let message = error_message(&text);
         if !repair_messages_request(&mut req, &message) {
             tracing::warn!("upstream 400 for model {model}: {text}");
             return match serde_json::from_str::<Value>(&text) {
@@ -255,6 +380,323 @@ async fn messages(State(st): State<Shared>, headers: HeaderMap, body: Bytes) -> 
         StatusCode::BAD_GATEWAY,
         "api_error",
         "upstream request could not be retried",
+    )
+}
+
+fn error_message(text: &str) -> String {
+    serde_json::from_str::<Value>(text)
+        .ok()
+        .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
+        .unwrap_or_else(|| text.to_string())
+}
+
+async fn responses_route(
+    State(st): State<Shared>,
+    Path(provider): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let p = match prepare(&st, Api::OpenAi, &provider, &headers, &body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let flavor = p.upstream.flavor();
+    let model = p.req["model"].as_str().unwrap_or_default().to_string();
+    let initiator = responses_initiator(&p.req);
+    if serves(flavor, &model, &p.models, RESPONSES_PATH) {
+        return forward_openai(&st, flavor, &p.creds, RESPONSES_PATH, p.req, initiator, &model)
+            .await;
+    }
+    let streaming = p.req["stream"].as_bool().unwrap_or(false);
+    let (body, ctx) = responses::request_to_chat(&p.req);
+    let chat_initiator = initiator;
+    let resp = match upstream_request(&st, flavor, &p.creds, CHAT_PATH, chat_initiator)
+        .json(&body)
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            return api_error(
+                Api::OpenAi,
+                StatusCode::BAD_GATEWAY,
+                "api_error",
+                format!("upstream: {e}"),
+            );
+        }
+    };
+    if !resp.status().is_success() {
+        return relay(resp, &model, Api::OpenAi).await;
+    }
+    if streaming {
+        let events = responses::stream_chat_to_responses(resp.bytes_stream(), model, ctx);
+        sse_response(events)
+    } else {
+        match resp.json::<Value>().await {
+            Ok(v) => Json(responses::response_from_chat(&v, &model, &ctx)).into_response(),
+            Err(e) => api_error(
+                Api::OpenAi,
+                StatusCode::BAD_GATEWAY,
+                "api_error",
+                e.to_string(),
+            ),
+        }
+    }
+}
+
+async fn chat(
+    State(st): State<Shared>,
+    Path(provider): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let p = match prepare(&st, Api::OpenAi, &provider, &headers, &body).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let model = p.req["model"].as_str().unwrap_or_default().to_string();
+    let initiator = initiator(&p.req);
+    forward_openai(
+        &st,
+        p.upstream.flavor(),
+        &p.creds,
+        CHAT_PATH,
+        p.req,
+        initiator,
+        &model,
+    )
+    .await
+}
+
+/// Passes an OpenAI-format request through, dropping parameters the upstream
+/// rejects and retrying.
+async fn forward_openai(
+    st: &AppState,
+    flavor: Flavor,
+    creds: &UpstreamCredentials,
+    path: &str,
+    mut req: Value,
+    initiator: &str,
+    model: &str,
+) -> Response {
+    for attempt in 0..5 {
+        let resp = match upstream_request(st, flavor, creds, path, initiator)
+            .json(&req)
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                return api_error(
+                    Api::OpenAi,
+                    StatusCode::BAD_GATEWAY,
+                    "api_error",
+                    format!("upstream: {e}"),
+                );
+            }
+        };
+        if resp.status() != reqwest::StatusCode::BAD_REQUEST || attempt == 4 {
+            return relay(resp, model, Api::OpenAi).await;
+        }
+        let text = resp.text().await.unwrap_or_default();
+        let message = error_message(&text);
+        if !repair_openai_request(&mut req, &message) {
+            tracing::warn!("upstream 400 for model {model}: {text}");
+            return match serde_json::from_str::<Value>(&text) {
+                Ok(v) if v["error"].is_object() => {
+                    (StatusCode::BAD_REQUEST, Json(v)).into_response()
+                }
+                _ => api_error(
+                    Api::OpenAi,
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request_error",
+                    text,
+                ),
+            };
+        }
+        tracing::info!("retrying {model} after upstream rejected request: {message}");
+    }
+    api_error(
+        Api::OpenAi,
+        StatusCode::BAD_GATEWAY,
+        "api_error",
+        "upstream request could not be retried",
+    )
+}
+
+/// Drops the parameter an OpenAI-style 400 complains about. Returns false when
+/// the error isn't about an unsupported parameter.
+pub(crate) fn repair_openai_request(req: &mut Value, message: &str) -> bool {
+    if let Some(path) = message.strip_suffix(": Extra inputs are not permitted") {
+        let path: Vec<&str> = path.trim().split('.').collect();
+        return remove_path(req, &path);
+    }
+    let lower = message.to_ascii_lowercase();
+    let about_param = ["unsupported parameter", "unknown parameter", "unrecognized request argument", "not supported"]
+        .iter()
+        .any(|p| lower.contains(p));
+    if !about_param {
+        return false;
+    }
+    let Some(name) = quoted(message) else {
+        return false;
+    };
+    let path: Vec<&str> = name.split('.').collect();
+    remove_path(req, &path)
+}
+
+/// The first `'...'`, `"..."` or `` `...` `` quoted word in `s`.
+fn quoted(s: &str) -> Option<&str> {
+    let start = s.find(['\'', '"', '`'])?;
+    let q = s[start..].chars().next()?;
+    let rest = &s[start + 1..];
+    let end = rest.find(q)?;
+    Some(&rest[..end]).filter(|n| !n.is_empty() && !n.contains(' '))
+}
+
+fn sse_response(events: impl futures::Stream<Item = Bytes> + Send + 'static) -> Response {
+    Response::builder()
+        .header(header::CONTENT_TYPE, "text/event-stream")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .body(Body::from_stream(
+            events.map(Ok::<_, std::convert::Infallible>),
+        ))
+        .unwrap()
+}
+
+async fn relay(resp: reqwest::Response, model: &str, api: Api) -> Response {
+    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    if !status.is_success() {
+        let text = resp.text().await.unwrap_or_default();
+        tracing::warn!("upstream {status} for model {model}: {text}");
+        return match (api, serde_json::from_str::<Value>(&text)) {
+            (Api::Anthropic, Ok(v)) if v["type"] == "error" => (status, Json(v)).into_response(),
+            (Api::OpenAi, Ok(v)) if v["error"].is_object() => (status, Json(v)).into_response(),
+            _ => api_error(api, status, "api_error", format!("upstream error: {text}")),
+        };
+    }
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/json")
+        .to_string();
+    let stream = resp.bytes_stream();
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, "no-cache")
+        .body(Body::from_stream(stream))
+        .unwrap()
+}
+
+async fn chat_completions_fallback(
+    st: &AppState,
+    flavor: Flavor,
+    creds: &UpstreamCredentials,
+    req: Value,
+    initiator: &str,
+    streaming: bool,
+    model: &str,
+) -> Response {
+    let body = translate::request_to_openai(&req);
+    let resp = match upstream_request(st, flavor, creds, CHAT_PATH, initiator)
+        .json(&body)
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            return anthropic_error(
+                StatusCode::BAD_GATEWAY,
+                "api_error",
+                format!("upstream: {e}"),
+            );
+        }
+    };
+    if !resp.status().is_success() {
+        return relay(resp, model, Api::Anthropic).await;
+    }
+    if streaming {
+        sse_response(translate::stream_openai_to_anthropic(
+            resp.bytes_stream(),
+            model.to_string(),
+        ))
+    } else {
+        match resp.json::<Value>().await {
+            Ok(v) => Json(translate::response_from_openai(&v, model)).into_response(),
+            Err(e) => anthropic_error(StatusCode::BAD_GATEWAY, "api_error", e.to_string()),
+        }
+    }
+}
+
+async fn count_tokens(
+    State(st): State<Shared>,
+    Path(_provider): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !authorized(&st, &headers) {
+        return anthropic_error(
+            StatusCode::UNAUTHORIZED,
+            "authentication_error",
+            "bad gateway secret",
+        );
+    }
+    // Upstreams don't expose token counting; a rough estimate is enough for
+    // Claude Code's context-usage heuristics.
+    let estimate = (body.len() / 4).max(1);
+    Json(json!({ "input_tokens": estimate })).into_response()
+}
+
+/// Model list in a shape both Anthropic and OpenAI clients accept.
+async fn models(
+    State(st): State<Shared>,
+    Path(provider): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if !authorized(&st, &headers) {
+        return anthropic_error(
+            StatusCode::UNAUTHORIZED,
+            "authentication_error",
+            "bad gateway secret",
+        );
+    }
+    let upstream = st.upstreams.read().unwrap().get(&provider).cloned();
+    let models = match upstream {
+        Some(u) => u.models().await.unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let data: Vec<Value> = models
+        .iter()
+        .filter(|m| m.is_enabled() && m.model_picker_enabled)
+        .map(|m| {
+            json!({
+                "type": "model",
+                "object": "model",
+                "id": m.id,
+                "display_name": m.display_name(),
+                "created_at": "2025-01-01T00:00:00Z",
+                "owned_by": m.vendor,
+            })
+        })
+        .collect();
+    Json(json!({
+        "object": "list",
+        "data": data,
+        "has_more": false,
+        "first_id": data.first().map(|m| m["id"].clone()),
+        "last_id": data.last().map(|m| m["id"].clone()),
+    }))
+    .into_response()
+}
+
+async fn fallback(req: axum::extract::Request) -> Response {
+    tracing::debug!("gateway: unhandled {} {}", req.method(), req.uri());
+    anthropic_error(
+        StatusCode::NOT_FOUND,
+        "not_found_error",
+        format!("{} not supported", req.uri().path()),
     )
 }
 
@@ -393,132 +835,23 @@ fn remove_path(v: &mut Value, path: &[&str]) -> bool {
     }
 }
 
-async fn relay(resp: reqwest::Response, model: &str) -> Response {
-    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    if !status.is_success() {
-        let text = resp.text().await.unwrap_or_default();
-        tracing::warn!("upstream {status} for model {model}: {text}");
-        return match serde_json::from_str::<Value>(&text) {
-            Ok(v) if v["type"] == "error" => (status, Json(v)).into_response(),
-            _ => anthropic_error(status, "api_error", format!("Copilot API error: {text}")),
-        };
-    }
-    let content_type = resp
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/json")
-        .to_string();
-    let stream = resp.bytes_stream();
-    Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, content_type)
-        .header(header::CACHE_CONTROL, "no-cache")
-        .body(Body::from_stream(stream))
-        .unwrap()
-}
-
-async fn chat_completions_fallback(
-    st: &AppState,
-    creds: &UpstreamCredentials,
-    req: Value,
-    initiator: &str,
-    streaming: bool,
-    model: &str,
-) -> Response {
-    let body = translate::request_to_openai(&req);
-    let resp = match upstream_request(st, creds, "/chat/completions", initiator)
-        .json(&body)
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(e) => {
-            return anthropic_error(
-                StatusCode::BAD_GATEWAY,
-                "api_error",
-                format!("upstream: {e}"),
-            );
-        }
-    };
-    if !resp.status().is_success() {
-        return relay(resp, model).await;
-    }
-    if streaming {
-        let events = translate::stream_openai_to_anthropic(resp.bytes_stream(), model.to_string());
-        Response::builder()
-            .header(header::CONTENT_TYPE, "text/event-stream")
-            .header(header::CACHE_CONTROL, "no-cache")
-            .body(Body::from_stream(
-                events.map(Ok::<_, std::convert::Infallible>),
-            ))
-            .unwrap()
-    } else {
-        match resp.json::<Value>().await {
-            Ok(v) => Json(translate::response_from_openai(&v, model)).into_response(),
-            Err(e) => anthropic_error(StatusCode::BAD_GATEWAY, "api_error", e.to_string()),
-        }
-    }
-}
-
-async fn count_tokens(State(st): State<Shared>, headers: HeaderMap, body: Bytes) -> Response {
-    if !authorized(&st, &headers) {
-        return anthropic_error(
-            StatusCode::UNAUTHORIZED,
-            "authentication_error",
-            "bad proxy secret",
-        );
-    }
-    // Copilot does not expose token counting; a rough estimate is enough for
-    // Claude Code's context-usage heuristics.
-    let estimate = (body.len() / 4).max(1);
-    Json(json!({ "input_tokens": estimate })).into_response()
-}
-
-async fn models(State(st): State<Shared>, headers: HeaderMap) -> Response {
-    if !authorized(&st, &headers) {
-        return anthropic_error(
-            StatusCode::UNAUTHORIZED,
-            "authentication_error",
-            "bad proxy secret",
-        );
-    }
-    let models = st.upstream.models().await.unwrap_or_default();
-    let data: Vec<Value> = copilot_auth::claude_models(&models)
-        .iter()
-        .map(|m| {
-            json!({
-                "type": "model",
-                "id": m.id,
-                "display_name": m.display_name(),
-                "created_at": "2025-01-01T00:00:00Z",
-            })
-        })
-        .collect();
-    Json(json!({
-        "data": data,
-        "has_more": false,
-        "first_id": data.first().map(|m| m["id"].clone()),
-        "last_id": data.last().map(|m| m["id"].clone()),
-    }))
-    .into_response()
-}
-
-async fn fallback(req: axum::extract::Request) -> Response {
-    tracing::debug!("proxy: unhandled {} {}", req.method(), req.uri());
-    anthropic_error(
-        StatusCode::NOT_FOUND,
-        "not_found_error",
-        format!("{} not supported", req.uri().path()),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn model(id: &str) -> Model {
         serde_json::from_value(json!({"id": id, "vendor": "Anthropic"})).unwrap()
+    }
+
+    #[test]
+    fn repairs_openai_requests() {
+        let mut req = json!({"model": "m", "parallel_tool_calls": true, "stream_options": {"include_usage": true}});
+        assert!(repair_openai_request(&mut req, "Unsupported parameter: 'parallel_tool_calls'"));
+        assert!(req.get("parallel_tool_calls").is_none());
+        assert!(repair_openai_request(&mut req, "stream_options.include_usage: Extra inputs are not permitted"));
+        assert!(req["stream_options"].get("include_usage").is_none());
+        assert!(!repair_openai_request(&mut req, "model 'm' not found"));
+        assert!(!repair_openai_request(&mut req, "rate limited"));
     }
 
     #[test]

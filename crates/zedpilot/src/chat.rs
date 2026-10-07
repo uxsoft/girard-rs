@@ -1,6 +1,5 @@
 //! Rendering of transcript rows.
 
-use claude_harness::PermissionMode;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -15,6 +14,7 @@ use gpui_kit::*;
 use serde_json::Value;
 
 use crate::{
+    harnesses,
     session::{PermissionChoice, Session, pretty_json, tool_summary},
     store::{ChatItem, Decision, NoticeKind},
 };
@@ -64,6 +64,21 @@ fn mono_block(text: String, cx: &App) -> Div {
         .child(text)
 }
 
+/// Space above transcript row `ix`: tight between consecutive tool calls and
+/// thinking, roomier around prose and cards, most before the user's messages.
+pub fn gap_before(session: &Entity<Session>, ix: usize, cx: &App) -> Pixels {
+    let items = &session.read(cx).record.items;
+    let compact = |item: Option<&ChatItem>| {
+        matches!(item, Some(ChatItem::Tool { .. } | ChatItem::Thinking { .. }))
+    };
+    match items.get(ix) {
+        _ if ix == 0 => px(0.),
+        Some(ChatItem::User { .. }) => px(32.),
+        item if compact(item) && compact(items.get(ix - 1)) => px(4.),
+        _ => px(16.),
+    }
+}
+
 pub fn render_item(session: &Entity<Session>, ix: usize, cx: &mut App) -> AnyElement {
     let s = session.read(cx);
     let Some(item) = s.record.items.get(ix).cloned() else {
@@ -72,6 +87,7 @@ pub fn render_item(session: &Entity<Session>, ix: usize, cx: &mut App) -> AnyEle
     let expanded = s.expanded.contains(&ix);
     let busy = s.is_busy();
     let sid = s.record.id.clone();
+    let harness = s.record.harness;
     let theme = cx.theme().clone();
 
     let toggle = {
@@ -177,7 +193,7 @@ pub fn render_item(session: &Entity<Session>, ix: usize, cx: &mut App) -> AnyEle
                         .w_full()
                         .gap_2()
                         .px_2()
-                        .py_1()
+                        .py_0p5()
                         .rounded(theme.radius)
                         .border_1()
                         .border_color(theme.border)
@@ -310,10 +326,10 @@ pub fn render_item(session: &Entity<Session>, ix: usize, cx: &mut App) -> AnyEle
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            let respond = |mode: Option<PermissionMode>| {
+            let respond = |mode: Option<String>| {
                 let session = session.clone();
                 move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                    session.update(cx, |s, cx| s.respond_plan(ix, mode, cx));
+                    session.update(cx, |s, cx| s.respond_plan(ix, mode.clone(), cx));
                 }
             };
             card(&theme, pending)
@@ -330,28 +346,26 @@ pub fn render_item(session: &Entity<Session>, ix: usize, cx: &mut App) -> AnyEle
                     ),
                 )
                 .child(if pending {
+                    // Most autonomous first; the plan mode itself is what
+                    // "Keep planning" stays in.
+                    let h = harnesses::get(harness);
+                    let plan_mode = h.plan_mode();
+                    let modes: Vec<_> = h
+                        .modes()
+                        .into_iter()
+                        .rev()
+                        .filter(|m| Some(&m.id) != plan_mode.as_ref())
+                        .collect();
                     h_flex()
                         .gap_2()
                         .flex_wrap()
-                        .child(
-                            Button::new(("plan-auto", ix))
-                                .label("Approve · Auto")
+                        .children(modes.into_iter().enumerate().map(|(i, m)| {
+                            Button::new(SharedString::from(format!("plan-{ix}-{}", m.id)))
+                                .label(format!("Approve · {}", m.label))
                                 .small()
-                                .primary()
-                                .on_click(respond(Some(PermissionMode::Auto))),
-                        )
-                        .child(
-                            Button::new(("plan-edits", ix))
-                                .label("Approve · Accept edits")
-                                .small()
-                                .on_click(respond(Some(PermissionMode::AcceptEdits))),
-                        )
-                        .child(
-                            Button::new(("plan-manual", ix))
-                                .label("Approve · Manual")
-                                .small()
-                                .on_click(respond(Some(PermissionMode::Manual))),
-                        )
+                                .when(i == 0, |b| b.primary())
+                                .on_click(respond(Some(m.id)))
+                        }))
                         .child(
                             Button::new(("plan-no", ix))
                                 .label("Keep planning")
@@ -382,7 +396,7 @@ pub fn render_item(session: &Entity<Session>, ix: usize, cx: &mut App) -> AnyEle
                 h_flex()
                     .gap_2()
                     .child(Icon::new(IconName::Info).small().text_color(theme.info))
-                    .child(div().font_semibold().child("Claude has a question")),
+                    .child(div().font_semibold().child(format!("{} has a question", harness.label()))),
             );
             for (q, question) in questions.iter().enumerate() {
                 let text = question

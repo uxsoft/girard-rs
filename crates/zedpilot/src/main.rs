@@ -1,14 +1,18 @@
 mod chat;
+mod clone_dialog;
 mod commands;
-mod connection;
+mod github;
+mod harnesses;
+mod provider_hub;
 mod runtime;
 mod session;
+mod settings_dialog;
 mod store;
 mod workspace;
 
 use gpui_kit::*;
 
-actions!(zedpilot, [Quit]);
+actions!(zedpilot, [Quit, OpenSettings]);
 
 fn main() {
     tracing_subscriber::fmt()
@@ -27,10 +31,17 @@ fn main() {
             gpui_kit::component::Theme::sync_system_appearance(None, cx);
 
             cx.on_action(|_: &Quit, cx| cx.quit());
-            cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+            cx.bind_keys([
+                KeyBinding::new("cmd-q", Quit, None),
+                KeyBinding::new("cmd-,", OpenSettings, None),
+            ]);
             cx.set_menus(vec![Menu {
                 name: "Zedpilot".into(),
-                items: vec![MenuItem::action("Quit Zedpilot", Quit)],
+                items: vec![
+                    MenuItem::action("Settings…", OpenSettings),
+                    MenuItem::separator(),
+                    MenuItem::action("Quit Zedpilot", Quit),
+                ],
                 disabled: false,
             }]);
             cx.on_window_closed(|cx, _| {
@@ -53,11 +64,34 @@ fn main() {
                 window_min_size: Some(size(px(760.), px(480.))),
                 ..Default::default()
             };
-            if let Err(err) = gpui_kit::open_window(options, cx, |window, cx| {
+            match gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| workspace::Workspace::new(window, cx))
             }) {
-                tracing::error!("failed to open window: {err:#}");
-                cx.quit();
+                Ok((window, workspace)) => {
+                    // Dev-only: open settings (at tab N) on launch, for scripted UI checks.
+                    if std::env::var_os("ZEDPILOT_DEV_SETTINGS").is_some() {
+                        window
+                            .update(cx, |_, window, cx| {
+                                workspace.update(cx, |w, cx| w.open_settings(window, cx))
+                            })
+                            .ok();
+                    }
+                    let workspace = workspace.downgrade();
+                    cx.on_action(move |_: &OpenSettings, cx| {
+                        let workspace = workspace.clone();
+                        window
+                            .update(cx, |_, window, cx| {
+                                workspace
+                                    .update(cx, |w, cx| w.open_settings(window, cx))
+                                    .ok();
+                            })
+                            .ok();
+                    });
+                }
+                Err(err) => {
+                    tracing::error!("failed to open window: {err:#}");
+                    cx.quit();
+                }
             }
             cx.activate(true);
         });

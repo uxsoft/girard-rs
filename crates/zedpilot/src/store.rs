@@ -1,11 +1,14 @@
 //! On-disk persistence for sessions and app settings (JSON files under the
 //! platform data directory).
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
+use agent_core::{HarnessKind, SlashCommand};
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Utc};
-use claude_harness::{PermissionMode, SlashCommand};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -80,31 +83,125 @@ pub struct SessionRecord {
     pub id: String,
     pub title: String,
     pub cwd: PathBuf,
+    /// The project this session belongs to; its `cwd` is the project's path.
+    #[serde(default)]
+    pub project_id: Option<String>,
+    /// The agent CLI; fixed once the conversation has started.
+    #[serde(default)]
+    pub harness: HarnessKind,
+    /// The provider id the model comes from (sessions predating providers
+    /// used GitHub Copilot).
+    #[serde(default = "default_provider")]
+    pub provider: String,
     pub model: Option<String>,
-    pub mode: PermissionMode,
-    /// Claude Code's own session id, used with `--resume`.
-    pub claude_session_id: Option<String>,
+    /// A mode id of the harness (older sessions stored Claude Code's
+    /// `PermissionMode` names, which the Claude harness still accepts).
+    pub mode: String,
+    /// The harness's own conversation id, used to resume it.
+    #[serde(alias = "claude_session_id")]
+    pub harness_session_id: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     #[serde(default)]
     pub items: Vec<ChatItem>,
 }
 
+fn default_provider() -> String {
+    providers::COPILOT_ID.to_string()
+}
+
+/// What a new session starts with.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SessionDefaults {
+    pub harness: HarnessKind,
+    pub provider: String,
+    pub model: Option<String>,
+    pub mode: String,
+}
+
 impl SessionRecord {
-    pub fn new(cwd: PathBuf, model: Option<String>, mode: PermissionMode) -> Self {
-        let title = folder_name(&cwd);
+    pub fn new(project: &ProjectRecord, defaults: SessionDefaults) -> Self {
         let now = Utc::now();
         Self {
             id: uuid::Uuid::new_v4().to_string(),
-            title,
-            cwd,
-            model,
-            mode,
-            claude_session_id: None,
+            title: "New session".into(),
+            cwd: project.path.clone(),
+            project_id: Some(project.id.clone()),
+            harness: defaults.harness,
+            provider: defaults.provider,
+            model: defaults.model,
+            mode: defaults.mode,
+            harness_session_id: None,
             created_at: now,
             updated_at: now,
             items: Vec::new(),
         }
+    }
+}
+
+/// A named folder the user works in; sessions are listed under it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProjectRecord {
+    pub id: String,
+    pub name: String,
+    pub path: PathBuf,
+    pub created_at: DateTime<Utc>,
+    /// Sessions hidden in the sidebar.
+    #[serde(default)]
+    pub collapsed: bool,
+}
+
+impl ProjectRecord {
+    pub fn new(name: String, path: PathBuf) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            name,
+            path,
+            created_at: Utc::now(),
+            collapsed: false,
+        }
+    }
+}
+
+/// Puts every session without a known project into the project for its
+/// folder, creating one per folder as needed (sessions predating projects).
+/// Returns the sessions that changed.
+pub fn assign_projects(
+    projects: &mut Vec<ProjectRecord>,
+    sessions: &mut [SessionRecord],
+) -> Vec<usize> {
+    let mut changed = Vec::new();
+    for (ix, session) in sessions.iter_mut().enumerate() {
+        let known = session
+            .project_id
+            .as_ref()
+            .is_some_and(|id| projects.iter().any(|p| &p.id == id));
+        if known {
+            continue;
+        }
+        let project = match projects.iter().find(|p| p.path == session.cwd) {
+            Some(p) => p.id.clone(),
+            None => {
+                let p = ProjectRecord::new(folder_name(&session.cwd), session.cwd.clone());
+                let id = p.id.clone();
+                projects.push(p);
+                id
+            }
+        };
+        session.project_id = Some(project);
+        changed.push(ix);
+    }
+    changed
+}
+
+impl SessionRecord {
+    /// Whether the conversation has started (the harness can't change then).
+    pub fn started(&self) -> bool {
+        self.harness_session_id.is_some()
+            || self
+                .items
+                .iter()
+                .any(|i| matches!(i, ChatItem::User { .. }))
     }
 }
 
@@ -116,13 +213,26 @@ pub fn folder_name(path: &Path) -> String {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Settings {
+    #[serde(default)]
+    pub last_harness: Option<HarnessKind>,
+    #[serde(default)]
+    pub last_provider: Option<String>,
     pub last_model: Option<String>,
-    pub last_mode: Option<PermissionMode>,
+    /// Mode ids by harness (a single legacy Claude Code mode is migrated).
+    #[serde(default)]
+    pub last_modes: HashMap<HarnessKind, String>,
+    #[serde(default, skip_serializing)]
+    last_mode: Option<String>,
     pub active_session: Option<String>,
-    /// The most recent slash-command list from any session, shown until the
+    /// The most recent slash-command list per harness, shown until the
     /// active session's own process reports one.
     #[serde(default)]
-    pub last_commands: Vec<SlashCommand>,
+    pub commands: HashMap<HarnessKind, Vec<SlashCommand>>,
+    #[serde(default, skip_serializing)]
+    last_commands: Vec<SlashCommand>,
+    /// Where "Clone from GitHub" puts repositories (default `~/Repos`).
+    #[serde(default)]
+    pub clone_dir: Option<PathBuf>,
 }
 
 pub fn data_dir() -> PathBuf {
@@ -205,11 +315,28 @@ pub fn load_sessions() -> Vec<SessionRecord> {
     out
 }
 
+impl Settings {
+    /// Moves settings of older versions (Claude Code only) to their new place.
+    fn migrate(mut self) -> Self {
+        if let Some(mode) = self.last_mode.take() {
+            self.last_modes.entry(HarnessKind::ClaudeCode).or_insert(mode);
+        }
+        let commands = std::mem::take(&mut self.last_commands);
+        if !commands.is_empty() {
+            self.commands
+                .entry(HarnessKind::ClaudeCode)
+                .or_insert(commands);
+        }
+        self
+    }
+}
+
 pub fn load_settings() -> Settings {
     std::fs::read(data_dir().join("settings.json"))
         .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
+        .and_then(|b| serde_json::from_slice::<Settings>(&b).ok())
         .unwrap_or_default()
+        .migrate()
 }
 
 pub fn save_settings(settings: &Settings) -> Result<()> {
@@ -217,4 +344,84 @@ pub fn save_settings(settings: &Settings) -> Result<()> {
         &data_dir().join("settings.json"),
         &serde_json::to_vec_pretty(settings)?,
     )
+}
+
+pub fn load_projects() -> Vec<ProjectRecord> {
+    std::fs::read(data_dir().join("projects.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_projects(projects: &[ProjectRecord]) -> Result<()> {
+    write_atomic(
+        &data_dir().join("projects.json"),
+        &serde_json::to_vec_pretty(projects)?,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(cwd: &str, project_id: Option<&str>) -> SessionRecord {
+        let project = ProjectRecord::new("x".into(), cwd.into());
+        SessionRecord {
+            project_id: project_id.map(str::to_string),
+            ..SessionRecord::new(&project, SessionDefaults::default())
+        }
+    }
+
+    #[test]
+    fn reads_claude_only_records() {
+        let json = r#"{
+            "id": "s1", "title": "t", "cwd": "/r/a", "model": "claude-sonnet-4.5",
+            "mode": "AcceptEdits", "claude_session_id": "abc",
+            "created_at": "2025-01-01T00:00:00Z", "updated_at": "2025-01-01T00:00:00Z"
+        }"#;
+        let r: SessionRecord = serde_json::from_str(json).unwrap();
+        assert_eq!(r.harness, HarnessKind::ClaudeCode);
+        assert_eq!(r.provider, "copilot");
+        assert_eq!(r.mode, "AcceptEdits");
+        assert_eq!(r.harness_session_id.as_deref(), Some("abc"));
+        assert!(r.started());
+        let back = serde_json::to_value(&r).unwrap();
+        assert_eq!(back["harness"], "claude-code");
+        assert_eq!(back["harness_session_id"], "abc");
+    }
+
+    #[test]
+    fn migrates_settings() {
+        let json = r#"{
+            "last_model": "claude-sonnet-4.5", "last_mode": "Plan", "active_session": null,
+            "last_commands": [{"name": "compact", "description": "", "argument_hint": ""}]
+        }"#;
+        let s = serde_json::from_str::<Settings>(json).unwrap().migrate();
+        assert_eq!(s.last_modes[&HarnessKind::ClaudeCode], "Plan");
+        assert_eq!(s.commands[&HarnessKind::ClaudeCode][0].name, "compact");
+        let back = serde_json::to_value(&s).unwrap();
+        assert!(back.get("last_mode").is_none());
+        assert_eq!(back["last_modes"]["claude-code"], "Plan");
+    }
+
+    #[test]
+    fn assigns_sessions_to_projects_by_folder() {
+        let existing = ProjectRecord::new("Mine".into(), "/r/a".into());
+        let mut projects = vec![existing.clone()];
+        let mut sessions = vec![
+            session("/r/a", None),
+            session("/r/b", None),
+            session("/r/b", Some("gone")),
+            session("/r/c", Some(&existing.id)),
+        ];
+        assert_eq!(assign_projects(&mut projects, &mut sessions), [0, 1, 2]);
+        assert_eq!(projects.len(), 2);
+        assert_eq!(projects[1].name, "b");
+        assert_eq!(sessions[0].project_id.as_ref(), Some(&existing.id));
+        assert_eq!(sessions[1].project_id, sessions[2].project_id);
+        assert_eq!(sessions[1].project_id.as_ref(), Some(&projects[1].id));
+        // Already assigned sessions keep their project even if folders differ.
+        assert_eq!(sessions[3].project_id.as_ref(), Some(&existing.id));
+        assert!(assign_projects(&mut projects, &mut sessions).is_empty());
+    }
 }

@@ -15,7 +15,9 @@ use tokio::{
     sync::mpsc,
 };
 
-use crate::events::{Event, Parsed, parse_line};
+use agent_core::{Event, PermissionDecision};
+
+use crate::parse::{Parsed, parse_line};
 
 /// Claude Code's own permission modes, in its Shift+Tab cycle order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -57,6 +59,22 @@ impl PermissionMode {
         }
     }
 
+    /// Parses a mode id, Claude Code's own values, or a stored legacy name.
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::from_cli(value).or_else(|| {
+            serde_json::from_value(serde_json::Value::String(value.to_string())).ok()
+        })
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Manual => "Ask before running tools that need permission",
+            Self::AcceptEdits => "Approve file edits automatically",
+            Self::Plan => "Explore read-only, then propose a plan",
+            Self::Auto => "A classifier reviews risky actions",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Manual => "Manual",
@@ -91,22 +109,6 @@ pub struct SpawnOptions {
     pub extra_args: Vec<String>,
 }
 
-#[derive(Clone, Debug)]
-pub enum PermissionDecision {
-    Allow {
-        updated_input: Value,
-    },
-    /// Allow and persist the CLI's suggested rules for the rest of the session.
-    AllowAlways {
-        updated_input: Value,
-        suggestions: Value,
-    },
-    Deny {
-        message: String,
-        interrupt: bool,
-    },
-}
-
 enum Outgoing {
     Line(String),
     Kill,
@@ -121,30 +123,10 @@ pub struct ClaudeProcess {
 /// Locates the `claude` binary. GUI apps don't inherit the shell PATH, so
 /// common install locations (mise, npm, native installer) are probed too.
 pub fn find_claude_binary() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("ZEDPILOT_CLAUDE_PATH") {
-        return Some(PathBuf::from(p));
-    }
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default();
-    let path_dirs = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-        .unwrap_or_default();
-    let extra = [
-        home.join(".local/share/mise/installs/claude/latest"),
-        home.join(".local/share/mise/shims"),
-        home.join(".local/bin"),
-        home.join(".claude/local"),
-        home.join(".npm-global/bin"),
-        PathBuf::from("/opt/homebrew/bin"),
-        PathBuf::from("/usr/local/bin"),
-    ];
-    path_dirs
-        .into_iter()
-        .chain(extra)
-        .map(|d| d.join("claude"))
-        .find(|p| p.is_file())
+    find_tool("claude", "ZEDPILOT_CLAUDE_PATH")
 }
+
+pub use agent_core::find_tool;
 
 fn write_settings_file(dir: &Path, env: &BTreeMap<String, String>) -> Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
@@ -396,5 +378,7 @@ mod tests {
             assert_eq!(PermissionMode::from_cli(mode.cli_value()), Some(mode));
         }
         assert_eq!(PermissionMode::from_cli("default"), Some(PermissionMode::Manual));
+        assert_eq!(PermissionMode::parse("Autopilot"), Some(PermissionMode::Auto));
+        assert_eq!(PermissionMode::parse("acceptEdits"), Some(PermissionMode::AcceptEdits));
     }
 }

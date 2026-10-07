@@ -1,0 +1,121 @@
+//! GitHub Copilot, signed in with the GitHub device flow.
+
+use std::sync::Arc;
+
+use agent_core::{ModelInfo, ProviderKind};
+use anyhow::{Context as _, Result};
+use copilot_auth::CopilotSession;
+use copilot_proxy::CopilotUpstream;
+use futures::future::BoxFuture;
+
+use crate::{COPILOT_ID, Connection, LoginPrompt, PromptFn, Provider, family_best, model_info};
+
+#[derive(Default)]
+pub struct CopilotProvider;
+
+impl Provider for CopilotProvider {
+    fn id(&self) -> &str {
+        COPILOT_ID
+    }
+
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::Copilot
+    }
+
+    fn name(&self) -> String {
+        "GitHub Copilot".into()
+    }
+
+    fn connect(&self) -> BoxFuture<'_, Result<Option<Connection>>> {
+        Box::pin(async move {
+            let Some(oauth) = crate::blocking(copilot_auth::store::load_oauth_token).await? else {
+                return Ok(None);
+            };
+            let http = copilot_auth::http_client();
+            let user = copilot_auth::fetch_user(&http, &oauth)
+                .await
+                .context("GitHub sign-in is no longer valid")?;
+            let session = Arc::new(CopilotSession::new(http.clone(), oauth.clone()));
+            let token = session.token().await.context(
+                "Could not get a Copilot token — does this account have a Copilot subscription?",
+            )?;
+            let all = copilot_auth::list_models(&http, &token)
+                .await
+                .context("Could not list Copilot models")?;
+            let models = picker_models(&all);
+            Ok(Some(Connection {
+                account: user.login,
+                detail: token.sku.clone().map(|s| plan_label(&s)),
+                models,
+                upstream: Some(Arc::new(CopilotUpstream::new(session))),
+                direct: None,
+                // Copilot CLI uses the same account as Zedpilot.
+                env: vec![("COPILOT_GITHUB_TOKEN".into(), oauth)],
+            }))
+        })
+    }
+
+    fn login(&self, prompt: PromptFn) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move {
+            let http = copilot_auth::http_client();
+            let code = copilot_auth::start_device_flow(&http).await?;
+            prompt(LoginPrompt::DeviceCode {
+                url: code.verification_uri.clone(),
+                code: code.user_code.clone(),
+            });
+            let token = copilot_auth::poll_device_flow(&http, &code).await?;
+            crate::blocking(move || copilot_auth::store::save_oauth_token(&token)).await
+        })
+    }
+
+    fn logout(&self) -> BoxFuture<'_, Result<()>> {
+        Box::pin(crate::blocking(copilot_auth::store::clear_oauth_token))
+    }
+}
+
+fn picker_models(all: &[copilot_auth::Model]) -> Vec<ModelInfo> {
+    let mut models: Vec<ModelInfo> = all
+        .iter()
+        .filter(|m| m.is_enabled() && m.model_picker_enabled)
+        .map(model_info)
+        .collect();
+    models.sort_by(|a, b| a.name.cmp(&b.name));
+    models.dedup_by(|a, b| a.id == b.id);
+    let default = family_best(&models, "sonnet").map(|m| m.id.clone());
+    for m in &mut models {
+        m.is_default = Some(&m.id) == default.as_ref();
+    }
+    models
+}
+
+/// `copilot_for_business_seat` → `Copilot for business seat`.
+fn plan_label(sku: &str) -> String {
+    let s = sku.replace('_', " ");
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) => c.to_uppercase().chain(chars).collect(),
+        None => s,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picks_enabled_models_and_default() {
+        let all: Vec<copilot_auth::Model> = serde_json::from_value(serde_json::json!([
+            {"id": "claude-sonnet-5", "name": "Claude Sonnet 5", "model_picker_enabled": true,
+             "supported_endpoints": ["/v1/messages", "/chat/completions"]},
+            {"id": "claude-sonnet-4.5", "name": "Claude Sonnet 4.5", "model_picker_enabled": true},
+            {"id": "gpt-5", "name": "GPT-5", "model_picker_enabled": true,
+             "policy": {"state": "disabled"}},
+            {"id": "hidden", "model_picker_enabled": false},
+        ]))
+        .unwrap();
+        let models = picker_models(&all);
+        assert_eq!(models.len(), 2);
+        assert!(models.iter().find(|m| m.id == "claude-sonnet-5").unwrap().is_default);
+        assert_eq!(plan_label("free_limited_copilot"), "Free limited copilot");
+    }
+}

@@ -1,0 +1,142 @@
+//! The event vocabulary every harness translates its wire protocol into.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ContentBlock {
+    Text(String),
+    Thinking(String),
+    ToolUse {
+        id: String,
+        name: String,
+        input: Value,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolResult {
+    pub tool_use_id: String,
+    pub content: String,
+    pub is_error: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Usage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_input_tokens: u64,
+    pub cache_creation_input_tokens: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResultInfo {
+    pub subtype: String,
+    pub is_error: bool,
+    pub result: Option<String>,
+    pub duration_ms: u64,
+    pub num_turns: u64,
+    pub usage: Usage,
+}
+
+/// A slash command the harness accepts in this session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlashCommand {
+    pub name: String,
+    pub description: String,
+    pub argument_hint: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PermissionRequest {
+    pub request_id: String,
+    /// Claude Code tool vocabulary (`Bash`, `Edit`, `ExitPlanMode`, ...); other
+    /// harnesses map their tools onto it where they can.
+    pub tool_name: String,
+    pub tool_use_id: Option<String>,
+    pub input: Value,
+    pub decision_reason: Option<String>,
+    pub blocked_path: Option<String>,
+    /// Rules the harness suggests persisting when the user picks "always allow".
+    pub permission_suggestions: Value,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    Init {
+        session_id: String,
+        model: String,
+        cwd: String,
+        permission_mode: String,
+        tools: Vec<String>,
+    },
+    /// A complete assistant message (or one content block of it).
+    Assistant {
+        message_id: Option<String>,
+        parent_tool_use_id: Option<String>,
+        content: Vec<ContentBlock>,
+    },
+    /// Tool results fed back to the model.
+    ToolResults {
+        parent_tool_use_id: Option<String>,
+        results: Vec<ToolResult>,
+    },
+    /// Streaming partial text for the in-flight assistant message.
+    TextDelta {
+        parent_tool_use_id: Option<String>,
+        text: String,
+    },
+    ThinkingDelta {
+        parent_tool_use_id: Option<String>,
+        text: String,
+    },
+    /// Model began a new streamed message.
+    MessageStart {
+        parent_tool_use_id: Option<String>,
+    },
+    PermissionRequest(PermissionRequest),
+    PermissionCancelled {
+        request_id: String,
+    },
+    /// The harness rejected a control request (e.g. an unavailable mode).
+    ControlError {
+        error: String,
+    },
+    /// The slash commands available in this session.
+    Commands(Vec<SlashCommand>),
+    /// The harness switched permission mode on its own.
+    ModeChanged {
+        mode: String,
+    },
+    /// The conversation was cleared (`/clear`); a new `Init` follows.
+    ConversationReset,
+    Result(ResultInfo),
+    /// Any other status message (compaction, hooks, warnings...).
+    System {
+        subtype: String,
+        raw: Value,
+    },
+    Stderr(String),
+    Exited {
+        code: Option<i32>,
+    },
+}
+
+/// The generic name for [`Event`].
+pub type AgentEvent = Event;
+
+#[derive(Clone, Debug)]
+pub enum PermissionDecision {
+    Allow {
+        updated_input: Value,
+    },
+    /// Allow and remember the decision for the rest of the session.
+    AllowAlways {
+        updated_input: Value,
+        suggestions: Value,
+    },
+    Deny {
+        message: String,
+        interrupt: bool,
+    },
+}

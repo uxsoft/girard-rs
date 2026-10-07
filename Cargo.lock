@@ -110,6 +110,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent_core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -982,6 +994,7 @@ dependencies = [
 name = "claude_harness"
 version = "0.1.0"
 dependencies = [
+ "agent_core",
  "anyhow",
  "copilot_auth",
  "copilot_proxy",
@@ -1062,6 +1075,21 @@ dependencies = [
  "serde",
  "termcolor",
  "unicode-width",
+]
+
+[[package]]
+name = "codex_harness"
+version = "0.1.0"
+dependencies = [
+ "agent_core",
+ "anyhow",
+ "copilot_auth",
+ "copilot_proxy",
+ "futures",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -1150,6 +1178,19 @@ dependencies = [
  "keyring",
  "reqwest",
  "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "copilot_harness"
+version = "0.1.0"
+dependencies = [
+ "agent_core",
+ "anyhow",
+ "futures",
  "serde_json",
  "tokio",
  "tracing",
@@ -5355,6 +5396,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "providers"
+version = "0.1.0"
+dependencies = [
+ "agent_core",
+ "anyhow",
+ "claude_harness",
+ "codex_harness",
+ "copilot_auth",
+ "copilot_proxy",
+ "futures",
+ "keyring",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "pulp"
 version = "0.22.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9105,15 +9166,19 @@ dependencies = [
 name = "zedpilot"
 version = "0.1.0"
 dependencies = [
+ "agent_core",
  "anyhow",
  "chrono",
  "claude_harness",
+ "codex_harness",
  "copilot_auth",
+ "copilot_harness",
  "copilot_proxy",
  "dirs 6.0.0",
  "futures",
  "gpui-kit",
  "open",
+ "providers",
  "serde",
  "serde_json",
  "tokio",

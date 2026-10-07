@@ -29,3 +29,22 @@ where
         .await
         .map_err(|e| anyhow!("background task failed: {e}"))?
 }
+
+/// Like [`on_tokio`], but dropping the returned future cancels `fut`.
+pub async fn on_tokio_cancellable<F, T>(fut: F) -> Result<T>
+where
+    F: Future<Output = Result<T>> + Send + 'static,
+    T: Send + 'static,
+{
+    struct AbortOnDrop(tokio::task::AbortHandle);
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let handle = rt().spawn(fut);
+    let _guard = AbortOnDrop(handle.abort_handle());
+    handle
+        .await
+        .map_err(|e| anyhow!("background task failed: {e}"))?
+}

@@ -1,20 +1,20 @@
-//! The main window: sign-in, session sidebar, transcript and composer.
+//! The main window: session sidebar, transcript and composer.
 
-use std::{path::PathBuf, sync::Arc};
+use std::path::PathBuf;
 
-use claude_harness::{PermissionMode, SlashCommand};
-use copilot_auth::{DeviceCode, Model};
+use agent_core::{HarnessKind, SlashCommand};
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, Theme,
-    button::{Button, ButtonVariants as _},
+    ActiveTheme as _, Icon, IconName, Sizable as _, Theme,
+    button::{Button, ButtonVariant, ButtonVariants as _},
     h_flex,
     input::{
-        Enter, Escape, IndentInline, InlineToken, InputEvent, InputToken, MoveDown, MoveUp,
-        Textarea, TextareaState,
+        Enter, Escape, IndentInline, InlineToken, Input, InputEvent, InputState, InputToken,
+        MoveDown, MoveUp, Textarea, TextareaState,
     },
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     message_scroller::MessageScroller,
     scroll::ScrollableElement as _,
-    searchable_list::SearchableListItem,
+    searchable_list::{SearchableGroup, SearchableListItem, SearchableVec},
     select::{Select, SelectEvent, SelectState},
     spinner::Spinner,
     v_flex,
@@ -25,22 +25,114 @@ use gpui_kit::*;
 
 use crate::{
     chat,
+    clone_dialog::{CloneDialog, CloneDialogEvent},
     commands::{self, Query},
-    connection::{self, Connection},
-    runtime::on_tokio,
+    harnesses,
+    provider_hub::{HubEvent, ModelChoice, ProviderHub},
     session::{Session, SessionEvent, SpawnContext, Status},
-    store::{self, SessionRecord, Settings},
+    settings_dialog::SettingsDialog,
+    store::{self, ProjectRecord, SessionDefaults, SessionRecord, Settings},
 };
 
 // MARK: Select items
 
 #[derive(Clone)]
+pub struct HarnessItem {
+    kind: HarnessKind,
+    title: SharedString,
+    disabled: bool,
+}
+
+impl SearchableListItem for HarnessItem {
+    type Value = HarnessKind;
+    fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+    fn value(&self) -> &HarnessKind {
+        &self.kind
+    }
+    fn disabled(&self) -> bool {
+        self.disabled
+    }
+}
+
+/// A model of a particular provider.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelKey {
+    provider: SharedString,
+    model: SharedString,
+}
+
+#[derive(Clone)]
 pub struct ModelItem {
+    key: ModelKey,
+    title: SharedString,
+    provider_name: SharedString,
+}
+
+impl SearchableListItem for ModelItem {
+    type Value = ModelKey;
+    fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+    fn display_title(&self) -> Option<AnyElement> {
+        Some(
+            h_flex()
+                .gap_1()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(self.title.clone())
+                .child(div().opacity(0.55).child(self.provider_name.clone()))
+                .into_any_element(),
+        )
+    }
+    fn value(&self) -> &ModelKey {
+        &self.key
+    }
+    fn matches(&self, query: &str) -> bool {
+        let query = query.to_lowercase();
+        [&self.title, &self.provider_name, &self.key.model]
+            .iter()
+            .any(|s| s.to_lowercase().contains(&query))
+    }
+}
+
+type ModelGroups = SearchableVec<SearchableGroup<ModelItem>>;
+
+/// The models grouped by provider, keeping their order.
+fn model_groups(choices: &[ModelChoice]) -> ModelGroups {
+    let mut groups: Vec<SearchableGroup<ModelItem>> = Vec::new();
+    let mut provider: Option<&str> = None;
+    for c in choices {
+        if provider != Some(c.provider_id.as_str()) {
+            groups.push(SearchableGroup::new(c.provider_name.clone()));
+            provider = Some(&c.provider_id);
+        }
+        let title = match c.model.multiplier {
+            Some(x) if x != 1.0 => format!("{} · {x}x", c.model.display_name()),
+            _ => c.model.display_name().to_string(),
+        };
+        if let Some(group) = groups.last_mut() {
+            group.items.push(ModelItem {
+                key: ModelKey {
+                    provider: c.provider_id.clone().into(),
+                    model: c.model.id.clone().into(),
+                },
+                title: title.into(),
+                provider_name: c.provider_name.clone().into(),
+            });
+        }
+    }
+    SearchableVec::new(groups)
+}
+
+#[derive(Clone)]
+pub struct ModeItem {
     id: SharedString,
     title: SharedString,
 }
 
-impl SearchableListItem for ModelItem {
+impl SearchableListItem for ModeItem {
     type Value = SharedString;
     fn title(&self) -> SharedString {
         self.title.clone()
@@ -50,55 +142,34 @@ impl SearchableListItem for ModelItem {
     }
 }
 
-#[derive(Clone)]
-pub struct ModeItem {
-    mode: PermissionMode,
-    title: SharedString,
-}
-
-impl SearchableListItem for ModeItem {
-    type Value = PermissionMode;
-    fn title(&self) -> SharedString {
-        self.title.clone()
-    }
-    fn value(&self) -> &PermissionMode {
-        &self.mode
-    }
-}
-
-fn mode_items() -> Vec<ModeItem> {
-    PermissionMode::ALL
-        .iter()
+fn mode_items(harness: HarnessKind) -> Vec<ModeItem> {
+    harnesses::get(harness)
+        .modes()
+        .into_iter()
         .map(|m| ModeItem {
-            mode: *m,
-            title: m.label().into(),
+            id: m.id.into(),
+            title: m.label.into(),
         })
         .collect()
 }
 
-fn model_items(conn: &Connection) -> Vec<ModelItem> {
-    conn.models
-        .iter()
-        .map(|m| {
-            let title = match m.multiplier() {
-                Some(x) if x != 1.0 => format!("{} · {x}x", m.display_name()),
-                _ => m.display_name().to_string(),
-            };
-            ModelItem {
-                id: m.id.clone().into(),
-                title: title.into(),
-            }
-        })
-        .collect()
+/// Compact age of a timestamp for the sidebar: "now", "5m", "3h", "2d", "4w".
+fn ago(at: chrono::DateTime<chrono::Utc>) -> String {
+    let secs = (chrono::Utc::now() - at).num_seconds().max(0);
+    match secs {
+        0..60 => "now".into(),
+        60..3_600 => format!("{}m", secs / 60),
+        3_600..86_400 => format!("{}h", secs / 3_600),
+        86_400..604_800 => format!("{}d", secs / 86_400),
+        _ => format!("{}w", secs / 604_800),
+    }
 }
-
-// MARK: Auth state
 
 /// What the slash-command popup above the composer offers.
 enum Completion {
     Commands(Vec<SlashCommand>),
-    /// Arguments of `/model`, standing in for Claude Code's model picker.
-    Models(Vec<Model>),
+    /// Arguments of `/model`, standing in for the harness's model picker.
+    Models(Vec<ModelChoice>),
 }
 
 impl Completion {
@@ -110,16 +181,9 @@ impl Completion {
     }
 }
 
-enum Auth {
-    Checking,
-    SignedOut { error: Option<String> },
-    Device { code: DeviceCode },
-    SignedIn(Arc<Connection>),
-}
-
 pub struct Workspace {
-    auth: Auth,
-    claude_path: Option<PathBuf>,
+    hub: Entity<ProviderHub>,
+    projects: Vec<ProjectRecord>,
     sessions: Vec<Entity<Session>>,
     active: Option<Entity<Session>>,
     settings: Settings,
@@ -129,28 +193,40 @@ pub struct Workspace {
     /// Escape hides the popup until the composer text changes.
     completion_dismissed: bool,
     completion_scroll: ScrollHandle,
-    model_select: Entity<SelectState<Vec<ModelItem>>>,
+    harness_select: Entity<SelectState<Vec<HarnessItem>>>,
+    model_select: Entity<SelectState<ModelGroups>>,
     mode_select: Entity<SelectState<Vec<ModeItem>>>,
-    connect_task: Option<Task<()>>,
-    login_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let hub = cx.new(ProviderHub::new);
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 12)
                 .placeholder(
-                    "Ask Claude to do something…  (Enter to send, Shift+Enter for a new line)",
+                    "Ask the agent to do something…  (Enter to send, Shift+Enter for a new line)",
                 )
                 .submit_on_enter(true)
         });
-        let model_select = cx.new(|cx| SelectState::new(Vec::<ModelItem>::new(), None, window, cx));
-        let mode_select =
-            cx.new(|cx| SelectState::new(mode_items(), Some(IndexPath::new(0)), window, cx));
+        let harness_select =
+            cx.new(|cx| SelectState::new(Vec::<HarnessItem>::new(), None, window, cx));
+        let model_select = cx.new(|cx| {
+            SelectState::new(model_groups(&[]), None, window, cx).searchable(true)
+        });
+        let mode_select = cx.new(|cx| SelectState::new(Vec::<ModeItem>::new(), None, window, cx));
 
         let mut subs = vec![
+            cx.observe_in(&hub, window, |this, _, window, cx| {
+                this.fill_missing_model(cx);
+                this.refresh_selects(window, cx);
+                this.send_dev_prompt(window, cx);
+                cx.notify();
+            }),
+            cx.subscribe(&hub, |this, _, event: &HubEvent, cx| match event {
+                HubEvent::Disconnected(id) => this.provider_disconnected(id, cx),
+            }),
             cx.subscribe_in(
                 &composer,
                 window,
@@ -161,13 +237,23 @@ impl Workspace {
                 },
             ),
             cx.subscribe_in(
-                &model_select,
+                &harness_select,
                 window,
-                |this, _, event: &SelectEvent<Vec<ModelItem>>, _, cx| {
-                    let SelectEvent::Confirm(Some(id)) = event else {
+                |this, _, event: &SelectEvent<Vec<HarnessItem>>, window, cx| {
+                    let SelectEvent::Confirm(Some(kind)) = event else {
                         return;
                     };
-                    this.apply_model(id.to_string(), cx);
+                    this.apply_harness(*kind, window, cx);
+                },
+            ),
+            cx.subscribe_in(
+                &model_select,
+                window,
+                |this, _, event: &SelectEvent<ModelGroups>, window, cx| {
+                    let SelectEvent::Confirm(Some(key)) = event else {
+                        return;
+                    };
+                    this.apply_model(key.clone(), window, cx);
                 },
             ),
             cx.subscribe_in(
@@ -177,13 +263,26 @@ impl Workspace {
                     let SelectEvent::Confirm(Some(mode)) = event else {
                         return;
                     };
-                    this.apply_mode(*mode, cx);
+                    this.apply_mode(mode.to_string(), cx);
                 },
             ),
         ];
 
         let settings = store::load_settings();
-        let sessions: Vec<Entity<Session>> = store::load_sessions()
+        let mut projects = store::load_projects();
+        let mut records = store::load_sessions();
+        let changed = store::assign_projects(&mut projects, &mut records);
+        if !changed.is_empty() {
+            for &ix in &changed {
+                if let Err(err) = store::save_session(&records[ix]) {
+                    tracing::warn!("{err:#}");
+                }
+            }
+            if let Err(err) = store::save_projects(&projects) {
+                tracing::warn!("{err:#}");
+            }
+        }
+        let sessions: Vec<Entity<Session>> = records
             .into_iter()
             .map(|r| cx.new(|cx| Session::new(r, cx)))
             .collect();
@@ -197,14 +296,15 @@ impl Workspace {
             .or(sessions.first())
             .cloned();
 
-        let claude_path = claude_harness::find_claude_binary();
-        if claude_path.is_none() {
-            tracing::warn!("claude binary not found");
+        for kind in HarnessKind::ALL {
+            if harnesses::binary(kind).is_none() {
+                tracing::info!("{} not found", kind.label());
+            }
         }
 
         let mut this = Self {
-            auth: Auth::Checking,
-            claude_path,
+            hub,
+            projects,
             sessions,
             active,
             settings,
@@ -212,14 +312,12 @@ impl Workspace {
             completion_ix: 0,
             completion_dismissed: false,
             completion_scroll: ScrollHandle::new(),
+            harness_select,
             model_select,
             mode_select,
-            connect_task: None,
-            login_task: None,
             _subscriptions: subs,
         };
-        this.connect(None, window, cx);
-        this.sync_selects(window, cx);
+        this.refresh_selects(window, cx);
         this
     }
 
@@ -236,13 +334,18 @@ impl Workspace {
                 |this, session, event: &SessionEvent, window, cx| match event {
                     SessionEvent::ModeChanged => {
                         if this.active.as_ref() == Some(session) {
-                            this.sync_selects(window, cx);
+                            this.refresh_selects(window, cx);
                         }
                     }
                     SessionEvent::CommandsChanged => {
-                        let commands = session.read(cx).commands.clone();
-                        if !commands.is_empty() && commands != this.settings.last_commands {
-                            this.settings.last_commands = commands;
+                        let (harness, commands) = {
+                            let s = session.read(cx);
+                            (s.record.harness, s.commands.clone())
+                        };
+                        if !commands.is_empty()
+                            && this.settings.commands.get(&harness) != Some(&commands)
+                        {
+                            this.settings.commands.insert(harness, commands);
                             this.save_settings();
                         }
                         cx.notify();
@@ -252,63 +355,18 @@ impl Workspace {
         ]
     }
 
-    fn connection(&self) -> Option<&Arc<Connection>> {
-        match &self.auth {
-            Auth::SignedIn(c) => Some(c),
-            _ => None,
-        }
-    }
-
     fn save_settings(&self) {
         if let Err(err) = store::save_settings(&self.settings) {
             tracing::warn!("{err:#}");
         }
     }
 
-    // MARK: Auth
-
-    /// Connects with `token`, or with the stored token when `None`.
-    fn connect(&mut self, token: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.auth = Auth::Checking;
-        cx.notify();
-        self.connect_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let result = on_tokio(async move {
-                if let Some(dev) = connection::dev_connection() {
-                    return Ok(Some(dev));
-                }
-                let token = match token {
-                    Some(t) => t,
-                    None => match copilot_auth::store::load_oauth_token()? {
-                        Some(t) => t,
-                        None => return Ok(None),
-                    },
-                };
-                connection::connect(token).await.map(Some)
-            })
-            .await;
-            this.update_in(cx, |this, window, cx| {
-                this.auth = match result {
-                    Ok(Some(conn)) => Auth::SignedIn(Arc::new(conn)),
-                    Ok(None) => Auth::SignedOut { error: None },
-                    Err(err) => {
-                        tracing::warn!("connect failed: {err:#}");
-                        Auth::SignedOut {
-                            error: Some(format!("{err:#}")),
-                        }
-                    }
-                };
-                this.refresh_models(window, cx);
-                this.send_dev_prompt(window, cx);
-                cx.notify();
-            })
-            .ok();
-        }));
-    }
-
     /// Dev-only: with `ZEDPILOT_DEV_UPSTREAM` set, auto-sends `ZEDPILOT_DEV_PROMPT`
     /// to the active session once, for scripted UI checks.
     fn send_dev_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if std::env::var_os("ZEDPILOT_DEV_UPSTREAM").is_none() || self.connection().is_none() {
+        if std::env::var_os("ZEDPILOT_DEV_UPSTREAM").is_none()
+            || self.hub.read(cx).connected_count() == 0
+        {
             return;
         }
         let Some(prompt) = std::env::var("ZEDPILOT_DEV_PROMPT")
@@ -326,131 +384,196 @@ impl Workspace {
         self.send(window, cx);
     }
 
-    fn sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.auth = Auth::Checking;
-        cx.notify();
-        self.login_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let code = on_tokio(async {
-                copilot_auth::start_device_flow(&copilot_auth::http_client()).await
-            })
-            .await;
-            let code = match code {
-                Ok(code) => code,
-                Err(err) => {
-                    this.update(cx, |this, cx| {
-                        this.auth = Auth::SignedOut {
-                            error: Some(format!("{err:#}")),
-                        };
-                        cx.notify();
-                    })
-                    .ok();
-                    return;
-                }
-            };
-            this.update(cx, |this, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(code.user_code.clone()));
-                if let Err(err) = open::that(&code.verification_uri) {
-                    tracing::warn!("open browser: {err}");
-                }
-                this.auth = Auth::Device { code: code.clone() };
-                cx.notify();
-            })
-            .ok();
-            let token = on_tokio(async move {
-                let token =
-                    copilot_auth::poll_device_flow(&copilot_auth::http_client(), &code).await?;
-                if let Err(err) = copilot_auth::store::save_oauth_token(&token) {
-                    tracing::warn!("could not save token to keychain: {err:#}");
-                }
-                Ok(token)
-            })
-            .await;
-            this.update_in(cx, |this, window, cx| match token {
-                Ok(token) => this.connect(Some(token), window, cx),
-                Err(err) => {
-                    this.auth = Auth::SignedOut {
-                        error: Some(format!("{err:#}")),
-                    };
-                    cx.notify();
-                }
-            })
-            .ok();
-        }));
+    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.new(|cx| SettingsDialog::new(self.hub.clone(), window, cx));
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog.title("Settings").w(px(760.)).child(view.clone())
+        });
     }
 
-    fn cancel_sign_in(&mut self, cx: &mut Context<Self>) {
-        self.login_task = None;
-        self.auth = Auth::SignedOut { error: None };
-        cx.notify();
-    }
-
-    fn sign_out(&mut self, cx: &mut Context<Self>) {
+    /// Stops the sessions using provider `id`, which was signed out of.
+    fn provider_disconnected(&mut self, id: &str, cx: &mut Context<Self>) {
         for s in &self.sessions {
-            s.update(cx, |s, cx| s.stop(cx));
+            if s.read(cx).record.provider == id && s.read(cx).has_process() {
+                s.update(cx, |s, cx| s.stop(cx));
+            }
         }
-        if let Err(err) = copilot_auth::store::clear_oauth_token() {
-            tracing::warn!("{err:#}");
-        }
-        self.auth = Auth::SignedOut { error: None };
-        cx.notify();
     }
 
-    // MARK: Sessions
+    // MARK: Harness, model, mode
 
-    fn refresh_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let items = self
-            .connection()
-            .map(|c| model_items(c))
-            .unwrap_or_default();
-        self.model_select
-            .update(cx, |s, cx| s.set_items(items, window, cx));
-        self.sync_selects(window, cx);
+    /// The harness of the active session, or the one new sessions get.
+    fn active_harness(&self, cx: &App) -> HarnessKind {
+        match &self.active {
+            Some(s) => s.read(cx).record.harness,
+            None => self.default_harness(cx),
+        }
     }
 
-    /// Point the model / mode pickers at the active session's settings.
-    fn sync_selects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (model, mode) = match &self.active {
+    fn default_harness(&self, cx: &App) -> HarnessKind {
+        let hub = self.hub.read(cx);
+        let ready = |h: HarnessKind| harnesses::binary(h).is_some() && hub.harness_usable(h);
+        self.settings
+            .last_harness
+            .filter(|&h| ready(h))
+            .or_else(|| HarnessKind::ALL.into_iter().find(|&h| ready(h)))
+            .or(self.settings.last_harness)
+            .unwrap_or_default()
+    }
+
+    /// The last mode used with `harness`, or its default.
+    fn mode_for(&self, harness: HarnessKind) -> String {
+        let h = harnesses::get(harness);
+        self.settings
+            .last_modes
+            .get(&harness)
+            .filter(|m| h.modes().iter().any(|x| &x.id == *m))
+            .cloned()
+            .unwrap_or_else(|| h.default_mode())
+    }
+
+    /// Harness, model and mode for a new session: the last ones used, when
+    /// still available.
+    fn defaults(&self, cx: &App) -> SessionDefaults {
+        let harness = self.default_harness(cx);
+        let choice = self.hub.read(cx).default_choice(
+            harness,
+            self.settings.last_provider.as_deref(),
+            self.settings.last_model.as_deref(),
+        );
+        let (provider, model) = match choice {
+            Some(c) => (c.provider_id, Some(c.model.id)),
+            None => (
+                self.settings
+                    .last_provider
+                    .clone()
+                    .unwrap_or_else(|| providers::COPILOT_ID.into()),
+                None,
+            ),
+        };
+        SessionDefaults {
+            harness,
+            provider,
+            model,
+            mode: self.mode_for(harness),
+        }
+    }
+
+    /// Gives the active session a model once a provider for it is connected.
+    fn fill_missing_model(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.active.clone() else {
+            return;
+        };
+        let (harness, provider, missing) = {
+            let r = &session.read(cx).record;
+            (r.harness, r.provider.clone(), r.model.is_none())
+        };
+        if !missing {
+            return;
+        }
+        let choice = self.hub.read(cx).default_choice(
+            harness,
+            Some(provider.as_str()).or(self.settings.last_provider.as_deref()),
+            self.settings.last_model.as_deref(),
+        );
+        if let Some(c) = choice {
+            session.update(cx, |s, cx| s.set_model(c.provider_id, c.model.id, cx));
+        }
+    }
+
+    /// Point the harness / model / mode pickers at the active session.
+    fn refresh_selects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (harness, provider, model, mode) = match &self.active {
             Some(s) => {
                 let r = &s.read(cx).record;
-                (r.model.clone(), r.mode)
+                (r.harness, r.provider.clone(), r.model.clone(), r.mode.clone())
             }
-            None => (self.default_model(), self.default_mode()),
+            None => {
+                let d = self.defaults(cx);
+                (d.harness, d.provider, d.model, d.mode)
+            }
         };
-        let model = model.or_else(|| self.default_model());
-        if let Some(model) = model {
-            let value = SharedString::from(model);
-            self.model_select
-                .update(cx, |s, cx| s.set_selected_value(&value, window, cx));
+        let hub = self.hub.read(cx);
+        let harness_items: Vec<HarnessItem> = HarnessKind::ALL
+            .into_iter()
+            .map(|kind| {
+                let installed = harnesses::binary(kind).is_some();
+                let usable = hub.harness_usable(kind);
+                let title = match (installed, usable) {
+                    (false, _) => format!("{} (not installed)", kind.label()),
+                    (true, false) => format!("{} (no provider)", kind.label()),
+                    (true, true) => kind.label().to_string(),
+                };
+                HarnessItem {
+                    kind,
+                    title: title.into(),
+                    disabled: !(installed && usable),
+                }
+            })
+            .collect();
+        let models = model_groups(&hub.models_for(harness));
+        self.harness_select.update(cx, |s, cx| {
+            s.set_items(harness_items, window, cx);
+            s.set_selected_value(&harness, window, cx);
+        });
+        self.model_select.update(cx, |s, cx| {
+            s.set_items(models, window, cx);
+            let key = ModelKey {
+                provider: provider.into(),
+                model: model.unwrap_or_default().into(),
+            };
+            s.set_selected_value(&key, window, cx);
+        });
+        self.mode_select.update(cx, |s, cx| {
+            s.set_items(mode_items(harness), window, cx);
+            s.set_selected_value(&SharedString::from(mode), window, cx);
+        });
+    }
+
+    /// Use `kind` for the active session (before it started) and as the
+    /// default for new ones.
+    fn apply_harness(&mut self, kind: HarnessKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.last_harness = Some(kind);
+        self.save_settings();
+        if let Some(session) = self.active.clone() {
+            let (started, provider, model) = {
+                let r = &session.read(cx).record;
+                (r.started(), r.provider.clone(), r.model.clone())
+            };
+            if !started {
+                let mode = self.mode_for(kind);
+                let choice = self.hub.read(cx).default_choice(
+                    kind,
+                    Some(provider.as_str()),
+                    model.as_deref(),
+                );
+                session.update(cx, |s, cx| {
+                    s.set_harness(kind, mode, cx);
+                    if let Some(c) = choice {
+                        s.set_model(c.provider_id, c.model.id, cx);
+                    }
+                });
+            }
         }
-        self.mode_select
-            .update(cx, |s, cx| s.set_selected_value(&mode, window, cx));
+        self.refresh_selects(window, cx);
     }
 
-    fn default_model(&self) -> Option<String> {
-        let conn = self.connection()?;
-        self.settings
-            .last_model
-            .clone()
-            .filter(|m| conn.has_model(m))
-            .or_else(|| conn.default_model().map(|m| m.id.clone()))
-    }
-
-    fn default_mode(&self) -> PermissionMode {
-        self.settings.last_mode.unwrap_or_default()
-    }
-
-    /// Use `id` for the active session and as the default for new ones.
-    fn apply_model(&mut self, id: String, cx: &mut Context<Self>) {
-        self.settings.last_model = Some(id.clone());
+    /// Use `key` for the active session and as the default for new ones.
+    fn apply_model(&mut self, key: ModelKey, window: &mut Window, cx: &mut Context<Self>) {
+        let (provider, model) = (key.provider.to_string(), key.model.to_string());
+        self.settings.last_provider = Some(provider.clone());
+        self.settings.last_model = Some(model.clone());
         self.save_settings();
         if let Some(s) = &self.active {
-            s.update(cx, |s, cx| s.set_model(id, cx));
+            s.update(cx, |s, cx| s.set_model(provider, model, cx));
         }
+        self.refresh_selects(window, cx);
     }
 
     /// Use `mode` for the active session and as the default for new ones.
-    fn apply_mode(&mut self, mode: PermissionMode, cx: &mut Context<Self>) {
-        self.settings.last_mode = Some(mode);
+    fn apply_mode(&mut self, mode: String, cx: &mut Context<Self>) {
+        let harness = self.active_harness(cx);
+        self.settings.last_modes.insert(harness, mode.clone());
         self.save_settings();
         if let Some(s) = &self.active {
             s.update(cx, |s, cx| s.set_mode(mode, cx));
@@ -461,17 +584,41 @@ impl Workspace {
         self.settings.active_session = Some(session.read(cx).id().to_string());
         self.save_settings();
         self.active = Some(session);
-        self.sync_selects(window, cx);
+        self.fill_missing_model(cx);
+        self.refresh_selects(window, cx);
         self.composer.update(cx, |c, cx| c.focus(window, cx));
         cx.notify();
     }
 
-    fn new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    // MARK: Projects
+
+    fn save_projects(&self) {
+        if let Err(err) = store::save_projects(&self.projects) {
+            tracing::warn!("{err:#}");
+        }
+    }
+
+    fn project(&self, id: &str) -> Option<&ProjectRecord> {
+        self.projects.iter().find(|p| p.id == id)
+    }
+
+    fn project_sessions(&self, project_id: &str, cx: &App) -> Vec<Entity<Session>> {
+        let mut sessions: Vec<_> = self
+            .sessions
+            .iter()
+            .filter(|s| s.read(cx).record.project_id.as_deref() == Some(project_id))
+            .cloned()
+            .collect();
+        sessions.sort_by_key(|s| std::cmp::Reverse(s.read(cx).record.updated_at));
+        sessions
+    }
+
+    fn new_project_from_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Start session".into()),
+            prompt: Some("Create project".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else {
@@ -480,20 +627,171 @@ impl Workspace {
             let Some(dir) = paths.into_iter().next() else {
                 return;
             };
-            this.update_in(cx, |this, window, cx| this.create_session(dir, window, cx))
-                .ok();
+            this.update_in(cx, |this, window, cx| {
+                let name = store::folder_name(&dir);
+                this.add_project(name, dir, window, cx)
+            })
+            .ok();
         })
         .detach();
     }
 
-    fn create_session(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let record = SessionRecord::new(dir, self.default_model(), self.default_mode());
+    /// Adds a project for `path` (or reuses the one already there) and opens a
+    /// new session in it.
+    fn add_project(
+        &mut self,
+        name: String,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = match self.projects.iter_mut().find(|p| p.path == path) {
+            Some(p) => {
+                p.collapsed = false;
+                p.id.clone()
+            }
+            None => {
+                let p = ProjectRecord::new(name, path);
+                let id = p.id.clone();
+                self.projects.push(p);
+                id
+            }
+        };
+        self.save_projects();
+        self.new_session_in(&id, window, cx);
+    }
+
+    fn new_session_in(&mut self, project_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.project(project_id) else {
+            return;
+        };
+        let record = SessionRecord::new(project, self.defaults(cx));
+        if let Some(p) = self.projects.iter_mut().find(|p| p.id == project_id)
+            && p.collapsed
+        {
+            p.collapsed = false;
+            self.save_projects();
+        }
         let session = cx.new(|cx| Session::new(record, cx));
         session.read(cx).save();
         let subs = Self::watch_session(&session, window, cx);
         self._subscriptions.extend(subs);
         self.sessions.insert(0, session.clone());
         self.activate(session, window, cx);
+    }
+
+    fn toggle_project(&mut self, project_id: &str, cx: &mut Context<Self>) {
+        if let Some(p) = self.projects.iter_mut().find(|p| p.id == project_id) {
+            p.collapsed = !p.collapsed;
+            self.save_projects();
+            cx.notify();
+        }
+    }
+
+    fn rename_project(&mut self, project_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.project(&project_id).map(|p| p.name.clone()) else {
+            return;
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
+        input.update(cx, |i, cx| i.focus(window, cx));
+        let this = cx.entity().downgrade();
+        let submit = {
+            let input = input.clone();
+            move |window: &mut Window, cx: &mut App| -> bool {
+                let name = input.read(cx).value().trim().to_string();
+                if name.is_empty() {
+                    return false;
+                }
+                this.update(cx, |this, cx| {
+                    if let Some(p) = this.projects.iter_mut().find(|p| p.id == project_id) {
+                        p.name = name;
+                        this.save_projects();
+                        cx.notify();
+                    }
+                })
+                .ok();
+                window.close_dialog(cx);
+                true
+            }
+        };
+        let on_enter = submit.clone();
+        let sub = cx.subscribe_in(&input, window, move |_, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                on_enter(window, cx);
+            }
+        });
+        self._subscriptions.push(sub);
+        window.open_dialog(cx, move |dialog, _, _| {
+            let submit = submit.clone();
+            dialog
+                .title("Rename project")
+                .w(px(420.))
+                .child(Input::new(&input))
+                .on_ok(move |_, window, cx| {
+                    submit(window, cx);
+                    // `submit` closes the dialog itself when the name is valid.
+                    false
+                })
+        });
+    }
+
+    fn remove_project(&mut self, project_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.project(&project_id).map(|p| p.name.clone()) else {
+            return;
+        };
+        let count = self.project_sessions(&project_id, cx).len();
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            let project_id = project_id.clone();
+            alert
+                .title(format!("Remove “{name}”?"))
+                .description(format!(
+                    "Removes the project and its {count} session{} from Zedpilot. Files on disk are not touched.",
+                    if count == 1 { "" } else { "s" }
+                ))
+                .ok_text("Remove")
+                .ok_variant(ButtonVariant::Danger)
+                .show_cancel(true)
+                .on_ok(move |_, window, cx| {
+                    this.update(cx, |this, cx| this.remove_project_now(&project_id, window, cx))
+                        .ok();
+                    true
+                })
+        });
+    }
+
+    fn remove_project_now(&mut self, project_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        for session in self.project_sessions(project_id, cx) {
+            self.delete_session(session, window, cx);
+        }
+        self.projects.retain(|p| p.id != project_id);
+        self.save_projects();
+        cx.notify();
+    }
+
+    fn open_clone_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let parent = self.settings.clone_dir.clone().unwrap_or_else(|| {
+            dirs::home_dir()
+                .unwrap_or_else(std::env::temp_dir)
+                .join("Repos")
+        });
+        let view = cx.new(|cx| CloneDialog::new(parent, window, cx));
+        let sub = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
+            CloneDialogEvent::Done { name, path, parent } => {
+                this.settings.clone_dir = Some(parent.clone());
+                this.save_settings();
+                window.close_dialog(cx);
+                this.add_project(name.clone(), path.clone(), window, cx);
+            }
+        });
+        self._subscriptions.push(sub);
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .title("Clone from GitHub")
+                .w(px(600.))
+                .child(view.clone())
+        });
     }
 
     fn delete_session(
@@ -503,32 +801,39 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         session.update(cx, |s, cx| s.stop(cx));
-        let id = session.read(cx).id().to_string();
+        let (id, project_id) = {
+            let r = &session.read(cx).record;
+            (r.id.clone(), r.project_id.clone())
+        };
         if let Err(err) = store::delete_session(&id) {
             tracing::warn!("{err:#}");
         }
         self.sessions.retain(|s| s != &session);
         if self.active.as_ref() == Some(&session) {
             self.active = None;
-            if let Some(next) = self.sessions.first().cloned() {
+            // Prefer another session of the same project.
+            let next = project_id
+                .and_then(|p| self.project_sessions(&p, cx).into_iter().next())
+                .or_else(|| self.sessions.first().cloned());
+            if let Some(next) = next {
                 self.activate(next, window, cx);
             }
         }
         cx.notify();
     }
 
-    fn spawn_context(&self) -> Result<SpawnContext, String> {
-        let conn = self
-            .connection()
-            .ok_or("Not signed in to GitHub Copilot.")?;
-        let claude_path = self.claude_path.clone().ok_or(
-            "Claude Code CLI not found. Install it with `mise install` (or set ZEDPILOT_CLAUDE_PATH).",
-        )?;
-        Ok(SpawnContext {
-            claude_path,
-            proxy: conn.proxy.clone(),
-            settings_env: conn.model_env(),
-        })
+    /// How to launch `session`'s harness with its provider and model.
+    fn spawn_context(&self, session: &Entity<Session>, cx: &App) -> Result<SpawnContext, String> {
+        let r = &session.read(cx).record;
+        if r.model.is_none() {
+            return Err(match self.hub.read(cx).connected_count() {
+                0 => "Connect a provider in Settings → Providers first.".to_string(),
+                _ => format!("Pick a model {} can use.", r.harness.label()),
+            });
+        }
+        self.hub
+            .read(cx)
+            .spawn_context(r.harness, &r.provider, r.model.as_deref())
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -549,7 +854,7 @@ impl Workspace {
         self.send_text(text, &session, window, cx);
     }
 
-    /// Sends `text` as a prompt; Claude Code itself runs any slash command in it.
+    /// Sends `text` as a prompt; the harness itself runs any slash command in it.
     fn send_text(
         &mut self,
         text: String,
@@ -557,7 +862,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let ctx = match self.spawn_context() {
+        self.fill_missing_model(cx);
+        let ctx = match self.spawn_context(session, cx) {
             Ok(ctx) => ctx,
             Err(err) => {
                 window.push_notification(err, cx);
@@ -580,7 +886,16 @@ impl Workspace {
     ) {
         match name {
             "plan" => {
-                self.apply_mode(PermissionMode::Plan, cx);
+                let harness = session.read(cx).record.harness;
+                let Some(plan) = harnesses::get(harness).plan_mode() else {
+                    window.push_notification(
+                        format!("{} has no plan mode.", harness.label()),
+                        cx,
+                    );
+                    return;
+                };
+                self.apply_mode(plan, cx);
+                self.refresh_selects(window, cx);
                 session.update(cx, |s, cx| s.info("Enabled plan mode".into(), cx));
                 if args.is_empty() {
                     self.composer
@@ -590,16 +905,26 @@ impl Workspace {
                 }
             }
             "model" => {
-                let Some(conn) = self.connection().cloned() else {
-                    return;
+                let (harness, provider) = {
+                    let r = &session.read(cx).record;
+                    (r.harness, r.provider.clone())
                 };
+                let models = self.hub.read(cx).models_for(harness);
                 let choices = || {
-                    conn.models
-                        .iter()
-                        .map(|m| m.id.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    let mut ids: Vec<&str> = models.iter().map(|m| m.model.id.as_str()).collect();
+                    ids.dedup();
+                    ids.join(", ")
                 };
+                if models.is_empty() {
+                    window.push_notification(
+                        format!(
+                            "No connected provider has models {} can use. Connect one in Settings.",
+                            harness.label()
+                        ),
+                        cx,
+                    );
+                    return;
+                }
                 if args.is_empty() {
                     window.push_notification(
                         format!("Usage: /model <name>. Available: {}", choices()),
@@ -607,36 +932,65 @@ impl Workspace {
                     );
                     return;
                 }
-                let Some(model) = commands::resolve_model(&conn.models, &args) else {
+                let Some(choice) = commands::resolve_model(&models, &provider, &args).cloned()
+                else {
                     window.push_notification(
-                        format!("No Copilot model matches \"{args}\". Available: {}", choices()),
+                        format!("No model matches \"{args}\". Available: {}", choices()),
                         cx,
                     );
                     return;
                 };
-                let label = format!("Set model to {}", model.display_name());
-                self.apply_model(model.id.clone(), cx);
-                self.sync_selects(window, cx);
-                session.update(cx, |s, cx| s.info(label, cx));
-                self.composer
-                    .update(cx, |c, cx| c.set_value("", window, cx));
+                self.select_model(&choice, session, window, cx);
             }
             _ => {}
         }
     }
 
+    /// Switches `session` to `choice`, noting it in the transcript.
+    fn select_model(
+        &mut self,
+        choice: &ModelChoice,
+        session: &Entity<Session>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = format!(
+            "Set model to {} ({})",
+            choice.model.display_name(),
+            choice.provider_name
+        );
+        self.apply_model(
+            ModelKey {
+                provider: choice.provider_id.clone().into(),
+                model: choice.model.id.clone().into(),
+            },
+            window,
+            cx,
+        );
+        session.update(cx, |s, cx| s.info(label, cx));
+        self.composer
+            .update(cx, |c, cx| c.set_value("", window, cx));
+    }
+
     // MARK: Slash commands
 
-    /// Zedpilot's commands plus the active session's Claude Code commands
-    /// (or the last list any session reported, until it has its own).
+    /// Zedpilot's commands plus the active session's harness commands (or the
+    /// last list that harness reported, until the session has its own).
     fn available_commands(&self, cx: &App) -> Vec<SlashCommand> {
-        let claude = self
-            .active
-            .as_ref()
-            .map(|s| &s.read(cx).commands)
-            .filter(|c| !c.is_empty())
-            .unwrap_or(&self.settings.last_commands);
-        commands::merged(claude)
+        let Some(session) = &self.active else {
+            return commands::merged(&[]);
+        };
+        let s = session.read(cx);
+        let harness = if s.commands.is_empty() {
+            self.settings
+                .commands
+                .get(&s.record.harness)
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+        } else {
+            &s.commands
+        };
+        commands::merged(harness)
     }
 
     fn completion(&self, cx: &App) -> Option<Completion> {
@@ -657,12 +1011,15 @@ impl Workspace {
             Query::Argument {
                 command: "model",
                 arg,
-            } => Completion::Models(
-                commands::matching_models(&self.connection()?.models, arg)
-                    .into_iter()
-                    .cloned()
-                    .collect(),
-            ),
+            } => {
+                let models = self.hub.read(cx).models_for(self.active_harness(cx));
+                Completion::Models(
+                    commands::matching_models(&models, arg)
+                        .into_iter()
+                        .cloned()
+                        .collect(),
+                )
+            }
             Query::Argument { .. } => return None,
         };
         (completion.len() > 0).then_some(completion)
@@ -677,15 +1034,15 @@ impl Workspace {
             (c.value(), !c.tokens().is_empty())
         };
         if text.starts_with('/') {
-            // Starting Claude Code makes no model request and reports the
+            // Starting the harness makes no model request and reports the
             // folder's own commands (project commands, skills).
             if let Some(session) = self.active.clone()
                 && !session.read(cx).has_process()
-                && let Ok(ctx) = self.spawn_context()
+                && let Ok(ctx) = self.spawn_context(&session, cx)
             {
                 session.update(cx, |s, cx| {
                     if let Err(err) = s.ensure_started(&ctx, cx) {
-                        tracing::warn!("prestarting claude: {err:#}");
+                        tracing::warn!("prestarting the harness: {err:#}");
                     }
                 });
             }
@@ -740,10 +1097,9 @@ impl Workspace {
                 }
             }
             Completion::Models(models) => {
-                let id = models[ix].id.clone();
-                self.set_command("model", &id, window, cx);
-                if run {
-                    self.send(window, cx);
+                let choice = models[ix].clone();
+                if let Some(session) = self.active.clone() {
+                    self.select_model(&choice, &session, window, cx);
                 }
             }
         }
@@ -767,214 +1123,82 @@ impl Workspace {
 
     // MARK: Render
 
-    fn render_auth(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let body: AnyElement = match &self.auth {
-            Auth::Checking => h_flex()
-                .gap_2()
+        let section = |label: &str| {
+            h_flex()
+                .h(px(28.))
+                .px_2()
+                .pt_2()
+                .justify_between()
+                .text_xs()
+                .font_semibold()
                 .text_color(theme.muted_foreground)
-                .child(Spinner::new().small())
-                .child("Connecting to GitHub Copilot…")
-                .into_any_element(),
-            Auth::SignedOut { error } => v_flex()
-                .gap_3()
-                .items_center()
-                .child(
-                    Button::new("sign-in")
-                        .primary()
-                        .icon(IconName::Github)
-                        .label("Sign in with GitHub")
-                        .on_click(cx.listener(|this, _, window, cx| this.sign_in(window, cx))),
-                )
-                .when_some(error.clone(), |d, e| {
-                    d.child(
-                        div()
-                            .max_w(px(460.))
-                            .text_xs()
-                            .text_color(theme.danger)
-                            .child(e),
-                    )
-                })
-                .into_any_element(),
-            Auth::Device { code } => {
-                let user_code = code.user_code.clone();
-                let uri = code.verification_uri.clone();
-                v_flex()
-                    .gap_3()
-                    .items_center()
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("Enter this code at {uri}")),
-                    )
-                    .child(
-                        div()
-                            .px_4()
-                            .py_2()
-                            .rounded(theme.radius_lg)
-                            .bg(theme.muted)
-                            .text_3xl()
-                            .font_family(theme.mono_font_family.clone())
-                            .font_semibold()
-                            .child(user_code.clone()),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("copy")
-                                    .icon(IconName::Copy)
-                                    .label("Copy code")
-                                    .small()
-                                    .on_click(move |_, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            user_code.clone(),
-                                        ))
-                                    }),
-                            )
-                            .child(
-                                Button::new("open")
-                                    .icon(IconName::ExternalLink)
-                                    .label("Open GitHub")
-                                    .small()
-                                    .on_click(move |_, _, _| {
-                                        let _ = open::that(&uri);
-                                    }),
-                            )
-                            .child(
-                                Button::new("cancel")
-                                    .label("Cancel")
-                                    .small()
-                                    .ghost()
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.cancel_sign_in(cx)),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(Spinner::new().xsmall())
-                            .child("Waiting for authorization…"),
-                    )
-                    .into_any_element()
-            }
-            Auth::SignedIn(_) => div().into_any_element(),
+                .child(label.to_uppercase())
         };
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_6()
-            .bg(theme.background)
-            .text_color(theme.foreground)
-            .child(
-                v_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(Icon::new(IconName::Bot).large().text_color(theme.primary))
-                    .child(div().text_2xl().font_semibold().child("Zedpilot"))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child("Run Claude Code agents with your GitHub Copilot subscription"),
-                    ),
+        let hint = |text: &str| {
+            div()
+                .px_2()
+                .py_1()
+                .text_xs()
+                .text_color(theme.muted_foreground.opacity(0.7))
+                .child(text.to_string())
+        };
+        let this = cx.entity().downgrade();
+        let add_menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
+            let (folder, clone) = (this.clone(), this.clone());
+            menu.item(
+                PopupMenuItem::new("New project from folder…")
+                    .icon(IconName::FolderOpen)
+                    .on_click(move |_, window, cx| {
+                        folder
+                            .update(cx, |this, cx| this.new_project_from_folder(window, cx))
+                            .ok();
+                    }),
             )
-            .child(body)
-    }
+            .item(
+                PopupMenuItem::new("Clone from GitHub…")
+                    .icon(IconName::Github)
+                    .on_click(move |_, window, cx| {
+                        clone
+                            .update(cx, |this, cx| this.open_clone_dialog(window, cx))
+                            .ok();
+                    }),
+            )
+        };
 
-    fn render_sidebar(
-        &mut self,
-        conn: &Arc<Connection>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let mut list = v_flex().gap_0p5().p_2();
-        for (i, session) in self.sessions.iter().enumerate() {
-            let s = session.read(cx);
-            let active = self.active.as_ref() == Some(session);
-            let status = s.status();
-            let dot = match status {
-                Status::Idle => theme.muted_foreground.opacity(0.4),
-                Status::Working => theme.info,
-                Status::NeedsInput => theme.warning,
-                Status::Error => theme.danger,
-            };
-            let indicator: AnyElement = if status == Status::Working {
-                Spinner::new().xsmall().color(theme.info).into_any_element()
-            } else {
-                div().size(px(8.)).rounded_full().bg(dot).into_any_element()
-            };
-            let folder = store::folder_name(&s.record.cwd);
-            let title = s.record.title.clone();
-            let group = SharedString::from(format!("row-{i}"));
-            list = list.child(
-                h_flex()
-                    .id(("session", i))
-                    .group(group.clone())
-                    .w_full()
-                    .gap_2()
-                    .px_2()
-                    .py_1p5()
-                    .rounded(theme.radius)
-                    .cursor_pointer()
-                    .when(active, |d| {
-                        d.bg(theme.sidebar_accent)
-                            .text_color(theme.sidebar_accent_foreground)
-                    })
-                    .when(!active, |d| {
-                        d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
-                    })
-                    .child(div().w(px(14.)).flex().justify_center().child(indicator))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .overflow_hidden()
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .overflow_hidden()
-                                    .child(folder),
-                            ),
-                    )
-                    .child(
-                        div().invisible().group_hover(group, |d| d.visible()).child(
-                            Button::new(("delete", i))
-                                .icon(
-                                    Icon::new(gpui_kit::assets::IconName::Trash)
-                                        .text_color(theme.danger),
-                                )
-                                .xsmall()
-                                .ghost()
-                                .tooltip("Delete session")
-                                .on_click(cx.listener({
-                                    let session = session.clone();
-                                    move |this, _, window, cx| {
-                                        this.delete_session(session.clone(), window, cx)
-                                    }
-                                })),
-                        ),
-                    )
-                    .on_click(cx.listener({
-                        let session = session.clone();
-                        move |this, _, window, cx| this.activate(session.clone(), window, cx)
-                    })),
+        let mut list = v_flex()
+            .gap_0p5()
+            .p_2()
+            .child(section("Agents"))
+            .child(hint("Coming soon"))
+            .child(
+                section("Projects").child(
+                    Button::new("add-project")
+                        .icon(IconName::Plus)
+                        .xsmall()
+                        .ghost()
+                        .tooltip("Add project")
+                        .dropdown_menu(add_menu),
+                ),
             );
+        let mut projects = self.projects.clone();
+        projects.sort_by_key(|p| p.name.to_lowercase());
+        if projects.is_empty() {
+            list = list.child(hint("No projects yet"));
+        }
+        for project in &projects {
+            list = list.child(self.render_project_row(project, &theme, cx));
+            if project.collapsed {
+                continue;
+            }
+            let sessions = self.project_sessions(&project.id, cx);
+            if sessions.is_empty() {
+                list = list.child(hint("No sessions").pl(px(30.)));
+            }
+            for session in &sessions {
+                list = list.child(self.render_session_row(session, &theme, cx));
+            }
         }
 
         v_flex()
@@ -989,23 +1213,9 @@ impl Workspace {
                 h_flex()
                     .px_3()
                     .py_2()
-                    .justify_between()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(Icon::new(IconName::Bot).small().text_color(theme.primary))
-                            .child(div().font_semibold().child("Zedpilot")),
-                    )
-                    .child(
-                        Button::new("new-session")
-                            .icon(IconName::Plus)
-                            .small()
-                            .ghost()
-                            .tooltip("New session (choose a folder)")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.new_session(window, cx)),
-                            ),
-                    ),
+                    .gap_2()
+                    .child(Icon::new(IconName::Bot).small().text_color(theme.primary))
+                    .child(div().font_semibold().child("Zedpilot")),
             )
             .child(
                 div()
@@ -1015,31 +1225,298 @@ impl Workspace {
                     .overflow_y_scrollbar()
                     .child(list),
             )
+            .child(self.render_sidebar_footer(&theme, cx))
+    }
+
+    /// The connected providers, and the way to settings.
+    fn render_sidebar_footer(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let hub = self.hub.read(cx);
+        let connected: Vec<(String, String)> = hub
+            .providers()
+            .iter()
+            .filter_map(|p| Some((p.name(), hub.connection(p.id())?.account.clone())))
+            .collect();
+        let (title, detail) = match connected.as_slice() {
+            [] if hub.checking() => ("Connecting…".to_string(), None),
+            [] => (
+                "No provider connected".to_string(),
+                Some("Open settings to sign in".to_string()),
+            ),
+            [(name, account)] => (name.clone(), Some(account.clone())),
+            many => (
+                format!("{} providers", many.len()),
+                Some(
+                    many.iter()
+                        .map(|(name, _)| name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ),
+            ),
+        };
+        h_flex()
+            .px_3()
+            .py_2()
+            .gap_2()
+            .border_t_1()
+            .border_color(theme.sidebar_border)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_sm()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .overflow_hidden()
+                            .child(title),
+                    )
+                    .when_some(detail, |d, detail| {
+                        d.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .overflow_hidden()
+                                .child(detail),
+                        )
+                    }),
+            )
+            .child(
+                Button::new("settings")
+                    .icon(IconName::Settings)
+                    .small()
+                    .ghost()
+                    .tooltip("Settings (⌘,)")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
+            )
+    }
+
+    /// The actions offered for a project, both in its `⋯` menu and on right-click.
+    fn project_menu(
+        &self,
+        project: &ProjectRecord,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let this = cx.entity().downgrade();
+        let id = project.id.clone();
+        let path = project.path.clone();
+        move |menu, _, _| {
+            let action = |f: fn(&mut Workspace, String, &mut Window, &mut Context<Workspace>)| {
+                let (this, id) = (this.clone(), id.clone());
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    this.update(cx, |this, cx| f(this, id.clone(), window, cx)).ok();
+                }
+            };
+            let path = path.clone();
+            menu.item(
+                PopupMenuItem::new("New session")
+                    .icon(IconName::Plus)
+                    .on_click(action(|this, id, window, cx| {
+                        this.new_session_in(&id, window, cx)
+                    })),
+            )
+            .item(PopupMenuItem::new("Rename…").on_click(action(Workspace::rename_project)))
+            .item(
+                PopupMenuItem::new("Reveal in Finder")
+                    .icon(IconName::FolderOpen)
+                    .on_click(move |_, _, _| {
+                        let _ = open::that(&path);
+                    }),
+            )
+            .separator()
+            .item(
+                PopupMenuItem::new("Remove project…")
+                    .icon(Icon::new(gpui_kit::assets::IconName::Trash))
+                    .on_click(action(Workspace::remove_project)),
+            )
+        }
+    }
+
+    fn render_project_row(
+        &self,
+        project: &ProjectRecord,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = project.id.clone();
+        let group = SharedString::from(format!("project-{id}"));
+        h_flex()
+            .id(group.clone())
+            .group(group.clone())
+            .w_full()
+            .gap_1()
+            .pl_1()
+            .pr_1()
+            .rounded(theme.radius)
+            .hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
             .child(
                 h_flex()
-                    .px_3()
-                    .py_2()
-                    .gap_2()
-                    .border_t_1()
-                    .border_color(theme.sidebar_border)
-                    .child(Icon::new(IconName::Github).small())
+                    .id(SharedString::from(format!("project-toggle-{id}")))
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1p5()
+                    .py_1()
+                    .cursor_pointer()
                     .child(
-                        v_flex()
-                            .flex_1()
-                            .overflow_hidden()
-                            .child(div().text_sm().child(conn.user.login.clone()))
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(
-                                format!("Copilot {}", conn.sku.clone().unwrap_or_default()),
-                            )),
+                        Icon::new(if project.collapsed {
+                            IconName::ChevronRight
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .xsmall()
+                        .text_color(theme.muted_foreground),
                     )
                     .child(
-                        Button::new("sign-out")
-                            .label("Sign out")
+                        Icon::new(if project.collapsed {
+                            IconName::FolderClosed
+                        } else {
+                            IconName::FolderOpen
+                        })
+                        .small()
+                        .text_color(theme.muted_foreground),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .font_medium()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .overflow_hidden()
+                            .child(project.name.clone()),
+                    )
+                    .on_click(cx.listener({
+                        let id = id.clone();
+                        move |this, _, _, cx| this.toggle_project(&id, cx)
+                    })),
+            )
+            .child(
+                h_flex()
+                    .invisible()
+                    .group_hover(group, |d| d.visible())
+                    .child(
+                        Button::new(SharedString::from(format!("project-new-{id}")))
+                            .icon(IconName::Plus)
                             .xsmall()
                             .ghost()
-                            .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))),
+                            .tooltip("New session")
+                            .on_click(cx.listener({
+                                let id = id.clone();
+                                move |this, _, window, cx| this.new_session_in(&id, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("project-more-{id}")))
+                            .icon(IconName::Ellipsis)
+                            .xsmall()
+                            .ghost()
+                            .dropdown_menu(self.project_menu(project, cx)),
                     ),
             )
+            .context_menu(self.project_menu(project, cx))
+            .into_any_element()
+    }
+
+    fn render_session_row(
+        &self,
+        session: &Entity<Session>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let s = session.read(cx);
+        let active = self.active.as_ref() == Some(session);
+        let status = s.status();
+        let dot = match status {
+            Status::Idle => theme.muted_foreground.opacity(0.4),
+            Status::Working => theme.info,
+            Status::NeedsInput => theme.warning,
+            Status::Error => theme.danger,
+        };
+        let indicator: AnyElement = if status == Status::Working {
+            Spinner::new().xsmall().color(theme.info).into_any_element()
+        } else {
+            div().size(px(7.)).rounded_full().bg(dot).into_any_element()
+        };
+        let title = s.record.title.clone();
+        let age = ago(s.record.updated_at);
+        let key = session.entity_id().as_u64();
+        let group = SharedString::from(format!("session-{key}"));
+        h_flex()
+            .id(group.clone())
+            .group(group.clone())
+            .w_full()
+            .gap_2()
+            .pl(px(26.))
+            .pr_1()
+            .py_1()
+            .rounded(theme.radius)
+            .cursor_pointer()
+            .when(active, |d| {
+                d.bg(theme.sidebar_accent)
+                    .text_color(theme.sidebar_accent_foreground)
+            })
+            .when(!active, |d| d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5))))
+            .child(div().w(px(12.)).flex().justify_center().child(indicator))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_sm()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .overflow_hidden()
+                    .child(title),
+            )
+            // Swap the age for a delete button on hover. Toggle visibility, not
+            // display: GPUI resolves hover styles only at paint time, so a
+            // display change would paint children that were never prepainted.
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .min_w(px(20.))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .group_hover(group.clone(), |d| d.invisible())
+                            .child(age),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .right_0()
+                            .invisible()
+                            .group_hover(group, |d| d.visible())
+                            .child(
+                                Button::new(SharedString::from(format!("delete-{key}")))
+                                    .icon(
+                                        Icon::new(gpui_kit::assets::IconName::Trash)
+                                            .text_color(theme.danger),
+                                    )
+                                    .xsmall()
+                                    .ghost()
+                                    .tooltip("Delete session")
+                                    .on_click(cx.listener({
+                                        let session = session.clone();
+                                        move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.delete_session(session.clone(), window, cx)
+                                        }
+                                    })),
+                            ),
+                    ),
+            )
+            .on_click(cx.listener({
+                let session = session.clone();
+                move |this, _, window, cx| this.activate(session.clone(), window, cx)
+            }))
+            .into_any_element()
     }
 
     fn render_main(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -1052,13 +1529,27 @@ impl Workspace {
                 .gap_3()
                 .text_color(theme.muted_foreground)
                 .child(Icon::new(IconName::FolderOpen).large())
-                .child("Open a folder to start an agent session")
+                .child("Create a project to start an agent session")
                 .child(
-                    Button::new("empty-new")
-                        .primary()
-                        .icon(IconName::Plus)
-                        .label("New session")
-                        .on_click(cx.listener(|this, _, window, cx| this.new_session(window, cx))),
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("empty-folder")
+                                .primary()
+                                .icon(IconName::FolderOpen)
+                                .label("New project from folder")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.new_project_from_folder(window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("empty-clone")
+                                .icon(IconName::Github)
+                                .label("Clone from GitHub")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_clone_dialog(window, cx)
+                                })),
+                        ),
                 )
                 .into_any_element();
         };
@@ -1068,7 +1559,13 @@ impl Workspace {
         let status = s.status();
         let title = s.record.title.clone();
         let cwd = s.record.cwd.clone();
+        let location = match s.record.project_id.as_deref().and_then(|id| self.project(id)) {
+            Some(p) => format!("{} · {}", p.name, cwd.display()),
+            None => cwd.display().to_string(),
+        };
         let empty = s.record.items.is_empty();
+        let started = s.record.started();
+        let harness_label = s.record.harness.label();
         let count = s.record.items.len();
         let scroller_state = s.scroller.clone();
         let sid = s.record.id.clone();
@@ -1104,7 +1601,7 @@ impl Workspace {
                             .whitespace_nowrap()
                             .text_ellipsis()
                             .overflow_hidden()
-                            .child(cwd.display().to_string()),
+                            .child(location),
                     ),
             )
             .child(
@@ -1131,7 +1628,9 @@ impl Workspace {
                 .justify_center()
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child("Describe a task and Claude Code will work on it in this folder.")
+                .child(format!(
+                    "Describe a task and {harness_label} will work on it in this folder."
+                ))
                 .into_any_element()
         } else {
             let renderer_session = session.clone();
@@ -1143,7 +1642,8 @@ impl Workspace {
                         SharedString::from(format!("scroller-{sid}")),
                         scroller_state,
                         move |ix, _, cx| {
-                            div().w_full().flex().justify_center().px_4().py_1().child(
+                            let gap = chat::gap_before(&renderer_session, ix, cx);
+                            div().w_full().flex().justify_center().px_4().pt(gap).child(
                                 div().w_full().max_w(px(860.)).child(chat::render_item(
                                     &renderer_session,
                                     ix,
@@ -1152,6 +1652,8 @@ impl Workspace {
                             )
                         },
                     )
+                    // Rows space themselves (see `chat::gap_before`).
+                    .with_row_style(StyleRefinement::default().pb_0())
                     .size_full(),
                 )
                 .into_any_element()
@@ -1226,9 +1728,19 @@ impl Workspace {
                         h_flex()
                             .gap_2()
                             .child(
+                                Select::new(&self.harness_select)
+                                    .small()
+                                    .w(px(150.))
+                                    .menu_width(px(220.))
+                                    .disabled(started)
+                                    .placeholder("Agent"),
+                            )
+                            .child(
                                 Select::new(&self.model_select)
                                     .small()
-                                    .w(px(240.))
+                                    .w(px(260.))
+                                    .menu_width(px(340.))
+                                    .search_placeholder("Search models")
                                     .placeholder("Model"),
                             )
                             .child(Select::new(&self.mode_select).small().w(px(140.)))
@@ -1296,7 +1808,13 @@ impl Workspace {
                 .collect(),
             Completion::Models(models) => models
                 .iter()
-                .map(|m| (m.display_name().to_string(), String::new(), m.id.clone()))
+                .map(|m| {
+                    (
+                        m.model.display_name().to_string(),
+                        m.provider_name.clone(),
+                        m.model.id.clone(),
+                    )
+                })
                 .collect(),
         };
         let is_commands = matches!(completion, Completion::Commands(_));
@@ -1361,25 +1879,66 @@ impl Render for Workspace {
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground);
-        let Some(conn) = self.connection().cloned() else {
-            return root.child(self.render_auth(cx));
-        };
-        let banner = self.claude_path.is_none().then(|| {
-            div()
+        let banner = self.banner(cx).map(|(text, danger)| {
+            h_flex()
                 .px_4()
                 .py_1()
-                .bg(theme.danger.opacity(0.12))
+                .gap_3()
+                .bg(if danger {
+                    theme.danger.opacity(0.12)
+                } else {
+                    theme.warning.opacity(0.12)
+                })
                 .text_xs()
-                .child("Claude Code CLI not found. Run `mise install` in the Zedpilot repo or set ZEDPILOT_CLAUDE_PATH.")
+                .child(div().flex_1().child(text))
+                .child(
+                    Button::new("banner-settings")
+                        .label("Open settings")
+                        .xsmall()
+                        .ghost()
+                        .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
+                )
         });
         root.child(
             v_flex().size_full().children(banner).child(
                 h_flex()
                     .flex_1()
                     .min_h_0()
-                    .child(self.render_sidebar(&conn, cx))
+                    .child(self.render_sidebar(cx))
                     .child(self.render_main(cx)),
             ),
         )
+    }
+}
+
+impl Workspace {
+    /// What keeps the active session from running, if anything; and whether
+    /// it's an error rather than setup to do.
+    fn banner(&self, cx: &App) -> Option<(String, bool)> {
+        let hub = self.hub.read(cx);
+        if let Some(err) = hub.gateway_error() {
+            return Some((format!("The local model gateway failed to start: {err}"), true));
+        }
+        if hub.checking() && hub.connected_count() == 0 {
+            return None;
+        }
+        if hub.connected_count() == 0 {
+            return Some((
+                "Connect a provider (Claude, ChatGPT, GitHub Copilot or an OpenAI-compatible endpoint) to start.".into(),
+                false,
+            ));
+        }
+        let harness = self.active_harness(cx);
+        if harnesses::binary(harness).is_none() {
+            return Some((
+                format!(
+                    "{} isn't installed. {}",
+                    harness.label(),
+                    harnesses::install_hint(harness)
+                ),
+                true,
+            ));
+        }
+        None
     }
 }
