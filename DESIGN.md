@@ -24,7 +24,7 @@ https://claude.ai/artifact/9EVxJpXJ9sbyz1Nct5vBx3
 4. **Quiet chrome.** Secondary actions are gray fills or plain text. Borders are hairlines.
    The transcript gets the contrast.
 5. **Light and dark are equals.** Every token has both values, and the app follows the system
-   appearance live.
+   appearance live by default. A saved Light or Dark choice overrides it.
 
 ## Color
 
@@ -134,6 +134,9 @@ Rules:
 ## Components
 
 - **Sidebar.**
+  - 256px wide, sentence-case section labels, and a 56px footer.
+  - Active model provider quota sits above the footer; full usage stays available from provider buttons.
+  - The theme toggle sits immediately left of Settings. Settings → General offers System, Light, and Dark.
   - Rows: `sidebar.background`, 28px rows, 6px corners. The selected row uses
     `sidebar.accent.background`, and hover uses the same at 50%.
   - Status sits left of the title:
@@ -186,8 +189,8 @@ Keep it minimal: hover and active fills change instantly, the busy ring on Send 
 - [`assets/themes/wisp.json`](crates/zedpilot/assets/themes/wisp.json) defines "Wisp Light" and
   "Wisp Dark": colors, `font.size` 14, `radius` 6, `radius.lg` 10, `shadow` false.
 - [`src/design.rs`](crates/zedpilot/src/design.rs):
-  - `design::init` registers both themes and applies the one matching the system.
-  - `follow_system_appearance` keeps it in step when the system appearance changes.
+  - `design::init` registers both themes and applies the saved appearance (System by default).
+  - `follow_system_appearance` keeps it in step when the system appearance changes, unless Light or Dark is selected.
   - `brand(cx)` gives the orange tokens.
 - Read colors from `cx.theme()` and `design::brand(cx)`. Never hard-code hex values in views.
   The one exception is `design::ACCENT` where no `cx` is at hand.

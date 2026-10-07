@@ -116,6 +116,40 @@ impl ProviderHub {
         this
     }
 
+    #[cfg(test)]
+    pub(crate) fn seed_usage_preview(&mut self, provider_id: &str) {
+        self.tasks.clear();
+        self.usage_tasks.clear();
+        let id = provider_id.to_string();
+        self.gateway_error = None;
+        self.status.insert(
+            id.clone(),
+            ProviderStatus::Connected(Arc::new(Connection {
+                account: "preview@example.invalid".into(),
+                detail: None,
+                models: vec![],
+                upstream: None,
+                direct: None,
+                env: vec![],
+            })),
+        );
+        let mut usage = Usage::new(Some("Pro+".into()), None);
+        usage.meters.push(providers::UsageMeter {
+            label: "Premium requests".into(),
+            used_percent: 42.,
+            detail: None,
+            resets_at: None,
+        });
+        self.usage.insert(
+            id,
+            UsageEntry {
+                usage: Some(Arc::new(usage)),
+                fetched: Some(Instant::now()),
+                ..Default::default()
+            },
+        );
+    }
+
     pub fn providers(&self) -> &[Arc<dyn Provider>] {
         self.registry.providers()
     }

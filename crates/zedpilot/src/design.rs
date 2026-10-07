@@ -1,15 +1,16 @@
 //! Wisp's design language (see DESIGN.md): the light and dark themes the
 //! components read, and the brand orange, which the theme has no slot for.
 
-use gpui_kit::component::{ActiveTheme as _, Theme, ThemeRegistry};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, ThemeRegistry};
 use gpui_kit::*;
 
 const THEMES: &str = include_str!("../assets/themes/wisp.json");
 const LIGHT: &str = "Wisp Light";
 const DARK: &str = "Wisp Dark";
 
-/// Registers the Wisp themes and applies the one matching the system
-/// appearance. Call after `gpui_kit::init`.
+/// Registers the Wisp themes and applies the saved appearance preference.
+/// Call after `gpui_kit::init`.
 pub fn init(cx: &mut App) {
     if let Err(err) = ThemeRegistry::global_mut(cx).load_themes_from_str(THEMES) {
         tracing::error!("Wisp themes: {err:#}");
@@ -22,13 +23,71 @@ pub fn init(cx: &mut App) {
     if let Some(theme) = dark {
         Theme::global_mut(cx).dark_theme = theme;
     }
-    Theme::sync_system_appearance(None, cx);
+    cx.set_global(load_preference());
+    apply(None, cx);
 }
 
-/// Follows the system switching between light and dark.
+/// Kept separately from workspace settings so stale workspace saves cannot
+/// overwrite a change made in the settings dialog.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+impl Global for Appearance {}
+
+fn load_preference() -> Appearance {
+    std::fs::read(crate::store::data_dir().join("appearance.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+pub fn preference(cx: &App) -> Appearance {
+    *cx.global::<Appearance>()
+}
+
+fn apply(window: Option<&mut Window>, cx: &mut App) {
+    match preference(cx) {
+        Appearance::System => Theme::sync_system_appearance(window, cx),
+        Appearance::Light => Theme::change(ThemeMode::Light, window, cx),
+        Appearance::Dark => Theme::change(ThemeMode::Dark, window, cx),
+    }
+}
+
+pub fn set_appearance(value: Appearance, window: &mut Window, cx: &mut App) {
+    let result = serde_json::to_vec(&value)
+        .map_err(anyhow::Error::from)
+        .and_then(|bytes| {
+            crate::store::write_atomic(&crate::store::data_dir().join("appearance.json"), &bytes)
+        });
+    if let Err(err) = result {
+        tracing::warn!("saving appearance: {err:#}");
+        window.push_notification(
+            "Couldn't save appearance. The change applies until restart.",
+            cx,
+        );
+    }
+    cx.set_global(value);
+    apply(Some(window), cx);
+}
+
+pub fn toggle_appearance(window: &mut Window, cx: &mut App) {
+    let value = if cx.theme().is_dark() {
+        Appearance::Light
+    } else {
+        Appearance::Dark
+    };
+    set_appearance(value, window, cx);
+}
+
+/// Explicit light/dark choices survive system appearance changes.
 pub fn follow_system_appearance(window: &mut Window) {
     window
-        .observe_window_appearance(|window, cx| Theme::sync_system_appearance(Some(window), cx))
+        .observe_window_appearance(|window, cx| apply(Some(window), cx))
         .detach();
 }
 
