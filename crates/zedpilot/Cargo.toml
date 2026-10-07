@@ -24,3 +24,6 @@ gpui-kit = "0.7"
 dirs = "6"
 open = "5"
 chrono = { version = "0.4", features = ["serde"] }
+
+[dev-dependencies]
+gpui-kit = { version = "0.7", features = ["test-support"] }

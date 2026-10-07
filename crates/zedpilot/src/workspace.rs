@@ -12,7 +12,6 @@ use gpui_kit::component::{
         MoveDown, MoveUp, Textarea, TextareaState,
     },
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
-    message_scroller::MessageScroller,
     scroll::ScrollableElement as _,
     searchable_list::{SearchableGroup, SearchableListItem, SearchableVec},
     select::{Select, SelectEvent, SelectState},
@@ -1563,12 +1562,7 @@ impl Workspace {
             Some(p) => format!("{} · {}", p.name, cwd.display()),
             None => cwd.display().to_string(),
         };
-        let empty = s.record.items.is_empty();
         let started = s.record.started();
-        let harness_label = s.record.harness.label();
-        let count = s.record.items.len();
-        let scroller_state = s.scroller.clone();
-        let sid = s.record.id.clone();
         let status_text = match status {
             Status::Idle => "Idle",
             Status::Working => "Working",
@@ -1621,44 +1615,7 @@ impl Workspace {
                     }),
             );
 
-        let transcript: AnyElement = if empty {
-            v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(format!(
-                    "Describe a task and {harness_label} will work on it in this folder."
-                ))
-                .into_any_element()
-        } else {
-            let renderer_session = session.clone();
-            div()
-                .flex_1()
-                .min_h_0()
-                .child(
-                    MessageScroller::new(
-                        SharedString::from(format!("scroller-{sid}")),
-                        scroller_state,
-                        move |ix, _, cx| {
-                            let gap = chat::gap_before(&renderer_session, ix, cx);
-                            div().w_full().flex().justify_center().px_4().pt(gap).child(
-                                div().w_full().max_w(px(860.)).child(chat::render_item(
-                                    &renderer_session,
-                                    ix,
-                                    cx,
-                                )),
-                            )
-                        },
-                    )
-                    // Rows space themselves (see `chat::gap_before`).
-                    .with_row_style(StyleRefinement::default().pb_0())
-                    .size_full(),
-                )
-                .into_any_element()
-        };
-        let _ = count;
+        let transcript = chat::transcript(&session);
 
         let completion = self
             .completion(cx)

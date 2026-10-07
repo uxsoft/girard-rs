@@ -73,6 +73,7 @@ pub struct Session {
     pub scroller: Entity<MessageScrollerState>,
     touched: Option<usize>,
     _events: Option<Task<()>>,
+    _scroller_subscription: Subscription,
 }
 
 impl EventEmitter<SessionEvent> for Session {}
@@ -89,6 +90,9 @@ impl Session {
                 _ => None,
             })
             .collect();
+        let scroller = cx.new(|cx| MessageScrollerState::new(count, cx));
+        // Scroll/jump state also invalidates the cached transcript view.
+        let scroller_subscription = cx.observe(&scroller, |_, _, cx| cx.notify());
         Self {
             record,
             commands: Vec::new(),
@@ -104,9 +108,10 @@ impl Session {
             tool_index,
             stderr_tail: VecDeque::new(),
             expanded: HashSet::new(),
-            scroller: cx.new(|cx| MessageScrollerState::new(count, cx)),
+            scroller,
             touched: None,
             _events: None,
+            _scroller_subscription: scroller_subscription,
         }
     }
 

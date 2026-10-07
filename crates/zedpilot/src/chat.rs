@@ -4,6 +4,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
+    message_scroller::MessageScroller,
     spinner::Spinner,
     text::TextView,
     v_flex,
@@ -18,6 +19,58 @@ use crate::{
     session::{PermissionChoice, Session, pretty_json, tool_summary},
     store::{ChatItem, Decision, NoticeKind},
 };
+
+/// A bounded viewport allows GPUI to cache the transcript's layout and paint.
+pub fn transcript(session: &Entity<Session>) -> Div {
+    div().flex_1().min_h_0().child(
+        session
+            .clone()
+            .cached(StyleRefinement::default().size_full()),
+    )
+}
+
+// Keep transcript rendering behind the session's entity boundary. Ordinary
+// composer redraws can then reuse it; Session::changed invalidates it when the
+// conversation changes.
+impl Render for Session {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        if tests::TRACKED.get() == Some(cx.entity_id()) {
+            tests::RENDERS.with(|count| count.set(count.get() + 1));
+        }
+        if self.record.items.is_empty() {
+            return v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!(
+                    "Describe a task and {} will work on it in this folder.",
+                    self.record.harness.label()
+                ))
+                .into_any_element();
+        }
+
+        let session = cx.entity();
+        MessageScroller::new(
+            SharedString::from(format!("scroller-{}", self.record.id)),
+            self.scroller.clone(),
+            move |ix, _, cx| {
+                let gap = gap_before(&session, ix, cx);
+                div().w_full().flex().justify_center().px_4().pt(gap).child(
+                    div()
+                        .w_full()
+                        .max_w(px(860.))
+                        .child(render_item(&session, ix, cx)),
+                )
+            },
+        )
+        .with_row_style(StyleRefinement::default().pb_0())
+        .size_full()
+        .into_any_element()
+    }
+}
 
 const MAX_BLOCK_CHARS: usize = 6000;
 
@@ -69,7 +122,10 @@ fn mono_block(text: String, cx: &App) -> Div {
 pub fn gap_before(session: &Entity<Session>, ix: usize, cx: &App) -> Pixels {
     let items = &session.read(cx).record.items;
     let compact = |item: Option<&ChatItem>| {
-        matches!(item, Some(ChatItem::Tool { .. } | ChatItem::Thinking { .. }))
+        matches!(
+            item,
+            Some(ChatItem::Tool { .. } | ChatItem::Thinking { .. })
+        )
     };
     match items.get(ix) {
         _ if ix == 0 => px(0.),
@@ -396,7 +452,11 @@ pub fn render_item(session: &Entity<Session>, ix: usize, cx: &mut App) -> AnyEle
                 h_flex()
                     .gap_2()
                     .child(Icon::new(IconName::Info).small().text_color(theme.info))
-                    .child(div().font_semibold().child(format!("{} has a question", harness.label()))),
+                    .child(
+                        div()
+                            .font_semibold()
+                            .child(format!("{} has a question", harness.label())),
+                    ),
             );
             for (q, question) in questions.iter().enumerate() {
                 let text = question
@@ -534,5 +594,129 @@ pub fn human_tokens(n: u64) -> String {
         format!("{:.1}k", n as f64 / 1e3)
     } else {
         n.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{ProjectRecord, SessionDefaults, SessionRecord};
+    use gpui_kit::component::input::{Textarea, TextareaState};
+    use std::{cell::Cell, prelude::v1::test};
+
+    thread_local! {
+        pub(super) static RENDERS: Cell<usize> = const { Cell::new(0) };
+        pub(super) static TRACKED: Cell<Option<EntityId>> = const { Cell::new(None) };
+    }
+
+    struct TypingFixture {
+        session: Entity<Session>,
+        composer: Entity<TextareaState>,
+        cached: bool,
+    }
+
+    impl Render for TypingFixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let transcript = if self.cached {
+                transcript(&self.session)
+            } else {
+                div().flex_1().min_h_0().child(self.session.clone())
+            };
+            v_flex()
+                .size_full()
+                .child(transcript)
+                .child(Textarea::new(&self.composer))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn typing_reuses_transcript_but_session_and_viewport_changes_refresh_it(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        for cached in [false, true] {
+            let (handle, fixture) = cx.update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds {
+                            origin: Point::default(),
+                            size: size(px(800.), px(600.)),
+                        })),
+                        ..Default::default()
+                    },
+                    cx,
+                    |window, cx| {
+                        cx.new(|cx| {
+                            let project = ProjectRecord::new("Test".into(), "/tmp".into());
+                            let mut record =
+                                SessionRecord::new(&project, SessionDefaults::default());
+                            record.items.push(ChatItem::Assistant {
+                                text: "# Conversation\n\nA response with **markdown**.".repeat(50),
+                            });
+                            TypingFixture {
+                                session: cx.new(|cx| Session::new(record, cx)),
+                                composer: cx.new(|cx| TextareaState::new(window, cx).rows(2)),
+                                cached,
+                            }
+                        })
+                    },
+                )
+                .unwrap()
+            });
+            let (session, composer) = cx.update(|cx| {
+                let f = fixture.read(cx);
+                (f.session.clone(), f.composer.clone())
+            });
+            TRACKED.set(Some(session.entity_id()));
+            cx.update_window(handle, |_, window, cx| {
+                composer.update(cx, |c, cx| c.focus(window, cx));
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            let before = RENDERS.get();
+            for _ in 0..20 {
+                cx.update_window(handle, |_, window, cx| {
+                    composer.update(cx, |c, cx| c.insert("a", window, cx));
+                    // Match the workspace's completion-change notification.
+                    fixture.update(cx, |_, cx| cx.notify());
+                    window.draw(cx).clear(cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+            }
+            let renders = RENDERS.get() - before;
+            eprintln!("cached={cached}: {renders} transcript renders for 20 input events");
+            assert_eq!(
+                cx.update(|cx| composer.read(cx).value().to_string()),
+                "a".repeat(20)
+            );
+            if !cached {
+                assert!(renders >= 20);
+                continue;
+            }
+            assert_eq!(renders, 0, "typing must reuse the transcript");
+
+            let before = RENDERS.get();
+            session.update(cx, |s, cx| s.toggle_expanded(0, cx));
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+            assert!(RENDERS.get() > before, "session changes must redraw");
+
+            let before = RENDERS.get();
+            let scroller = cx.update(|cx| session.read(cx).scroller.clone());
+            scroller.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+            assert!(RENDERS.get() > before, "scroller changes must redraw");
+
+            let before = RENDERS.get();
+            cx.simulate_window_resize(handle, size(px(650.), px(500.)));
+            cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+            assert!(RENDERS.get() > before, "viewport changes must redraw");
+        }
     }
 }
