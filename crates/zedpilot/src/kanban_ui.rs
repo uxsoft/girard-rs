@@ -398,7 +398,7 @@ impl Workspace {
         match self.spawn_context(&session, cx) {
             Ok(ctx) => {
                 self.merge_assisting.insert(ticket.id);
-                session.update(cx, |s, cx| s.send(prompt, &ctx, cx));
+                session.update(cx, |s, cx| s.send_merge_instructions(prompt, &ctx, cx));
                 self.activate(session, window, cx);
             }
             Err(error) => window.push_notification(error, cx),
@@ -592,7 +592,7 @@ impl Workspace {
                         }
                         self.merge_assisting.insert(ticket.id.clone());
                         session.update(cx, |s, cx| {
-                            s.send(
+                            s.send_merge_instructions(
                                 format!(
                                     "Resolve this pending merge in this chat. {}",
                                     kanban::MERGE_INSTRUCTIONS
@@ -1023,6 +1023,7 @@ mod tests {
                 r.title = ticket.title.clone();
                 r.ticket_stage = Some(stage);
                 r.items.push(store::ChatItem::Assistant {
+                    presentation: None,
                     text: "Ready for review.".into(),
                 });
                 if stage == Stage::Planning {
