@@ -80,6 +80,8 @@ pub struct Ticket {
     pub execution_mode: String,
     pub stage: Stage,
     pub session_id: String,
+    #[serde(default)]
+    pub deletion_pending: bool,
     pub worktree: PathBuf,
     pub branch: String,
     pub base: Option<String>,
@@ -116,6 +118,7 @@ impl Ticket {
             execution_mode: defaults.mode,
             stage: Stage::Todo,
             session_id: uuid::Uuid::new_v4().to_string(),
+            deletion_pending: false,
             base: None,
             prepared: false,
             initial_sent: false,
@@ -160,8 +163,103 @@ pub fn load() -> Result<Vec<Ticket>> {
     Ok(out)
 }
 pub fn remove(id: &str) -> Result<()> {
-    std::fs::remove_file(ticket_path(id)).context("Removing ticket metadata")
+    match std::fs::remove_file(ticket_path(id)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result.context("Removing ticket metadata"),
+    }
 }
+/// Cleanup is deliberately idempotent: the pending ticket is the recovery record,
+/// and is removed only after Git resources and the transcript are gone.
+pub fn delete_ticket(project: &ProjectRecord, ticket: &Ticket) -> Result<()> {
+    ensure!(ticket.deletion_pending, "Deletion has not been confirmed");
+    ensure!(
+        project.id == ticket.project_id,
+        "Ticket belongs to another project"
+    );
+    ensure!(
+        project.master_session_id.as_deref() != Some(&ticket.session_id),
+        "Master cannot be deleted"
+    );
+    ensure!(
+        !store::load_sessions()
+            .iter()
+            .any(|s| s.id == ticket.session_id && s.project_master),
+        "Master cannot be deleted"
+    );
+    // UUIDs prevent path traversal even when persisted metadata was edited.
+    uuid::Uuid::parse_str(&ticket.id).context("Invalid ticket ID")?;
+    uuid::Uuid::parse_str(&ticket.project_id).context("Invalid project ID")?;
+    uuid::Uuid::parse_str(&ticket.session_id).context("Invalid session ID")?;
+    let expected = store::data_dir()
+        .join("worktrees")
+        .join(&project.id)
+        .join(&ticket.id);
+    ensure!(
+        ticket.worktree == expected,
+        "Refusing to remove an unmanaged worktree"
+    );
+    ensure!(
+        ticket.branch == format!("wisp/{}", ticket.id),
+        "Refusing to delete an unmanaged branch"
+    );
+    ensure!(
+        project.target_branch.as_deref() != Some(&ticket.branch),
+        "Cannot delete the merge target branch"
+    );
+    let path = ticket.worktree.to_str().context("Non-UTF8 worktree path")?;
+    let listing = text(&project.path, &["worktree", "list", "--porcelain", "-z"])?;
+    let entry = listing.split("\0\0").find(|entry| {
+        entry
+            .split('\0')
+            .next()
+            .and_then(|line| line.strip_prefix("worktree "))
+            .is_some_and(|registered| Path::new(registered) == ticket.worktree)
+    });
+    if let Some(entry) = entry {
+        ensure!(
+            entry
+                .split('\0')
+                .any(|line| line == format!("branch refs/heads/{}", ticket.branch)),
+            "Worktree does not own the ticket branch"
+        );
+        if ticket.worktree.try_exists()? {
+            let actual = ticket.worktree.canonicalize()?;
+            ensure!(
+                actual != project.path.canonicalize()?,
+                "Cannot remove Master checkout"
+            );
+            ensure!(
+                actual
+                    == store::data_dir()
+                        .canonicalize()?
+                        .join("worktrees")
+                        .join(&project.id)
+                        .join(&ticket.id),
+                "Refusing to remove a redirected worktree"
+            );
+        }
+        git(&project.path, &["worktree", "remove", "--force", path])
+            .context("Removing ticket worktree")?;
+    } else {
+        ensure!(
+            !ticket.worktree.try_exists()?,
+            "Worktree path exists but is not registered to this repository"
+        );
+    }
+    let reference = format!("refs/heads/{}", ticket.branch);
+    if !text(
+        &project.path,
+        &["for-each-ref", "--format=%(refname)", &reference],
+    )?
+    .is_empty()
+    {
+        git(&project.path, &["branch", "-D", "--", &ticket.branch])
+            .context("Deleting ticket branch")?;
+    }
+    store::delete_session(&ticket.session_id).context("Deleting ticket session")?;
+    remove(&ticket.id)
+}
+
 fn text(path: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(git(path, args)?)?.trim().to_string())
 }
@@ -191,6 +289,7 @@ pub fn target(project: &ProjectRecord) -> Result<String> {
     Ok(branch)
 }
 pub fn prepare(project: &ProjectRecord, ticket: &mut Ticket) -> Result<()> {
+    ensure!(!ticket.deletion_pending, "Ticket is pending deletion");
     if ticket.prepared {
         ensure!(
             ticket.worktree.join(".git").exists(),
@@ -253,6 +352,7 @@ fn checkpoint(ticket: &mut Ticket, step: MergeStep) -> Result<()> {
 }
 /// Each phase reconciles Git state, so a crash between a side effect and its checkpoint is safe.
 pub fn merge(project: &ProjectRecord, ticket: &mut Ticket) -> Result<()> {
+    ensure!(!ticket.deletion_pending, "Ticket is pending deletion");
     if ticket.target.is_none() {
         ticket.target = Some(target(project)?);
         ticket.save()?;
@@ -442,7 +542,13 @@ pub fn migrate(
     {
         let master = records
             .iter()
-            .filter(|r| r.project_id.as_deref() == Some(&project.id) && r.ticket_stage.is_none())
+            .filter(|r| {
+                r.project_id.as_deref() == Some(&project.id)
+                    && r.ticket_stage.is_none()
+                    && !tickets
+                        .iter()
+                        .any(|t| t.deletion_pending && t.session_id == r.id)
+            })
             .max_by_key(|r| r.updated_at)
             .map(|r| r.id.clone());
         let master = master.unwrap_or_else(|| {
@@ -455,6 +561,12 @@ pub fn migrate(
             .iter_mut()
             .filter(|r| r.project_id.as_deref() == Some(&project.id))
         {
+            if tickets
+                .iter()
+                .any(|t| t.deletion_pending && t.session_id == record.id)
+            {
+                continue;
+            }
             if record.id == master {
                 record.title = "Master".into();
                 record.project_master = true;
@@ -572,6 +684,152 @@ mod tests {
             )
         }
     }
+    fn mark_for_deletion(t: &mut Ticket) {
+        t.deletion_pending = true;
+        t.save().unwrap();
+    }
+
+    #[test]
+    fn deletion_discards_dirty_worktree_and_branch_but_preserves_master() {
+        let r = Repo::new();
+        let mut t = r.ticket();
+        prepare(&r.project, &mut t).unwrap();
+        let master_head = head(&r.project.path).unwrap();
+        let mut record = SessionRecord::new(&r.project, SessionDefaults::default());
+        record.id = t.session_id.clone();
+        store::save_session(&record).unwrap();
+        std::fs::write(t.worktree.join(".gitignore"), "ignored\n").unwrap();
+        std::fs::write(t.worktree.join("ignored"), "build output").unwrap();
+        std::fs::write(t.worktree.join("untracked"), "unfinished").unwrap();
+        mark_for_deletion(&mut t);
+        delete_ticket(&r.project, &t).unwrap();
+        assert!(!t.worktree.exists());
+        assert!(
+            text(
+                &r.project.path,
+                &[
+                    "for-each-ref",
+                    "--format=%(refname)",
+                    &format!("refs/heads/{}", t.branch)
+                ]
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert!(store::load_sessions().is_empty());
+        assert!(load().unwrap().is_empty());
+        assert_eq!(head(&r.project.path).unwrap(), master_head);
+        assert_eq!(head(&r.remote).unwrap(), master_head);
+        delete_ticket(&r.project, &t).unwrap();
+    }
+
+    #[test]
+    fn deletion_handles_unprepared_and_completed_tickets() {
+        let r = Repo::new();
+        let mut t = r.ticket();
+        mark_for_deletion(&mut t);
+        delete_ticket(&r.project, &t).unwrap();
+        let mut t = r.ticket();
+        prepare(&r.project, &mut t).unwrap();
+        git(
+            &r.project.path,
+            &["worktree", "remove", t.worktree.to_str().unwrap()],
+        )
+        .unwrap();
+        t.stage = Stage::Done;
+        mark_for_deletion(&mut t);
+        delete_ticket(&r.project, &t).unwrap();
+        assert!(load().unwrap().is_empty());
+    }
+
+    #[test]
+    fn deletion_protects_master_and_rejects_unmanaged_resources() {
+        let mut r = Repo::new();
+        let mut t = r.ticket();
+        prepare(&r.project, &mut t).unwrap();
+        mark_for_deletion(&mut t);
+        r.project.master_session_id = Some(t.session_id.clone());
+        assert!(delete_ticket(&r.project, &t).is_err());
+        r.project.master_session_id = None;
+        let mut record = SessionRecord::new(&r.project, SessionDefaults::default());
+        record.id = t.session_id.clone();
+        record.project_master = true;
+        store::save_session(&record).unwrap();
+        assert!(delete_ticket(&r.project, &t).is_err());
+        record.project_master = false;
+        store::save_session(&record).unwrap();
+        let original = t.worktree.clone();
+        t.worktree = r.project.path.clone();
+        assert!(delete_ticket(&r.project, &t).is_err());
+        t.worktree = original;
+        t.branch = "main".into();
+        assert!(delete_ticket(&r.project, &t).is_err());
+        assert!(t.worktree.exists());
+        assert!(r.project.path.exists());
+        assert_eq!(store::load_sessions().len(), 1);
+    }
+
+    #[test]
+    fn deletion_failure_remains_pending_and_can_retry_after_restart() {
+        let r = Repo::new();
+        let mut t = r.ticket();
+        prepare(&r.project, &mut t).unwrap();
+        mark_for_deletion(&mut t);
+        git(
+            &r.project.path,
+            &["worktree", "lock", t.worktree.to_str().unwrap()],
+        )
+        .unwrap();
+        assert!(delete_ticket(&r.project, &t).is_err());
+        assert!(t.worktree.exists());
+        let mut restored = load().unwrap().pop().unwrap();
+        assert!(restored.deletion_pending);
+        assert!(prepare(&r.project, &mut restored).is_err());
+        assert!(merge(&r.project, &mut restored).is_err());
+        git(
+            &r.project.path,
+            &["worktree", "unlock", t.worktree.to_str().unwrap()],
+        )
+        .unwrap();
+        // Force a metadata failure after Git cleanup using a directory at the session path.
+        let session_path = store::data_dir()
+            .join("sessions")
+            .join(format!("{}.json", t.session_id));
+        std::fs::create_dir_all(&session_path).unwrap();
+        assert!(delete_ticket(&r.project, &restored).is_err());
+        assert!(!t.worktree.exists());
+        assert!(load().unwrap()[0].deletion_pending);
+        std::fs::remove_dir(session_path).unwrap();
+        delete_ticket(&r.project, &restored).unwrap();
+        assert!(load().unwrap().is_empty());
+    }
+
+    #[test]
+    fn deletion_refuses_unregistered_existing_directory_and_wrong_branch() {
+        let r = Repo::new();
+        let mut t = r.ticket();
+        std::fs::create_dir_all(&t.worktree).unwrap();
+        std::fs::write(t.worktree.join("keep"), "data").unwrap();
+        mark_for_deletion(&mut t);
+        assert!(delete_ticket(&r.project, &t).is_err());
+        assert!(t.worktree.join("keep").exists());
+        let mut t = r.ticket();
+        prepare(&r.project, &mut t).unwrap();
+        git(&t.worktree, &["switch", "-c", "different"]).unwrap();
+        mark_for_deletion(&mut t);
+        assert!(delete_ticket(&r.project, &t).is_err());
+        assert!(t.worktree.exists());
+    }
+
+    #[test]
+    fn old_ticket_metadata_defaults_to_no_deletion() {
+        let r = Repo::new();
+        let mut value = serde_json::to_value(r.ticket()).unwrap();
+        value.as_object_mut().unwrap().remove("deletion_pending");
+        let restored: Ticket = serde_json::from_value(value).unwrap();
+        assert!(!restored.deletion_pending);
+    }
+
     #[test]
     fn agent_prepared_merge_is_finalized_without_losing_target_changes() {
         let r = Repo::new();
