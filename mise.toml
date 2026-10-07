@@ -1,0 +1,26 @@
+[tools]
+rust = { version = "1.99", components = "clippy,rustfmt" }
+claude = "latest"
+
+[env]
+RUST_LOG = "zedpilot=info,copilot_proxy=info,claude_harness=info"
+
+[tasks.run]
+run = "cargo run -p zedpilot"
+[tasks.check]
+run = "cargo clippy --workspace --all-targets"
+[tasks.test]
+run = "cargo test --workspace"
+[tasks.bundle]
+description = "Build target/release/Zedpilot.app (macOS)"
+run = "scripts/bundle-macos.sh release"
+[tasks.fake-upstream]
+description = "Offline fake Anthropic API on :8765 for UI development"
+run = "python3 scripts/fake_anthropic.py 8765"
+[tasks.dev]
+description = "Run against the fake upstream (start `mise run fake-upstream` first)"
+env = { ZEDPILOT_DEV_UPSTREAM = "http://127.0.0.1:8765", ZEDPILOT_DATA_DIR = "{{config_root}}/target/dev-data" }
+run = "cargo run -p zedpilot"
+[tasks.login]
+description = "CLI device-flow login (stores the GitHub token in the keychain)"
+run = "cargo run -p copilot_auth --example login"

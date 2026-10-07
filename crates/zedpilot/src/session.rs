@@ -1,0 +1,781 @@
+//! One agent session: a folder, a transcript and (while active) a Claude Code
+//! child process.
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    path::PathBuf,
+};
+
+use anyhow::Result;
+use chrono::Utc;
+use claude_harness::{
+    ClaudeProcess, ContentBlock, Event, PermissionDecision, PermissionMode, ProxyEndpoint,
+    SpawnOptions,
+};
+use futures::StreamExt as _;
+use gpui_kit::component::message_scroller::MessageScrollerState;
+use gpui_kit::*;
+use serde_json::Value;
+
+use crate::{
+    runtime,
+    store::{self, ChatItem, Decision, NoticeKind, SessionRecord},
+};
+
+/// Everything needed to launch Claude Code against the Copilot proxy.
+#[derive(Clone)]
+pub struct SpawnContext {
+    pub claude_path: PathBuf,
+    pub proxy: ProxyEndpoint,
+    pub settings_env: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Idle,
+    Working,
+    NeedsInput,
+    Error,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PermissionChoice {
+    Allow,
+    AllowAlways,
+    Deny,
+}
+
+pub enum SessionEvent {
+    ModeChanged,
+}
+
+pub struct Session {
+    pub record: SessionRecord,
+    process: Option<ClaudeProcess>,
+    busy: bool,
+    killing: bool,
+    got_init: bool,
+    last_error: Option<String>,
+    streaming_text: Option<usize>,
+    streaming_thinking: Option<usize>,
+    tool_index: HashMap<String, usize>,
+    stderr_tail: VecDeque<String>,
+    /// Indices of expanded tool / thinking rows.
+    pub expanded: HashSet<usize>,
+    pub scroller: Entity<MessageScrollerState>,
+    touched: Option<usize>,
+    _events: Option<Task<()>>,
+}
+
+impl EventEmitter<SessionEvent> for Session {}
+
+impl Session {
+    pub fn new(record: SessionRecord, cx: &mut Context<Self>) -> Self {
+        let count = record.items.len();
+        let tool_index = record
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, it)| match it {
+                ChatItem::Tool { id, .. } => Some((id.clone(), i)),
+                _ => None,
+            })
+            .collect();
+        Self {
+            record,
+            process: None,
+            busy: false,
+            killing: false,
+            got_init: false,
+            last_error: None,
+            streaming_text: None,
+            streaming_thinking: None,
+            tool_index,
+            stderr_tail: VecDeque::new(),
+            expanded: HashSet::new(),
+            scroller: cx.new(|cx| MessageScrollerState::new(count, cx)),
+            touched: None,
+            _events: None,
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.record.id
+    }
+
+    pub fn status(&self) -> Status {
+        if self.has_pending() {
+            Status::NeedsInput
+        } else if self.busy {
+            Status::Working
+        } else if self.last_error.is_some() {
+            Status::Error
+        } else {
+            Status::Idle
+        }
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.busy
+    }
+
+    fn has_pending(&self) -> bool {
+        self.record.items.iter().rev().any(|it| {
+            matches!(
+                it,
+                ChatItem::Permission {
+                    decision: Decision::Pending,
+                    ..
+                } | ChatItem::Plan {
+                    decision: Decision::Pending,
+                    ..
+                } | ChatItem::Question {
+                    decision: Decision::Pending,
+                    ..
+                }
+            )
+        })
+    }
+
+    // MARK: Commands
+
+    pub fn send(&mut self, text: String, spawn: &SpawnContext, cx: &mut Context<Self>) {
+        if self.process.is_none()
+            && let Err(err) = self.start(spawn, cx)
+        {
+            self.notice(
+                NoticeKind::Error,
+                format!("Failed to start Claude Code: {err:#}"),
+            );
+            self.changed(cx);
+            return;
+        }
+        if self
+            .record
+            .items
+            .iter()
+            .all(|i| !matches!(i, ChatItem::User { .. }))
+        {
+            let first_line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+            let mut title: String = first_line.trim().chars().take(60).collect();
+            if first_line.trim().chars().count() > 60 {
+                title.push('…');
+            }
+            if !title.is_empty() {
+                self.record.title = title;
+            }
+        }
+        if let Some(p) = &self.process {
+            p.send_user_message(&text);
+        }
+        self.push(ChatItem::User { text });
+        self.busy = true;
+        self.last_error = None;
+        self.changed(cx);
+        self.save();
+    }
+
+    fn start(&mut self, spawn: &SpawnContext, cx: &mut Context<Self>) -> Result<()> {
+        if !self.record.cwd.is_dir() {
+            anyhow::bail!("folder {} does not exist", self.record.cwd.display());
+        }
+        let opts = SpawnOptions {
+            claude_path: spawn.claude_path.clone(),
+            cwd: self.record.cwd.clone(),
+            model: self.record.model.clone(),
+            mode: self.record.mode,
+            resume: self.record.claude_session_id.clone(),
+            proxy: Some(spawn.proxy.clone()),
+            settings_env: spawn.settings_env.clone(),
+            runtime_dir: store::runtime_dir(),
+            extra_args: Vec::new(),
+        };
+        let (process, mut events) = {
+            let _guard = runtime::rt().enter();
+            ClaudeProcess::spawn(opts)?
+        };
+        self.process = Some(process);
+        self.killing = false;
+        self.got_init = false;
+        self.stderr_tail.clear();
+        self._events = Some(cx.spawn(async move |this, cx| {
+            while let Some(event) = events.next().await {
+                if this.update(cx, |s, cx| s.handle_event(event, cx)).is_err() {
+                    break;
+                }
+            }
+        }));
+        Ok(())
+    }
+
+    pub fn interrupt(&mut self) {
+        if let Some(p) = &self.process {
+            p.interrupt();
+        }
+    }
+
+    /// Stops the Claude Code process (e.g. on sign-out or deletion).
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if let Some(p) = self.process.take() {
+            self.killing = true;
+            p.kill();
+        }
+        self.busy = false;
+        self.cancel_pending();
+        self.changed(cx);
+    }
+
+    pub fn set_model(&mut self, model: String, cx: &mut Context<Self>) {
+        if self.record.model.as_deref() == Some(model.as_str()) {
+            return;
+        }
+        if let Some(p) = &self.process {
+            p.set_model(&model);
+        }
+        self.record.model = Some(model);
+        self.save();
+        cx.notify();
+    }
+
+    pub fn set_mode(&mut self, mode: PermissionMode, cx: &mut Context<Self>) {
+        if self.record.mode == mode {
+            return;
+        }
+        if let Some(p) = &self.process {
+            p.set_permission_mode(mode);
+        }
+        self.record.mode = mode;
+        self.save();
+        cx.emit(SessionEvent::ModeChanged);
+        cx.notify();
+    }
+
+    pub fn toggle_expanded(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if !self.expanded.remove(&ix) {
+            self.expanded.insert(ix);
+        }
+        self.touch(ix);
+        self.changed(cx);
+    }
+
+    pub fn respond_permission(
+        &mut self,
+        ix: usize,
+        choice: PermissionChoice,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ChatItem::Permission {
+            request_id,
+            input,
+            suggestions,
+            decision,
+            ..
+        }) = self.record.items.get_mut(ix)
+        else {
+            return;
+        };
+        if *decision != Decision::Pending {
+            return;
+        }
+        let (response, new_decision) = match choice {
+            PermissionChoice::Allow => (
+                PermissionDecision::Allow {
+                    updated_input: input.clone(),
+                },
+                Decision::Allowed,
+            ),
+            PermissionChoice::AllowAlways => (
+                PermissionDecision::AllowAlways {
+                    updated_input: input.clone(),
+                    suggestions: suggestions.clone(),
+                },
+                Decision::AllowedAlways,
+            ),
+            PermissionChoice::Deny => (
+                PermissionDecision::Deny {
+                    message: "The user denied this action.".into(),
+                    interrupt: false,
+                },
+                Decision::Denied,
+            ),
+        };
+        *decision = new_decision;
+        if let Some(p) = &self.process {
+            p.respond_permission(request_id, response);
+        }
+        self.after_decision(ix, cx);
+    }
+
+    /// Approve the plan (switching to `mode`) or reject it to keep planning.
+    pub fn respond_plan(
+        &mut self,
+        ix: usize,
+        approve: Option<PermissionMode>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ChatItem::Plan {
+            request_id,
+            input,
+            decision,
+        }) = self.record.items.get_mut(ix)
+        else {
+            return;
+        };
+        if *decision != Decision::Pending {
+            return;
+        }
+        let request_id = request_id.clone();
+        match approve {
+            Some(mode) => {
+                *decision = Decision::Allowed;
+                if let Some(p) = &self.process {
+                    p.respond_permission(
+                        &request_id,
+                        PermissionDecision::Allow {
+                            updated_input: input.clone(),
+                        },
+                    );
+                }
+                self.set_mode(mode, cx);
+            }
+            None => {
+                *decision = Decision::Denied;
+                if let Some(p) = &self.process {
+                    p.respond_permission(
+                        &request_id,
+                        PermissionDecision::Deny {
+                            message: "The user wants to keep planning. Wait for their feedback on the plan.".into(),
+                            interrupt: true,
+                        },
+                    );
+                }
+            }
+        }
+        self.after_decision(ix, cx);
+    }
+
+    /// Record the answer to question `q` of an `AskUserQuestion` request; once
+    /// all questions are answered the tool call is allowed with the answers.
+    pub fn answer_question(&mut self, ix: usize, q: usize, label: String, cx: &mut Context<Self>) {
+        let Some(ChatItem::Question {
+            request_id,
+            input,
+            answers,
+            decision,
+        }) = self.record.items.get_mut(ix)
+        else {
+            return;
+        };
+        if *decision != Decision::Pending || q >= answers.len() {
+            return;
+        }
+        answers[q] = Some(label);
+        if answers.iter().all(Option::is_some) {
+            let questions = input["questions"].as_array().cloned().unwrap_or_default();
+            let mut map = serde_json::Map::new();
+            for (question, answer) in questions.iter().zip(answers.iter()) {
+                let key = question["question"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                map.insert(key, Value::String(answer.clone().unwrap_or_default()));
+            }
+            let mut updated = input.clone();
+            updated["answers"] = Value::Object(map);
+            *decision = Decision::Allowed;
+            if let Some(p) = &self.process {
+                p.respond_permission(
+                    request_id,
+                    PermissionDecision::Allow {
+                        updated_input: updated,
+                    },
+                );
+            }
+        }
+        self.after_decision(ix, cx);
+    }
+
+    fn after_decision(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.touch(ix);
+        self.changed(cx);
+        self.save();
+    }
+
+    // MARK: Events
+
+    fn handle_event(&mut self, event: Event, cx: &mut Context<Self>) {
+        match event {
+            Event::Init {
+                session_id,
+                model,
+                permission_mode,
+                ..
+            } => {
+                tracing::info!(
+                    "session {} init: model={model} mode={permission_mode}",
+                    self.record.id
+                );
+                self.got_init = true;
+                self.record.claude_session_id = Some(session_id);
+                self.save();
+            }
+            Event::MessageStart {
+                parent_tool_use_id: None,
+            } => {
+                self.streaming_text = None;
+                self.streaming_thinking = None;
+            }
+            Event::TextDelta {
+                parent_tool_use_id: None,
+                text,
+            } => {
+                let ix = match self.streaming_text {
+                    Some(ix) => ix,
+                    None => {
+                        let ix = self.push(ChatItem::Assistant {
+                            text: String::new(),
+                        });
+                        self.streaming_text = Some(ix);
+                        ix
+                    }
+                };
+                if let Some(ChatItem::Assistant { text: t }) = self.record.items.get_mut(ix) {
+                    t.push_str(&text);
+                }
+                self.touch(ix);
+            }
+            Event::ThinkingDelta {
+                parent_tool_use_id: None,
+                text,
+            } => {
+                let ix = match self.streaming_thinking {
+                    Some(ix) => ix,
+                    None => {
+                        let ix = self.push(ChatItem::Thinking {
+                            text: String::new(),
+                        });
+                        self.streaming_thinking = Some(ix);
+                        ix
+                    }
+                };
+                if let Some(ChatItem::Thinking { text: t }) = self.record.items.get_mut(ix) {
+                    t.push_str(&text);
+                }
+                self.touch(ix);
+            }
+            Event::Assistant {
+                parent_tool_use_id,
+                content,
+                ..
+            } => {
+                let nested = parent_tool_use_id.is_some();
+                for block in content {
+                    match block {
+                        ContentBlock::Text(text) if !nested => {
+                            if let Some(ix) = self.streaming_text.take() {
+                                self.record.items[ix] = ChatItem::Assistant { text };
+                                self.touch(ix);
+                            } else if !text.trim().is_empty() {
+                                self.push(ChatItem::Assistant { text });
+                            }
+                        }
+                        ContentBlock::Thinking(text) if !nested => {
+                            if let Some(ix) = self.streaming_thinking.take() {
+                                self.record.items[ix] = ChatItem::Thinking { text };
+                                self.touch(ix);
+                            } else if !text.trim().is_empty() {
+                                self.push(ChatItem::Thinking { text });
+                            }
+                        }
+                        ContentBlock::ToolUse { id, name, input } => {
+                            let ix = self.push(ChatItem::Tool {
+                                id: id.clone(),
+                                name,
+                                input,
+                                result: None,
+                                is_error: false,
+                                nested,
+                            });
+                            self.tool_index.insert(id, ix);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Event::ToolResults { results, .. } => {
+                for r in results {
+                    if let Some(&ix) = self.tool_index.get(&r.tool_use_id)
+                        && let Some(ChatItem::Tool {
+                            result, is_error, ..
+                        }) = self.record.items.get_mut(ix)
+                    {
+                        *result = Some(strip_reminders(&r.content));
+                        *is_error = r.is_error;
+                        self.touch(ix);
+                    }
+                }
+            }
+            Event::PermissionRequest(req) => {
+                let item = match req.tool_name.as_str() {
+                    "ExitPlanMode" => ChatItem::Plan {
+                        request_id: req.request_id,
+                        input: req.input,
+                        decision: Decision::Pending,
+                    },
+                    "AskUserQuestion" if req.input["questions"].is_array() => {
+                        let n = req.input["questions"].as_array().map_or(0, Vec::len);
+                        ChatItem::Question {
+                            request_id: req.request_id,
+                            input: req.input,
+                            answers: vec![None; n],
+                            decision: Decision::Pending,
+                        }
+                    }
+                    _ => ChatItem::Permission {
+                        request_id: req.request_id,
+                        tool_name: req.tool_name,
+                        input: req.input,
+                        reason: req.decision_reason,
+                        suggestions: req.permission_suggestions,
+                        decision: Decision::Pending,
+                    },
+                };
+                let auto_allow = matches!(item, ChatItem::Permission { .. })
+                    && std::env::var_os("ZEDPILOT_DEV_UPSTREAM").is_some()
+                    && std::env::var_os("ZEDPILOT_DEV_AUTO_ALLOW").is_some();
+                self.push(item);
+                if auto_allow {
+                    // Dev-only: lets scripted UI checks exercise the allow path.
+                    let ix = self.record.items.len() - 1;
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_secs(4))
+                            .await;
+                        this.update(cx, |this, cx| {
+                            this.respond_permission(ix, PermissionChoice::Allow, cx)
+                        })
+                        .ok();
+                    })
+                    .detach();
+                }
+            }
+            Event::PermissionCancelled { request_id } => {
+                for (ix, item) in self.record.items.iter_mut().enumerate() {
+                    if let ChatItem::Permission {
+                        request_id: id,
+                        decision,
+                        ..
+                    }
+                    | ChatItem::Plan {
+                        request_id: id,
+                        decision,
+                        ..
+                    }
+                    | ChatItem::Question {
+                        request_id: id,
+                        decision,
+                        ..
+                    } = item
+                        && *id == request_id
+                        && *decision == Decision::Pending
+                    {
+                        *decision = Decision::Cancelled;
+                        self.touched = Some(self.touched.map_or(ix, |t| t.min(ix)));
+                    }
+                }
+            }
+            Event::Result(info) => {
+                self.busy = false;
+                self.streaming_text = None;
+                self.streaming_thinking = None;
+                self.cancel_pending();
+                if info.is_error {
+                    let msg = info
+                        .result
+                        .clone()
+                        .filter(|r| !r.trim().is_empty())
+                        .unwrap_or_else(|| format!("Turn ended with {}", info.subtype));
+                    self.last_error = Some(msg.clone());
+                    self.notice(NoticeKind::Error, msg);
+                }
+                self.push(ChatItem::Result {
+                    is_error: info.is_error,
+                    duration_ms: info.duration_ms,
+                    num_turns: info.num_turns,
+                    input_tokens: info.usage.input_tokens
+                        + info.usage.cache_read_input_tokens
+                        + info.usage.cache_creation_input_tokens,
+                    output_tokens: info.usage.output_tokens,
+                });
+                self.save();
+            }
+            Event::Stderr(line) => {
+                tracing::debug!("claude stderr: {line}");
+                if self.stderr_tail.len() >= 12 {
+                    self.stderr_tail.pop_front();
+                }
+                self.stderr_tail.push_back(line);
+            }
+            Event::Exited { code } => {
+                tracing::info!("session {} claude exited: {code:?}", self.record.id);
+                self.process = None;
+                self._events = None;
+                let was_busy = std::mem::take(&mut self.busy);
+                self.cancel_pending();
+                if !self.killing && (was_busy || code.is_some_and(|c| c != 0)) {
+                    let tail = self
+                        .stderr_tail
+                        .iter()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    if !self.got_init && self.record.claude_session_id.is_some() {
+                        // Usually: the conversation to resume no longer exists.
+                        self.record.claude_session_id = None;
+                        self.notice(
+                            NoticeKind::Error,
+                            format!(
+                                "Couldn't resume the previous Claude Code conversation; the next message starts a new one.\n\n{tail}"
+                            ),
+                        );
+                    } else {
+                        let msg = format!(
+                            "Claude Code exited unexpectedly (code {}).\n\n{tail}",
+                            code.map_or("?".into(), |c| c.to_string())
+                        );
+                        self.last_error = Some(msg.clone());
+                        self.notice(NoticeKind::Error, msg);
+                    }
+                }
+                self.killing = false;
+                self.save();
+            }
+            _ => {}
+        }
+        self.changed(cx);
+    }
+
+    // MARK: Helpers
+
+    fn cancel_pending(&mut self) {
+        for (ix, item) in self.record.items.iter_mut().enumerate() {
+            if let ChatItem::Permission { decision, .. }
+            | ChatItem::Plan { decision, .. }
+            | ChatItem::Question { decision, .. } = item
+                && *decision == Decision::Pending
+            {
+                *decision = Decision::Cancelled;
+                self.touched = Some(self.touched.map_or(ix, |t| t.min(ix)));
+            }
+        }
+    }
+
+    fn notice(&mut self, kind: NoticeKind, text: String) {
+        self.push(ChatItem::Notice { kind, text });
+    }
+
+    fn push(&mut self, item: ChatItem) -> usize {
+        self.record.items.push(item);
+        self.record.updated_at = Utc::now();
+        self.record.items.len() - 1
+    }
+
+    fn touch(&mut self, ix: usize) {
+        self.touched = Some(self.touched.map_or(ix, |t| t.min(ix)));
+    }
+
+    /// Syncs the virtual list with the transcript and re-renders.
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        let count = self.record.items.len();
+        let touched = self.touched.take();
+        self.scroller.update(cx, |s, cx| {
+            let current = s.item_count();
+            if count < current {
+                s.reset(count, cx);
+                return;
+            }
+            if let Some(t) = touched
+                && t < current
+            {
+                s.remeasure_items(t..current, cx);
+            }
+            if count > current {
+                s.append(count - current, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    pub fn save(&self) {
+        if let Err(err) = store::save_session(&self.record) {
+            tracing::warn!("{err:#}");
+        }
+    }
+}
+
+/// Claude Code appends `<system-reminder>` blocks to tool results; hide them.
+fn strip_reminders(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(start) = rest.find("<system-reminder>") {
+        out.push_str(&rest[..start]);
+        match rest[start..].find("</system-reminder>") {
+            Some(end) => rest = &rest[start + end + "</system-reminder>".len()..],
+            None => {
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out.trim_end().to_string()
+}
+
+/// One-line human summary of a tool call's input.
+pub fn tool_summary(name: &str, input: &Value) -> String {
+    let field = |k: &str| input.get(k).and_then(Value::as_str).map(str::to_string);
+    let summary = match name {
+        "Bash" => field("command"),
+        "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => {
+            field("file_path").or(field("notebook_path"))
+        }
+        "Glob" | "Grep" => field("pattern"),
+        "WebFetch" => field("url"),
+        "WebSearch" => field("query"),
+        "Task" | "Agent" => field("description"),
+        "TodoWrite" => Some("update todos".into()),
+        _ => None,
+    };
+    summary.unwrap_or_else(|| {
+        let s = input.to_string();
+        if s == "{}" || s == "null" {
+            String::new()
+        } else {
+            s
+        }
+    })
+}
+
+pub fn pretty_json(v: &Value) -> String {
+    serde_json::to_string_pretty(v).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{strip_reminders, tool_summary};
+    use serde_json::json;
+
+    #[test]
+    fn strips_system_reminders() {
+        assert_eq!(
+            strip_reminders("ok\n<system-reminder>x</system-reminder>\nmore"),
+            "ok\n\nmore"
+        );
+        assert_eq!(strip_reminders("plain"), "plain");
+    }
+
+    #[test]
+    fn summaries() {
+        assert_eq!(tool_summary("Bash", &json!({"command": "ls"})), "ls");
+        assert_eq!(tool_summary("Read", &json!({"file_path": "/a"})), "/a");
+    }
+}

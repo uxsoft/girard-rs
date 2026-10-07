@@ -1,0 +1,117 @@
+//! End-to-end check: Claude Code -> (Copilot proxy | fake upstream) with one tool call.
+//!
+//! `cargo run -p claude_harness --example smoke -- [--fake http://127.0.0.1:PORT] [--model ID] [--mode plan|interactive|autopilot] [prompt]`
+use std::{collections::BTreeMap, sync::Arc};
+
+use anyhow::{Context, Result};
+use claude_harness::*;
+use futures::StreamExt;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .init();
+    let mut args = std::env::args().skip(1);
+    let mut fake = None;
+    let mut model = None;
+    let mut mode = PermissionMode::Interactive;
+    let mut prompt =
+        "Run the shell command `echo hello-from-tool` and tell me its output.".to_string();
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--fake" => fake = args.next(),
+            "--model" => model = args.next(),
+            "--mode" => {
+                mode = match args.next().as_deref() {
+                    Some("plan") => PermissionMode::Plan,
+                    Some("autopilot") => PermissionMode::Autopilot,
+                    _ => PermissionMode::Interactive,
+                }
+            }
+            other => prompt = other.to_string(),
+        }
+    }
+
+    let _proxy;
+    let endpoint = if let Some(base_url) = fake {
+        ProxyEndpoint {
+            base_url,
+            secret: "fake".into(),
+        }
+    } else {
+        let oauth = copilot_auth::store::load_oauth_token()?
+            .context("not signed in; run `cargo run -p copilot_auth --example login` first")?;
+        let session = Arc::new(copilot_auth::CopilotSession::new(
+            copilot_auth::http_client(),
+            oauth,
+        ));
+        let upstream = Arc::new(copilot_proxy::CopilotUpstream::new(session));
+        if model.is_none() {
+            let models = copilot_proxy::Upstream::models(upstream.as_ref()).await?;
+            model = copilot_auth::claude_models(&models)
+                .iter()
+                .find(|m| m.id.contains("sonnet"))
+                .map(|m| m.id.clone());
+        }
+        _proxy = copilot_proxy::start(upstream).await?;
+        ProxyEndpoint {
+            base_url: _proxy.base_url.clone(),
+            secret: _proxy.secret.clone(),
+        }
+    };
+    let cwd = std::env::temp_dir().join("zedpilot-smoke");
+    std::fs::create_dir_all(&cwd)?;
+    println!("model={model:?} mode={mode:?} cwd={}", cwd.display());
+
+    let (proc, mut events) = ClaudeProcess::spawn(SpawnOptions {
+        claude_path: find_claude_binary().context("claude not found")?,
+        cwd: cwd.clone(),
+        model: model.clone(),
+        mode,
+        resume: None,
+        proxy: Some(endpoint),
+        settings_env: BTreeMap::from([(
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL".to_string(),
+            model.clone().unwrap_or_default(),
+        )]),
+        runtime_dir: cwd.join(".run"),
+        extra_args: vec![],
+    })?;
+    proc.send_user_message(&prompt);
+
+    let mut deltas = 0;
+    let timeout = tokio::time::sleep(std::time::Duration::from_secs(180));
+    tokio::pin!(timeout);
+    loop {
+        let ev = tokio::select! {
+            ev = events.next() => ev,
+            _ = &mut timeout => { anyhow::bail!("timed out") }
+        };
+        let Some(ev) = ev else { break };
+        match ev {
+            Event::TextDelta { .. } => deltas += 1,
+            Event::Stderr(l) => eprintln!("stderr: {l}"),
+            Event::PermissionRequest(p) => {
+                println!("PERMISSION {} {} -> allow", p.tool_name, p.input);
+                proc.respond_permission(
+                    &p.request_id,
+                    PermissionDecision::Allow {
+                        updated_input: p.input,
+                    },
+                );
+            }
+            Event::Result(r) => {
+                println!("RESULT {r:?}");
+                println!("text deltas: {deltas}");
+                proc.kill();
+            }
+            Event::Exited { code } => {
+                println!("EXITED {code:?}");
+                break;
+            }
+            other => println!("{other:?}"),
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,119 @@
+use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
+
+use crate::consts::copilot_api_headers;
+use crate::session::CopilotToken;
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+pub struct Model {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub vendor: String,
+    #[serde(default)]
+    pub preview: bool,
+    #[serde(default)]
+    pub model_picker_enabled: bool,
+    #[serde(default)]
+    pub supported_endpoints: Vec<String>,
+    #[serde(default)]
+    pub capabilities: Option<Capabilities>,
+    #[serde(default)]
+    pub policy: Option<Policy>,
+    #[serde(default)]
+    pub billing: Option<Billing>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+pub struct Capabilities {
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(default)]
+    pub family: String,
+    #[serde(default)]
+    pub limits: Option<Limits>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+pub struct Limits {
+    pub max_context_window_tokens: Option<u64>,
+    pub max_output_tokens: Option<u64>,
+    pub max_prompt_tokens: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+pub struct Policy {
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+pub struct Billing {
+    #[serde(default)]
+    pub multiplier: Option<f64>,
+}
+
+impl Model {
+    pub fn is_claude(&self) -> bool {
+        self.vendor.eq_ignore_ascii_case("anthropic") || self.id.starts_with("claude")
+    }
+
+    pub fn is_chat(&self) -> bool {
+        self.capabilities
+            .as_ref()
+            .is_none_or(|c| c.kind.is_empty() || c.kind == "chat")
+    }
+
+    pub fn supports_messages_api(&self) -> bool {
+        self.supported_endpoints.iter().any(|e| e == "/v1/messages")
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.policy.as_ref().is_none_or(|p| p.state == "enabled")
+    }
+
+    pub fn display_name(&self) -> &str {
+        if self.name.is_empty() {
+            &self.id
+        } else {
+            &self.name
+        }
+    }
+
+    pub fn multiplier(&self) -> Option<f64> {
+        self.billing.as_ref().and_then(|b| b.multiplier)
+    }
+}
+
+#[derive(Deserialize)]
+struct ModelsResponse {
+    data: Vec<Model>,
+}
+
+/// All chat models the account can use.
+pub async fn list_models(http: &reqwest::Client, token: &CopilotToken) -> Result<Vec<Model>> {
+    let mut req = http.get(format!("{}/models", token.api_base()));
+    for (k, v) in copilot_api_headers(&token.token) {
+        req = req.header(k, v);
+    }
+    let resp = req.send().await?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        bail!("listing models failed ({status}): {}", resp.text().await?);
+    }
+    let parsed: ModelsResponse = resp.json().await?;
+    Ok(parsed.data.into_iter().filter(Model::is_chat).collect())
+}
+
+/// Claude chat models usable through the Anthropic Messages API, deduplicated
+/// and sorted for a model picker.
+pub fn claude_models(models: &[Model]) -> Vec<Model> {
+    let mut out: Vec<Model> = models
+        .iter()
+        .filter(|m| m.is_claude() && m.is_enabled() && m.model_picker_enabled)
+        .cloned()
+        .collect();
+    out.sort_by(|a, b| a.display_name().cmp(b.display_name()));
+    out.dedup_by(|a, b| a.id == b.id);
+    out
+}

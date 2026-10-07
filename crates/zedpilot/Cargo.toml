@@ -1,0 +1,22 @@
+[package]
+name = "zedpilot"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+futures.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+copilot_auth.workspace = true
+copilot_proxy.workspace = true
+claude_harness.workspace = true
+gpui-kit = "0.7"
+dirs = "6"
+open = "5"
+chrono = { version = "0.4", features = ["serde"] }
