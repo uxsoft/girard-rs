@@ -256,8 +256,8 @@ impl Workspace {
             }
             if let Some(ticket) = tickets.iter().find(|t| t.session_id == record.id) {
                 record.ticket_stage = Some(ticket.stage);
-                record.workflow_blocked = !ticket.prepared
-                    || ticket.stage == crate::kanban::Stage::Done;
+                record.workflow_blocked =
+                    !ticket.prepared || ticket.stage == crate::kanban::Stage::Done;
             }
         }
         if workflow_error.is_some() {
@@ -1596,16 +1596,16 @@ impl Workspace {
                 .pt_2()
                 .justify_between()
                 .text_xs()
-                .font_semibold()
+                .font_medium()
                 .text_color(theme.muted_foreground)
-                .child(label.to_uppercase())
+                .child(label.to_string())
         };
         let hint = |text: &str| {
             div()
                 .px_2()
                 .py_1()
                 .text_xs()
-                .text_color(theme.muted_foreground.opacity(0.7))
+                .text_color(theme.muted_foreground)
                 .child(text.to_string())
         };
         let this = cx.entity().downgrade();
@@ -1775,8 +1775,14 @@ impl Workspace {
                     .w_full()
                     .justify_start()
                     .pl(px(26.))
-                    .icon(Icon::new(Lucide::Columns3).xsmall())
-                    .label("Kanban")
+                    .accessibility_label("Kanban")
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap_2()
+                            .child(Icon::new(Lucide::Columns3).xsmall())
+                            .child("Kanban"),
+                    )
                     .when(
                         self.settings.active_board.as_deref() == Some(&project.id),
                         |b| b.bg(theme.sidebar_accent),
@@ -1794,7 +1800,7 @@ impl Workspace {
         }
 
         v_flex()
-            .w(px(272.))
+            .w(px(256.))
             .h_full()
             .flex_shrink_0()
             .bg(theme.sidebar)
@@ -1817,7 +1823,158 @@ impl Workspace {
                     .overflow_y_scrollbar()
                     .child(list),
             )
+            .children(self.render_active_usage(&theme, cx))
             .child(self.render_sidebar_footer(&theme, cx))
+    }
+
+    fn render_active_usage(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let record = &self.active.as_ref()?.read(cx).record;
+        let id = record.provider.clone();
+        let hub = self.hub.read(cx);
+        let provider = hub.providers().iter().find(|p| p.id() == id)?.clone();
+        let model = hub
+            .models_for(record.harness)
+            .iter()
+            .find(|c| c.provider_id == id && Some(&c.model.id) == record.model.as_ref())
+            .map(|c| c.model.display_name().to_string())
+            .or_else(|| record.model.clone())
+            .unwrap_or_else(|| "Default model".into());
+        let connected = hub.connection(&id).is_some();
+        let entry = hub.usage(&id).cloned().unwrap_or_default();
+        let hub_entity = self.hub.clone();
+        if connected {
+            let id = id.clone();
+            let hub = hub_entity.clone();
+            cx.defer(move |cx| hub.update(cx, |hub, cx| hub.refresh_usage(&id, false, cx)));
+        }
+        let panel = self
+            .usage_panels
+            .entry(id.clone())
+            .or_insert_with(|| cx.new(|cx| UsagePanel::new(hub_entity.clone(), id.clone(), cx)))
+            .clone();
+        let title = match entry.usage.as_ref().and_then(|u| u.plan.as_ref()) {
+            Some(plan) => format!("{} · {plan}", provider.name()),
+            None => provider.name().to_string(),
+        };
+        let mut card = v_flex()
+            .gap_2()
+            .p_3()
+            .rounded(theme.radius)
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                Popover::new("active-usage-details")
+                    .anchor(Anchor::BottomLeft)
+                    .w(px(300.))
+                    .on_open_change(move |open, _, cx| {
+                        if *open {
+                            hub_entity.update(cx, |hub, cx| hub.refresh_usage(&id, false, cx));
+                        }
+                    })
+                    .trigger(
+                        Button::new("active-usage")
+                            .small()
+                            .ghost()
+                            .w_full()
+                            .px_0()
+                            .accessibility_label(format!("{title}: quota and usage details"))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .gap_1()
+                                    .child(provider_icon(&*provider).small())
+                                    .child(div().min_w_0().truncate().child(title)),
+                            )
+                            .tooltip("Provider quota and usage details"),
+                    )
+                    .content(move |_, _, _| panel.clone()),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .truncate()
+                    .child(model),
+            );
+        if let Some(usage) = &entry.usage {
+            // Keep the sidebar compact; every limit remains available in details.
+            for (ix, meter) in usage.meters.iter().take(2).enumerate() {
+                let color = if meter.used_percent >= 90. {
+                    theme.danger
+                } else if meter.used_percent >= 75. {
+                    theme.warning
+                } else {
+                    design::brand(cx).accent
+                };
+                card = card.child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(meter.label.clone()),
+                                )
+                                .child(format!("{:.0}% used", meter.used_percent)),
+                        )
+                        .child(
+                            gpui_kit::component::progress::Progress::new(("active-quota", ix))
+                                .value(meter.used_percent.clamp(0., 100.))
+                                .accessibility_label(meter.label.clone())
+                                .color(color)
+                                .h(px(3.)),
+                        ),
+                );
+            }
+            if usage.meters.is_empty() {
+                card = card.child(
+                    div().text_xs().text_color(theme.muted_foreground).child(
+                        usage
+                            .spend
+                            .as_ref()
+                            .map(|s| s.summary())
+                            .unwrap_or_else(|| "No quota reported".into()),
+                    ),
+                );
+            }
+        }
+        let status = if !connected {
+            Some("Provider disconnected")
+        } else if entry.error.is_some() && entry.usage.is_some() {
+            Some("Update failed · showing saved usage")
+        } else if entry.error.is_some() {
+            Some("Usage unavailable · open details to retry")
+        } else if entry.unsupported {
+            Some("Provider doesn't report usage")
+        } else if entry.usage.is_none() {
+            Some("Loading usage…")
+        } else {
+            None
+        };
+        if let Some(status) = status {
+            card = card.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(status),
+            );
+        }
+        Some(
+            div()
+                .px_2()
+                .pb_2()
+                .flex_shrink_0()
+                .child(card)
+                .into_any_element(),
+        )
     }
 
     /// A logo per connected provider, opening its plan usage, and the way to
@@ -1836,7 +1993,8 @@ impl Workspace {
         };
         let mut row = h_flex()
             .px_2()
-            .py_1p5()
+            .h(px(56.))
+            .flex_shrink_0()
             .gap_0p5()
             .border_t_1()
             .border_color(theme.sidebar_border);
@@ -1858,6 +2016,14 @@ impl Workspace {
                     }),
             );
         }
+        let has_providers = !connected.is_empty();
+        let mut logos = h_flex()
+            .id("provider-shortcuts")
+            .flex_1()
+            .min_w_0()
+            .h(px(40.))
+            .gap_0p5()
+            .overflow_x_scrollbar();
         for (provider, account) in connected {
             let id = provider.id().to_string();
             let hub = self.hub.clone();
@@ -1866,7 +2032,7 @@ impl Workspace {
                 .entry(id.clone())
                 .or_insert_with(|| cx.new(|cx| UsagePanel::new(hub.clone(), id.clone(), cx)))
                 .clone();
-            row = row.child(
+            logos = logos.child(
                 Popover::new(SharedString::from(format!("usage-{id}")))
                     .anchor(Anchor::BottomLeft)
                     .w(px(300.))
@@ -1885,14 +2051,31 @@ impl Workspace {
                     .content(move |_, _, _| panel.clone()),
             );
         }
-        row.child(div().flex_1()).child(
-            Button::new("settings")
-                .icon(IconName::Settings)
-                .small()
-                .ghost()
-                .tooltip("Settings (⌘,)")
-                .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
-        )
+        row.when(has_providers, |row| row.child(logos))
+            .child(
+                Button::new("appearance-toggle")
+                    .icon(if theme.is_dark() {
+                        Lucide::Sun
+                    } else {
+                        Lucide::Moon
+                    })
+                    .small()
+                    .ghost()
+                    .tooltip(if theme.is_dark() {
+                        "Switch to light mode"
+                    } else {
+                        "Switch to dark mode"
+                    })
+                    .on_click(|_, window, cx| design::toggle_appearance(window, cx)),
+            )
+            .child(
+                Button::new("settings")
+                    .icon(IconName::Settings)
+                    .small()
+                    .ghost()
+                    .tooltip("Settings (⌘,)")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
+            )
     }
 
     /// The actions offered for a project, both in its `⋯` menu and on right-click.
@@ -1946,6 +2129,7 @@ impl Workspace {
         h_flex()
             .id(group.clone())
             .group(group.clone())
+            .h(px(28.))
             .w_full()
             .gap_1()
             .pl_1()
@@ -2059,11 +2243,11 @@ impl Workspace {
         h_flex()
             .id(group.clone())
             .group(group.clone())
+            .h(px(28.))
             .w_full()
             .gap_2()
             .pl(px(26.))
             .pr_1()
-            .py_1()
             .rounded(theme.radius)
             .cursor_pointer()
             .when(active, |d| {
@@ -2738,9 +2922,30 @@ mod agent_ui_tests {
         );
         assert!(data.to_string_lossy().contains("target/agent-ui-test"));
         crate::agents::seed_preview(&data).unwrap();
+        let mut project = crate::store::ProjectRecord::new("Wisp".into(), data.join("checkout"));
+        project.id = "preview-project".into();
+        crate::store::save_projects(std::slice::from_ref(&project)).unwrap();
+        for (ix, title) in [
+            "Master",
+            "Improve the sidebar",
+            "Fix local Markdown links",
+            "A long session title that should truncate neatly",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut session = crate::store::SessionRecord::new(
+                &project,
+                crate::store::SessionDefaults::default(),
+            );
+            session.id = format!("preview-project-session-{ix}");
+            session.title = title.into();
+            session.project_master = ix == 0;
+            crate::store::save_session(&session).unwrap();
+        }
         let output = data.join("screenshots");
         std::fs::create_dir_all(&output).unwrap();
-        for (width, height) in [(1240., 820.), (760., 600.)] {
+        for (width, height) in [(1240., 820.), (760., 480.)] {
             for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
                 let mut cx = HeadlessAppContext::with_platform(
                     Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
@@ -2767,10 +2972,62 @@ mod agent_ui_tests {
                 cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
                     .unwrap();
                 cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| {
+                    workspace.update(cx, |w, cx| {
+                        let id = w.active.as_ref().unwrap().read(cx).record.provider.clone();
+                        w.hub.update(cx, |h, _| h.seed_usage_preview(&id));
+                    });
+                    window.render_frame(cx);
+                    // Exercise the actual footer control in both directions.
+                    window.click("appearance-toggle", cx);
+                    assert_eq!(cx.global::<Theme>().is_dark(), appearance == "light");
+                    window.render_frame(cx);
+                    window.click("appearance-toggle", cx);
+                    assert_eq!(cx.global::<Theme>().is_dark(), appearance == "dark");
+                    design::init(cx);
+                    assert_eq!(cx.global::<Theme>().is_dark(), appearance == "dark");
+                    window.render_frame(cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
                 cx.capture_screenshot(handle.into())
                     .unwrap()
                     .save(output.join(format!("agents-{appearance}-{width}.png")))
                     .unwrap();
+                cx.update_window(handle.into(), |_, window, cx| {
+                    workspace.update(cx, |w, cx| {
+                        let settings = cx.new(|cx| {
+                            crate::settings_dialog::SettingsDialog::new(
+                                w.hub.clone(),
+                                w.mcp.clone(),
+                                window,
+                                cx,
+                            )
+                        });
+                        settings.update(cx, |s, _| s.preview_general());
+                        window.open_dialog(cx, move |d, _, _| {
+                            d.title("Settings").w(px(680.)).child(settings.clone())
+                        });
+                    });
+                    window.render_frame(cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.capture_screenshot(handle.into())
+                    .unwrap()
+                    .save(output.join(format!("general-{appearance}-{width}.png")))
+                    .unwrap();
+                cx.update_window(handle.into(), |_, window, cx| {
+                    window.click("System", cx);
+                    assert_eq!(design::preference(cx), design::Appearance::System);
+                    window.close_dialog(cx);
+                    Theme::change(mode, Some(window), cx);
+                })
+                .unwrap();
                 let settings = cx
                     .update_window(handle.into(), |_, window, cx| {
                         workspace.update(cx, |w, cx| {

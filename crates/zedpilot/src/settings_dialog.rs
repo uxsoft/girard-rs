@@ -51,6 +51,11 @@ pub struct SettingsDialog {
 }
 
 impl SettingsDialog {
+    #[cfg(test)]
+    pub(crate) fn preview_general(&mut self) {
+        self.tab = 3;
+    }
+
     pub fn new(
         hub: Entity<ProviderHub>,
         mcp: Entity<McpHub>,
@@ -819,17 +824,38 @@ impl SettingsDialog {
             .into_any_element()
     }
 
-    fn render_placeholder(&self, title: &str, theme: &Theme) -> AnyElement {
+    fn render_general(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        use crate::design::{self, Appearance};
         v_flex()
-            .py_12()
-            .gap_2()
-            .items_center()
-            .text_color(theme.muted_foreground)
-            .child(Icon::new(IconName::Settings2).text_color(theme.muted_foreground))
+            .gap_3()
+            .child(div().text_sm().font_medium().child("Appearance"))
             .child(
                 div()
                     .text_sm()
-                    .child(format!("{title} settings are coming soon.")),
+                    .text_color(theme.muted_foreground)
+                    .child("Choose a theme, or follow your system appearance."),
+            )
+            .child(
+                h_flex().gap_2().children(
+                    [
+                        ("System", Appearance::System),
+                        ("Light", Appearance::Light),
+                        ("Dark", Appearance::Dark),
+                    ]
+                    .into_iter()
+                    .map(|(label, value)| {
+                        Button::new(label)
+                            .label(label)
+                            .small()
+                            .secondary()
+                            .toggled(design::preference(cx) == value)
+                            .when(design::preference(cx) == value, |b| b.primary())
+                            .on_click(cx.listener(move |_, _, window, cx| {
+                                design::set_appearance(value, window, cx);
+                                cx.notify();
+                            }))
+                    }),
+                ),
             )
             .into_any_element()
     }
@@ -855,7 +881,7 @@ impl Render for SettingsDialog {
             0 => self.render_providers(&theme, cx),
             1 => self.render_harnesses(&theme, cx),
             2 => self.mcp.clone().into_any_element(),
-            ix => self.render_placeholder(TABS[ix], &theme),
+            _ => self.render_general(&theme, cx),
         };
         v_flex()
             .gap_3()
