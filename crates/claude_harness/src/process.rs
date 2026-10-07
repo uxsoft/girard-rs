@@ -377,3 +377,24 @@ impl Drop for ClaudeProcess {
         self.kill();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::PermissionMode;
+
+    #[test]
+    fn legacy_modes_deserialize() {
+        let parse = |s: &str| serde_json::from_str::<PermissionMode>(s).unwrap();
+        assert_eq!(parse(r#""Interactive""#), PermissionMode::Manual);
+        assert_eq!(parse(r#""Autopilot""#), PermissionMode::Auto);
+        assert_eq!(parse(r#""Plan""#), PermissionMode::Plan);
+    }
+
+    #[test]
+    fn cli_values_round_trip() {
+        for mode in PermissionMode::ALL {
+            assert_eq!(PermissionMode::from_cli(mode.cli_value()), Some(mode));
+        }
+        assert_eq!(PermissionMode::from_cli("default"), Some(PermissionMode::Manual));
+    }
+}

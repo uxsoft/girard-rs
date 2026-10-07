@@ -335,16 +335,22 @@ pub fn render_item(session: &Entity<Session>, ix: usize, cx: &mut App) -> AnyEle
                         .flex_wrap()
                         .child(
                             Button::new(("plan-auto", ix))
-                                .label("Approve · Autopilot")
+                                .label("Approve · Auto")
                                 .small()
                                 .primary()
-                                .on_click(respond(Some(PermissionMode::Autopilot))),
+                                .on_click(respond(Some(PermissionMode::Auto))),
                         )
                         .child(
-                            Button::new(("plan-int", ix))
-                                .label("Approve · Interactive")
+                            Button::new(("plan-edits", ix))
+                                .label("Approve · Accept edits")
                                 .small()
-                                .on_click(respond(Some(PermissionMode::Interactive))),
+                                .on_click(respond(Some(PermissionMode::AcceptEdits))),
+                        )
+                        .child(
+                            Button::new(("plan-manual", ix))
+                                .label("Approve · Manual")
+                                .small()
+                                .on_click(respond(Some(PermissionMode::Manual))),
                         )
                         .child(
                             Button::new(("plan-no", ix))

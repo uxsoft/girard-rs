@@ -1,7 +1,7 @@
 # Zedpilot
 
 A desktop agent orchestrator in the spirit of the GitHub Copilot app, built in Rust with [GPUI](https://www.gpui.rs/) (via `gpui-kit`).
-Sign in with your **GitHub Copilot subscription** and run multiple **Claude Code** agents side by side, each in its own folder, with a model selector and Plan / Interactive / Autopilot modes.
+Sign in with your **GitHub Copilot subscription** and run multiple **Claude Code** agents side by side, each in its own folder, with a model selector and Claude Code's Manual / Accept edits / Plan / Auto modes.
 
 ## Quick start
 
@@ -21,10 +21,11 @@ mise run bundle       # macOS: target/release/Zedpilot.app
 - **Copilot sign-in** – GitHub OAuth device flow → short-lived Copilot API token (auto-refreshed).
 - **Claude harness** – each session runs `claude` (Claude Code CLI) in stream-json mode; conversations are resumed across restarts.
 - **Model selector** – lists the Claude models enabled for your Copilot plan; switch per session, even mid-conversation.
-- **Modes**
-  - *Plan* – Claude explores read-only and proposes a plan; approve it to continue in Autopilot or Interactive.
-  - *Interactive* – every tool call that needs permission shows an Allow / Always allow / Deny card.
-  - *Autopilot* – tools run without asking (`bypassPermissions`). Use only in folders you trust.
+- **Modes** – Claude Code's own permission modes:
+  - *Manual* – every tool call that needs permission shows an Allow / Always allow / Deny card.
+  - *Accept edits* – file edits are approved automatically; other tools still ask.
+  - *Plan* – Claude explores read-only and proposes a plan; approve it to continue in Auto, Accept edits or Manual.
+  - *Auto* – Claude Code's auto-mode classifier reviews each action: safe ones run, risky ones are blocked or brought to you for approval.
 - **Multi-session sidebar** with live status (working / needs input / error), transcripts persisted as JSON.
 - Streaming markdown, collapsible thinking and tool-call rows, `AskUserQuestion` cards, per-turn time/turns/tokens footer.
 

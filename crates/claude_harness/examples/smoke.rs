@@ -1,6 +1,6 @@
 //! End-to-end check: Claude Code -> (Copilot proxy | fake upstream) with one tool call.
 //!
-//! `cargo run -p claude_harness --example smoke -- [--fake http://127.0.0.1:PORT] [--model ID] [--mode plan|interactive|autopilot] [prompt]`
+//! `cargo run -p claude_harness --example smoke -- [--fake http://127.0.0.1:PORT] [--model ID] [--mode manual|acceptEdits|plan|auto] [prompt]`
 use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::{Context, Result};
@@ -15,7 +15,7 @@ async fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let mut fake = None;
     let mut model = None;
-    let mut mode = PermissionMode::Interactive;
+    let mut mode = PermissionMode::Manual;
     let mut prompt =
         "Run the shell command `echo hello-from-tool` and tell me its output.".to_string();
     while let Some(a) = args.next() {
@@ -23,11 +23,11 @@ async fn main() -> Result<()> {
             "--fake" => fake = args.next(),
             "--model" => model = args.next(),
             "--mode" => {
-                mode = match args.next().as_deref() {
-                    Some("plan") => PermissionMode::Plan,
-                    Some("autopilot") => PermissionMode::Autopilot,
-                    _ => PermissionMode::Interactive,
-                }
+                mode = args
+                    .next()
+                    .as_deref()
+                    .and_then(PermissionMode::from_cli)
+                    .unwrap_or_default()
             }
             other => prompt = other.to_string(),
         }
