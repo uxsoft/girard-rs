@@ -1,18 +1,47 @@
+// Release builds on Windows are GUI apps: no console window.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod agent_settings;
+mod agents;
+mod assets;
 mod chat;
 mod clone_dialog;
 mod commands;
+mod design;
 mod github;
 mod harnesses;
+mod http;
+mod markdown;
+mod kanban;
+mod ticket_dialog;
+mod mcp;
+mod mcp_settings;
 mod provider_hub;
+mod question_card;
 mod runtime;
+mod send_button;
 mod session;
 mod settings_dialog;
 mod store;
+mod usage_panel;
 mod workspace;
 
 use gpui_kit::*;
 
 actions!(zedpilot, [Quit, OpenSettings]);
+
+/// Matches the macOS bundle id and the Linux `.desktop` file, through which
+/// Wayland and X11 desktops find the app's icon.
+const APP_ID: &str = "dev.zedpilot.Zedpilot";
+
+/// The window icon; only X11 takes one from the app.
+fn window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
+    let png = include_bytes!("../resources/icon-256.png");
+    image::load_from_memory_with_format(png, image::ImageFormat::Png)
+        .inspect_err(|err| tracing::warn!("window icon: {err}"))
+        .ok()
+        .map(|icon| std::sync::Arc::new(icon.into_rgba8()))
+}
 
 fn main() {
     tracing_subscriber::fmt()
@@ -23,12 +52,14 @@ fn main() {
         .init();
     // Start the IO runtime before any window exists.
     runtime::rt();
+    providers::api_cost::set_cache_dir(store::data_dir());
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::AllAssets)
+        .with_assets(assets::Assets)
+        .with_http_client(std::sync::Arc::new(http::ReqwestHttpClient::new()))
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
-            gpui_kit::component::Theme::sync_system_appearance(None, cx);
+            design::init(cx);
 
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.bind_keys([
@@ -36,11 +67,11 @@ fn main() {
                 KeyBinding::new("cmd-,", OpenSettings, None),
             ]);
             cx.set_menus(vec![Menu {
-                name: "Zedpilot".into(),
+                name: "Wisp".into(),
                 items: vec![
                     MenuItem::action("Settings…", OpenSettings),
                     MenuItem::separator(),
-                    MenuItem::action("Quit Zedpilot", Quit),
+                    MenuItem::action("Quit Wisp", Quit),
                 ],
                 disabled: false,
             }]);
@@ -58,16 +89,21 @@ fn main() {
                     cx,
                 ))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Zedpilot".into()),
+                    title: Some("Wisp".into()),
                     ..Default::default()
                 }),
                 window_min_size: Some(size(px(760.), px(480.))),
+                app_id: Some(APP_ID.into()),
+                icon: window_icon(),
                 ..Default::default()
             };
             match gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| workspace::Workspace::new(window, cx))
             }) {
                 Ok((window, workspace)) => {
+                    window
+                        .update(cx, |_, window, _| design::follow_system_appearance(window))
+                        .ok();
                     // Dev-only: open settings (at tab N) on launch, for scripted UI checks.
                     if std::env::var_os("ZEDPILOT_DEV_SETTINGS").is_some() {
                         window

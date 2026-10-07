@@ -1,4 +1,4 @@
-# Zedpilot
+# Wisp
 
 A desktop agent orchestrator in the spirit of the GitHub Copilot app, built in Rust with [GPUI](https://www.gpui.rs/) (via `gpui-kit`).
 Sign in with your **Claude**, **ChatGPT** or **GitHub Copilot** subscription — or add any **OpenAI-compatible endpoint** (OpenRouter, a local server, …) — and run multiple coding agents side by side, each in its own folder. Every session picks its own **harness** (Claude Code, Codex or Copilot CLI) and **model**.
@@ -8,16 +8,52 @@ Sign in with your **Claude**, **ChatGPT** or **GitHub Copilot** subscription —
 ```sh
 mise install          # Rust toolchain + Claude Code CLI
 mise run run          # build & launch (debug)
-mise run bundle       # macOS: target/release/Zedpilot.app
+mise run bundle       # macOS: target/release/Wisp.app
 ```
 
-1. Open **Settings** (gear in the sidebar footer, **⌘,** or *Zedpilot → Settings…*) and, on the **Providers** tab, sign in to one or more subscriptions or add an endpoint.
-2. Click **+** and pick a folder to start a session.
-3. In the composer choose a harness, a model and a mode, type a task, press **Enter**.
+1. Open **Settings** (gear in the sidebar footer, **⌘,** or *Wisp → Settings…*) and, on the **Providers** tab, sign in to one or more subscriptions or add an endpoint.
+2. Click **+** next to Projects and pick or clone a repository. Each project has **Kanban** and **Master**.
+3. Open **Kanban**, click **New ticket**, and enter a title, prompt, harness, model, and execution mode. Click a To Do ticket to edit it.
+4. Move the ticket to **Planning** to create its branch, worktree, and planning session. Answer the agent’s questions and review its final plan.
+5. Move it to **In Progress** to approve the plan and start implementation. Discuss follow-ups in the same session.
+6. Move it to **Merge** to commit the work, merge into the configured target, push, and fast-forward Master. Successful tickets move to **Done** after their worktree is removed.
+
+## Project Kanban
+
+The board is the only way to create project work sessions. **Master** is the project’s single persistent chat in its original checkout; every ticket session uses an isolated Git worktree and also appears under its project in the sidebar. Done transcripts are retained read-only. To Do cards open the Add/Edit dialog; started cards open their sessions. Drag cards or use **Move to…** buttons. Stages are forward-only.
+
+Planning requires an installed harness and connected model. Wisp forces plan mode and requires a captured final plan with no unanswered questions before implementation. Further planning feedback invalidates the previous plan. Execution uses the permission mode selected in the ticket dialog.
+
+**Repository settings** on the board selects the remote and target branch. The default is `origin` and its recorded default branch; configure the target explicitly if it cannot be detected. Master must be idle, clean, and on the target branch when merging. Wisp creates a merge commit in the ticket worktree, pushes without force, then pulls with `--ff-only` in Master. Conflicts open the ticket agent for resolution. Failed operations retain their progress and show **Retry merge**. Untracked or ignored files prevent cleanup until you move or remove them. Ticket branches and integration commit references are retained.
+
+On upgrade, existing metadata is backed up under `backups/pre-kanban.json` in the app data directory. The most recently used project chat becomes Master; other chats become In Progress tickets. Their transcripts and settings are preserved, but harness conversations restart in fresh worktrees based on the old committed checkout. Uncommitted files stay in Master. Converted worktrees are prepared in the background; failures show **Prepare session** for retry. After an interrupted initial planning request, use **Resume planning** rather than automatically repeating a model request.
+
+## Persistent agents
+
+The **Agents** section contains long-lived assistants, each with one persistent chat and a dedicated Git repository. Click **+** to select a repository from your signed-in GitHub CLI account or clone a repository URL. The agent runs in its checkout under the app data directory.
+
+The repository holds the agent's portable identity and knowledge:
+
+| File | Purpose |
+|---|---|
+| `agent.json` | Name and default harness, provider, model, and permission mode. |
+| `icon.svg` | Self-contained SVG icon, rendered with external resources disabled. |
+| `instructions.md` | Instructions supplied to the agent on each normal turn. |
+| `skills/<name>/SKILL.md` | Agent-owned skills, discovered through repository context. |
+| `mcp.json` | Agent-specific MCP definitions and secret names. |
+| `memory/*.md` | Durable memory; `memory/index.md` is included in each normal turn. |
+
+Agents can edit all of these files through chat, including their own name and icon. The settings button opens editors for identity, instructions, skills, MCP servers, and memory. **Generate icon** sends your description to the selected agent, asking it to write `icon.svg`. Model and mode changes in the composer also become repository defaults.
+
+Global MCP servers are inherited. An agent definition with the same server ID overrides the global definition; a disabled override excludes that server. MCP forms store secret values in an agent-specific system keychain namespace, never in the repository. After cloning on another machine, enter agent-specific secrets there.
+
+On startup, Wisp fetches `origin` and applies clean fast-forward updates on the current branch. After turns and settings saves, it commits all non-ignored changes and pushes; idle external edits are debounced. Failed pushes preserve local commits. Use **Repository → Retry sync** after correcting credentials, connectivity, or branch divergence. Wisp uses your Git identity and credentials and does not merge diverged branches or force-push.
+
+The full transcript stays local and survives restarts and harness context clearing. Harness resume and compaction keep the conversation going; Markdown memory carries durable knowledge. Changing harness starts a new CLI conversation while retaining the app transcript. **Remove from Wisp** preserves the checkout and chat history; selecting the same checkout again restores the agent.
 
 ## Providers and harnesses
 
-A **provider** is where models come from; a **harness** is the agent CLI that does the work. They are independent: any harness can use any provider whose models it can reach, either natively or through Zedpilot's local gateway.
+A **provider** is where models come from; a **harness** is the agent CLI that does the work. They are independent: any harness can use any provider whose models it can reach, either natively or through Wisp's local gateway.
 
 | Provider | Sign-in | Claude Code | Codex | Copilot CLI |
 |---|---|---|---|---|
@@ -27,10 +63,15 @@ A **provider** is where models come from; a **harness** is the agent CLI that do
 | OpenAI-compatible endpoint | base URL + API key | via gateway | via gateway | direct (BYOK) |
 
 - **Settings → Providers** shows each provider's account, status and models, with *Sign in*, *Sign out*, *Refresh*, and *Edit* / *Remove* for endpoints. Presets fill in common endpoints such as OpenRouter.
-- **Settings → Harnesses** shows which CLIs are installed and which providers each one can use. *MCP servers* and *General* are placeholders for now.
+- **Settings → Harnesses** shows which CLIs are installed and which providers each one can use.
+- **Settings → MCP servers** lists the MCP servers every harness gets: a local command (stdio) with environment variables, or a remote URL (streamable HTTP) with headers. Each can be switched off; changes apply to new sessions. *General* is a placeholder for now.
 - The composer lists only harnesses that are installed and have a connected provider, and only models from those providers. The last harness and model used become the defaults for new sessions. The harness is fixed once a session has messages; the model can still change.
 
-Secrets live in the system keychain: the GitHub token under `dev.zedpilot.github`, endpoint API keys under `dev.zedpilot.provider.<id>`. Subscription sign-ins are owned by the CLIs themselves.
+Secrets live in the system keychain (macOS Keychain, Windows Credential Manager, the Secret Service on Linux): the GitHub token under `dev.zedpilot.github`, endpoint API keys under `dev.zedpilot.provider.<id>`, and MCP environment variable and header values under `dev.zedpilot.mcp.<id>` (`mcp.json` only holds their names). Subscription sign-ins are owned by the CLIs themselves.
+
+Secrets reach the harnesses through the process environment or stdin, never the command line: Claude Code gets an `--mcp-config` file of `${ZP_MCP_…}` references it expands from its environment, Codex gets `-c` overrides naming variables (`env_vars`, `env_http_headers`), and Copilot CLI gets the servers over ACP.
+
+On Linux without a Secret Service (no GNOME Keyring, or KWallet without its Secret Service enabled), secrets fall back to the kernel keyring: in memory only, forgotten on reboot. Settings shows a warning when that happens. Keys saved by versions before the Secret Service switch were in the kernel keyring and need to be entered again.
 
 ## Features
 
@@ -54,6 +95,7 @@ flowchart LR
 |---|---|
 | `agent_core` | Shared vocabulary: `HarnessKind`, `ProviderKind`, the `route(harness, provider)` compatibility matrix, the `Harness`/`Session` traits, models, modes, and the agent event stream. |
 | `providers` | The `Provider` trait (sign in/out, connect → account + models + optional gateway `Upstream`), the four implementations, the endpoint `Registry`, and `launch`, which turns a provider connection plus a route into a harness `Binding`. |
+| `secrets` | The OS keychain (`keyring`), with the Linux kernel-keyring fallback. |
 | `copilot_auth` | GitHub device-flow login, keychain storage, Copilot token exchange/refresh, user and model listing. |
 | `copilot_proxy` | The local gateway (secret-protected). Serves `/v1/messages`, `/v1/responses` and `/v1/chat/completions` for every connected upstream, translating between the Messages, Responses and Chat Completions wire formats where an upstream lacks one. |
 | `claude_harness` | Drives `claude -p` in stream-json mode: permission prompts over the control protocol, interrupt / set-model / set-mode. |
@@ -84,6 +126,20 @@ cargo run -p claude_harness --example smoke -- --model claude-sonnet-4.5       #
 ```
 
 Dev-only hooks (active only with `ZEDPILOT_DEV_UPSTREAM`, which adds a *Dev upstream* provider): `ZEDPILOT_DEV_PROMPT` auto-sends a prompt on startup, `ZEDPILOT_DEV_AUTO_ALLOW` auto-approves permission prompts. `ZEDPILOT_DEV_SETTINGS=<tab index>` opens Settings on that tab at launch.
+
+For native agent UI screenshots on Linux with Vulkan available, run the opt-in headless rendering check. It creates local Git fixtures and PNGs under the isolated data directory:
+
+```sh
+ZEDPILOT_DATA_DIR="$PWD/target/agent-ui-test" cargo test -p zedpilot agent_ui_preview -- --ignored
+```
+
+## App icon and packaging
+
+The icon's source is `crates/zedpilot/assets/app/icon.svg`. `mise run icons` (needs `rsvg-convert` and ImageMagick) renders it into the committed files in `crates/zedpilot/resources/`. Each platform picks the icon up differently:
+
+- **macOS**: `mise run bundle` builds `Wisp.app` with `AppIcon.icns`, made from `icon-macos-1024.png`. A plain `cargo run` shows the generic icon.
+- **Windows**: `build.rs` embeds `icon.ico` in the executable. That covers Explorer, the taskbar and the window.
+- **Linux**: the window's app id is `dev.zedpilot.Zedpilot`, and desktops look the icon up through the matching `.desktop` file. `mise run install-linux` installs the binary, desktop entry and icons under `~/.local`. After that, dev builds get the icon too. X11 also receives the icon directly from the window.
 
 ## Notes
 

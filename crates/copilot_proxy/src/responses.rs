@@ -170,7 +170,11 @@ pub fn request_to_chat(req: &Value) -> (Value, ChatContext) {
             for item in items {
                 let kind = item["type"]
                     .as_str()
-                    .unwrap_or(if item["role"].is_string() { "message" } else { "" });
+                    .unwrap_or(if item["role"].is_string() {
+                        "message"
+                    } else {
+                        ""
+                    });
                 match kind {
                     "message" => messages.extend(message_to_chat(item)),
                     "function_call" => push_tool_call(
@@ -204,13 +208,13 @@ pub fn request_to_chat(req: &Value) -> (Value, ChatContext) {
                             .to_string(),
                         )
                     }
-                    "function_call_output" | "custom_tool_call_output" | "local_shell_call_output" => {
-                        messages.push(json!({
-                            "role": "tool",
-                            "tool_call_id": item["call_id"],
-                            "content": text_of(&item["output"]),
-                        }))
-                    }
+                    "function_call_output"
+                    | "custom_tool_call_output"
+                    | "local_shell_call_output" => messages.push(json!({
+                        "role": "tool",
+                        "tool_call_id": item["call_id"],
+                        "content": text_of(&item["output"]),
+                    })),
                     _ => {}
                 }
             }
@@ -345,7 +349,13 @@ impl TokenUsage {
     }
 }
 
-fn response_object(id: &str, model: &str, status: &str, output: Vec<Value>, usage: Option<TokenUsage>) -> Value {
+fn response_object(
+    id: &str,
+    model: &str,
+    status: &str,
+    output: Vec<Value>,
+    usage: Option<TokenUsage>,
+) -> Value {
     let created = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -377,7 +387,10 @@ pub fn response_from_chat(resp: &Value, model: &str, ctx: &ChatContext) -> Value
         output.push(message_item(&new_id("msg"), text));
     }
     for call in msg["tool_calls"].as_array().into_iter().flatten() {
-        let call_id = call["id"].as_str().map(str::to_string).unwrap_or_else(|| new_id("call"));
+        let call_id = call["id"]
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| new_id("call"));
         output.push(tool_item(
             &call_id,
             call["function"]["name"].as_str().unwrap_or_default(),
@@ -432,32 +445,57 @@ impl StreamState {
     }
 
     fn close_reasoning(&mut self, out: &mut Vec<Bytes>) {
-        let Some(r) = self.reasoning.take() else { return };
+        let Some(r) = self.reasoning.take() else {
+            return;
+        };
         let item = reasoning_item(&r.id, &r.text);
-        self.emit(out, "response.reasoning_summary_text.done", json!({
-            "item_id": r.id, "output_index": r.output_index, "summary_index": 0, "text": r.text,
-        }));
-        self.emit(out, "response.output_item.done", json!({"output_index": r.output_index, "item": item}));
+        self.emit(
+            out,
+            "response.reasoning_summary_text.done",
+            json!({
+                "item_id": r.id, "output_index": r.output_index, "summary_index": 0, "text": r.text,
+            }),
+        );
+        self.emit(
+            out,
+            "response.output_item.done",
+            json!({"output_index": r.output_index, "item": item}),
+        );
         self.done.push((r.output_index, item));
     }
 
     fn close_text(&mut self, out: &mut Vec<Bytes>) {
         let Some(t) = self.text.take() else { return };
         let item = message_item(&t.id, &t.text);
-        self.emit(out, "response.output_text.done", json!({
-            "item_id": t.id, "output_index": t.output_index, "content_index": 0, "text": t.text,
-        }));
-        self.emit(out, "response.content_part.done", json!({
-            "item_id": t.id, "output_index": t.output_index, "content_index": 0,
-            "part": {"type": "output_text", "text": t.text, "annotations": []},
-        }));
-        self.emit(out, "response.output_item.done", json!({"output_index": t.output_index, "item": item}));
+        self.emit(
+            out,
+            "response.output_text.done",
+            json!({
+                "item_id": t.id, "output_index": t.output_index, "content_index": 0, "text": t.text,
+            }),
+        );
+        self.emit(
+            out,
+            "response.content_part.done",
+            json!({
+                "item_id": t.id, "output_index": t.output_index, "content_index": 0,
+                "part": {"type": "output_text", "text": t.text, "annotations": []},
+            }),
+        );
+        self.emit(
+            out,
+            "response.output_item.done",
+            json!({"output_index": t.output_index, "item": item}),
+        );
         self.done.push((t.output_index, item));
     }
 
     fn handle_chunk(&mut self, chunk: &Value, out: &mut Vec<Bytes>) -> Result<(), String> {
         if let Some(err) = chunk.get("error").filter(|e| !e.is_null()) {
-            return Err(err["message"].as_str().map(str::to_string).unwrap_or_else(|| err.to_string()));
+            return Err(err["message"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| err.to_string()));
         }
         self.usage.read(&chunk["usage"]);
         let Some(choice) = chunk["choices"].get(0) else {
@@ -466,48 +504,76 @@ impl StreamState {
         let delta = &choice["delta"];
         if let Some(r) = reasoning_delta(delta) {
             if self.reasoning.is_none() {
-                let item = OpenItem { output_index: self.next_output, id: new_id("rs"), text: String::new() };
+                let item = OpenItem {
+                    output_index: self.next_output,
+                    id: new_id("rs"),
+                    text: String::new(),
+                };
                 self.next_output += 1;
-                self.emit(out, "response.output_item.added", json!({
-                    "output_index": item.output_index,
-                    "item": {"type": "reasoning", "id": item.id, "summary": []},
-                }));
-                self.emit(out, "response.reasoning_summary_part.added", json!({
-                    "item_id": item.id, "output_index": item.output_index, "summary_index": 0,
-                    "part": {"type": "summary_text", "text": ""},
-                }));
+                self.emit(
+                    out,
+                    "response.output_item.added",
+                    json!({
+                        "output_index": item.output_index,
+                        "item": {"type": "reasoning", "id": item.id, "summary": []},
+                    }),
+                );
+                self.emit(
+                    out,
+                    "response.reasoning_summary_part.added",
+                    json!({
+                        "item_id": item.id, "output_index": item.output_index, "summary_index": 0,
+                        "part": {"type": "summary_text", "text": ""},
+                    }),
+                );
                 self.reasoning = Some(item);
             }
             let r_item = self.reasoning.as_mut().unwrap();
             r_item.text.push_str(r);
             let (id, ix) = (r_item.id.clone(), r_item.output_index);
-            self.emit(out, "response.reasoning_summary_text.delta", json!({
-                "item_id": id, "output_index": ix, "summary_index": 0, "delta": r,
-            }));
+            self.emit(
+                out,
+                "response.reasoning_summary_text.delta",
+                json!({
+                    "item_id": id, "output_index": ix, "summary_index": 0, "delta": r,
+                }),
+            );
         }
         if let Some(text) = delta["content"].as_str()
             && !text.is_empty()
         {
             self.close_reasoning(out);
             if self.text.is_none() {
-                let item = OpenItem { output_index: self.next_output, id: new_id("msg"), text: String::new() };
+                let item = OpenItem {
+                    output_index: self.next_output,
+                    id: new_id("msg"),
+                    text: String::new(),
+                };
                 self.next_output += 1;
                 self.emit(out, "response.output_item.added", json!({
                     "output_index": item.output_index,
                     "item": {"type": "message", "id": item.id, "role": "assistant", "status": "in_progress", "content": []},
                 }));
-                self.emit(out, "response.content_part.added", json!({
-                    "item_id": item.id, "output_index": item.output_index, "content_index": 0,
-                    "part": {"type": "output_text", "text": "", "annotations": []},
-                }));
+                self.emit(
+                    out,
+                    "response.content_part.added",
+                    json!({
+                        "item_id": item.id, "output_index": item.output_index, "content_index": 0,
+                        "part": {"type": "output_text", "text": "", "annotations": []},
+                    }),
+                );
                 self.text = Some(item);
             }
             let t = self.text.as_mut().unwrap();
             t.text.push_str(text);
             let (id, ix) = (t.id.clone(), t.output_index);
-            self.emit(out, "response.output_text.delta", json!({
-                "item_id": id, "output_index": ix, "content_index": 0, "delta": text,
-            }));
+            self.emit(
+                out,
+                "response.output_text.delta",
+                json!({
+                    "item_id": id, "output_index": ix, "content_index": 0, "delta": text,
+                }),
+            );
         }
         for call in delta["tool_calls"].as_array().into_iter().flatten() {
             self.close_reasoning(out);
@@ -518,8 +584,14 @@ impl StreamState {
                     let acc = ToolAcc {
                         chat_index,
                         output_index: self.next_output,
-                        call_id: call["id"].as_str().map(str::to_string).unwrap_or_else(|| new_id("call")),
-                        name: call["function"]["name"].as_str().unwrap_or_default().to_string(),
+                        call_id: call["id"]
+                            .as_str()
+                            .map(str::to_string)
+                            .unwrap_or_else(|| new_id("call")),
+                        name: call["function"]["name"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_string(),
                         arguments: String::new(),
                     };
                     self.next_output += 1;
@@ -544,15 +616,28 @@ impl StreamState {
         self.close_reasoning(out);
         self.close_text(out);
         for t in std::mem::take(&mut self.tools) {
-            let args = if t.arguments.trim().is_empty() { "{}" } else { &t.arguments };
+            let args = if t.arguments.trim().is_empty() {
+                "{}"
+            } else {
+                &t.arguments
+            };
             let item = tool_item(&t.call_id, &t.name, args, &self.ctx);
-            self.emit(out, "response.output_item.added", json!({"output_index": t.output_index, "item": item}));
-            self.emit(out, "response.output_item.done", json!({"output_index": t.output_index, "item": item}));
+            self.emit(
+                out,
+                "response.output_item.added",
+                json!({"output_index": t.output_index, "item": item}),
+            );
+            self.emit(
+                out,
+                "response.output_item.done",
+                json!({"output_index": t.output_index, "item": item}),
+            );
             self.done.push((t.output_index, item));
         }
         self.done.sort_by_key(|(ix, _)| *ix);
         let output = self.done.iter().map(|(_, v)| v.clone()).collect();
-        let response = response_object(&self.id, &self.model, "completed", output, Some(self.usage));
+        let response =
+            response_object(&self.id, &self.model, "completed", output, Some(self.usage));
         self.emit(out, "response.completed", json!({"response": response}));
     }
 
@@ -564,7 +649,11 @@ impl StreamState {
 }
 
 /// Converts a Chat Completions SSE byte stream into Responses SSE events.
-pub fn stream_chat_to_responses<S, E>(input: S, model: String, ctx: ChatContext) -> impl Stream<Item = Bytes>
+pub fn stream_chat_to_responses<S, E>(
+    input: S,
+    model: String,
+    ctx: ChatContext,
+) -> impl Stream<Item = Bytes>
 where
     S: Stream<Item = Result<Bytes, E>> + Send + 'static,
     E: std::fmt::Display,
@@ -645,11 +734,22 @@ mod tests {
         assert_eq!(msgs[1], json!({"role": "system", "content": "env"}));
         assert_eq!(msgs[2], json!({"role": "user", "content": "hi"}));
         assert_eq!(msgs[3]["tool_calls"].as_array().unwrap().len(), 2);
-        assert_eq!(msgs[3]["tool_calls"][1]["function"]["arguments"], "{\"input\":\"*** Begin\"}");
-        assert_eq!(msgs[4], json!({"role": "tool", "tool_call_id": "c1", "content": "a.txt"}));
+        assert_eq!(
+            msgs[3]["tool_calls"][1]["function"]["arguments"],
+            "{\"input\":\"*** Begin\"}"
+        );
+        assert_eq!(
+            msgs[4],
+            json!({"role": "tool", "tool_call_id": "c1", "content": "a.txt"})
+        );
         assert_eq!(msgs[6], json!({"role": "assistant", "content": "done"}));
         assert_eq!(out["tools"].as_array().unwrap().len(), 2);
-        assert!(out["tools"][1]["function"]["description"].as_str().unwrap().contains("start: x"));
+        assert!(
+            out["tools"][1]["function"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("start: x")
+        );
         assert!(ctx.custom_tools.contains("apply_patch"));
         assert_eq!(out["stream_options"]["include_usage"], true);
     }
@@ -659,7 +759,10 @@ mod tests {
             .iter()
             .filter_map(|b| {
                 let s = String::from_utf8_lossy(b).to_string();
-                let data = s.lines().find_map(|l| l.strip_prefix("data: "))?.to_string();
+                let data = s
+                    .lines()
+                    .find_map(|l| l.strip_prefix("data: "))?
+                    .to_string();
                 serde_json::from_str(&data).ok()
             })
             .collect()
@@ -681,7 +784,9 @@ mod tests {
         );
         let mut ctx = ChatContext::default();
         ctx.custom_tools.insert("apply_patch".into());
-        let out: Vec<Bytes> = stream_chat_to_responses(input, "m".into(), ctx).collect().await;
+        let out: Vec<Bytes> = stream_chat_to_responses(input, "m".into(), ctx)
+            .collect()
+            .await;
         let evs = events(&out);
         assert_eq!(evs[0]["type"], "response.created");
         let deltas: String = evs
@@ -699,7 +804,10 @@ mod tests {
         assert_eq!(output[2]["input"], "P");
         assert_eq!(output[2]["call_id"], "t1");
         assert_eq!(last["response"]["usage"]["output_tokens"], 7);
-        let seqs: Vec<u64> = evs.iter().map(|e| e["sequence_number"].as_u64().unwrap()).collect();
+        let seqs: Vec<u64> = evs
+            .iter()
+            .map(|e| e["sequence_number"].as_u64().unwrap())
+            .collect();
         assert!(seqs.windows(2).all(|w| w[1] == w[0] + 1));
     }
 
@@ -713,6 +821,9 @@ mod tests {
             .await;
         let evs = events(&out);
         assert_eq!(evs.last().unwrap()["type"], "response.failed");
-        assert_eq!(evs.last().unwrap()["response"]["error"]["message"], "rate limited");
+        assert_eq!(
+            evs.last().unwrap()["response"]["error"]["message"],
+            "rate limited"
+        );
     }
 }

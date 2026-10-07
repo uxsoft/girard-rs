@@ -6,10 +6,16 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+base64 = "0.22"
+imagesize = "0.13"
+resvg = "0.46"
+secrets.workspace = true
+shlex = "1.3"
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 futures.workspace = true
+reqwest.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
@@ -21,9 +27,42 @@ codex_harness.workspace = true
 copilot_harness.workspace = true
 providers.workspace = true
 gpui-kit = "0.7"
+# Same crate gpui-kit uses; enables syntax highlighting in Markdown code blocks.
+gpui-component = { version = "0.7", features = [
+    "tree-sitter-bash",
+    "tree-sitter-c",
+    "tree-sitter-cpp",
+    "tree-sitter-csharp",
+    "tree-sitter-css",
+    "tree-sitter-diff",
+    "tree-sitter-go",
+    "tree-sitter-html",
+    "tree-sitter-java",
+    "tree-sitter-javascript",
+    "tree-sitter-kotlin",
+    "tree-sitter-markdown",
+    "tree-sitter-python",
+    "tree-sitter-ruby",
+    "tree-sitter-rust",
+    "tree-sitter-swift",
+    "tree-sitter-toml",
+    "tree-sitter-tsx",
+    "tree-sitter-typescript",
+    "tree-sitter-yaml",
+] }
 dirs = "6"
 open = "5"
 chrono = { version = "0.4", features = ["serde"] }
+# Same major as GPUI's, for the window icon.
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[build-dependencies]
+# Embeds the icon in Windows builds (see build.rs); unused elsewhere.
+winresource = "0.1"
 
 [dev-dependencies]
+tempfile = "3"
 gpui-kit = { version = "0.7", features = ["test-support"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gpui-wgpu = { package = "gpui-pre-wgpu", version = "0.3.8" }

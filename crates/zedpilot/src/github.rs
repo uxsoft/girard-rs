@@ -28,7 +28,10 @@ pub fn parse_clone_target(input: &str) -> Option<CloneTarget> {
         let mut parts = input.split('/');
         match (parts.next(), parts.next(), parts.next()) {
             (Some(owner), Some(repo), None) if !owner.is_empty() && !repo.is_empty() => {
-                format!("https://github.com/{owner}/{}.git", repo.trim_end_matches(".git"))
+                format!(
+                    "https://github.com/{owner}/{}.git",
+                    repo.trim_end_matches(".git")
+                )
             }
             _ => return None,
         }
@@ -79,7 +82,11 @@ pub async fn list_repos() -> Result<Vec<Repo>> {
 
 /// `git clone`s `url` into `dest`, sending git's progress lines as they come.
 /// Must run on the tokio runtime.
-pub async fn clone(url: String, dest: &Path, progress: mpsc::UnboundedSender<String>) -> Result<()> {
+pub async fn clone(
+    url: String,
+    dest: &Path,
+    progress: mpsc::UnboundedSender<String>,
+) -> Result<()> {
     let git = claude_harness::find_tool("git", "ZEDPILOT_GIT_PATH").context("git not found")?;
     let mut child = tokio::process::Command::new(git)
         .arg("clone")

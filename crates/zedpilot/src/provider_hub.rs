@@ -2,14 +2,18 @@
 //! local gateway that serves their models to harnesses that can't reach them
 //! natively.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use agent_core::{HarnessKind, ModelInfo, ProviderKind};
 use anyhow::Result;
 use copilot_proxy::ProxyHandle;
 use futures::{FutureExt as _, StreamExt as _, channel::mpsc};
 use gpui_kit::*;
-use providers::{Connection, EndpointConfig, LoginPrompt, PromptFn, Provider, Registry};
+use providers::{Connection, EndpointConfig, LoginPrompt, PromptFn, Provider, Registry, Usage};
 
 use crate::{
     harnesses,
@@ -20,6 +24,20 @@ use crate::{
 
 /// How long checking a provider's sign-in and models may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
+/// Usage is re-read at most this often unless asked; Anthropic rate-limits
+/// its usage endpoint.
+const USAGE_MAX_AGE: Duration = Duration::from_secs(5 * 60);
+
+/// What's known about a provider's plan usage.
+#[derive(Clone, Default)]
+pub struct UsageEntry {
+    pub usage: Option<Arc<Usage>>,
+    pub loading: bool,
+    pub error: Option<String>,
+    /// The provider answered that it reports no usage.
+    pub unsupported: bool,
+    fetched: Option<Instant>,
+}
 
 #[derive(Clone, Debug)]
 pub enum ProviderStatus {
@@ -50,6 +68,8 @@ pub struct ProviderHub {
     gateway_error: Option<String>,
     status: HashMap<String, ProviderStatus>,
     tasks: HashMap<String, Task<()>>,
+    usage: HashMap<String, UsageEntry>,
+    usage_tasks: HashMap<String, Task<()>>,
     _gateway_task: Task<()>,
 }
 
@@ -88,6 +108,8 @@ impl ProviderHub {
             gateway_error: None,
             status: HashMap::new(),
             tasks: HashMap::new(),
+            usage: HashMap::new(),
+            usage_tasks: HashMap::new(),
             _gateway_task: gateway_task,
         };
         this.refresh_all(cx);
@@ -143,17 +165,83 @@ impl ProviderHub {
                 },
                 // Keep serving while re-checking; drop it once signed out.
                 ProviderStatus::Checking | ProviderStatus::SigningIn(_) => {}
-                ProviderStatus::SignedOut | ProviderStatus::Error(_) => {
-                    gateway.remove_upstream(id)
-                }
+                ProviderStatus::SignedOut | ProviderStatus::Error(_) => gateway.remove_upstream(id),
             }
+        }
+        if matches!(status, ProviderStatus::SignedOut | ProviderStatus::Error(_)) {
+            self.usage.remove(id);
         }
         self.status.insert(id.to_string(), status);
         cx.notify();
     }
 
+    pub fn usage(&self, id: &str) -> Option<&UsageEntry> {
+        self.usage.get(id)
+    }
+
+    /// Reads provider `id`'s plan usage, unless it was read in the last few
+    /// minutes and `force` is false.
+    pub fn refresh_usage(&mut self, id: &str, force: bool, cx: &mut Context<Self>) {
+        let Some(provider) = self.registry.get(id) else {
+            return;
+        };
+        let entry = self.usage.entry(id.to_string()).or_default();
+        let fresh = entry.fetched.is_some_and(|t| t.elapsed() < USAGE_MAX_AGE);
+        if entry.loading || (fresh && !force) {
+            return;
+        }
+        entry.loading = true;
+        entry.error = None;
+        cx.notify();
+        let id = id.to_string();
+        let task = cx.spawn({
+            let id = id.clone();
+            async move |this, cx| {
+                let copilot = id == providers::COPILOT_ID;
+                let result = on_tokio(async move {
+                    let mut usage = provider.usage().await?;
+                    if copilot && let Some(usage) = &mut usage {
+                        let since = providers::api_cost::month_start();
+                        let tally =
+                            tokio::task::spawn_blocking(move || store::copilot_tally(since))
+                                .await?;
+                        usage.api_value =
+                            providers::api_cost::estimate(tally, "Copilot CLI in Wisp".into())
+                                .await;
+                    }
+                    Ok(usage)
+                })
+                .await;
+                this.update(cx, |this, cx| {
+                    this.usage_tasks.remove(&id);
+                    let entry = this.usage.entry(id.clone()).or_default();
+                    entry.loading = false;
+                    entry.fetched = Some(Instant::now());
+                    match result {
+                        Ok(Some(usage)) => {
+                            entry.usage = Some(Arc::new(usage));
+                            entry.unsupported = false;
+                        }
+                        Ok(None) => entry.unsupported = true,
+                        Err(err) => {
+                            tracing::warn!("{id} usage: {err:#}");
+                            entry.error = Some(format!("{err:#}"));
+                        }
+                    }
+                    cx.notify();
+                })
+                .ok();
+            }
+        });
+        self.usage_tasks.insert(id, task);
+    }
+
     pub fn refresh_all(&mut self, cx: &mut Context<Self>) {
-        let ids: Vec<String> = self.providers().iter().map(|p| p.id().to_string()).collect();
+        let ids: Vec<String> = self
+            .providers()
+            .iter()
+            .map(|p| p.id().to_string())
+            .collect();
         for id in ids {
             self.refresh(&id, cx);
         }
@@ -179,7 +267,11 @@ impl ProviderHub {
                     this.tasks.remove(&id);
                     let status = match result {
                         Ok(Some(conn)) => {
-                            tracing::info!("{id}: connected as {} ({} models)", conn.account, conn.models.len());
+                            tracing::info!(
+                                "{id}: connected as {} ({} models)",
+                                conn.account,
+                                conn.models.len()
+                            );
                             ProviderStatus::Connected(Arc::new(conn))
                         }
                         Ok(None) => ProviderStatus::SignedOut,
@@ -383,7 +475,11 @@ impl ProviderHub {
                 });
                 native.and_then(|p| provider_default(p.id()))
             })
-            .or_else(|| models.first().and_then(|c| provider_default(&c.provider_id)))
+            .or_else(|| {
+                models
+                    .first()
+                    .and_then(|c| provider_default(&c.provider_id))
+            })
     }
 
     /// How to launch `harness` with `provider`'s `model`, or why it can't be.
@@ -401,7 +497,9 @@ impl ProviderHub {
             ));
         }
         let Some(p) = self.registry.get(provider) else {
-            return Err("This session's provider is no longer configured. Pick another model.".into());
+            return Err(
+                "This session's provider is no longer configured. Pick another model.".into(),
+            );
         };
         let Some(conn) = self.connection(provider) else {
             return Err(format!(
@@ -427,13 +525,15 @@ impl ProviderHub {
                 None => "The local gateway is still starting; try again in a moment.".into(),
             });
         }
-        let (binding, env) =
-            providers::launch(harness, &*p, conn, self.gateway.as_ref(), model)
-                .map_err(|e| format!("{e:#}"))?;
+        let (binding, env) = providers::launch(harness, &*p, conn, self.gateway.as_ref(), model)
+            .map_err(|e| format!("{e:#}"))?;
         Ok(SpawnContext {
             harness: harnesses::get(harness),
             binding,
             env,
+            mcp_servers: Vec::new(),
+            mcp_skipped: Vec::new(),
+            agent_context: None,
         })
     }
 }

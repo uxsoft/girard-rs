@@ -1,4 +1,6 @@
-use agent_core::{ContentBlock, Event, PermissionRequest, ResultInfo, SlashCommand, ToolResult, Usage};
+use agent_core::{
+    ContentBlock, Event, ImageData, PermissionRequest, ResultInfo, SlashCommand, ToolResult, Usage,
+};
 use serde_json::Value;
 
 fn s(v: &Value) -> Option<String> {
@@ -12,7 +14,6 @@ fn content_text(v: &Value) -> String {
             .iter()
             .filter_map(|i| match i["type"].as_str() {
                 Some("text") => i["text"].as_str().map(str::to_string),
-                Some("image") => Some("[image]".to_string()),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -20,6 +21,21 @@ fn content_text(v: &Value) -> String {
         Value::Null => String::new(),
         other => other.to_string(),
     }
+}
+
+/// The base64 images in a `tool_result`'s content.
+fn content_images(v: &Value) -> Vec<ImageData> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|i| i["type"] == "image" && i["source"]["type"] == "base64")
+        .filter_map(|i| {
+            Some(ImageData {
+                media_type: s(&i["source"]["media_type"])?,
+                data: s(&i["source"]["data"])?,
+            })
+        })
+        .collect()
 }
 
 /// Outcome of parsing one stdout line.
@@ -85,6 +101,7 @@ pub(crate) fn parse_line(line: &str) -> Option<Parsed> {
                 .map(|b| ToolResult {
                     tool_use_id: s(&b["tool_use_id"]).unwrap_or_default(),
                     content: content_text(&b["content"]),
+                    images: content_images(&b["content"]),
                     is_error: b["is_error"].as_bool().unwrap_or(false),
                 })
                 .collect();
@@ -245,9 +262,29 @@ mod tests {
             Event::ConversationReset
         );
         assert!(matches!(
-            parse_line(r#"{"type":"control_response","response":{"subtype":"success","request_id":"zp_2","response":{}}}"#),
+            parse_line(
+                r#"{"type":"control_response","response":{"subtype":"success","request_id":"zp_2","response":{}}}"#
+            ),
             Some(Parsed::ControlResponse { error: None, .. })
         ));
+    }
+
+    #[test]
+    fn keeps_tool_result_images() {
+        let e = event(
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"shot"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBO"}}]}]}}"#,
+        );
+        let Event::ToolResults { results, .. } = e else {
+            panic!()
+        };
+        assert_eq!(results[0].content, "shot");
+        assert_eq!(
+            results[0].images,
+            vec![ImageData {
+                media_type: "image/png".into(),
+                data: "iVBO".into(),
+            }]
+        );
     }
 
     #[test]

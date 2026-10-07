@@ -8,7 +8,48 @@ use futures::future::BoxFuture;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-use crate::{CLAUDE_ID, Connection, LoginPrompt, PromptFn, Provider};
+use crate::{CLAUDE_ID, Connection, LoginPrompt, PromptFn, Provider, USAGE_TIMEOUT, Usage, usage};
+
+const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
+
+/// This month's Claude Code use at API prices.
+async fn claude_code_value() -> Option<crate::ApiValue> {
+    let since = crate::api_cost::month_start();
+    let tally = tokio::task::spawn_blocking(move || crate::api_cost::claude_code_tally(since))
+        .await
+        .ok()?;
+    crate::api_cost::estimate(tally, "Claude Code on this computer".into()).await
+}
+
+/// Claude Code's stored sign-in (`claudeAiOauth`). Read only: Claude Code
+/// refreshes and rewrites it.
+fn claude_credentials() -> Result<Value> {
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("security")
+            .args([
+                "find-generic-password",
+                "-s",
+                "Claude Code-credentials",
+                "-w",
+            ])
+            .output();
+        if let Ok(out) = out
+            && out.status.success()
+            && let Ok(v) = serde_json::from_slice::<Value>(&out.stdout)
+        {
+            return Ok(v["claudeAiOauth"].clone());
+        }
+    }
+    let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|h| h.join(".claude")))
+        .context("No home directory")?;
+    let bytes = std::fs::read(dir.join(".credentials.json"))
+        .context("Claude Code's sign-in wasn't found; open Claude Code to sign in again")?;
+    let v: Value = serde_json::from_slice(&bytes).context("Unreadable Claude Code credentials")?;
+    Ok(v["claudeAiOauth"].clone())
+}
 
 /// Keeps a global Bedrock/Vertex/Foundry setup (env or settings.json) from
 /// masking the subscription sign-in.
@@ -42,8 +83,10 @@ fn parse_status(v: &Value) -> Option<(String, Option<String>)> {
     }
     let method = v["authMethod"].as_str().unwrap_or_default();
     // API keys, third-party clouds and helper tokens aren't the subscription.
-    if matches!(method, "none" | "third_party" | "api_key" | "apiKey" | "apiKeyHelper")
-        || v["apiProvider"].as_str().is_some_and(|p| p != "firstParty")
+    if matches!(
+        method,
+        "none" | "third_party" | "api_key" | "apiKey" | "apiKeyHelper"
+    ) || v["apiProvider"].as_str().is_some_and(|p| p != "firstParty")
     {
         return None;
     }
@@ -64,7 +107,11 @@ fn models() -> Vec<ModelInfo> {
         ("sonnet", "Claude Sonnet", "Latest Sonnet"),
         ("opus", "Claude Opus", "Latest Opus"),
         ("haiku", "Claude Haiku", "Latest Haiku"),
-        ("opusplan", "Opus Plan", "Opus in plan mode, Sonnet otherwise"),
+        (
+            "opusplan",
+            "Opus Plan",
+            "Opus in plan mode, Sonnet otherwise",
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -108,6 +155,41 @@ impl Provider for ClaudeProvider {
                 direct: None,
                 env: Vec::new(),
             }))
+        })
+    }
+
+    fn usage(&self) -> BoxFuture<'_, Result<Option<Usage>>> {
+        Box::pin(async move {
+            let creds = crate::blocking(claude_credentials).await?;
+            let (plan, price) = usage::claude_plan(
+                creds["subscriptionType"].as_str(),
+                creds["rateLimitTier"].as_str(),
+            );
+            let mut result = Usage::new(plan, price);
+            result.api_value = claude_code_value().await;
+            let Some(token) = creds["accessToken"].as_str() else {
+                return Ok(Some(result));
+            };
+            let expired = creds["expiresAt"]
+                .as_i64()
+                .is_some_and(|ms| ms <= chrono::Utc::now().timestamp_millis());
+            if expired {
+                result.note = Some("Use Claude Code once to refresh its sign-in.".into());
+                return Ok(Some(result));
+            }
+            let v: Value = reqwest::Client::new()
+                .get(USAGE_URL)
+                .bearer_auth(token)
+                .header("anthropic-beta", "oauth-2025-04-20")
+                .timeout(USAGE_TIMEOUT)
+                .send()
+                .await?
+                .error_for_status()
+                .context("Could not read Claude usage")?
+                .json()
+                .await?;
+            usage::parse_claude_usage(&v, &mut result);
+            Ok(Some(result))
         })
     }
 
@@ -190,13 +272,20 @@ mod tests {
     #[test]
     fn parses_auth_status() {
         assert_eq!(
-            parse_status(&json!({"loggedIn": true, "authMethod": "third_party", "apiProvider": "bedrock"})),
+            parse_status(
+                &json!({"loggedIn": true, "authMethod": "third_party", "apiProvider": "bedrock"})
+            ),
             None
         );
-        assert_eq!(parse_status(&json!({"loggedIn": false, "authMethod": "none"})), None);
         assert_eq!(
-            parse_status(&json!({"loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty",
-                "email": "a@b.c", "subscriptionType": "max"})),
+            parse_status(&json!({"loggedIn": false, "authMethod": "none"})),
+            None
+        );
+        assert_eq!(
+            parse_status(
+                &json!({"loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty",
+                "email": "a@b.c", "subscriptionType": "max"})
+            ),
             Some(("a@b.c".into(), Some("max".into())))
         );
     }

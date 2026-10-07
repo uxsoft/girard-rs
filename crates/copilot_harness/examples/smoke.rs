@@ -60,6 +60,7 @@ async fn main() -> anyhow::Result<()> {
     let cwd = std::env::temp_dir().join("zedpilot-copilot-smoke");
     std::fs::create_dir_all(&cwd)?;
     let req = |resume: Option<String>| SpawnRequest {
+        mcp_servers: Vec::new(),
         cwd: cwd.clone(),
         model: Some(model.clone()),
         mode: "agent".into(),

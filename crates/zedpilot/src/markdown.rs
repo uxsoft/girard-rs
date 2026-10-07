@@ -1,0 +1,206 @@
+//! Markdown as the agent writes it: images from the project, the web or
+//! inline data, copyable code blocks, and links to files in the project.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use base64::Engine as _;
+use gpui_kit::base::TextView;
+use gpui_kit::component::clipboard::Clipboard;
+use gpui_kit::*;
+
+/// A selectable Markdown view whose relative image and file links resolve
+/// against `cwd`.
+pub fn markdown(id: impl Into<ElementId>, text: impl Into<SharedString>, cwd: &Path) -> TextView {
+    let images = cwd.to_path_buf();
+    let links = cwd.to_path_buf();
+    TextView::markdown(id, text)
+        .selectable(true)
+        .image_source(move |url| image_source(url, &images))
+        .code_block_actions(|block, _, _| {
+            Clipboard::new("copy")
+                .tooltip("Copy code")
+                .value(block.code())
+        })
+        .on_link_click(move |url, _, _, cx| open_link(url, &links, cx))
+}
+
+/// Markdown that renders `text` exactly as typed: punctuation escaped, line
+/// breaks kept, and indentation that can't turn into a code block.
+pub fn plain_text_markdown(text: &str) -> String {
+    text.lines()
+        .map(|line| {
+            let indent = line.len() - line.trim_start_matches(' ').len();
+            let mut out = "\u{a0}".repeat(indent);
+            for c in line[indent..].chars() {
+                if c.is_ascii_punctuation() {
+                    out.push('\\');
+                }
+                out.push(c);
+            }
+            out
+        })
+        .collect::<Vec<_>>()
+        // A trailing backslash is a hard line break.
+        .join("\\\n")
+}
+
+fn is_url(s: &str) -> bool {
+    s.split_once(':').is_some_and(|(scheme, rest)| {
+        scheme.len() > 1
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+            && (rest.starts_with("//") || matches!(scheme, "mailto" | "tel" | "data"))
+    })
+}
+
+/// The file a link or image refers to: `file://` URLs, `~/…`, absolute paths
+/// and paths relative to `cwd`.
+fn local_path(link: &str, cwd: &Path) -> Option<PathBuf> {
+    let path = match link.strip_prefix("file://") {
+        Some(path) => path,
+        None if is_url(link) => return None,
+        None => link,
+    };
+    // Drop a `#L12`-style anchor.
+    let path = path.split_once('#').map_or(path, |(path, _)| path);
+    let path = match path.strip_prefix("~/") {
+        Some(rest) => dirs::home_dir()?.join(rest),
+        None => PathBuf::from(path),
+    };
+    Some(if path.is_absolute() {
+        path
+    } else {
+        cwd.join(path)
+    })
+}
+
+fn image_source(url: &SharedUri, cwd: &Path) -> ImageSource {
+    if let Some(image) = data_url_image(url) {
+        return ImageSource::Image(image);
+    }
+    match local_path(url, cwd) {
+        Some(path) => ImageSource::Resource(Resource::Path(path.into())),
+        None => ImageSource::Resource(Resource::Uri(url.clone())),
+    }
+}
+
+/// Decodes a `data:image/png;base64,…` URL.
+fn data_url_image(url: &str) -> Option<Arc<Image>> {
+    let (meta, data) = url.strip_prefix("data:")?.split_once(',')?;
+    let mime = meta.strip_suffix(";base64")?;
+    let format = ImageFormat::from_mime_type(mime)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.trim())
+        .ok()?;
+    Some(Arc::new(Image::from_bytes(format, bytes)))
+}
+
+/// Desktop launchers accept filenames, without editor line/column suffixes.
+fn local_link_path(link: &str, cwd: &Path) -> Option<PathBuf> {
+    let path = local_path(link, cwd)?;
+    // A literal filename containing colons still takes precedence.
+    if path.exists() {
+        return Some(path);
+    }
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return Some(path);
+    };
+    let mut filename = name;
+    for _ in 0..2 {
+        let Some((prefix, suffix)) = filename.rsplit_once(':') else {
+            break;
+        };
+        if prefix.is_empty() || suffix.is_empty() || !suffix.bytes().all(|c| c.is_ascii_digit()) {
+            break;
+        }
+        filename = prefix;
+    }
+    Some(path.with_file_name(filename))
+}
+
+fn open_link(link: &str, cwd: &Path, cx: &mut App) {
+    match local_link_path(link, cwd) {
+        Some(path) => {
+            if let Err(err) = open::that(&path) {
+                tracing::warn!("Couldn't open {}: {err}", path.display());
+            }
+        }
+        None => cx.open_url(link),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_url, local_link_path, local_path, plain_text_markdown};
+
+    #[test]
+    fn file_links_drop_editor_locations() {
+        let cwd = Path::new("/repo");
+        for link in [
+            "README.md:18",
+            "/repo/README.md:18:4",
+            "file:///repo/README.md:18#L18",
+        ] {
+            assert_eq!(
+                local_link_path(link, cwd),
+                Some(PathBuf::from("/repo/README.md"))
+            );
+        }
+        assert_eq!(
+            local_link_path("notes:today.md", cwd),
+            Some(cwd.join("notes:today.md"))
+        );
+        assert_eq!(local_link_path("https://example.com:8080/a:18", cwd), None);
+        assert_eq!(
+            local_path("chart.png:18", cwd),
+            Some(cwd.join("chart.png:18"))
+        );
+    }
+
+    #[test]
+    fn file_links_preserve_existing_colon_filenames() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("notes:18");
+        std::fs::write(&path, "notes").unwrap();
+        assert_eq!(local_link_path("notes:18", directory.path()), Some(path));
+    }
+
+    #[test]
+    fn escapes_plain_text() {
+        assert_eq!(plain_text_markdown("# not *bold*"), r"\# not \*bold\*");
+        assert_eq!(plain_text_markdown("a\nb"), "a\\\nb");
+        assert_eq!(
+            plain_text_markdown("    code"),
+            "\u{a0}\u{a0}\u{a0}\u{a0}code"
+        );
+    }
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn tells_urls_from_paths() {
+        assert!(is_url("https://example.com/a.png"));
+        assert!(is_url("mailto:me@example.com"));
+        assert!(!is_url("src/main.rs"));
+        assert!(!is_url("C:\\code\\a.png"));
+    }
+
+    #[test]
+    fn resolves_local_paths() {
+        let cwd = Path::new("/repo");
+        assert_eq!(
+            local_path("docs/chart.png", cwd),
+            Some(PathBuf::from("/repo/docs/chart.png"))
+        );
+        assert_eq!(
+            local_path("src/main.rs#L12", cwd),
+            Some(PathBuf::from("/repo/src/main.rs"))
+        );
+        assert_eq!(
+            local_path("file:///tmp/out.png", cwd),
+            Some(PathBuf::from("/tmp/out.png"))
+        );
+        assert_eq!(local_path("https://example.com/a.png", cwd), None);
+    }
+}

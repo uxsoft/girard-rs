@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use futures::{StreamExt as _, channel::mpsc};
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
@@ -12,7 +13,6 @@ use gpui_kit::component::{
     spinner::Spinner,
     v_flex,
 };
-use gpui_kit::component::Disableable as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -35,6 +35,7 @@ pub struct CloneDialog {
     /// `None` while loading.
     repos: Option<Result<Vec<Repo>, String>>,
     parent: PathBuf,
+    agent: bool,
     /// The latest git progress line while cloning.
     cloning: Option<String>,
     error: Option<String>,
@@ -47,16 +48,15 @@ impl EventEmitter<CloneDialogEvent> for CloneDialog {}
 impl CloneDialog {
     pub fn new(parent: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("owner/repo or URL"));
-        let subscription = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
-            match event {
+        let subscription =
+            cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
                 InputEvent::Change => {
                     this.error = None;
                     cx.notify();
                 }
                 InputEvent::PressEnter { .. } => this.clone_repo(window, cx),
                 _ => {}
-            }
-        });
+            });
         let load = cx.spawn(async move |this, cx| {
             let repos = on_tokio(github::list_repos()).await;
             this.update(cx, |this, cx| {
@@ -70,11 +70,18 @@ impl CloneDialog {
             input,
             repos: None,
             parent,
+            agent: false,
             cloning: None,
             error: None,
             _tasks: vec![load],
             _subscriptions: vec![subscription],
         }
+    }
+
+    pub fn for_agent(parent: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut dialog = Self::new(parent, window, cx);
+        dialog.agent = true;
+        dialog
     }
 
     fn choose_parent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -109,8 +116,24 @@ impl CloneDialog {
             return;
         };
         let parent = self.parent.clone();
-        let dest = parent.join(&target.name);
+        let dest = if self.agent {
+            // Include the remote URL in the folder key: owner/repo names can collide.
+            use std::hash::{Hash as _, Hasher as _};
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            target.url.hash(&mut hash);
+            parent.join(format!("{}-{:016x}", target.name, hash.finish()))
+        } else {
+            parent.join(&target.name)
+        };
         if dest.exists() {
+            if !dest.join(".git").exists() {
+                self.error = Some(
+                    "The destination exists but is not a Git repository. Choose another folder."
+                        .into(),
+                );
+                cx.notify();
+                return;
+            }
             // Already cloned: use it as is.
             cx.emit(CloneDialogEvent::Done {
                 name: target.name,
@@ -289,10 +312,11 @@ impl Render for CloneDialog {
                         Button::new("clone-parent")
                             .label("Change…")
                             .xsmall()
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.choose_parent(window, cx)
-                            })),
+                            .secondary()
+                            .disabled(busy || self.agent)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.choose_parent(window, cx)),
+                            ),
                     ),
             )
             .when_some(self.error.clone(), |d, err| {
@@ -332,9 +356,9 @@ impl Render for CloneDialog {
                             .small()
                             .primary()
                             .disabled(busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.clone_repo(window, cx)
-                            })),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.clone_repo(window, cx)),
+                            ),
                     ),
             )
     }

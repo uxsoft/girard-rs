@@ -1,11 +1,11 @@
 //! Slash commands for the composer: the harness's own list, plus the few that
-//! Zedpilot runs itself so its mode and model pickers stay in sync.
+//! Wisp runs itself so its mode and model pickers stay in sync.
 
 use agent_core::SlashCommand;
 
 use crate::provider_hub::ModelChoice;
 
-/// `(name, description, argument hint)` of the commands Zedpilot handles.
+/// `(name, description, argument hint)` of the commands Wisp handles.
 /// They take precedence over the harness's commands of the same name.
 const LOCAL: [(&str, &str, &str); 2] = [
     ("model", "Set the AI model for this session", "[model]"),
@@ -20,7 +20,7 @@ pub fn is_local(name: &str) -> bool {
     LOCAL.iter().any(|(n, ..)| *n == name)
 }
 
-/// Zedpilot's and the harness's commands, sorted by name.
+/// Wisp's and the harness's commands, sorted by name.
 pub fn merged(harness: &[SlashCommand]) -> Vec<SlashCommand> {
     let mut all: Vec<SlashCommand> = LOCAL
         .iter()
@@ -54,9 +54,7 @@ pub fn matching<'a>(commands: &'a [SlashCommand], query: &str) -> Vec<&'a SlashC
 /// Splits `/name args` into the command name and its (trimmed) arguments.
 pub fn parse(text: &str) -> Option<(&str, &str)> {
     let rest = text.trim().strip_prefix('/')?;
-    let (name, args) = rest
-        .split_once(char::is_whitespace)
-        .unwrap_or((rest, ""));
+    let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
     (!name.is_empty()).then_some((name, args.trim()))
 }
 
@@ -122,8 +120,10 @@ pub fn resolve_model<'a>(
                 return None;
             }
             // The newest of the family, per provider.
-            let mut family: Vec<&ModelChoice> =
-                models.iter().filter(|m| m.model.id.contains(&lower)).collect();
+            let mut family: Vec<&ModelChoice> = models
+                .iter()
+                .filter(|m| m.model.id.contains(&lower))
+                .collect();
             family.sort_by(|a, b| b.model.id.cmp(&a.model.id));
             preferred(family)
         })
@@ -161,7 +161,10 @@ mod tests {
     #[test]
     fn parses_commands() {
         assert_eq!(parse("/compact"), Some(("compact", "")));
-        assert_eq!(parse(" /plan  fix the bug \n"), Some(("plan", "fix the bug")));
+        assert_eq!(
+            parse(" /plan  fix the bug \n"),
+            Some(("plan", "fix the bug"))
+        );
         assert_eq!(parse("hello /plan"), None);
         assert_eq!(parse("/"), None);
     }
@@ -180,12 +183,22 @@ mod tests {
             choice("router", "gpt-5"),
         ];
         let pick = |provider, arg| {
-            resolve_model(&models, provider, arg).map(|m| (m.provider_id.as_str(), m.model.id.as_str()))
+            resolve_model(&models, provider, arg)
+                .map(|m| (m.provider_id.as_str(), m.model.id.as_str()))
         };
-        assert_eq!(pick("router", "sonnet"), Some(("router", "claude-sonnet-4.5")));
-        assert_eq!(pick("copilot", "sonnet"), Some(("copilot", "claude-sonnet-4.5")));
+        assert_eq!(
+            pick("router", "sonnet"),
+            Some(("router", "claude-sonnet-4.5"))
+        );
+        assert_eq!(
+            pick("copilot", "sonnet"),
+            Some(("copilot", "claude-sonnet-4.5"))
+        );
         assert_eq!(pick("copilot", "GPT-5"), Some(("router", "gpt-5")));
-        assert_eq!(pick("copilot", "router"), Some(("router", "claude-sonnet-4.5")));
+        assert_eq!(
+            pick("copilot", "router"),
+            Some(("router", "claude-sonnet-4.5"))
+        );
         assert_eq!(pick("copilot", "nope"), None);
     }
 

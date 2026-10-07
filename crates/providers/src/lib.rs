@@ -6,11 +6,13 @@
 //! the [`agent_core::route`] matrix into the [`Binding`] a harness is spawned
 //! with.
 
+pub mod api_cost;
 mod chatgpt;
 mod claude;
 mod copilot;
 mod openai;
 mod registry;
+mod usage;
 
 use std::{fmt, sync::Arc};
 
@@ -24,6 +26,7 @@ pub use claude::ClaudeProvider;
 pub use copilot::CopilotProvider;
 pub use openai::{DevProvider, OpenAiCompatibleProvider};
 pub use registry::{EndpointConfig, PRESETS, Preset, Registry};
+pub use usage::{ApiValue, Spend, Usage, UsageMeter, money};
 
 pub const CLAUDE_ID: &str = "claude";
 pub const CHATGPT_ID: &str = "chatgpt";
@@ -107,7 +110,15 @@ pub trait Provider: Send + Sync {
     fn removable(&self) -> bool {
         false
     }
+    /// The account's plan, usage limits and spend; `Ok(None)` when the
+    /// provider doesn't report any.
+    fn usage(&self) -> BoxFuture<'_, Result<Option<Usage>>> {
+        Box::pin(async { Ok(None) })
+    }
 }
+
+/// How long a usage request may take.
+pub(crate) const USAGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Wire formats a Copilot/OpenAI model listing says the model is served on.
 pub fn wires_from_endpoints(endpoints: &[String]) -> Vec<WireApi> {

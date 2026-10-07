@@ -8,38 +8,26 @@ use anyhow::{Context as _, Result};
 use copilot_proxy::{MESSAGES_PATH, OpenAiUpstream, Upstream};
 use futures::future::BoxFuture;
 
-use crate::{Connection, DEV_ID, Provider, model_info, registry::EndpointConfig};
+use crate::{
+    Connection, DEV_ID, Provider, USAGE_TIMEOUT, Usage, model_info, registry::EndpointConfig, usage,
+};
 
 const KEY_ACCOUNT: &str = "api-key";
 
-fn key_entry(id: &str) -> Result<keyring::Entry> {
-    Ok(keyring::Entry::new(
-        &format!("dev.zedpilot.provider.{id}"),
-        KEY_ACCOUNT,
-    )?)
+fn key_service(id: &str) -> String {
+    format!("dev.zedpilot.provider.{id}")
 }
 
 pub(crate) fn load_key(id: &str) -> Result<Option<String>> {
-    match key_entry(id)?.get_password() {
-        Ok(key) => Ok(Some(key)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(e.into()),
-    }
+    secrets::load(&key_service(id), KEY_ACCOUNT)
 }
 
 pub(crate) fn save_key(id: &str, key: &str) -> Result<()> {
-    if key.is_empty() {
-        return clear_key(id);
-    }
-    key_entry(id)?.set_password(key)?;
-    Ok(())
+    secrets::save(&key_service(id), KEY_ACCOUNT, key)
 }
 
 pub(crate) fn clear_key(id: &str) -> Result<()> {
-    match key_entry(id)?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(e.into()),
-    }
+    secrets::clear(&key_service(id), KEY_ACCOUNT)
 }
 
 /// A user-configured OpenAI-compatible endpoint; the API key lives in the
@@ -74,7 +62,9 @@ impl Provider for OpenAiCompatibleProvider {
     fn connect(&self) -> BoxFuture<'_, Result<Option<Connection>>> {
         Box::pin(async move {
             let id = self.config.id.clone();
-            let key = crate::blocking(move || load_key(&id)).await?.unwrap_or_default();
+            let key = crate::blocking(move || load_key(&id))
+                .await?
+                .unwrap_or_default();
             let upstream = Arc::new(OpenAiUpstream::new(
                 &self.config.base_url,
                 &key,
@@ -95,6 +85,33 @@ impl Provider for OpenAiCompatibleProvider {
                 direct: Some((self.config.base_url.clone(), key)),
                 env: Vec::new(),
             }))
+        })
+    }
+
+    /// Only OpenRouter reports usage, for the key's spend and limit.
+    fn usage(&self) -> BoxFuture<'_, Result<Option<Usage>>> {
+        Box::pin(async move {
+            if host(&self.config.base_url) != "openrouter.ai" {
+                return Ok(None);
+            }
+            let id = self.config.id.clone();
+            let key = crate::blocking(move || load_key(&id))
+                .await?
+                .unwrap_or_default();
+            let url = format!("{}/key", self.config.base_url.trim_end_matches('/'));
+            let v: serde_json::Value = reqwest::Client::new()
+                .get(&url)
+                .bearer_auth(key)
+                .timeout(USAGE_TIMEOUT)
+                .send()
+                .await?
+                .error_for_status()
+                .context("Could not read OpenRouter usage")?
+                .json()
+                .await?;
+            let mut result = Usage::new(None, None);
+            usage::parse_openrouter_key(&v, &mut result);
+            Ok(Some(result))
         })
     }
 

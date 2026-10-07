@@ -15,7 +15,7 @@ use tokio::{
     sync::mpsc,
 };
 
-use agent_core::{Event, PermissionDecision};
+use agent_core::{Event, McpServer, McpTransport, PermissionDecision, secret_var, unique_keys};
 
 use crate::parse::{Parsed, parse_line};
 
@@ -61,9 +61,8 @@ impl PermissionMode {
 
     /// Parses a mode id, Claude Code's own values, or a stored legacy name.
     pub fn parse(value: &str) -> Option<Self> {
-        Self::from_cli(value).or_else(|| {
-            serde_json::from_value(serde_json::Value::String(value.to_string())).ok()
-        })
+        Self::from_cli(value)
+            .or_else(|| serde_json::from_value(serde_json::Value::String(value.to_string())).ok())
     }
 
     pub fn description(self) -> &'static str {
@@ -106,6 +105,8 @@ pub struct SpawnOptions {
     pub settings_env: BTreeMap<String, String>,
     /// Where the per-process settings file is written.
     pub runtime_dir: PathBuf,
+    /// Passed with `--mcp-config`; secret values go through the environment.
+    pub mcp_servers: Vec<McpServer>,
     pub extra_args: Vec<String>,
 }
 
@@ -128,13 +129,43 @@ pub fn find_claude_binary() -> Option<PathBuf> {
 
 pub use agent_core::find_tool;
 
-fn write_settings_file(dir: &Path, env: &BTreeMap<String, String>) -> Result<PathBuf> {
+/// Claude Code's `--mcp-config` for `servers`. Secret values are `${VAR}`
+/// references Claude Code expands from its environment (see
+/// [`McpServer::secret_env`]), so the file never holds them.
+pub fn mcp_config(servers: &[McpServer]) -> Value {
+    let keys = unique_keys(servers);
+    let entries: serde_json::Map<String, Value> = servers
+        .iter()
+        .zip(keys)
+        .enumerate()
+        .map(|(ix, (server, key))| {
+            let refs: serde_json::Map<String, Value> = server
+                .values()
+                .iter()
+                .map(|(name, _)| {
+                    let reference = format!("${{{}}}", secret_var(ix, name));
+                    (name.clone(), reference.into())
+                })
+                .collect();
+            let entry = match &server.transport {
+                McpTransport::Stdio { command, args, .. } => {
+                    json!({ "type": "stdio", "command": command, "args": args, "env": refs })
+                }
+                McpTransport::Http { url, .. } => {
+                    json!({ "type": "http", "url": url, "headers": refs })
+                }
+            };
+            (key, entry)
+        })
+        .collect();
+    json!({ "mcpServers": entries })
+}
+
+/// Writes `body` to a new file in `dir` only the user can read.
+fn write_private_file(dir: &Path, prefix: &str, body: &Value) -> Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
-    let path = dir.join(format!(
-        "claude-settings-{}.json",
-        uuid::Uuid::new_v4().simple()
-    ));
-    let body = serde_json::to_vec_pretty(&json!({ "env": env }))?;
+    let path = dir.join(format!("{prefix}-{}.json", uuid::Uuid::new_v4().simple()));
+    let body = serde_json::to_vec_pretty(body)?;
     #[cfg(unix)]
     {
         use std::io::Write;
@@ -172,7 +203,17 @@ impl ClaudeProcess {
             env.insert("DISABLE_AUTOUPDATER".into(), "1".into());
         }
         env.extend(opts.settings_env.clone());
-        let settings_path = write_settings_file(&opts.runtime_dir, &env)?;
+        let settings_path =
+            write_private_file(&opts.runtime_dir, "claude-settings", &json!({ "env": env }))?;
+        let mcp_path = if opts.mcp_servers.is_empty() {
+            None
+        } else {
+            Some(write_private_file(
+                &opts.runtime_dir,
+                "claude-mcp",
+                &mcp_config(&opts.mcp_servers),
+            )?)
+        };
 
         let mut cmd = Command::new(&opts.claude_path);
         cmd.args([
@@ -188,6 +229,9 @@ impl ClaudeProcess {
             opts.mode.cli_value(),
         ]);
         cmd.arg("--settings").arg(&settings_path);
+        if let Some(path) = &mcp_path {
+            cmd.arg("--mcp-config").arg(path);
+        }
         if let Some(model) = &opts.model {
             cmd.args(["--model", model]);
         }
@@ -206,6 +250,9 @@ impl ClaudeProcess {
             for (k, v) in &env {
                 cmd.env(k, v);
             }
+        }
+        for (ix, server) in opts.mcp_servers.iter().enumerate() {
+            cmd.envs(server.secret_env(ix));
         }
 
         let mut child = cmd
@@ -280,6 +327,9 @@ impl ClaudeProcess {
                 }
             };
             let _ = std::fs::remove_file(&settings_path);
+            if let Some(path) = &mcp_path {
+                let _ = std::fs::remove_file(path);
+            }
             let code = status.ok().and_then(|s| s.code());
             tracing::info!("claude exited with {code:?}");
             let _ = events_tx.unbounded_send(Event::Exited { code });
@@ -365,6 +415,47 @@ mod tests {
     use super::PermissionMode;
 
     #[test]
+    fn mcp_config_holds_only_placeholders() {
+        use agent_core::{McpServer, McpTransport};
+        use serde_json::json;
+        let servers = [
+            McpServer {
+                name: "GitHub".into(),
+                transport: McpTransport::Stdio {
+                    command: "npx".into(),
+                    args: vec!["-y".into(), "@x/github".into()],
+                    env: vec![("GITHUB_TOKEN".into(), "ghp_secret".into())],
+                },
+            },
+            McpServer {
+                name: "docs".into(),
+                transport: McpTransport::Http {
+                    url: "https://mcp.example.com".into(),
+                    headers: vec![("Authorization".into(), "Bearer tok_secret".into())],
+                },
+            },
+        ];
+        let config = super::mcp_config(&servers);
+        assert_eq!(
+            config,
+            json!({"mcpServers": {
+                "github": {"type": "stdio", "command": "npx", "args": ["-y", "@x/github"],
+                           "env": {"GITHUB_TOKEN": "${ZP_MCP_0_GITHUB_TOKEN}"}},
+                "docs": {"type": "http", "url": "https://mcp.example.com",
+                         "headers": {"Authorization": "${ZP_MCP_1_AUTHORIZATION}"}},
+            }})
+        );
+        assert!(!config.to_string().contains("secret"));
+        assert_eq!(
+            servers[1].secret_env(1),
+            [(
+                "ZP_MCP_1_AUTHORIZATION".to_string(),
+                "Bearer tok_secret".to_string()
+            )]
+        );
+    }
+
+    #[test]
     fn legacy_modes_deserialize() {
         let parse = |s: &str| serde_json::from_str::<PermissionMode>(s).unwrap();
         assert_eq!(parse(r#""Interactive""#), PermissionMode::Manual);
@@ -377,8 +468,17 @@ mod tests {
         for mode in PermissionMode::ALL {
             assert_eq!(PermissionMode::from_cli(mode.cli_value()), Some(mode));
         }
-        assert_eq!(PermissionMode::from_cli("default"), Some(PermissionMode::Manual));
-        assert_eq!(PermissionMode::parse("Autopilot"), Some(PermissionMode::Auto));
-        assert_eq!(PermissionMode::parse("acceptEdits"), Some(PermissionMode::AcceptEdits));
+        assert_eq!(
+            PermissionMode::from_cli("default"),
+            Some(PermissionMode::Manual)
+        );
+        assert_eq!(
+            PermissionMode::parse("Autopilot"),
+            Some(PermissionMode::Auto)
+        );
+        assert_eq!(
+            PermissionMode::parse("acceptEdits"),
+            Some(PermissionMode::AcceptEdits)
+        );
     }
 }

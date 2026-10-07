@@ -1,4 +1,4 @@
-//! End-to-end check: Codex -> Zedpilot gateway -> GitHub Copilot.
+//! End-to-end check: Codex -> Wisp gateway -> GitHub Copilot.
 //!
 //! `cargo run -p codex_harness --example smoke -- [model] [prompt]`
 
@@ -20,13 +20,20 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|| "Run `echo hello` in the shell, then reply with exactly: done".into());
 
     let oauth = copilot_auth::store::load_oauth_token()?.context("not signed in to Copilot")?;
-    let session = Arc::new(copilot_auth::CopilotSession::new(copilot_auth::http_client(), oauth));
+    let session = Arc::new(copilot_auth::CopilotSession::new(
+        copilot_auth::http_client(),
+        oauth,
+    ));
     let gateway = copilot_proxy::start().await?;
-    gateway.set_upstream("copilot", Arc::new(copilot_proxy::CopilotUpstream::new(session)));
+    gateway.set_upstream(
+        "copilot",
+        Arc::new(copilot_proxy::CopilotUpstream::new(session)),
+    );
 
     let cwd = std::env::temp_dir().join("zedpilot-codex-smoke");
     std::fs::create_dir_all(&cwd)?;
     let (proc, mut events) = codex_harness::CodexHarness.spawn(SpawnRequest {
+        mcp_servers: Vec::new(),
         cwd: cwd.clone(),
         model: Some(model.clone()),
         mode: "auto".into(),
@@ -52,7 +59,12 @@ async fn main() -> anyhow::Result<()> {
             Event::TextDelta { .. } | Event::ThinkingDelta { .. } => {}
             Event::PermissionRequest(req) => {
                 println!("permission: {} {}", req.tool_name, req.input);
-                proc.respond_permission(&req.request_id, PermissionDecision::Allow { updated_input: req.input.clone() });
+                proc.respond_permission(
+                    &req.request_id,
+                    PermissionDecision::Allow {
+                        updated_input: req.input.clone(),
+                    },
+                );
             }
             Event::Result(info) => {
                 println!("{ev:?}");

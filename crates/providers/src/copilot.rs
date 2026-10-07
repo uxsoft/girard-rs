@@ -8,7 +8,10 @@ use copilot_auth::CopilotSession;
 use copilot_proxy::CopilotUpstream;
 use futures::future::BoxFuture;
 
-use crate::{COPILOT_ID, Connection, LoginPrompt, PromptFn, Provider, family_best, model_info};
+use crate::{
+    COPILOT_ID, Connection, LoginPrompt, PromptFn, Provider, USAGE_TIMEOUT, Usage, family_best,
+    model_info, usage,
+};
 
 #[derive(Default)]
 pub struct CopilotProvider;
@@ -49,9 +52,26 @@ impl Provider for CopilotProvider {
                 models,
                 upstream: Some(Arc::new(CopilotUpstream::new(session))),
                 direct: None,
-                // Copilot CLI uses the same account as Zedpilot.
+                // Copilot CLI uses the same account as Wisp.
                 env: vec![("COPILOT_GITHUB_TOKEN".into(), oauth)],
             }))
+        })
+    }
+
+    fn usage(&self) -> BoxFuture<'_, Result<Option<Usage>>> {
+        Box::pin(async move {
+            let Some(oauth) = crate::blocking(copilot_auth::store::load_oauth_token).await? else {
+                return Ok(None);
+            };
+            let http = copilot_auth::http_client();
+            let request = copilot_auth::fetch_quota(&http, &oauth);
+            let quota = tokio::time::timeout(USAGE_TIMEOUT, request)
+                .await
+                .context("GitHub took too long to answer")?
+                .context("Could not read Copilot usage")?;
+            let mut result = Usage::new(None, None);
+            usage::parse_copilot_quota(&quota, &mut result);
+            Ok(Some(result))
         })
     }
 
@@ -115,7 +135,13 @@ mod tests {
         .unwrap();
         let models = picker_models(&all);
         assert_eq!(models.len(), 2);
-        assert!(models.iter().find(|m| m.id == "claude-sonnet-5").unwrap().is_default);
+        assert!(
+            models
+                .iter()
+                .find(|m| m.id == "claude-sonnet-5")
+                .unwrap()
+                .is_default
+        );
         assert_eq!(plan_label("free_limited_copilot"), "Free limited copilot");
     }
 }

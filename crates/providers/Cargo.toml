@@ -17,7 +17,10 @@ copilot_auth.workspace = true
 copilot_proxy.workspace = true
 claude_harness.workspace = true
 codex_harness.workspace = true
-keyring = { version = "3", features = ["apple-native", "linux-native", "windows-native"] }
+secrets.workspace = true
+reqwest.workspace = true
+chrono = "0.4"
+dirs = "6"
 
 [dev-dependencies]
 tracing-subscriber.workspace = true

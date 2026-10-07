@@ -1,5 +1,5 @@
-//! The settings dialog: providers to sign in to, the installed harnesses, and
-//! (later) MCP servers and general preferences.
+//! The settings dialog: providers to sign in to, the installed harnesses, MCP
+//! servers, and (later) general preferences.
 
 use std::collections::HashSet;
 
@@ -21,6 +21,8 @@ use providers::{LoginPrompt, PRESETS, Provider};
 
 use crate::{
     harnesses,
+    mcp::McpHub,
+    mcp_settings::{McpSettings, keychain_warning},
     provider_hub::{self, ProviderHub, ProviderStatus},
 };
 
@@ -40,6 +42,7 @@ struct EndpointForm {
 
 pub struct SettingsDialog {
     hub: Entity<ProviderHub>,
+    mcp: Entity<McpSettings>,
     tab: usize,
     form: Option<EndpointForm>,
     /// Providers whose model list is shown.
@@ -48,7 +51,12 @@ pub struct SettingsDialog {
 }
 
 impl SettingsDialog {
-    pub fn new(hub: Entity<ProviderHub>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        hub: Entity<ProviderHub>,
+        mcp: Entity<McpHub>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let observe = cx.observe(&hub, |_, _, cx| cx.notify());
         let tab = std::env::var("ZEDPILOT_DEV_SETTINGS")
             .ok()
@@ -57,6 +65,7 @@ impl SettingsDialog {
             .unwrap_or(0);
         Self {
             hub,
+            mcp: cx.new(|cx| McpSettings::new(mcp, cx)),
             tab,
             form: None,
             expanded: HashSet::new(),
@@ -81,7 +90,10 @@ impl SettingsDialog {
         };
         let name = input(
             "Name, e.g. OpenRouter",
-            existing.as_ref().map(|e| e.name.clone()).unwrap_or_default(),
+            existing
+                .as_ref()
+                .map(|e| e.name.clone())
+                .unwrap_or_default(),
             false,
             cx,
         );
@@ -190,15 +202,14 @@ impl SettingsDialog {
 
     fn render_providers(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let providers: Vec<_> = self.hub.read(cx).providers().to_vec();
-        let mut list = v_flex().gap_2().child(
-            div()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(
+        let mut list =
+            v_flex()
+                .gap_2()
+                .child(div().text_sm().text_color(theme.muted_foreground).child(
                     "Sign in to your subscriptions, or add any OpenAI-compatible endpoint. \
                      Pick the harness and model per session in the composer.",
-                ),
-        );
+                ));
+        list = list.children(keychain_warning(theme));
         for p in &providers {
             let editing = self
                 .form
@@ -219,9 +230,10 @@ impl SettingsDialog {
                         .icon(IconName::Plus)
                         .label("Add OpenAI-compatible endpoint")
                         .small()
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_form(None, window, cx)
-                        })),
+                        .secondary()
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_form(None, window, cx)),
+                        ),
                 ),
             );
         }
@@ -281,7 +293,10 @@ impl SettingsDialog {
                     1 => "1 model".into(),
                     n => format!("{n} models"),
                 });
-                (theme.success, div().child(parts.join(" · ")).into_any_element())
+                (
+                    theme.success,
+                    div().child(parts.join(" · ")).into_any_element(),
+                )
             }
             ProviderStatus::Error(err) => (
                 theme.danger,
@@ -338,6 +353,7 @@ impl SettingsDialog {
                         Button::new(btn("sign-out"))
                             .label("Sign out")
                             .xsmall()
+                            .secondary()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.hub.update(cx, |h, cx| h.sign_out(&id, cx))
                             })),
@@ -362,6 +378,7 @@ impl SettingsDialog {
                         Button::new(btn("retry"))
                             .label("Retry")
                             .xsmall()
+                            .secondary()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.hub.update(cx, |h, cx| h.refresh(&id, cx))
                             })),
@@ -401,7 +418,9 @@ impl SettingsDialog {
         }
 
         let prompt = match &status {
-            ProviderStatus::SigningIn(prompt) => Some(self.render_prompt(&id, prompt.as_ref(), theme, cx)),
+            ProviderStatus::SigningIn(prompt) => {
+                Some(self.render_prompt(&id, prompt.as_ref(), theme, cx))
+            }
             _ => None,
         };
         let models = match (&status, expanded) {
@@ -428,7 +447,11 @@ impl SettingsDialog {
             .then(|| {
                 let id = id.clone();
                 Button::new(btn("models"))
-                    .label(if expanded { "Hide models" } else { "Show models" })
+                    .label(if expanded {
+                        "Hide models"
+                    } else {
+                        "Show models"
+                    })
                     .xsmall()
                     .link()
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -504,9 +527,7 @@ impl SettingsDialog {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let body = match prompt {
-            None => div()
-                .child("Starting sign-in…")
-                .into_any_element(),
+            None => div().child("Starting sign-in…").into_any_element(),
             Some(LoginPrompt::DeviceCode { url, code }) => {
                 let url = url.clone();
                 let code = code.clone();
@@ -534,6 +555,7 @@ impl SettingsDialog {
                                     .icon(IconName::Copy)
                                     .label("Copy")
                                     .xsmall()
+                                    .secondary()
                                     .on_click(move |_, _, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
                                             code.clone(),
@@ -610,27 +632,23 @@ impl SettingsDialog {
             .rounded(theme.radius)
             .border_1()
             .border_color(theme.ring)
-            .child(
-                div().font_semibold().text_sm().child(if editing {
-                    "Edit OpenAI-compatible endpoint"
-                } else {
-                    "Add OpenAI-compatible endpoint"
-                }),
-            )
+            .child(div().font_semibold().text_sm().child(if editing {
+                "Edit OpenAI-compatible endpoint"
+            } else {
+                "Add OpenAI-compatible endpoint"
+            }))
             .when(!editing, |d| {
-                d.child(
-                    h_flex()
-                        .gap_1()
-                        .child(label("Preset"))
-                        .children(PRESETS.iter().enumerate().map(|(ix, preset)| {
-                            Button::new(("preset", ix))
-                                .label(preset.name)
-                                .xsmall()
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.apply_preset(ix, window, cx)
-                                }))
-                        })),
-                )
+                d.child(h_flex().gap_1().child(label("Preset")).children(
+                    PRESETS.iter().enumerate().map(|(ix, preset)| {
+                        Button::new(("preset", ix))
+                            .label(preset.name)
+                            .xsmall()
+                            .secondary()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.apply_preset(ix, window, cx)
+                            }))
+                    }),
+                ))
             })
             .child(
                 h_flex()
@@ -653,7 +671,9 @@ impl SettingsDialog {
             .child(
                 h_flex().gap_1().child(label("")).child(
                     Checkbox::new("supports-responses")
-                        .label("Serves the Responses API (/responses), so Codex can use it directly")
+                        .label(
+                            "Serves the Responses API (/responses), so Codex can use it directly",
+                        )
                         .checked(form.supports_responses)
                         .on_click(cx.listener(|this, checked: &bool, _, cx| {
                             if let Some(form) = &mut this.form {
@@ -685,9 +705,9 @@ impl SettingsDialog {
                             .label(if editing { "Save" } else { "Add and connect" })
                             .small()
                             .primary()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.save_form(window, cx)
-                            })),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.save_form(window, cx)),
+                            ),
                     ),
             )
             .into_any_element()
@@ -732,7 +752,11 @@ impl SettingsDialog {
                                 } else {
                                     theme.warning
                                 })
-                                .child(if installed { "Installed" } else { "Not installed" }),
+                                .child(if installed {
+                                    "Installed"
+                                } else {
+                                    "Not installed"
+                                }),
                         ),
                 )
                 .child(
@@ -775,7 +799,7 @@ impl SettingsDialog {
                             .text_sm()
                             .text_color(theme.muted_foreground)
                             .child(
-                                "The coding agents Zedpilot drives. Each session picks one; \
+                                "The coding agents Wisp drives. Each session picks one; \
                                  its models come from the providers it can use.",
                             ),
                     )
@@ -784,6 +808,7 @@ impl SettingsDialog {
                             .icon(IconName::RefreshCw)
                             .label("Rescan")
                             .xsmall()
+                            .secondary()
                             .on_click(cx.listener(|_, _, _, cx| {
                                 harnesses::rescan();
                                 cx.notify();
@@ -801,7 +826,11 @@ impl SettingsDialog {
             .items_center()
             .text_color(theme.muted_foreground)
             .child(Icon::new(IconName::Settings2).text_color(theme.muted_foreground))
-            .child(div().text_sm().child(format!("{title} settings are coming soon.")))
+            .child(
+                div()
+                    .text_sm()
+                    .child(format!("{title} settings are coming soon.")),
+            )
             .into_any_element()
     }
 }
@@ -811,6 +840,7 @@ fn open_button(id: &str, url: String) -> Button {
         .icon(IconName::ExternalLink)
         .label("Open page")
         .xsmall()
+        .secondary()
         .on_click(move |_, _, _| {
             if let Err(err) = open::that(&url) {
                 tracing::warn!("open browser: {err}");
@@ -824,6 +854,7 @@ impl Render for SettingsDialog {
         let content = match self.tab {
             0 => self.render_providers(&theme, cx),
             1 => self.render_harnesses(&theme, cx),
+            2 => self.mcp.clone().into_any_element(),
             ix => self.render_placeholder(TABS[ix], &theme),
         };
         v_flex()

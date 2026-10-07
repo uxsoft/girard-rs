@@ -1,4 +1,4 @@
-//! The coding-agent CLIs Zedpilot can drive, and whether they're installed.
+//! The coding-agent CLIs Wisp can drive, and whether they're installed.
 
 use std::{
     collections::HashMap,
@@ -50,13 +50,13 @@ pub fn rescan() {
 pub fn install_hint(kind: HarnessKind) -> &'static str {
     match kind {
         HarnessKind::ClaudeCode => {
-            "Install with `npm i -g @anthropic-ai/claude-code` (or `mise install` in the Zedpilot repo), or set ZEDPILOT_CLAUDE_PATH."
+            "Install with `npm i -g @anthropic-ai/claude-code` (or `mise install` in the Wisp repo), or set ZEDPILOT_CLAUDE_PATH."
         }
         HarnessKind::Codex => {
-            "Install with `npm i -g @openai/codex` (or `mise install` in the Zedpilot repo), or set ZEDPILOT_CODEX_PATH."
+            "Install with `npm i -g @openai/codex` (or `mise install` in the Wisp repo), or set ZEDPILOT_CODEX_PATH."
         }
         HarnessKind::CopilotCli => {
-            "Install with `npm i -g @github/copilot` (or `mise install` in the Zedpilot repo), or set ZEDPILOT_COPILOT_PATH."
+            "Install with `npm i -g @github/copilot` (or `mise install` in the Wisp repo), or set ZEDPILOT_COPILOT_PATH."
         }
     }
 }

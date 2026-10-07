@@ -6,6 +6,8 @@ pub const DEVICE_CODE_URL: &str = "https://github.com/login/device/code";
 pub const ACCESS_TOKEN_URL: &str = "https://github.com/login/oauth/access_token";
 pub const COPILOT_TOKEN_URL: &str = "https://api.github.com/copilot_internal/v2/token";
 pub const GITHUB_USER_URL: &str = "https://api.github.com/user";
+/// Plan and quota snapshots (premium requests, chat, completions).
+pub const COPILOT_USER_URL: &str = "https://api.github.com/copilot_internal/user";
 pub const DEFAULT_API_BASE: &str = "https://api.githubcopilot.com";
 
 pub const EDITOR_VERSION: &str = "vscode/1.104.0";

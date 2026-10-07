@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use agent_core::{HarnessKind, SlashCommand};
+use agent_core::{HarnessKind, ImageData, SlashCommand};
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -43,6 +43,9 @@ pub enum ChatItem {
         name: String,
         input: Value,
         result: Option<String>,
+        /// Pictures the tool returned.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<SavedImage>,
         is_error: bool,
         nested: bool,
     },
@@ -71,6 +74,12 @@ pub enum ChatItem {
         num_turns: u64,
         input_tokens: u64,
         output_tokens: u64,
+        /// Part of `input_tokens` read from the prompt cache.
+        #[serde(default)]
+        cached_tokens: u64,
+        /// When the turn ended (missing in older transcripts).
+        #[serde(default)]
+        at: Option<DateTime<Utc>>,
     },
     Notice {
         kind: NoticeKind,
@@ -80,12 +89,23 @@ pub enum ChatItem {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SessionRecord {
+    #[serde(default)]
+    pub ticket_stage: Option<crate::kanban::Stage>,
+    #[serde(default)]
+    pub final_plan: Option<String>,
+    #[serde(default)]
+    pub project_master: bool,
+    #[serde(default)]
+    pub workflow_blocked: bool,
     pub id: String,
     pub title: String,
     pub cwd: PathBuf,
-    /// The project this session belongs to; its `cwd` is the project's path.
+    /// Owning project. Ticket sessions use a worktree; Master uses the project path.
     #[serde(default)]
     pub project_id: Option<String>,
+    /// Persistent agent ownership; agent transcripts remain local.
+    #[serde(default)]
+    pub agent_id: Option<String>,
     /// The agent CLI; fixed once the conversation has started.
     #[serde(default)]
     pub harness: HarnessKind,
@@ -125,8 +145,13 @@ impl SessionRecord {
         Self {
             id: uuid::Uuid::new_v4().to_string(),
             title: "New session".into(),
+            ticket_stage: None,
+            final_plan: None,
+            project_master: false,
+            workflow_blocked: false,
             cwd: project.path.clone(),
             project_id: Some(project.id.clone()),
+            agent_id: None,
             harness: defaults.harness,
             provider: defaults.provider,
             model: defaults.model,
@@ -142,6 +167,12 @@ impl SessionRecord {
 /// A named folder the user works in; sessions are listed under it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProjectRecord {
+    #[serde(default)]
+    pub master_session_id: Option<String>,
+    #[serde(default)]
+    pub target_branch: Option<String>,
+    #[serde(default = "default_remote")]
+    pub remote: String,
     pub id: String,
     pub name: String,
     pub path: PathBuf,
@@ -151,12 +182,19 @@ pub struct ProjectRecord {
     pub collapsed: bool,
 }
 
+fn default_remote() -> String {
+    "origin".into()
+}
+
 impl ProjectRecord {
     pub fn new(name: String, path: PathBuf) -> Self {
         Self {
             id: uuid::Uuid::new_v4().to_string(),
             name,
             path,
+            master_session_id: None,
+            target_branch: None,
+            remote: default_remote(),
             created_at: Utc::now(),
             collapsed: false,
         }
@@ -172,6 +210,9 @@ pub fn assign_projects(
 ) -> Vec<usize> {
     let mut changed = Vec::new();
     for (ix, session) in sessions.iter_mut().enumerate() {
+        if session.agent_id.is_some() {
+            continue;
+        }
         let known = session
             .project_id
             .as_ref()
@@ -224,6 +265,8 @@ pub struct Settings {
     #[serde(default, skip_serializing)]
     last_mode: Option<String>,
     pub active_session: Option<String>,
+    #[serde(default)]
+    pub active_board: Option<String>,
     /// The most recent slash-command list per harness, shown until the
     /// active session's own process reports one.
     #[serde(default)]
@@ -235,7 +278,33 @@ pub struct Settings {
     pub clone_dir: Option<PathBuf>,
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_DATA_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) struct TestDataDir(Option<PathBuf>);
+
+#[cfg(test)]
+impl TestDataDir {
+    pub fn new(path: PathBuf) -> Self {
+        Self(TEST_DATA_DIR.with(|current| current.replace(Some(path))))
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestDataDir {
+    fn drop(&mut self) {
+        TEST_DATA_DIR.with(|current| current.replace(self.0.take()));
+    }
+}
+
 pub fn data_dir() -> PathBuf {
+    #[cfg(test)]
+    if let Some(path) = TEST_DATA_DIR.with(|current| current.borrow().clone()) {
+        return path;
+    }
     std::env::var_os("ZEDPILOT_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
@@ -250,11 +319,54 @@ pub fn runtime_dir() -> PathBuf {
     data_dir().join("run")
 }
 
+/// An image saved under [`images_dir`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedImage {
+    pub path: PathBuf,
+    pub width: u32,
+    pub height: u32,
+}
+
+fn images_dir() -> PathBuf {
+    data_dir().join("images")
+}
+
+/// Saves a tool's base64 image under [`images_dir`], named by its content so
+/// the same picture is stored once.
+pub fn save_image(image: &ImageData) -> Result<SavedImage> {
+    use base64::Engine as _;
+    use std::hash::{Hash as _, Hasher as _};
+
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(image.data.trim())
+        .context("Image isn't valid base64")?;
+    let size = imagesize::blob_size(&bytes).context("Unreadable image")?;
+    let ext = match image.media_type.as_str() {
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/svg+xml" => "svg",
+        "image/bmp" => "bmp",
+        _ => "png",
+    };
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    let path = images_dir().join(format!("{:016x}.{ext}", hasher.finish()));
+    if !path.exists() {
+        write_atomic(&path, &bytes)?;
+    }
+    Ok(SavedImage {
+        path,
+        width: size.width as u32,
+        height: size.height as u32,
+    })
+}
+
 fn sessions_dir() -> PathBuf {
     data_dir().join("sessions")
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -276,6 +388,41 @@ pub fn delete_session(id: &str) -> Result<()> {
         std::fs::remove_file(path)?;
     }
     Ok(())
+}
+
+/// Copilot CLI's token use with the Copilot provider since `since`, from
+/// Wisp's transcripts (Copilot CLI keeps no token log of its own).
+pub fn copilot_tally(since: DateTime<Utc>) -> providers::api_cost::Tally {
+    use providers::api_cost::{Tally, TokenCount};
+    let mut tally = Tally::default();
+    for record in load_sessions() {
+        if record.provider != providers::COPILOT_ID || record.harness != HarnessKind::CopilotCli {
+            continue;
+        }
+        let model = record.model.clone().unwrap_or_else(|| "unknown".into());
+        for item in &record.items {
+            if let ChatItem::Result {
+                input_tokens,
+                output_tokens,
+                cached_tokens,
+                at: Some(at),
+                ..
+            } = item
+                && *at >= since
+            {
+                tally.add(
+                    &model,
+                    TokenCount {
+                        input: input_tokens.saturating_sub(*cached_tokens),
+                        output: *output_tokens,
+                        cache_read: *cached_tokens,
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+    }
+    tally
 }
 
 pub fn load_sessions() -> Vec<SessionRecord> {
@@ -319,7 +466,9 @@ impl Settings {
     /// Moves settings of older versions (Claude Code only) to their new place.
     fn migrate(mut self) -> Self {
         if let Some(mode) = self.last_mode.take() {
-            self.last_modes.entry(HarnessKind::ClaudeCode).or_insert(mode);
+            self.last_modes
+                .entry(HarnessKind::ClaudeCode)
+                .or_insert(mode);
         }
         let commands = std::mem::take(&mut self.last_commands);
         if !commands.is_empty() {
@@ -402,6 +551,20 @@ mod tests {
         let back = serde_json::to_value(&s).unwrap();
         assert!(back.get("last_mode").is_none());
         assert_eq!(back["last_modes"]["claude-code"], "Plan");
+    }
+
+    #[test]
+    fn agent_sessions_remain_independent_of_projects() {
+        let mut agent = session("/r/agent", None);
+        agent.agent_id = Some("agent-1".into());
+        let mut records = vec![agent];
+        let mut projects = Vec::new();
+        assert!(assign_projects(&mut projects, &mut records).is_empty());
+        assert!(projects.is_empty());
+        assert!(records[0].project_id.is_none());
+        let restored: SessionRecord =
+            serde_json::from_slice(&serde_json::to_vec(&records[0]).unwrap()).unwrap();
+        assert_eq!(restored.agent_id.as_deref(), Some("agent-1"));
     }
 
     #[test]

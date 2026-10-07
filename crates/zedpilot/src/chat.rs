@@ -1,23 +1,26 @@
 //! Rendering of transcript rows.
 
+use gpui_kit::base::TextView;
+use gpui_kit::component::StyledExt as _;
+use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     message_scroller::MessageScroller,
     spinner::Spinner,
-    text::TextView,
     v_flex,
 };
-use gpui_kit::component::{Disableable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
 
 use crate::{
-    harnesses,
+    design, harnesses,
+    markdown::{markdown, plain_text_markdown},
+    question_card::QuestionCard,
     session::{PermissionChoice, Session, pretty_json, tool_summary},
-    store::{ChatItem, Decision, NoticeKind},
+    store::{ChatItem, Decision, NoticeKind, SavedImage},
 };
 
 /// A bounded viewport allows GPUI to cache the transcript's layout and paint.
@@ -43,6 +46,8 @@ impl Render for Session {
                 .size_full()
                 .items_center()
                 .justify_center()
+                .gap_3()
+                .child(crate::assets::app_logo(px(48.)).opacity(0.6))
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
                 .child(format!(
@@ -56,13 +61,13 @@ impl Render for Session {
         MessageScroller::new(
             SharedString::from(format!("scroller-{}", self.record.id)),
             self.scroller.clone(),
-            move |ix, _, cx| {
+            move |ix, window, cx| {
                 let gap = gap_before(&session, ix, cx);
                 div().w_full().flex().justify_center().px_4().pt(gap).child(
                     div()
                         .w_full()
                         .max_w(px(860.))
-                        .child(render_item(&session, ix, cx)),
+                        .child(render_item(&session, ix, window, cx)),
                 )
             },
         )
@@ -73,6 +78,35 @@ impl Render for Session {
 }
 
 const MAX_BLOCK_CHARS: usize = 6000;
+
+/// Largest size a tool's image is shown at; click it for the full picture.
+const THUMBNAIL: Size<f32> = Size {
+    width: 560.,
+    height: 320.,
+};
+
+/// A tool's image at most [`THUMBNAIL`] big, opening in the system viewer.
+fn thumbnail(id: SharedString, image: &SavedImage, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let (w, h) = (image.width.max(1) as f32, image.height.max(1) as f32);
+    let scale = (THUMBNAIL.width / w).min(THUMBNAIL.height / h).min(1.);
+    let path = image.path.clone();
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.border)
+        .overflow_hidden()
+        .cursor_pointer()
+        .hover(|s| s.border_color(theme.ring))
+        .child(img(image.path.clone()).w(px(w * scale)).h(px(h * scale)))
+        .on_click(move |_, _, _| {
+            if let Err(err) = open::that(&path) {
+                tracing::warn!("Couldn't open {}: {err}", path.display());
+            }
+        })
+}
 
 fn clip(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
@@ -135,7 +169,12 @@ pub fn gap_before(session: &Entity<Session>, ix: usize, cx: &App) -> Pixels {
     }
 }
 
-pub fn render_item(session: &Entity<Session>, ix: usize, cx: &mut App) -> AnyElement {
+pub fn render_item(
+    session: &Entity<Session>,
+    ix: usize,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let s = session.read(cx);
     let Some(item) = s.record.items.get(ix).cloned() else {
         return div().into_any_element();
@@ -144,7 +183,9 @@ pub fn render_item(session: &Entity<Session>, ix: usize, cx: &mut App) -> AnyEle
     let busy = s.is_busy();
     let sid = s.record.id.clone();
     let harness = s.record.harness;
+    let cwd = s.record.cwd.clone();
     let theme = cx.theme().clone();
+    let brand = design::brand(cx);
 
     let toggle = {
         let session = session.clone();
@@ -154,29 +195,52 @@ pub fn render_item(session: &Entity<Session>, ix: usize, cx: &mut App) -> AnyEle
     };
 
     match item {
-        ChatItem::User { text } => h_flex()
-            .w_full()
-            .justify_end()
-            .child(
-                div()
-                    .max_w(relative(0.85))
-                    .px_3()
-                    .py_2()
-                    .rounded(theme.radius_lg)
-                    .bg(theme.secondary)
-                    .text_color(theme.secondary_foreground)
-                    .text_sm()
-                    .child(text),
-            )
-            .into_any_element(),
+        ChatItem::User { text } => {
+            let group = SharedString::from(format!("user-{sid}-{ix}"));
+            v_flex()
+                .group(group.clone())
+                .w_full()
+                .items_end()
+                .gap_1()
+                .child(
+                    div()
+                        .max_w(relative(0.85))
+                        .px_3()
+                        .py_2()
+                        .rounded(theme.radius_lg)
+                        .bg(theme.muted)
+                        .text_color(theme.foreground)
+                        .text_sm()
+                        .child(
+                            TextView::markdown(
+                                SharedString::from(format!("user-text-{sid}-{ix}")),
+                                plain_text_markdown(&text),
+                            )
+                            .selectable(true),
+                        ),
+                )
+                // Shown while the pointer is over the message.
+                .child(
+                    div()
+                        .opacity(0.)
+                        .group_hover(group, |s| s.opacity(1.))
+                        .child(
+                            Clipboard::new(SharedString::from(format!("user-copy-{sid}-{ix}")))
+                                .tooltip("Copy message")
+                                .value(text),
+                        ),
+                )
+                .into_any_element()
+        }
 
         ChatItem::Assistant { text } => div()
             .w_full()
             .text_sm()
-            .child(
-                TextView::markdown(SharedString::from(format!("md-{sid}-{ix}")), text)
-                    .selectable(true),
-            )
+            .child(markdown(
+                SharedString::from(format!("md-{sid}-{ix}")),
+                text,
+                &cwd,
+            ))
             .into_any_element(),
 
         ChatItem::Thinking { text } => v_flex()
@@ -219,6 +283,7 @@ pub fn render_item(session: &Entity<Session>, ix: usize, cx: &mut App) -> AnyEle
             name,
             input,
             result,
+            images,
             is_error,
             nested,
             ..
@@ -249,10 +314,8 @@ pub fn render_item(session: &Entity<Session>, ix: usize, cx: &mut App) -> AnyEle
                         .w_full()
                         .gap_2()
                         .px_2()
-                        .py_0p5()
+                        .py_1()
                         .rounded(theme.radius)
-                        .border_1()
-                        .border_color(theme.border)
                         .cursor_pointer()
                         .hover(|s| s.bg(theme.muted))
                         .text_xs()
@@ -283,6 +346,13 @@ pub fn render_item(session: &Entity<Session>, ix: usize, cx: &mut App) -> AnyEle
                         )
                         .on_click(toggle),
                 )
+                .when(!images.is_empty(), |d| {
+                    d.child(h_flex().flex_wrap().gap_2().pl_2().children(
+                        images.iter().enumerate().map(|(i, image)| {
+                            thumbnail(format!("tool-image-{sid}-{ix}-{i}").into(), image, cx)
+                        }),
+                    ))
+                })
                 .when(expanded, |d| {
                     d.child(
                         v_flex()
@@ -327,11 +397,7 @@ pub fn render_item(session: &Entity<Session>, ix: usize, cx: &mut App) -> AnyEle
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(
-                            Icon::new(IconName::TriangleAlert)
-                                .small()
-                                .text_color(theme.warning),
-                        )
+                        .child(icon_tile(IconName::SquareTerminal, &brand))
                         .child(div().font_semibold().child(format!("Allow {tool_name}?"))),
                 )
                 .child(mono_block(
@@ -356,6 +422,7 @@ pub fn render_item(session: &Entity<Session>, ix: usize, cx: &mut App) -> AnyEle
                                 Button::new(("always", ix))
                                     .label("Always allow")
                                     .small()
+                                    .secondary()
                                     .on_click(respond(PermissionChoice::AllowAlways)),
                             )
                         })
@@ -392,15 +459,22 @@ pub fn render_item(session: &Entity<Session>, ix: usize, cx: &mut App) -> AnyEle
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(Icon::new(IconName::Map).small().text_color(theme.info))
-                        .child(div().font_semibold().child("Plan ready for review")),
+                        .child(icon_tile(IconName::Map, &brand))
+                        .child(div().font_semibold().child(
+                            if session.read(cx).record.ticket_stage
+                                == Some(crate::kanban::Stage::Planning)
+                            {
+                                "Plan ready · move ticket to In Progress"
+                            } else {
+                                "Plan ready for review"
+                            },
+                        )),
                 )
-                .child(
-                    div().text_sm().child(
-                        TextView::markdown(SharedString::from(format!("plan-{sid}-{ix}")), plan)
-                            .selectable(true),
-                    ),
-                )
+                .child(div().text_sm().child(markdown(
+                    SharedString::from(format!("plan-{sid}-{ix}")),
+                    plan,
+                    &cwd,
+                )))
                 .child(if pending {
                     // Most autonomous first; the plan mode itself is what
                     // "Keep planning" stays in.
@@ -411,6 +485,10 @@ pub fn render_item(session: &Entity<Session>, ix: usize, cx: &mut App) -> AnyEle
                         .into_iter()
                         .rev()
                         .filter(|m| Some(&m.id) != plan_mode.as_ref())
+                        .filter(|_| {
+                            session.read(cx).record.ticket_stage
+                                != Some(crate::kanban::Stage::Planning)
+                        })
                         .collect();
                     h_flex()
                         .gap_2()
@@ -419,7 +497,7 @@ pub fn render_item(session: &Entity<Session>, ix: usize, cx: &mut App) -> AnyEle
                             Button::new(SharedString::from(format!("plan-{ix}-{}", m.id)))
                                 .label(format!("Approve · {}", m.label))
                                 .small()
-                                .when(i == 0, |b| b.primary())
+                                .map(|b| if i == 0 { b.primary() } else { b.secondary() })
                                 .on_click(respond(Some(m.id)))
                         }))
                         .child(
@@ -436,76 +514,14 @@ pub fn render_item(session: &Entity<Session>, ix: usize, cx: &mut App) -> AnyEle
                 .into_any_element()
         }
 
-        ChatItem::Question {
-            input,
-            answers,
-            decision,
-            ..
-        } => {
-            let pending = decision == Decision::Pending;
-            let questions = input
-                .get("questions")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            let mut body = card(&theme, pending).child(
-                h_flex()
-                    .gap_2()
-                    .child(Icon::new(IconName::Info).small().text_color(theme.info))
-                    .child(
-                        div()
-                            .font_semibold()
-                            .child(format!("{} has a question", harness.label())),
-                    ),
-            );
-            for (q, question) in questions.iter().enumerate() {
-                let text = question
-                    .get("question")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let chosen = answers.get(q).cloned().flatten();
-                let options = question
-                    .get("options")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                let mut row = h_flex().gap_2().flex_wrap();
-                for (o, option) in options.iter().enumerate() {
-                    let label = option
-                        .get("label")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let selected = chosen.as_deref() == Some(label.as_str());
-                    let session = session.clone();
-                    let value = label.clone();
-                    row = row.child(
-                        Button::new(SharedString::from(format!("q-{ix}-{q}-{o}")))
-                            .label(label)
-                            .small()
-                            .when(selected, |b| b.primary())
-                            .disabled(!pending)
-                            .tooltip(
-                                option
-                                    .get("description")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .to_string(),
-                            )
-                            .on_click(move |_, _, cx| {
-                                session.update(cx, |s, cx| {
-                                    s.answer_question(ix, q, value.clone(), cx)
-                                });
-                            }),
-                    );
-                }
-                body = body.child(div().text_sm().child(text)).child(row);
-            }
-            if !pending {
-                body = body.child(decided(&theme, decision));
-            }
-            body.into_any_element()
+        ChatItem::Question { input, .. } => {
+            let session = session.clone();
+            let key = SharedString::from(format!("question-{sid}-{ix}"));
+            window
+                .use_keyed_state(key, cx, |window, cx| {
+                    QuestionCard::new(session, ix, &input, window, cx)
+                })
+                .into_any_element()
         }
 
         ChatItem::Result {
@@ -514,6 +530,7 @@ pub fn render_item(session: &Entity<Session>, ix: usize, cx: &mut App) -> AnyEle
             num_turns,
             input_tokens,
             output_tokens,
+            ..
         } => h_flex()
             .w_full()
             .justify_center()
@@ -563,7 +580,8 @@ pub fn render_item(session: &Entity<Session>, ix: usize, cx: &mut App) -> AnyEle
     }
 }
 
-fn card(theme: &gpui_kit::component::Theme, pending: bool) -> Div {
+/// A flat card: hairline border, orange while it waits for the user.
+pub(crate) fn card(theme: &gpui_kit::component::Theme, pending: bool) -> Div {
     v_flex()
         .w_full()
         .gap_2()
@@ -571,7 +589,7 @@ fn card(theme: &gpui_kit::component::Theme, pending: bool) -> Div {
         .rounded(theme.radius_lg)
         .border_1()
         .border_color(if pending {
-            theme.warning.opacity(0.7)
+            Hsla::from(rgb(design::ACCENT)).opacity(0.55)
         } else {
             theme.border
         })
@@ -579,7 +597,20 @@ fn card(theme: &gpui_kit::component::Theme, pending: bool) -> Div {
         .text_color(theme.foreground)
 }
 
-fn decided(theme: &gpui_kit::component::Theme, decision: Decision) -> AnyElement {
+/// A small icon on a soft orange tile, heading a card.
+pub(crate) fn icon_tile(icon: IconName, brand: &design::Brand) -> Div {
+    div()
+        .size(px(22.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .bg(brand.accent_soft)
+        .child(Icon::new(icon).xsmall().text_color(brand.accent_text))
+}
+
+pub(crate) fn decided(theme: &gpui_kit::component::Theme, decision: Decision) -> AnyElement {
     div()
         .text_xs()
         .text_color(theme.muted_foreground)

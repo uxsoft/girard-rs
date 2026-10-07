@@ -77,6 +77,7 @@ async fn main() -> Result<()> {
             model.clone().unwrap_or_default(),
         )]),
         runtime_dir: cwd.join(".run"),
+        mcp_servers: vec![],
         extra_args: vec![],
     })?;
     proc.send_user_message(&prompt);

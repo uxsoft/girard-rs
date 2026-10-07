@@ -1,0 +1,618 @@
+//! The "MCP servers" settings tab: the servers every harness gets, with a
+//! form to add or edit one.
+
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, IconName, Sizable as _, Theme,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    input::{Input, InputEvent, InputState},
+    switch::Switch,
+    v_flex,
+};
+use gpui_kit::component::{Disableable as _, StyledExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::mcp::{McpDraft, McpHub, McpKind, McpServerConfig};
+
+/// A warning when secrets only last until reboot: Linux without a Secret
+/// Service (GNOME Keyring, or KWallet with its Secret Service enabled).
+pub fn keychain_warning(theme: &Theme) -> Option<AnyElement> {
+    if secrets::is_persistent() {
+        return None;
+    }
+    Some(
+        h_flex()
+            .gap_2()
+            .items_start()
+            .p_2()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.warning)
+            .text_xs()
+            .child(
+                Icon::new(IconName::TriangleAlert)
+                    .small()
+                    .text_color(theme.warning),
+            )
+            .child(div().flex_1().min_w_0().whitespace_normal().child(
+                "No system keyring (Secret Service) is running, so API keys and MCP values \
+                 are kept in memory and forgotten when you restart the computer. Install \
+                 GNOME Keyring, or enable KWallet's Secret Service, to keep them.",
+            ))
+            .into_any_element(),
+    )
+}
+
+/// One env var (stdio) or header (HTTP) in the form.
+struct ValueRow {
+    name: Entity<InputState>,
+    value: Entity<InputState>,
+    /// The stored name, if the row was loaded from an existing server; an
+    /// empty value then keeps the stored one.
+    stored: Option<String>,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// Adding or editing a server.
+struct McpForm {
+    /// The server being edited; `None` when adding one.
+    id: Option<String>,
+    kind: McpKind,
+    name: Entity<InputState>,
+    /// Command and arguments, shell-quoted.
+    command: Entity<InputState>,
+    url: Entity<InputState>,
+    values: Vec<ValueRow>,
+    /// Keeps row element ids stable as rows come and go.
+    next_row: usize,
+    row_ids: Vec<usize>,
+    error: Option<String>,
+    saving: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+pub struct McpSettings {
+    hub: Entity<McpHub>,
+    form: Option<McpForm>,
+    pub read_only: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl McpSettings {
+    pub fn new(hub: Entity<McpHub>, cx: &mut Context<Self>) -> Self {
+        let observe = cx.observe(&hub, |_, _, cx| cx.notify());
+        Self {
+            hub,
+            form: None,
+            read_only: false,
+            _subscriptions: vec![observe],
+        }
+    }
+
+    fn input(
+        placeholder: &str,
+        value: String,
+        masked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        let placeholder = placeholder.to_string();
+        cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(placeholder)
+                .masked(masked)
+                .default_value(value)
+        })
+    }
+
+    /// Clears the error on edits and saves on Enter.
+    fn watch(
+        state: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe_in(state, window, |this, _, event, window, cx| match event {
+            InputEvent::Change => {
+                if let Some(form) = &mut this.form
+                    && form.error.take().is_some()
+                {
+                    cx.notify();
+                }
+            }
+            InputEvent::PressEnter { .. } => this.save(window, cx),
+            _ => {}
+        })
+    }
+
+    fn value_row(
+        name: String,
+        stored: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> ValueRow {
+        let value_placeholder = if stored {
+            "Value (leave empty to keep the current one)"
+        } else {
+            "Value"
+        };
+        let name_state = Self::input("NAME", name.clone(), false, window, cx);
+        let value = Self::input(value_placeholder, String::new(), true, window, cx);
+        ValueRow {
+            _subscriptions: vec![
+                Self::watch(&name_state, window, cx),
+                Self::watch(&value, window, cx),
+            ],
+            name: name_state,
+            value,
+            stored: stored.then_some(name),
+        }
+    }
+
+    fn open_form(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
+        let existing = id
+            .as_deref()
+            .and_then(|id| self.hub.read(cx).server(id).cloned());
+        let get = |f: fn(&McpServerConfig) -> String| existing.as_ref().map(f).unwrap_or_default();
+        let name = Self::input(
+            "Name, e.g. GitHub",
+            get(|s| s.name.clone()),
+            false,
+            window,
+            cx,
+        );
+        let command = Self::input(
+            "Command, e.g. npx -y @modelcontextprotocol/server-github",
+            existing
+                .as_ref()
+                .filter(|s| s.kind == McpKind::Stdio)
+                .map(McpServerConfig::summary)
+                .unwrap_or_default(),
+            false,
+            window,
+            cx,
+        );
+        let url = Self::input(
+            "URL, e.g. https://mcp.example.com/mcp",
+            get(|s| s.url.clone()),
+            false,
+            window,
+            cx,
+        );
+        let values: Vec<ValueRow> = existing
+            .iter()
+            .flat_map(|s| s.value_names.clone())
+            .map(|name| Self::value_row(name, true, window, cx))
+            .collect();
+        let subscriptions = [&name, &command, &url]
+            .into_iter()
+            .map(|state| Self::watch(state, window, cx))
+            .collect();
+        name.update(cx, |i, cx| i.focus(window, cx));
+        let rows = values.len();
+        self.form = Some(McpForm {
+            id,
+            kind: existing.as_ref().map_or(McpKind::Stdio, |s| s.kind),
+            name,
+            command,
+            url,
+            values,
+            next_row: rows,
+            row_ids: (0..rows).collect(),
+            error: None,
+            saving: false,
+            _subscriptions: subscriptions,
+        });
+        cx.notify();
+    }
+
+    fn add_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let row = Self::value_row(String::new(), false, window, cx);
+        row.name.update(cx, |i, cx| i.focus(window, cx));
+        if let Some(form) = &mut self.form {
+            form.values.push(row);
+            form.row_ids.push(form.next_row);
+            form.next_row += 1;
+        }
+        cx.notify();
+    }
+
+    fn remove_row(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(form) = &mut self.form
+            && ix < form.values.len()
+        {
+            form.values.remove(ix);
+            form.row_ids.remove(ix);
+            cx.notify();
+        }
+    }
+
+    /// The form's contents as a draft, or what's wrong with them.
+    fn draft(form: &McpForm, cx: &App) -> Result<McpDraft, String> {
+        let text = |state: &Entity<InputState>| state.read(cx).value().trim().to_string();
+        let name = text(&form.name);
+        if name.is_empty() {
+            return Err("Enter a name.".into());
+        }
+        let (mut command, mut args, mut url) = (String::new(), Vec::new(), String::new());
+        match form.kind {
+            McpKind::Stdio => {
+                let mut words = shlex::split(&text(&form.command))
+                    .ok_or("The command has an unmatched quote.")?
+                    .into_iter();
+                command = words
+                    .next()
+                    .ok_or("Enter the command that starts the server.")?;
+                args = words.collect();
+            }
+            McpKind::Http => {
+                url = text(&form.url);
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    return Err("The URL must start with http:// or https://.".into());
+                }
+            }
+        }
+        let what = match form.kind {
+            McpKind::Stdio => "variable",
+            McpKind::Http => "header",
+        };
+        let mut values: Vec<(String, Option<String>)> = Vec::new();
+        for row in &form.values {
+            let row_name = text(&row.name);
+            let value = row.value.read(cx).value().to_string();
+            if row_name.is_empty() {
+                if value.is_empty() {
+                    continue;
+                }
+                return Err(format!("Give every {what} a name."));
+            }
+            if values.iter().any(|(n, _)| *n == row_name) {
+                return Err(format!("The {what} {row_name} is listed twice."));
+            }
+            let keep = value.is_empty() && row.stored.as_deref() == Some(row_name.as_str());
+            values.push((row_name, (!keep).then_some(value)));
+        }
+        Ok(McpDraft {
+            name,
+            kind: form.kind,
+            command,
+            args,
+            url,
+            values,
+        })
+    }
+
+    fn save(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
+        let Some(form) = &mut self.form else {
+            return;
+        };
+        if form.saving {
+            return;
+        }
+        let draft = match Self::draft(form, cx) {
+            Ok(draft) => draft,
+            Err(err) => {
+                form.error = Some(err);
+                cx.notify();
+                return;
+            }
+        };
+        form.saving = true;
+        let id = form.id.clone();
+        let task = self.hub.update(cx, |hub, cx| hub.save(id, draft, cx));
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => this.form = None,
+                    Err(err) => {
+                        if let Some(form) = &mut this.form {
+                            form.saving = false;
+                            form.error = Some(format!("{err:#}"));
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    // MARK: Rendering
+
+    /// A server's card; `busy` while a form is open.
+    fn render_server(
+        &self,
+        s: &McpServerConfig,
+        busy: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = s.id.clone();
+        let btn = |suffix: &str| SharedString::from(format!("mcp-{suffix}-{id}"));
+        let problem = self.hub.read(cx).problem(&s.id);
+        let (toggle_id, edit_id, remove_id) = (id.clone(), id.clone(), id.clone());
+        h_flex()
+            .gap_3()
+            .p_3()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                Icon::new(match s.kind {
+                    McpKind::Stdio => Lucide::SquareTerminal,
+                    McpKind::Http => Lucide::Globe,
+                })
+                .text_color(theme.muted_foreground),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(div().font_semibold().text_sm().child(s.name.clone()))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(theme.muted_foreground)
+                            .truncate()
+                            .child(s.summary()),
+                    )
+                    .when(!s.value_names.is_empty(), |d| {
+                        d.child(
+                            h_flex()
+                                .gap_1()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(Icon::new(Lucide::KeyRound).xsmall())
+                                .child(s.value_names.join(", ")),
+                        )
+                    })
+                    .when_some(problem, |d, problem| {
+                        d.child(div().text_xs().text_color(theme.danger).child(problem))
+                    }),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .flex_shrink_0()
+                    .child(
+                        Switch::new(btn("enabled"))
+                            .checked(s.enabled)
+                            .small()
+                            .tooltip(if s.enabled { "Enabled" } else { "Disabled" })
+                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                this.hub
+                                    .update(cx, |h, cx| h.set_enabled(&toggle_id, *checked, cx))
+                            })),
+                    )
+                    .child(
+                        Button::new(btn("edit"))
+                            .label("Edit")
+                            .xsmall()
+                            .ghost()
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_form(Some(edit_id.clone()), window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new(btn("remove"))
+                            .icon(IconName::Delete)
+                            .xsmall()
+                            .ghost()
+                            .tooltip("Remove server")
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.hub.update(cx, |h, cx| h.remove(&remove_id, cx))
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_form(&self, form: &McpForm, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let label = |text: &'static str| {
+            div()
+                .w(px(88.))
+                .flex_shrink_0()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(text)
+        };
+        let kind_button = |kind: McpKind, text: &'static str| {
+            Button::new(SharedString::from(format!("mcp-kind-{text}")))
+                .label(text)
+                .xsmall()
+                .map(|b| {
+                    if form.kind == kind {
+                        b.primary()
+                    } else {
+                        b.ghost()
+                    }
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(form) = &mut this.form {
+                        form.kind = kind;
+                        form.error = None;
+                        cx.notify();
+                    }
+                }))
+        };
+        let (values_label, add_label) = match form.kind {
+            McpKind::Stdio => ("Environment", "Add variable"),
+            McpKind::Http => ("Headers", "Add header"),
+        };
+        let rows = form.values.iter().enumerate().map(|(ix, row)| {
+            let row_id = form.row_ids[ix];
+            h_flex()
+                .gap_1()
+                .child(div().w(px(160.)).child(Input::new(&row.name).small()))
+                .child(
+                    div()
+                        .flex_1()
+                        .child(Input::new(&row.value).small().mask_toggle()),
+                )
+                .child(
+                    Button::new(("mcp-row-remove", row_id))
+                        .icon(IconName::Minus)
+                        .xsmall()
+                        .ghost()
+                        .tooltip("Remove")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let ix = this
+                                .form
+                                .as_ref()
+                                .and_then(|f| f.row_ids.iter().position(|id| *id == row_id));
+                            if let Some(ix) = ix {
+                                this.remove_row(ix, cx);
+                            }
+                        })),
+                )
+        });
+        v_flex()
+            .gap_2()
+            .p_3()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.ring)
+            .child(div().font_semibold().text_sm().child(if form.id.is_some() {
+                "Edit MCP server"
+            } else {
+                "Add MCP server"
+            }))
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(label("Transport"))
+                    .child(kind_button(McpKind::Stdio, "Local command"))
+                    .child(kind_button(McpKind::Http, "Remote URL")),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(label("Name"))
+                    .child(Input::new(&form.name).small()),
+            )
+            .child(match form.kind {
+                McpKind::Stdio => h_flex()
+                    .gap_1()
+                    .child(label("Command"))
+                    .child(Input::new(&form.command).small()),
+                McpKind::Http => h_flex()
+                    .gap_1()
+                    .child(label("URL"))
+                    .child(Input::new(&form.url).small()),
+            })
+            .child(
+                h_flex()
+                    .gap_1()
+                    .items_start()
+                    .child(label(values_label).pt_1())
+                    .child(
+                        v_flex().flex_1().gap_1().children(rows).child(
+                            h_flex().child(
+                                Button::new("mcp-row-add")
+                                    .icon(IconName::Plus)
+                                    .label(add_label)
+                                    .xsmall()
+                                    .ghost()
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.add_row(window, cx)),
+                                    ),
+                            ),
+                        ),
+                    ),
+            )
+            .when_some(form.error.clone(), |d, err| {
+                d.child(div().text_xs().text_color(theme.danger).child(err))
+            })
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("mcp-cancel")
+                            .label("Cancel")
+                            .small()
+                            .ghost()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.form = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("mcp-save")
+                            .label(if form.id.is_some() {
+                                "Save"
+                            } else {
+                                "Add server"
+                            })
+                            .small()
+                            .primary()
+                            .loading(form.saving)
+                            .disabled(self.read_only)
+                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for McpSettings {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let servers = self.hub.read(cx).servers().to_vec();
+        let form = self.form.take();
+        let mut list = v_flex()
+            .gap_2()
+            .child(div().text_sm().text_color(theme.muted_foreground).child(
+                "MCP servers give the agents extra tools. Enabled servers are passed to \
+                     Claude Code, Codex and Copilot CLI when a session starts. Environment \
+                     variable and header values are kept in the system keychain.",
+            ))
+            .children(keychain_warning(&theme));
+        for s in &servers {
+            let editing = form
+                .as_ref()
+                .is_some_and(|f| f.id.as_deref() == Some(&s.id));
+            list = list.child(match &form {
+                Some(form) if editing => self.render_form(form, &theme, cx),
+                _ => self.render_server(s, form.is_some() || self.read_only, &theme, cx),
+            });
+        }
+        match &form {
+            Some(form) if form.id.is_none() => {
+                list = list.child(self.render_form(form, &theme, cx))
+            }
+            Some(_) => {}
+            None => {
+                list = list.child(
+                    h_flex().child(
+                        Button::new("mcp-add")
+                            .icon(IconName::Plus)
+                            .label("Add MCP server")
+                            .disabled(self.read_only)
+                            .small()
+                            .secondary()
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_form(None, window, cx)),
+                            ),
+                    ),
+                )
+            }
+        }
+        self.form = form;
+        list
+    }
+}

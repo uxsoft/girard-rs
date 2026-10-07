@@ -5,10 +5,11 @@
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Instant};
 
 use agent_core::{
-    AgentProcess, Binding, ContentBlock, Event, EventStream, Harness, HarnessKind, ModeInfo,
-    PermissionDecision, PermissionRequest, ResultInfo, SlashCommand, SpawnRequest, ToolResult,
-    Usage, WireApi,
+    AgentProcess, Binding, ContentBlock, Event, EventStream, Harness, HarnessKind, ImageData,
+    McpServer, McpTransport, ModeInfo, PermissionDecision, PermissionRequest, ResultInfo,
+    SlashCommand, SpawnRequest, ToolResult, Usage, WireApi,
     rpc::{Incoming, RpcClient},
+    unique_keys,
 };
 use anyhow::{Result, bail};
 use futures::channel::mpsc as fmpsc;
@@ -22,7 +23,11 @@ pub fn find_copilot_binary() -> Option<PathBuf> {
 const MODE_URI: &str = "https://agentclientprotocol.com/protocol/session-modes#";
 
 const MODES: [(&str, &str, &str); 3] = [
-    ("agent", "Agent", "Ask before running commands or editing files"),
+    (
+        "agent",
+        "Agent",
+        "Ask before running commands or editing files",
+    ),
     ("plan", "Plan", "Plan multi-step work before making changes"),
     (
         "autopilot",
@@ -262,12 +267,15 @@ impl Driver {
         req: &SpawnRequest,
         incoming: &mut mpsc::UnboundedReceiver<Incoming>,
     ) -> Result<()> {
-        self.call(
-            incoming,
-            "initialize",
-            json!({"protocolVersion": 1, "clientCapabilities": {}}),
-        )
-        .await?;
+        let init = self
+            .call(
+                incoming,
+                "initialize",
+                json!({"protocolVersion": 1, "clientCapabilities": {}}),
+            )
+            .await?;
+        let http = init["agentCapabilities"]["mcpCapabilities"]["http"].as_bool() == Some(true);
+        let mcp_servers = acp_mcp_servers(&req.mcp_servers, http);
         let cwd = req.cwd.display().to_string();
         let resp = match &req.resume {
             Some(id) => {
@@ -276,7 +284,7 @@ impl Driver {
                     .call(
                         incoming,
                         "session/load",
-                        json!({"sessionId": id, "cwd": cwd, "mcpServers": []}),
+                        json!({"sessionId": id, "cwd": cwd, "mcpServers": mcp_servers}),
                     )
                     .await;
                 self.loading = false;
@@ -288,7 +296,7 @@ impl Driver {
                     .call(
                         incoming,
                         "session/new",
-                        json!({"cwd": cwd, "mcpServers": []}),
+                        json!({"cwd": cwd, "mcpServers": mcp_servers}),
                     )
                     .await?;
                 self.session_id = r["sessionId"].as_str().unwrap_or_default().to_string();
@@ -488,7 +496,7 @@ impl Driver {
             }
             Incoming::Request { id, method, .. } => {
                 tracing::debug!("copilot acp: unsupported request {method}");
-                self.rpc.respond_error(id, -32601, "not supported by Zedpilot");
+                self.rpc.respond_error(id, -32601, "not supported by Wisp");
             }
             _ => {}
         }
@@ -590,6 +598,7 @@ impl Driver {
             results: vec![ToolResult {
                 tool_use_id: id,
                 content,
+                images: tool_images(&u["content"]),
                 is_error: failed,
             }],
         });
@@ -604,6 +613,56 @@ fn current_mode(v: &Value) -> Option<String> {
         .find(|o| o["id"] == "mode")?["currentValue"]
         .as_str()
         .map(|m| CopilotHarness.normalize_mode(m))
+}
+
+/// `servers` as ACP `McpServer`s. Values travel over the stdin pipe, so they
+/// never reach the command line or disk. HTTP servers are dropped unless the
+/// agent says it supports them.
+fn acp_mcp_servers(servers: &[McpServer], http: bool) -> Vec<Value> {
+    let pairs = |values: &[(String, String)]| -> Vec<Value> {
+        values
+            .iter()
+            .map(|(name, value)| json!({"name": name, "value": value}))
+            .collect()
+    };
+    servers
+        .iter()
+        .zip(unique_keys(servers))
+        .filter_map(|(server, name)| match &server.transport {
+            McpTransport::Stdio { command, args, env } => Some(json!({
+                "name": name,
+                "command": command,
+                "args": args,
+                "env": pairs(env),
+            })),
+            McpTransport::Http { url, headers } if http => Some(json!({
+                "type": "http",
+                "name": name,
+                "url": url,
+                "headers": pairs(headers),
+            })),
+            McpTransport::Http { .. } => {
+                tracing::warn!("Copilot CLI doesn't support HTTP MCP servers; skipping {name}");
+                None
+            }
+        })
+        .collect()
+}
+
+/// The images among a tool call's ACP content blocks.
+fn tool_images(content: &Value) -> Vec<ImageData> {
+    content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["type"] == "content" && c["content"]["type"] == "image")
+        .filter_map(|c| {
+            Some(ImageData {
+                media_type: c["content"]["mimeType"].as_str()?.to_string(),
+                data: c["content"]["data"].as_str()?.to_string(),
+            })
+        })
+        .collect()
 }
 
 fn tool_content(content: &Value) -> String {
@@ -627,7 +686,11 @@ fn tool_content(content: &Value) -> String {
 /// Maps an ACP tool call onto a Claude Code tool name and input.
 fn map_tool(call: &Value) -> (String, Value) {
     let raw = &call["rawInput"];
-    let mut input = if raw.is_object() { raw.clone() } else { json!({}) };
+    let mut input = if raw.is_object() {
+        raw.clone()
+    } else {
+        json!({})
+    };
     let path = raw["path"]
         .as_str()
         .or_else(|| raw["file_path"].as_str())
@@ -680,7 +743,9 @@ mod tests {
         assert_eq!(h.normalize_mode("acceptEdits"), "agent");
         assert_eq!(h.normalize_mode("full-access"), "autopilot");
         assert_eq!(
-            current_mode(&json!({"configOptions": [{"id": "mode", "currentValue": format!("{MODE_URI}autopilot")}]})),
+            current_mode(
+                &json!({"configOptions": [{"id": "mode", "currentValue": format!("{MODE_URI}autopilot")}]})
+            ),
             Some("autopilot".into())
         );
     }
@@ -692,5 +757,54 @@ mod tests {
             {"type": "diff", "path": "a", "newText": "b"}
         ]);
         assert_eq!(tool_content(&c), "out\na\nb");
+    }
+
+    #[test]
+    fn passes_mcp_servers_over_acp() {
+        let servers = [
+            McpServer {
+                name: "GitHub".into(),
+                transport: McpTransport::Stdio {
+                    command: "npx".into(),
+                    args: vec!["-y".into()],
+                    env: vec![("GITHUB_TOKEN".into(), "ghp_x".into())],
+                },
+            },
+            McpServer {
+                name: "docs".into(),
+                transport: McpTransport::Http {
+                    url: "https://mcp.example.com".into(),
+                    headers: vec![("Authorization".into(), "Bearer t".into())],
+                },
+            },
+        ];
+        assert_eq!(
+            acp_mcp_servers(&servers, true),
+            vec![
+                json!({"name": "github", "command": "npx", "args": ["-y"],
+                       "env": [{"name": "GITHUB_TOKEN", "value": "ghp_x"}]}),
+                json!({"type": "http", "name": "docs", "url": "https://mcp.example.com",
+                       "headers": [{"name": "Authorization", "value": "Bearer t"}]}),
+            ]
+        );
+        assert_eq!(acp_mcp_servers(&servers, false).len(), 1);
+    }
+
+    #[test]
+    fn collects_tool_images() {
+        let c = json!([
+            {"type": "content", "content": {"type": "text", "text": "out"}},
+            {
+                "type": "content",
+                "content": {"type": "image", "mimeType": "image/png", "data": "iVBO"}
+            }
+        ]);
+        assert_eq!(
+            tool_images(&c),
+            vec![ImageData {
+                media_type: "image/png".into(),
+                data: "iVBO".into(),
+            }]
+        );
     }
 }

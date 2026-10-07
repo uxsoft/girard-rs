@@ -1,4 +1,4 @@
-//! Shared vocabulary for Zedpilot's agent harnesses and model providers.
+//! Shared vocabulary for Wisp's agent harnesses and model providers.
 //!
 //! A **provider** is where models come from (a Claude or ChatGPT subscription,
 //! GitHub Copilot, an OpenAI-compatible endpoint). A **harness** is the coding
@@ -7,6 +7,7 @@
 //! their wire protocol into the common [`Event`] stream.
 
 mod events;
+mod mcp;
 pub mod rpc;
 mod tools;
 
@@ -17,12 +18,13 @@ use futures::channel::mpsc::UnboundedReceiver;
 use serde::{Deserialize, Serialize};
 
 pub use events::{
-    AgentEvent, ContentBlock, Event, PermissionDecision, PermissionRequest, ResultInfo,
+    AgentEvent, ContentBlock, Event, ImageData, PermissionDecision, PermissionRequest, ResultInfo,
     SlashCommand, ToolResult, Usage,
 };
+pub use mcp::{McpServer, McpTransport, secret_var, unique_keys};
 pub use tools::find_tool;
 
-/// The model API wire formats Zedpilot can speak or translate between.
+/// The model API wire formats Wisp can speak or translate between.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum WireApi {
     /// Anthropic Messages (`/v1/messages`).
@@ -95,7 +97,7 @@ impl HarnessKind {
 pub enum Route {
     /// The harness signs in to the provider itself.
     Native,
-    /// Through Zedpilot's local gateway, speaking this wire format.
+    /// Through Wisp's local gateway, speaking this wire format.
     Gateway(WireApi),
     /// Straight to the provider's endpoint with its API key.
     Direct(WireApi),
@@ -210,6 +212,8 @@ pub struct SpawnRequest {
     /// Extra environment for the harness process (e.g. a provider credential
     /// for [`Binding::Native`]).
     pub env: Vec<(String, String)>,
+    /// MCP servers to give the agent, secrets resolved.
+    pub mcp_servers: Vec<McpServer>,
 }
 
 pub type EventStream = UnboundedReceiver<Event>;
@@ -217,6 +221,11 @@ pub type EventStream = UnboundedReceiver<Event>;
 /// A running harness process. Dropping it kills the process.
 pub trait AgentProcess: Send {
     fn send_user_message(&self, text: &str);
+    /// Adds `text` to the turn in progress without stopping it. Returns false
+    /// when the harness can't, and the turn has to be interrupted instead.
+    fn steer(&self, _text: &str) -> bool {
+        false
+    }
     fn respond_permission(&self, request_id: &str, decision: PermissionDecision);
     fn interrupt(&self);
     fn set_mode(&self, mode: &str);
@@ -226,7 +235,7 @@ pub trait AgentProcess: Send {
     fn kill(&self);
 }
 
-/// A coding agent CLI Zedpilot can drive.
+/// A coding agent CLI Wisp can drive.
 pub trait Harness: Send + Sync {
     fn kind(&self) -> HarnessKind;
 

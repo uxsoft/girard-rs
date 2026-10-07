@@ -9,7 +9,12 @@ async fn main() -> anyhow::Result<()> {
     let token = session.token().await?;
     for m in copilot_auth::list_models(session.http(), &token).await? {
         if m.is_enabled() {
-            println!("{:<32} {:?} x{:?}", m.id, m.supported_endpoints, m.multiplier());
+            println!(
+                "{:<32} {:?} x{:?}",
+                m.id,
+                m.supported_endpoints,
+                m.multiplier()
+            );
         }
     }
     Ok(())

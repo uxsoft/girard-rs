@@ -40,7 +40,11 @@ pub(crate) fn command(binary: &Path, config: &[String]) -> tokio::process::Comma
 pub(crate) async fn initialize(rpc: &RpcClient) -> Result<()> {
     rpc.request(
         "initialize",
-        json!({"clientInfo": {"name": "zedpilot", "title": "Zedpilot", "version": env!("CARGO_PKG_VERSION")}}),
+        json!({
+            "clientInfo": {"name": "zedpilot", "title": "Wisp", "version": env!("CARGO_PKG_VERSION")},
+            // For `collaborationMode` (plan mode) on `turn/start`.
+            "capabilities": {"experimentalApi": true},
+        }),
     )
     .await?;
     rpc.notify("initialized", Value::Null);
@@ -66,6 +70,13 @@ impl AppServer {
         Ok(parse_account(&v["account"]))
     }
 
+    /// `account/rateLimits/read`: the plan's usage windows and credits.
+    pub async fn rate_limits(&self) -> Result<Value> {
+        self.rpc
+            .request("account/rateLimits/read", Value::Null)
+            .await
+    }
+
     pub async fn models(&self) -> Result<Vec<ModelInfo>> {
         let v = self
             .rpc
@@ -81,7 +92,9 @@ impl AppServer {
             .rpc
             .request("account/login/start", json!({"type": "chatgpt"}))
             .await?;
-        let url = v["authUrl"].as_str().context("Codex returned no login URL")?;
+        let url = v["authUrl"]
+            .as_str()
+            .context("Codex returned no login URL")?;
         let login_id = v["loginId"].as_str().unwrap_or_default().to_string();
         on_url(url.to_string());
         while let Some(msg) = self.incoming.recv().await {
@@ -158,7 +171,10 @@ mod tests {
                 plan: Some("plus".into())
             })
         );
-        assert_eq!(parse_account(&json!({"type": "apiKey"})), Some(Account::ApiKey));
+        assert_eq!(
+            parse_account(&json!({"type": "apiKey"})),
+            Some(Account::ApiKey)
+        );
         let models = parse_models(&json!({"data": [
             {"id": "gpt-5.5", "displayName": "GPT-5.5", "isDefault": true},
             {"id": "secret", "hidden": true}
