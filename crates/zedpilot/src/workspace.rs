@@ -125,6 +125,8 @@ pub struct Workspace {
     tickets: Vec<crate::kanban::Ticket>,
     workflow_error: Option<String>,
     board_views: HashMap<String, Entity<kanban_ui::Board>>,
+    /// Shared render-only permission results. Actions still validate live state.
+    ticket_delete_reasons: HashMap<String, Option<&'static str>>,
     board_orders: HashMap<String, crate::kanban::order::BoardOrder>,
     pending_board_moves: HashMap<String, kanban_ui::PendingBoardMove>,
     background_tickets: std::collections::HashSet<String>,
@@ -327,6 +329,7 @@ impl Workspace {
             tickets,
             workflow_error,
             board_views: HashMap::new(),
+            ticket_delete_reasons: HashMap::new(),
             board_orders,
             pending_board_moves: HashMap::new(),
             background_tickets: Default::default(),
@@ -2306,6 +2309,15 @@ impl Workspace {
     ) -> AnyElement {
         let s = session.read(cx);
         let active = self.active.as_ref() == Some(session);
+        let delete_reason = self
+            .ticket_delete_reasons
+            .get(s.id())
+            .copied()
+            .unwrap_or_else(|| {
+                (!s.deletion_idle()).then_some(
+                    "Stop the agent and resolve pending input or queued messages before deleting",
+                )
+            });
         let status = s.status();
         let brand = design::brand(cx);
         // Orange means "live": a spinner while working, a ring when the
@@ -2373,7 +2385,9 @@ impl Workspace {
                     .min_w(px(20.))
                     .child(
                         div()
-                            .when(!self.session_is_master(s), |d| d.group_hover(group.clone(), |d| d.invisible()))
+                            .when(!self.session_is_master(s), |d| {
+                                d.group_hover(group.clone(), |d| d.invisible())
+                            })
                             .map(|d| {
                                 if needs_input {
                                     d.px_1p5()
@@ -2388,33 +2402,39 @@ impl Workspace {
                                 }
                             }),
                     )
-                    .when(!self.session_is_master(s), |d| d.child(
-                        div()
-                            .absolute()
-                            .right_0()
-                            .invisible()
-                            .group_hover(group, |d| d.visible())
-                            .child(
-                                Button::new(SharedString::from(format!("delete-{key}")))
-                                    .icon(
-                                        Icon::new(gpui_kit::assets::IconName::Trash)
-                                            .text_color(theme.danger),
-                                    )
-                                    .xsmall()
-                                    .ghost()
-                                    .disabled(
-                                        !s.deletion_idle() || self.tickets.iter().find(|t| t.session_id == s.id()).is_some_and(|t| self.ticket_delete_reason(t, cx).is_some()),
-                                    )
-                                    .tooltip(self.tickets.iter().find(|t| t.session_id == s.id()).map(|t| self.ticket_delete_reason(t, cx).unwrap_or("Delete ticket and session")).unwrap_or(if s.deletion_idle() { "Delete session" } else { "Stop the agent and resolve pending input or queued messages before deleting" }))
-                                    .on_click(cx.listener({
-                                        let session = session.clone();
-                                        move |this, _, window, cx| {
-                                            cx.stop_propagation();
-                                            this.delete_session(session.clone(), window, cx)
-                                        }
-                                    })),
-                            ),
-                    )),
+                    .when(!self.session_is_master(s), |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .right_0()
+                                .invisible()
+                                .group_hover(group, |d| d.visible())
+                                .child(
+                                    Button::new(SharedString::from(format!("delete-{key}")))
+                                        .icon(
+                                            Icon::new(gpui_kit::assets::IconName::Trash)
+                                                .text_color(theme.danger),
+                                        )
+                                        .xsmall()
+                                        .ghost()
+                                        .disabled(delete_reason.is_some())
+                                        .tooltip(delete_reason.unwrap_or(
+                                            if s.record.ticket_stage.is_some() {
+                                                "Delete ticket and session"
+                                            } else {
+                                                "Delete session"
+                                            },
+                                        ))
+                                        .on_click(cx.listener({
+                                            let session = session.clone();
+                                            move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.delete_session(session.clone(), window, cx)
+                                            }
+                                        })),
+                                ),
+                        )
+                    }),
             )
             .on_click(cx.listener({
                 let session = session.clone();
@@ -2923,6 +2943,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh_ticket_delete_reasons(cx);
         let theme = cx.theme().clone();
         let root = div()
             .size_full()

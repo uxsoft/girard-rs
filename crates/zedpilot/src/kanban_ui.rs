@@ -14,6 +14,25 @@ pub(super) struct PendingBoardMove {
     before: Option<String>,
 }
 
+fn deletion_reason(
+    workflow_error: bool,
+    master: bool,
+    project_busy: bool,
+    session_idle: bool,
+) -> Option<&'static str> {
+    if workflow_error {
+        Some("Repair the workflow metadata before deleting tickets")
+    } else if master {
+        Some("Master cannot be deleted")
+    } else if project_busy {
+        Some("Wait for project Git operations to finish")
+    } else if !session_idle {
+        Some("Stop the agent and resolve pending input or queued messages before deleting")
+    } else {
+        None
+    }
+}
+
 impl Workspace {
     pub(super) fn session_is_master(&self, session: &Session) -> bool {
         session.record.project_master
@@ -29,39 +48,93 @@ impl Workspace {
         })
     }
 
-    pub(super) fn ticket_delete_reason(&self, ticket: &Ticket, cx: &App) -> Option<&'static str> {
-        if self.workflow_error.is_some() {
-            return Some("Repair the workflow metadata before deleting tickets");
+    /// Build shared project/session deletion checks once per render,
+    /// rather than scanning every ticket and transcript for every sidebar row.
+    pub(super) fn refresh_ticket_delete_reasons(&mut self, cx: &App) {
+        if self.tickets.is_empty() {
+            self.ticket_delete_reasons.clear();
+            return;
         }
-        if self
+        let ticket_sessions: std::collections::HashSet<_> = self
+            .tickets
+            .iter()
+            .map(|ticket| ticket.session_id.as_str())
+            .collect();
+        let masters: std::collections::HashSet<_> = self
             .projects
             .iter()
-            .any(|p| p.master_session_id.as_deref() == Some(&ticket.session_id))
-            || self
-                .ticket_session(ticket, cx)
-                .is_some_and(|s| self.session_is_master(s.read(cx)))
-        {
-            return Some("Master cannot be deleted");
-        }
-        if self.tickets.iter().any(|t| {
-            t.project_id == ticket.project_id
-                && (self.ticket_operations.contains(&t.id)
+            .filter_map(|p| p.master_session_id.as_deref())
+            .collect();
+        let sessions: HashMap<_, _> = self
+            .sessions
+            .iter()
+            .map(|entity| entity.read(cx))
+            .filter(|session| ticket_sessions.contains(session.id()))
+            .map(|session| {
+                (
+                    session.id(),
+                    (
+                        session.deletion_idle(),
+                        session.record.project_master || masters.contains(session.id()),
+                    ),
+                )
+            })
+            .collect();
+        let busy_projects: std::collections::HashSet<_> = self
+            .tickets
+            .iter()
+            .filter(|t| {
+                self.ticket_operations.contains(&t.id)
                     || (self.merge_assisting.contains(&t.id)
-                        && self
-                            .ticket_session(t, cx)
-                            .is_some_and(|s| !s.read(cx).deletion_idle())))
-        }) {
-            return Some("Wait for project Git operations to finish");
-        }
-        if self
-            .ticket_session(ticket, cx)
-            .is_some_and(|s| !s.read(cx).deletion_idle())
-        {
-            return Some(
-                "Stop the agent and resolve pending input or queued messages before deleting",
-            );
-        }
-        None
+                        && sessions
+                            .get(t.session_id.as_str())
+                            .is_some_and(|(idle, _)| !idle))
+            })
+            .map(|t| t.project_id.as_str())
+            .collect();
+        self.ticket_delete_reasons = self
+            .tickets
+            .iter()
+            .map(|ticket| {
+                let (idle, master) = sessions
+                    .get(ticket.session_id.as_str())
+                    .copied()
+                    .unwrap_or((true, false));
+                let reason = deletion_reason(
+                    self.workflow_error.is_some(),
+                    master || masters.contains(ticket.session_id.as_str()),
+                    busy_projects.contains(ticket.project_id.as_str()),
+                    idle,
+                );
+                (ticket.session_id.clone(), reason)
+            })
+            .collect();
+    }
+
+    pub(super) fn render_ticket_delete_reason(&self, ticket: &Ticket) -> Option<&'static str> {
+        self.ticket_delete_reasons[&ticket.session_id]
+    }
+
+    pub(super) fn ticket_delete_reason(&self, ticket: &Ticket, cx: &App) -> Option<&'static str> {
+        let session = self.ticket_session(ticket, cx);
+        deletion_reason(
+            self.workflow_error.is_some(),
+            self.projects
+                .iter()
+                .any(|p| p.master_session_id.as_deref() == Some(&ticket.session_id))
+                || session
+                    .as_ref()
+                    .is_some_and(|s| self.session_is_master(s.read(cx))),
+            self.tickets.iter().any(|t| {
+                t.project_id == ticket.project_id
+                    && (self.ticket_operations.contains(&t.id)
+                        || (self.merge_assisting.contains(&t.id)
+                            && self
+                                .ticket_session(t, cx)
+                                .is_some_and(|s| !s.read(cx).deletion_idle())))
+            }),
+            session.as_ref().is_none_or(|s| s.read(cx).deletion_idle()),
+        )
     }
 
     pub(super) fn delete_ticket(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -394,6 +467,7 @@ impl Workspace {
             &ticket,
             session.as_ref().map(|s| s.read(cx)),
             self.project_merge_busy(&ticket.project_id, Some(id), cx),
+            self.deletion_running(&ticket.project_id),
             cx,
         ) {
             window.push_notification(reason, cx);
@@ -859,11 +933,12 @@ impl Workspace {
         ticket: &Ticket,
         session: Option<&Session>,
         merge_busy: bool,
+        deleting: bool,
         cx: &App,
     ) -> Option<String> {
         let reason = if self.workflow_error.is_some() {
             "Repair the workflow metadata before moving tickets"
-        } else if ticket.deletion_pending || self.deletion_running(&ticket.project_id) {
+        } else if ticket.deletion_pending || deleting {
             "Finish ticket deletion before moving tickets"
         } else if self.ticket_operations.contains(&ticket.id) {
             "Wait for the ticket operation to finish"
@@ -1034,6 +1109,7 @@ impl Workspace {
             .map(|s| (s.read(cx).id(), s.read(cx)))
             .collect();
         let merge_busy = self.project_merge_busy(project_id, None, cx);
+        let deleting = self.deletion_running(project_id);
         let mut cards = HashMap::new();
         for ticket in self.tickets.iter().filter(|t| t.project_id == project_id) {
             let session = sessions.get(ticket.session_id.as_str()).copied();
@@ -1057,7 +1133,7 @@ impl Workspace {
             } else {
                 ""
             };
-            let move_blocked = self.move_block_reason(ticket, session, merge_busy, cx);
+            let move_blocked = self.move_block_reason(ticket, session, merge_busy, deleting, cx);
             let mut actions = Vec::new();
             let retry = (!ticket.prepared && ticket.stage != Stage::Todo)
                 || ticket.stage == Stage::Merge
@@ -1094,7 +1170,7 @@ impl Workspace {
             if ticket.deletion_pending {
                 actions.clear();
             }
-            let delete_blocked = self.ticket_delete_reason(ticket, cx).map(str::to_owned);
+            let delete_blocked = self.render_ticket_delete_reason(ticket).map(str::to_owned);
             actions.insert(
                 0,
                 (
@@ -1119,9 +1195,7 @@ impl Workspace {
                     stage: ticket.stage,
                     state,
                     error: ticket.error.clone(),
-                    working: working
-                        || ticket.deletion_pending
-                        || self.deletion_running(project_id),
+                    working: working || ticket.deletion_pending || deleting,
                     delete_blocked,
                     move_blocked,
                     actions,
@@ -1291,6 +1365,29 @@ mod tests {
                     // Startup recovery is exercised above; its toast shadow must
                     // not overlap a card during the pixel-equivalence assertion.
                     window.clear_notifications(cx);
+                    workspace.as_ref().unwrap().update(cx, |w, cx| {
+                        let verify = |w: &mut Workspace, cx: &mut Context<Workspace>| {
+                            w.refresh_ticket_delete_reasons(cx);
+                            for ticket in &w.tickets {
+                                assert_eq!(w.render_ticket_delete_reason(ticket), w.ticket_delete_reason(ticket, cx),
+                                    "rendered deletion availability must match live authorization for {}", ticket.id);
+                            }
+                        };
+                        verify(w, cx);
+                        let id = w.tickets[0].id.clone();
+                        w.ticket_operations.insert(id.clone());
+                        verify(w, cx);
+                        w.ticket_operations.remove(&id);
+                        let previous_error = w.workflow_error.replace("Test metadata error".into());
+                        verify(w, cx);
+                        w.workflow_error = previous_error;
+                        // Also protect a ticket whose session links to Master.
+                        let original_session = w.tickets[0].session_id.clone();
+                        w.tickets[0].session_id = w.projects[0].master_session_id.clone().unwrap();
+                        verify(w, cx);
+                        w.tickets[0].session_id = original_session;
+                        verify(w, cx);
+                    });
                     window.render_frame(cx);
                 })
                 .unwrap();

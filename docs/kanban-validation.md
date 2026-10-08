@@ -6,6 +6,19 @@ presentation does not invalidate the retained board. The stationary card and dra
 preview share their renderer; the preview freezes its presentation, dimensions,
 and focus appearance when dragging starts.
 
+GPUI refreshes the entire window while a native drag follows the pointer, so
+retained-view caching alone cannot eliminate drag-frame work. Deletion availability
+is computed once per workspace render using indexed sessions and project-level
+operation state, then shared by the sidebar and board. Actual deletion and stage
+transitions still recheck live state. Project deletion checks are also shared
+across board cards rather than scanning all tickets for each card.
+
+Development builds optimize third-party dependencies at level 2, including GPUI's
+layout, text shaping, and painting. Workspace code retains the normal unoptimized
+dev profile, debug information, and assertions. `cargo run` and `mise run run`
+pick this up automatically. The first build after this change recompiles dependencies;
+subsequent application edits retain normal incremental development builds.
+
 Ordering is stored in `board-order/<project-id>.json` beneath Wisp's data directory.
 Version 1 contains five ordered ID arrays in `Stage::ALL` order. Ticket metadata
 continues to determine stage membership. Reconciliation removes stale IDs and
@@ -29,6 +42,9 @@ cargo fmt --all -- --check
 
 # Linux headless rendering and native pointer/keyboard gestures; requires Vulkan.
 cargo test -p zedpilot --release --offline kanban_ui_preview -- --ignored --nocapture
+
+# Measure the development build used by cargo run / mise run run.
+WISP_KANBAN_BENCH=1 cargo test -p zedpilot --offline kanban_ui_preview -- --ignored --nocapture
 
 # 100 tickets, concentrated in To Do or distributed across the five stages.
 WISP_KANBAN_BENCH=1 cargo test -p zedpilot --release --offline kanban_ui_preview -- --ignored --nocapture
@@ -67,3 +83,19 @@ measurements. GPU presentation, screenshot readback, real provider traffic, and
 operating-system compositor latency are outside the timed region. Avoid other
 builds during benchmarking; timings are reported rather than enforced as a
 hardware-dependent CI assertion.
+
+### Development-build follow-up (2026-10-08)
+
+Using the same 100-ticket headless fixture at both window sizes and appearances:
+
+| Development configuration | Concentrated To Do, p95 CPU frame time |
+|---|---:|
+| Original unoptimized dependencies | 16.0–18.8 ms |
+| Optimized dependencies + shared permission checks | 2.5–3.7 ms |
+
+With tickets distributed across all five columns and many sidebar sessions, the
+updated development build measured 8.0–10.2 ms p95. These ranges include runs with
+and without synthetic streaming text updates. The dominant improvement came from
+optimizing dependencies; batching permission checks alone had little effect on the
+concentrated board. The batching removes repeated ticket scans as the board and
+sidebar grow, and keeps render-time permissions consistent with action-time checks.
