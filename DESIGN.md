@@ -73,6 +73,8 @@ The palette lives in [`crates/zedpilot/assets/themes/wisp.json`](crates/zedpilot
 | `danger` | `#B42318` | `#FF6B5A` |
 | `warning` | `#C26A00` | `#FFB733` |
 | `info` | `#5D5D5D` | `#B4B4B4` (neutral on purpose: orange already carries emphasis) |
+| `progress.text` | `#1F5FAD` | `#7DB3FF` (Kanban "In progress" badge; blue so orange "needs you" stands out) |
+| `progress.soft` | `#E6EFFB` | `#142A45` (fill behind `progress.text`) |
 
 Diff colors follow success and danger: `+n` in success, `−n` in danger.
 
@@ -128,7 +130,8 @@ Rules:
 - **Icon-only buttons** are ghost and need a tooltip.
 - **Send button** (`SendButton`): a 32px square, solid `brand.accent` with an `on_accent`
   arrow, for both Send and Queue. While busy with an empty composer it becomes Stop: a
-  `secondary` gray fill with a square. A rounded ring in `brand.accent` ripples out to 40px while
+  `secondary` gray fill with a square (one step lighter, `secondary.hover`, in dark mode so it
+  reads against the composer). If the agent ignores the interrupt for 3s, Wisp ends the process. A rounded ring in `brand.accent` ripples out to 40px while
   the agent works. The ring is an overlay: all three states keep the same 32px bounds, aligned
   with the composer pickers. Pickers wrap on narrow windows while Send/Stop stays at the right.
 
@@ -138,7 +141,7 @@ Rules:
   - 280px wide, sentence-case section labels, and a 64px footer.
   - Active model provider quota sits above the footer; full usage stays available from provider buttons.
   - Provider, theme, and Settings buttons are 32px squares with centered 20px artwork. Provider shortcuts scroll horizontally; theme and Settings remain fixed.
-  - Agent rows use 24px avatars and show one line; full sync/error detail is in the row tooltip. Status and trailing action slots stay reserved. Child session and Kanban rows share a 28px indent and 16px icon slot.
+  - Agent rows use 24px avatars and show one line; full sync/error detail is in the row tooltip. Status and trailing action slots stay reserved. Project child rows (Kanban, Master, sessions) share one layout: a 16px status slot, a 16px icon (Kanban: columns; Master: house; sessions: their harness logo), the title, then the trailing age/badge slot. Icons and titles sit at a 28px indent.
   - The theme toggle sits immediately left of Settings. Settings → General offers System, Light, and Dark.
   - Rows: `sidebar.background`, single-line 32px rows, 7px corners. The selected row uses
     `sidebar.accent.background`, and hover uses the same at 50%.

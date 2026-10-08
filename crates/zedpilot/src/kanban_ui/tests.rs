@@ -426,7 +426,7 @@ fn kanban_ui_preview() {
                         .origin
                         + point(px(18.), px(18.));
                     let to =
-                        window.find("column-Merge").bounds().origin + point(px(100.), px(300.));
+                        window.find("column-Merging").bounds().origin + point(px(100.), px(300.));
                     window.drag(from, to, cx);
                     assert_eq!(
                         workspace

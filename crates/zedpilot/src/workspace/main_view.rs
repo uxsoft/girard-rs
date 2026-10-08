@@ -1,6 +1,41 @@
 use super::*;
 
 impl Workspace {
+    /// Opens the context window breakdown, asking the harness for it fresh.
+    fn render_context_button(
+        &mut self,
+        session: &Entity<Session>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let panel = match &self.context_panel {
+            Some(panel) if panel.read(cx).session() == session => panel.clone(),
+            _ => {
+                let panel = cx.new(|cx| ContextPanel::new(session.clone(), cx));
+                self.context_panel = Some(panel.clone());
+                panel
+            }
+        };
+        let session = session.clone();
+        Popover::new("context-window")
+            .anchor(Anchor::TopRight)
+            .w(crate::design::layout_px(360.))
+            .on_open_change(move |open, _, cx| {
+                if *open {
+                    session.update(cx, |s, cx| s.request_context(cx));
+                }
+            })
+            .trigger(
+                crate::design::button("context")
+                    .icon(Lucide::ChartPie)
+                    .small()
+                    .ghost()
+                    .accessibility_label("Context window usage")
+                    .tooltip("Context window"),
+            )
+            .content(move |_, _, _| panel.clone())
+            .into_any_element()
+    }
+
     pub(super) fn render_main(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if let Some(id) = self
             .settings
@@ -53,6 +88,8 @@ impl Workspace {
                 .into_any_element();
         };
 
+        let context_button =
+            (!session.read(cx).read_only()).then(|| self.render_context_button(&session, cx));
         let s = session.read(cx);
         let busy = s.is_busy();
         let queue = s.queue.clone();
@@ -135,6 +172,7 @@ impl Workspace {
                         })),
                 )
             })
+            .children(context_button)
             .child(
                 crate::design::button("reveal")
                     .icon(IconName::FolderOpen)
@@ -240,7 +278,7 @@ impl Workspace {
                                             }))
                                             .on_stop(cx.listener(|this, _, _, cx| {
                                                 if let Some(s) = &this.active {
-                                                    s.update(cx, |s, _| s.interrupt());
+                                                    s.update(cx, |s, cx| s.request_stop(cx));
                                                 }
                                             })),
                                     ),

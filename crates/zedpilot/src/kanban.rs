@@ -51,7 +51,7 @@ impl Stage {
             Self::Todo => "To Do",
             Self::Planning => "Planning",
             Self::InProgress => "In Progress",
-            Self::Merge => "Merge",
+            Self::Merge => "Merging",
             Self::Done => "Done",
         }
     }
@@ -178,7 +178,10 @@ pub fn remove(id: &str) -> Result<()> {
         result => result.context("Removing ticket metadata"),
     }
 }
-pub const PLAN_INSTRUCTIONS: &str = "This is a Kanban planning session. Investigate, interrogate the user about material uncertainties, and prepare a decision-complete plan. Do not implement. Ask questions through the harness question tool. Once all questions are resolved, return the complete final plan inside <wisp_plan> and </wisp_plan> tags, and use the native plan proposal mechanism if available. Remain in plan mode until the user moves the ticket to In Progress in Wisp. Every subsequent planning discussion requires a new final plan.";
+pub const PLAN_INSTRUCTIONS: &str = "This is a Kanban planning session. Investigate, interrogate the user about material uncertainties, and prepare a decision-complete plan. Do not implement. Ask questions through the harness question tool. Once all questions are resolved, return the complete final plan inside <wisp_plan> and </wisp_plan> tags, and use the native plan proposal mechanism if available. Remain in plan mode until your plan is approved. Approval of your plan proposal means the user has moved the ticket to In Progress in Wisp; then implement the approved plan immediately. You cannot see the board, so never refuse or delay because of the ticket's column. Every subsequent planning discussion requires a new final plan.";
+/// Starts the implementation message sent when a ticket moves to In Progress.
+pub const IMPLEMENT_PREFIX: &str =
+    "The ticket is now In Progress in Wisp. Implement the approved plan:\n";
 pub fn extract_plan(text: &str) -> Option<String> {
     crate::plan_text::parse(text, false).plan
 }

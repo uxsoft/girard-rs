@@ -663,8 +663,20 @@ impl Render for Board {
                 .h_full()
                 .flex_shrink_0()
                 .gap_3()
-                .rounded_lg()
-                .when(highlight, |d| d.bg(design::brand(cx).accent_soft))
+                // Outset into the column gap so the fill clears the title and cards,
+                // which stay aligned; painted first, behind them.
+                .when(highlight, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top(px(-6.))
+                            .bottom(px(-6.))
+                            .left(px(-6.))
+                            .right(px(-6.))
+                            .rounded_lg()
+                            .bg(design::brand(cx).accent_soft),
+                    )
+                })
                 .child(
                     canvas(
                         move |bounds_value, _, _| bounds.set(bounds_value),

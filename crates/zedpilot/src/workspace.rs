@@ -32,6 +32,7 @@ use crate::{
     chat,
     clone_dialog::{CloneDialog, CloneDialogEvent},
     commands::{self, Query},
+    context_panel::ContextPanel,
     design, harnesses,
     mcp::McpHub,
     provider_hub::{HubEvent, ModelChoice, ProviderHub},
@@ -121,6 +122,8 @@ pub struct Workspace {
     pending_agent_defaults: HashMap<String, SessionDefaults>,
     /// Plan usage popovers of the sidebar's provider logos.
     usage_panels: HashMap<String, Entity<UsagePanel>>,
+    /// The context window popover of the active session.
+    context_panel: Option<Entity<ContextPanel>>,
     projects: Vec<ProjectRecord>,
     workflow: kanban_ui::WorkflowState,
     sessions: Vec<Entity<Session>>,
@@ -249,6 +252,7 @@ impl Workspace {
             agent_revisions: HashMap::new(),
             pending_agent_defaults: HashMap::new(),
             usage_panels: HashMap::new(),
+            context_panel: None,
             projects,
             workflow: kanban_ui::WorkflowState {
                 tickets,
@@ -351,6 +355,12 @@ impl Workspace {
                 },
             ),
         ]
+    }
+
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.settings.sidebar_collapsed = !self.settings.sidebar_collapsed;
+        self.save_settings();
+        cx.notify();
     }
 
     fn save_settings(&self) {

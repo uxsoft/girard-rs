@@ -1,5 +1,5 @@
 //! On-disk persistence for sessions and app settings (JSON files under the
-//! platform data directory).
+//! user’s ~/.wisp directory, unless overridden by ZEDPILOT_DATA_DIR).
 
 use std::{
     collections::HashMap,
@@ -294,6 +294,9 @@ pub struct Settings {
     pub active_session: Option<String>,
     #[serde(default)]
     pub active_board: Option<String>,
+    /// The sidebar is shrunk to its icon rail.
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
     /// The most recent slash-command list per harness, shown until the
     /// active session's own process reports one.
     #[serde(default)]
@@ -332,13 +335,13 @@ pub fn data_dir() -> PathBuf {
     if let Some(path) = TEST_DATA_DIR.with(|current| current.borrow().clone()) {
         return path;
     }
-    std::env::var_os("ZEDPILOT_DATA_DIR")
+    resolve_data_dir(std::env::var_os("ZEDPILOT_DATA_DIR"), dirs::home_dir())
+}
+
+fn resolve_data_dir(override_dir: Option<std::ffi::OsString>, home: Option<PathBuf>) -> PathBuf {
+    override_dir
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            dirs::data_dir()
-                .unwrap_or_else(std::env::temp_dir)
-                .join("zedpilot")
-        })
+        .unwrap_or_else(|| home.unwrap_or_else(std::env::temp_dir).join(".wisp"))
 }
 
 /// Private directory for per-process Claude settings files (contain the proxy secret).
@@ -538,6 +541,40 @@ pub fn save_projects(projects: &[ProjectRecord]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn resolves_app_directory() {
+        let home = PathBuf::from("/user-home");
+        assert_eq!(
+            resolve_data_dir(None, Some(home.clone())),
+            home.join(".wisp")
+        );
+        assert_eq!(
+            resolve_data_dir(None, None),
+            std::env::temp_dir().join(".wisp")
+        );
+        let custom = PathBuf::from("custom-data");
+        for home in [Some(home), None] {
+            assert_eq!(
+                resolve_data_dir(Some(custom.clone().into_os_string()), home),
+                custom
+            );
+        }
+    }
+
+    #[test]
+    fn test_directory_override_is_nested_and_isolates_persistence() {
+        let outer = tempfile::tempdir().unwrap();
+        let inner = tempfile::tempdir().unwrap();
+        let _outer = TestDataDir::new(outer.path().to_path_buf());
+        {
+            let _inner = TestDataDir::new(inner.path().to_path_buf());
+            assert_eq!(data_dir(), inner.path());
+            save_settings(&Settings::default()).unwrap();
+            assert!(inner.path().join("settings.json").is_file());
+            assert!(!outer.path().join("settings.json").exists());
+        }
+        assert_eq!(data_dir(), outer.path());
+    }
 
     #[test]
     fn effort_defaults_and_backward_compatible_persistence() {
@@ -558,6 +595,20 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn sidebar_collapsed_persists_and_defaults_to_expanded() {
+        let legacy: Settings = serde_json::from_str(r#"{"last_model":null}"#).unwrap();
+        assert!(!legacy.sidebar_collapsed);
+        let temp = tempfile::tempdir().unwrap();
+        let _data = TestDataDir::new(temp.path().to_path_buf());
+        save_settings(&Settings {
+            sidebar_collapsed: true,
+            ..Settings::default()
+        })
+        .unwrap();
+        assert!(load_settings().sidebar_collapsed);
+    }
 
     fn session(cwd: &str, project_id: Option<&str>) -> SessionRecord {
         let project = ProjectRecord::new("x".into(), cwd.into());

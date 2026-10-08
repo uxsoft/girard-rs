@@ -1,5 +1,6 @@
 use agent_core::{
-    ContentBlock, Event, ImageData, PermissionRequest, ResultInfo, SlashCommand, ToolResult, Usage,
+    ContentBlock, ContextCategory, ContextKind, ContextSection, ContextUsage, Event, ImageData,
+    PermissionRequest, ResultInfo, SlashCommand, ToolResult, Usage,
 };
 use serde_json::Value;
 
@@ -45,6 +46,7 @@ pub(crate) enum Parsed {
     ControlResponse {
         request_id: String,
         error: Option<String>,
+        response: Value,
     },
     Ignore,
 }
@@ -201,11 +203,100 @@ pub(crate) fn parse_line(line: &str) -> Option<Parsed> {
                 } else {
                     None
                 },
+                response: r["response"].clone(),
             }
         }
         _ => Parsed::Ignore,
     };
     Some(parsed)
+}
+
+/// Labelled token counts from a list, largest first, skipping empty rows.
+fn token_rows(
+    items: &Value,
+    label: impl Fn(&Value) -> Option<String>,
+    tokens: impl Fn(&Value) -> u64,
+) -> Vec<(String, u64)> {
+    let mut rows: Vec<(String, u64)> = items
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|i| Some((label(i)?, tokens(i))))
+        .filter(|(_, t)| *t > 0)
+        .collect();
+    rows.sort_by_key(|row| std::cmp::Reverse(row.1));
+    rows
+}
+
+/// Maps Claude Code's `get_context_usage` response (what `/context` shows).
+pub(crate) fn context_usage(v: &Value) -> Option<ContextUsage> {
+    let n = |v: &Value| v.as_u64().unwrap_or(0);
+    let categories = v["categories"]
+        .as_array()?
+        .iter()
+        .filter_map(|c| {
+            let name = s(&c["name"])?;
+            let kind = match c["kind"].as_str() {
+                Some("used") => ContextKind::Used,
+                Some("free") => ContextKind::Free,
+                Some("buffer") => ContextKind::Buffer,
+                Some("deferred") => ContextKind::Deferred,
+                _ if c["isDeferred"].as_bool() == Some(true) => ContextKind::Deferred,
+                _ if name == "Free space" => ContextKind::Free,
+                _ => ContextKind::Used,
+            };
+            Some(ContextCategory {
+                name,
+                tokens: n(&c["tokens"]),
+                kind,
+            })
+        })
+        .collect();
+    let plain = |i: &Value| n(&i["tokens"]);
+    let sections = [
+        (
+            "MCP tools",
+            token_rows(
+                &v["mcpTools"],
+                |i| Some(format!("{} · {}", s(&i["serverName"])?, s(&i["name"])?)),
+                plain,
+            ),
+        ),
+        (
+            "Memory files",
+            token_rows(&v["memoryFiles"], |i| s(&i["path"]), plain),
+        ),
+        (
+            "Tools",
+            token_rows(
+                &v["messageBreakdown"]["toolCallsByType"],
+                |i| s(&i["name"]),
+                |i| n(&i["callTokens"]) + n(&i["resultTokens"]),
+            ),
+        ),
+        (
+            "Skills",
+            token_rows(&v["skills"]["skillFrontmatter"], |i| s(&i["name"]), plain),
+        ),
+        (
+            "Agents",
+            token_rows(&v["agents"], |i| s(&i["agentType"]), plain),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, rows)| !rows.is_empty())
+    .map(|(title, rows)| ContextSection {
+        title: title.into(),
+        rows,
+    })
+    .collect();
+    Some(ContextUsage {
+        used: v["totalTokens"].as_u64()?,
+        limit: v["maxTokens"].as_u64().filter(|&m| m > 0),
+        model: s(&v["model"]).filter(|m| !m.is_empty()),
+        categories,
+        sections,
+    })
 }
 
 #[cfg(test)]
@@ -270,6 +361,34 @@ mod tests {
             ),
             Some(Parsed::ControlResponse { error: None, .. })
         ));
+    }
+
+    #[test]
+    fn parses_context_usage() {
+        let Some(Parsed::ControlResponse { response, .. }) = parse_line(
+            r#"{"type":"control_response","response":{"subtype":"success","request_id":"zp_3","response":{"categories":[{"name":"System prompt","tokens":3000,"color":"promptBorder"},{"name":"MCP tools","tokens":900,"color":"x","isDeferred":true},{"name":"Messages","tokens":12000,"color":"y","kind":"used"},{"name":"Autocompact buffer","tokens":33000,"color":"z","kind":"buffer"},{"name":"Free space","tokens":152000,"color":"w"}],"totalTokens":15000,"maxTokens":200000,"percentage":7.5,"model":"claude-opus-5-5","memoryFiles":[{"path":"CLAUDE.md","type":"Project","tokens":400}],"mcpTools":[{"name":"click","serverName":"browser","tokens":120},{"name":"open","serverName":"browser","tokens":300}],"agents":[],"messageBreakdown":{"toolCallTokens":1,"toolResultTokens":2,"attachmentTokens":0,"assistantMessageTokens":0,"userMessageTokens":0,"toolCallsByType":[{"name":"Read","callTokens":50,"resultTokens":4000}]}}}}"#,
+        ) else {
+            panic!()
+        };
+        let u = context_usage(&response).unwrap();
+        assert_eq!((u.used, u.limit), (15_000, Some(200_000)));
+        assert_eq!(u.model.as_deref(), Some("claude-opus-5-5"));
+        let kinds: Vec<_> = u.categories.iter().map(|c| c.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                ContextKind::Used,
+                ContextKind::Deferred,
+                ContextKind::Used,
+                ContextKind::Buffer,
+                ContextKind::Free
+            ]
+        );
+        let titles: Vec<_> = u.sections.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, ["MCP tools", "Memory files", "Tools"]);
+        assert_eq!(u.sections[0].rows[0], ("browser · open".into(), 300));
+        assert_eq!(u.sections[2].rows[0], ("Read".into(), 4050));
+        assert!(context_usage(&serde_json::json!({})).is_none());
     }
 
     #[test]

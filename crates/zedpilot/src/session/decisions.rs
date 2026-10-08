@@ -72,18 +72,15 @@ impl Session {
         match approve {
             Some(mode) => {
                 *decision = Decision::Allowed;
-                if let Some(p) = &self.process {
-                    p.respond_permission(
-                        &request_id,
-                        PermissionDecision::Allow {
-                            updated_input: input.clone(),
-                        },
-                    );
-                }
-                // Harnesses whose plan ends the turn (Codex) start the
-                // implementation as a new one.
+                let updated_input = input.clone();
+                // Leave plan mode before the turn resumes, so the agent's
+                // first edits aren't refused. Harnesses whose plan ends the
+                // turn (Codex) start the implementation as a new one.
                 self.busy = true;
                 self.set_mode(mode, cx);
+                if let Some(p) = &self.process {
+                    p.respond_permission(&request_id, PermissionDecision::Allow { updated_input });
+                }
             }
             None => {
                 *decision = Decision::Denied;
@@ -226,7 +223,7 @@ impl Session {
         self.set_mode(mode, cx);
         let plan = self.record.final_plan.clone().unwrap_or_default();
         self.dispatch_message(
-            format!("Implement the approved plan:\n{plan}").into(),
+            format!("{}{plan}", crate::kanban::IMPLEMENT_PREFIX).into(),
             true,
             spawn,
             cx,

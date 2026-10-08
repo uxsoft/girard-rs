@@ -67,11 +67,29 @@ impl RenderOnce for SendButton {
         let stop = self.busy && !self.queue;
         // Flat: send is the solid brand orange, stop a quiet gray fill.
         let variant = if stop {
+            // One step lighter in dark mode: plain `secondary` barely shows on the composer.
+            let (color, hover, active) = if theme.is_dark() {
+                let active = theme.secondary_active;
+                (
+                    theme.secondary_hover,
+                    active,
+                    Hsla {
+                        l: (active.l + 0.03).clamp(0., 1.),
+                        ..active
+                    },
+                )
+            } else {
+                (
+                    theme.secondary,
+                    theme.secondary_hover,
+                    theme.secondary_active,
+                )
+            };
             ButtonCustomVariant::new(cx)
-                .color(theme.secondary)
+                .color(color)
                 .foreground(theme.secondary_foreground)
-                .hover(theme.secondary_hover)
-                .active(theme.secondary_active)
+                .hover(hover)
+                .active(active)
         } else {
             let darker = |amount: f32| Hsla {
                 l: (brand.accent.l - amount).clamp(0., 1.),

@@ -263,6 +263,8 @@ impl Session {
             ChatItem::User { text, presentation }
         });
         self.busy = true;
+        self.turn_serial += 1;
+        self._stop_timer = None;
         self.queue_ready = false;
         self.last_error = None;
         self.changed(cx);
