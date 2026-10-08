@@ -341,10 +341,13 @@ async fn messages(
     if let Some(beta) = headers.get("anthropic-beta") {
         up = up.header("anthropic-beta", beta.clone());
     }
+    let explicit_effort = headers
+        .get("x-wisp-explicit-effort")
+        .is_some_and(|v| v == "true");
     sanitize_messages_request(&mut req);
     let known = st.learned_fixes.lock().unwrap().get(&model).cloned();
     for msg in known.iter().flatten() {
-        repair_messages_request(&mut req, msg);
+        repair_with_effort(&mut req, msg, explicit_effort);
     }
     // Copilot's Messages endpoint rejects some fields Claude Code sends, and the
     // set differs per model; repair the request from the error and retry.
@@ -365,7 +368,7 @@ async fn messages(
         }
         let text = resp.text().await.unwrap_or_default();
         let message = error_message(&text);
-        if !repair_messages_request(&mut req, &message) {
+        if !repair_with_effort(&mut req, &message, explicit_effort) {
             tracing::warn!("upstream 400 for model {model}: {text}");
             return match serde_json::from_str::<Value>(&text) {
                 Ok(v) if v["type"] == "error" => (StatusCode::BAD_REQUEST, Json(v)).into_response(),
@@ -412,6 +415,9 @@ async fn responses_route(
             flavor,
             &p.creds,
             RESPONSES_PATH,
+            headers
+                .get("x-wisp-explicit-effort")
+                .is_some_and(|v| v == "true"),
             p.req,
             initiator,
             &model,
@@ -472,6 +478,9 @@ async fn chat(
         p.upstream.flavor(),
         &p.creds,
         CHAT_PATH,
+        headers
+            .get("x-wisp-explicit-effort")
+            .is_some_and(|v| v == "true"),
         p.req,
         initiator,
         &model,
@@ -486,6 +495,7 @@ async fn forward_openai(
     flavor: Flavor,
     creds: &UpstreamCredentials,
     path: &str,
+    explicit_effort: bool,
     mut req: Value,
     initiator: &str,
     model: &str,
@@ -511,7 +521,7 @@ async fn forward_openai(
         }
         let text = resp.text().await.unwrap_or_default();
         let message = error_message(&text);
-        if !repair_openai_request(&mut req, &message) {
+        if !repair_openai_with_effort(&mut req, &message, explicit_effort) {
             tracing::warn!("upstream 400 for model {model}: {text}");
             return match serde_json::from_str::<Value>(&text) {
                 Ok(v) if v["error"].is_object() => {
@@ -537,6 +547,21 @@ async fn forward_openai(
 
 /// Drops the parameter an OpenAI-style 400 complains about. Returns false when
 /// the error isn't about an unsupported parameter.
+fn repair_openai_with_effort(req: &mut Value, message: &str, explicit: bool) -> bool {
+    let mut candidate = req.clone();
+    if !repair_openai_request(&mut candidate, message) {
+        return false;
+    }
+    if explicit
+        && (candidate["reasoning"]["effort"] != req["reasoning"]["effort"]
+            || candidate["reasoning_effort"] != req["reasoning_effort"])
+    {
+        return false;
+    }
+    *req = candidate;
+    true
+}
+
 pub(crate) fn repair_openai_request(req: &mut Value, message: &str) -> bool {
     if let Some(path) = message.strip_suffix(": Extra inputs are not permitted") {
         let path: Vec<&str> = path.trim().split('.').collect();
@@ -734,6 +759,18 @@ pub(crate) fn sanitize_messages_request(req: &mut Value) {
 
 /// Adjusts `req` according to an upstream 400 `message`. Returns false when the
 /// error isn't one we know how to fix.
+fn repair_with_effort(req: &mut Value, message: &str, explicit: bool) -> bool {
+    let mut candidate = req.clone();
+    if !repair_messages_request(&mut candidate, message) {
+        return false;
+    }
+    if explicit && candidate["output_config"]["effort"] != req["output_config"]["effort"] {
+        return false;
+    }
+    *req = candidate;
+    true
+}
+
 pub(crate) fn repair_messages_request(req: &mut Value, message: &str) -> bool {
     if let Some(path) = message.strip_suffix(": Extra inputs are not permitted") {
         let path: Vec<&str> = path.trim().split('.').collect();
@@ -853,6 +890,48 @@ fn remove_path(v: &mut Value, path: &[&str]) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn explicit_effort_survives_learned_and_new_repairs() {
+        for message in [
+            "output_config: Extra inputs are not permitted",
+            "output_config.effort: Extra inputs are not permitted",
+            "model does not support reasoning effort",
+        ] {
+            let original = json!({"output_config":{"effort":"high"}, "safeguards":{}});
+            let mut req = original.clone();
+            assert!(!repair_with_effort(&mut req, message, true));
+            assert_eq!(req, original);
+            assert!(repair_with_effort(
+                &mut req,
+                "safeguards: Extra inputs are not permitted",
+                true
+            ));
+            assert_eq!(req["output_config"]["effort"], "high");
+            assert!(repair_with_effort(&mut req, message, false));
+            assert!(req["output_config"]["effort"].is_null());
+        }
+        for (original, message) in [
+            (
+                json!({"reasoning":{"effort":"high"}}),
+                "Unsupported parameter: 'reasoning'",
+            ),
+            (
+                json!({"reasoning":{"effort":"high"}}),
+                "reasoning.effort: Extra inputs are not permitted",
+            ),
+            (
+                json!({"reasoning_effort":"high"}),
+                "Unsupported parameter: 'reasoning_effort'",
+            ),
+        ] {
+            let mut req = original.clone();
+            assert!(!repair_openai_with_effort(&mut req, message, true));
+            assert_eq!(req, original);
+            assert!(repair_openai_with_effort(&mut req, message, false));
+        }
+    }
+
     use super::*;
 
     fn model(id: &str) -> Model {

@@ -25,6 +25,7 @@ use crate::{
 /// Everything needed to launch the session's harness against its provider.
 #[derive(Clone)]
 pub struct SpawnContext {
+    pub effort: Option<agent_core::EffortCapabilities>,
     pub harness: Arc<dyn Harness>,
     pub binding: Binding,
     pub env: Vec<(String, String)>,
@@ -86,6 +87,7 @@ pub struct Session {
     process: Option<Box<dyn AgentProcess>>,
     /// The provider the running process was started with.
     process_provider: String,
+    process_effort: (Option<String>, Option<String>),
     /// The model changed in a way the running process can't follow; restart
     /// (resuming the conversation) once the current turn ends.
     restart_after_turn: bool,
@@ -138,6 +140,7 @@ impl Session {
             commands: Vec::new(),
             process: None,
             process_provider: String::new(),
+            process_effort: (None, None),
             restart_after_turn: false,
             busy: false,
             queue: Vec::new(),
@@ -450,10 +453,59 @@ impl Session {
             !self.workflow_running,
             "Repository synchronization is still running"
         );
+        anyhow::ensure!(
+            self.record.effort.is_none() || spawn.effort.is_some(),
+            "Effort capabilities are temporarily unavailable. Reconnect the provider or choose another model before sending."
+        );
+        self.revalidate_effort(spawn.effort.as_ref(), cx);
+        let effort = (
+            self.record.effort.clone(),
+            spawn.effort.as_ref().and_then(|c| c.default.clone()),
+        );
+        if effort != self.process_effort
+            && let Some(process) = &self.process
+        {
+            if process.set_effort(effort.0.as_deref(), effort.1.as_deref()) {
+                self.process_effort = effort;
+            } else {
+                self.configuration_changed(cx);
+            }
+        }
         if self.process.is_none() {
             self.start(spawn, cx)?;
         }
         Ok(())
+    }
+
+    /// Effort is a conversation preference; a running turn keeps its old setting.
+    pub fn set_effort(&mut self, effort: Option<String>, cx: &mut Context<Self>) {
+        if self.read_only() || self.record.effort == effort {
+            return;
+        }
+        self.record.effort = effort;
+        // Restarting also clears launch-time flags and gateway headers when returning to Default.
+        self.configuration_changed(cx);
+        self.save();
+        cx.notify();
+    }
+
+    pub fn revalidate_effort(
+        &mut self,
+        caps: Option<&agent_core::EffortCapabilities>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only() {
+            return;
+        }
+        if self
+            .record
+            .effort
+            .as_deref()
+            .is_some_and(|e| !caps.is_some_and(|c| c.supports(e)))
+        {
+            self.set_effort(None, cx);
+            self.info("Effort reset to Default because the selected model and provider do not support the previous level.".into(), cx);
+        }
     }
 
     pub fn has_process(&self) -> bool {
@@ -478,6 +530,8 @@ impl Session {
             self.harness_label()
         );
         let req = SpawnRequest {
+            effort: self.record.effort.clone(),
+            default_effort: spawn.effort.as_ref().and_then(|c| c.default.clone()),
             cwd: self.record.cwd.clone(),
             model: self.record.model.clone(),
             mode: spawn.harness.normalize_mode(&self.record.mode),
@@ -490,11 +544,13 @@ impl Session {
         for note in &spawn.mcp_skipped {
             self.notice(NoticeKind::Error, note.clone());
         }
+        let process_effort = (req.effort.clone(), req.default_effort.clone());
         let (process, mut events) = {
             let _guard = runtime::rt().enter();
             spawn.harness.spawn(req)?
         };
         self.process = Some(process);
+        self.process_effort = process_effort;
         self.process_provider = self.record.provider.clone();
         self.restart_after_turn = false;
         self.killing = false;
@@ -1338,6 +1394,7 @@ pub fn pretty_json(v: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+
     use super::{strip_reminders, tool_summary};
     use serde_json::json;
 
@@ -1359,6 +1416,93 @@ mod tests {
 
 #[cfg(test)]
 mod agent_tests {
+    #[gpui_kit::test]
+    fn effort_changes_wait_for_turn_and_survive_queue_resume_and_stages(cx: &mut TestAppContext) {
+        use crate::kanban::Stage;
+        use agent_core::EffortCapabilities;
+        let temp = tempfile::tempdir().unwrap();
+        let _data = TestDataDir::new(temp.path().join("data"));
+        for kind in HarnessKind::ALL {
+            let observed = Arc::new(Mutex::new(Observed::default()));
+            let project = ProjectRecord::new("Project".into(), temp.path().into());
+            let mut record = SessionRecord::new(
+                &project,
+                SessionDefaults {
+                    harness: kind,
+                    effort: Some("low".into()),
+                    ..Default::default()
+                },
+            );
+            record.ticket_stage = Some(Stage::Planning);
+            record.harness_session_id = Some("existing-session".into());
+            let spawn = SpawnContext {
+                effort: Some(EffortCapabilities::new(&["low", "high"], Some("low"))),
+                harness: Arc::new(FakeHarness(kind, observed.clone())),
+                binding: Binding::Native,
+                env: vec![],
+                mcp_servers: vec![],
+                mcp_skipped: vec![],
+                agent_context: None,
+            };
+            let session = cx.new(|cx| Session::new(record, cx));
+            session.update(cx, |s, cx| {
+                s.send("Plan".into(), &spawn, cx);
+                s.set_effort(Some("high".into()), cx);
+                assert_eq!(observed.lock().unwrap().kills, 0);
+                assert!(s.restart_after_turn);
+                s.send("Follow up".into(), &spawn, cx);
+                s.handle_event(result(false), cx);
+                s.send_queued(&spawn, cx);
+                let requests = &observed.lock().unwrap().requests.clone();
+                assert_eq!(requests.len(), 2);
+                assert_eq!(requests[0].effort.as_deref(), Some("low"));
+                assert_eq!(requests[1].effort.as_deref(), Some("high"));
+                assert_eq!(requests[1].resume.as_deref(), Some("existing-session"));
+                s.handle_event(result(false), cx);
+                s.implement_ticket("auto".into(), &spawn, cx);
+                assert_eq!(s.record.effort.as_deref(), Some("high"));
+                assert_eq!(s.record.ticket_stage, Some(Stage::InProgress));
+                s.handle_event(result(false), cx);
+                s.set_effort(None, cx);
+                s.send("Default".into(), &spawn, cx);
+                let requests = &observed.lock().unwrap().requests.clone();
+                assert!(requests.last().unwrap().effort.is_none());
+                assert_eq!(
+                    requests.last().unwrap().default_effort.as_deref(),
+                    Some("low")
+                );
+                s.handle_event(result(false), cx);
+                // A provider refresh/model switch can change Default while the process is alive.
+                let mut new_default = spawn.clone();
+                new_default.effort.as_mut().unwrap().default = Some("high".into());
+                s.send("Changed model default".into(), &new_default, cx);
+                assert_eq!(
+                    observed
+                        .lock()
+                        .unwrap()
+                        .requests
+                        .last()
+                        .unwrap()
+                        .default_effort
+                        .as_deref(),
+                    Some("high")
+                );
+                assert!(s.record.effort.is_none());
+                s.handle_event(result(false), cx);
+                s.set_effort(Some("high".into()), cx);
+                let mut unavailable = spawn.clone();
+                unavailable.effort = None;
+                assert!(s.ensure_started(&unavailable, cx).is_err());
+                assert_eq!(s.record.effort.as_deref(), Some("high"));
+                s.revalidate_effort(spawn.effort.as_ref(), cx);
+                assert_eq!(s.record.effort.as_deref(), Some("high"));
+                s.revalidate_effort(Some(&EffortCapabilities::new(&["low"], Some("low"))), cx);
+                assert!(s.record.effort.is_none());
+                s.stop(cx);
+            });
+        }
+    }
+
     use super::{Session, SpawnContext};
     use crate::store::{
         self, ChatItem, ProjectRecord, SessionDefaults, SessionRecord, TestDataDir,
@@ -1451,6 +1595,7 @@ mod agent_tests {
             let mut record = SessionRecord::new(
                 &project,
                 SessionDefaults {
+                    effort: None,
                     harness: kind,
                     provider: "test".into(),
                     model: None,
@@ -1463,6 +1608,7 @@ mod agent_tests {
                 presentation: None,
             });
             let spawn = SpawnContext {
+                effort: None,
                 harness: Arc::new(FakeHarness(kind, observed.clone())),
                 binding: Binding::Native,
                 env: vec![],
@@ -1549,6 +1695,7 @@ mod agent_tests {
             let mut record = SessionRecord::new(
                 &project,
                 SessionDefaults {
+                    effort: None,
                     harness: kind,
                     provider: "test".into(),
                     model: Some("model".into()),
@@ -1558,6 +1705,7 @@ mod agent_tests {
             record.ticket_stage = Some(Stage::Planning);
             record.title = "Ticket title".into();
             let spawn = SpawnContext {
+                effort: None,
                 harness: Arc::new(FakeHarness(kind, observed.clone())),
                 binding: Binding::Native,
                 env: vec![],
@@ -1693,6 +1841,7 @@ mod agent_tests {
             let mut record = SessionRecord::new(
                 &project,
                 SessionDefaults {
+                    effort: None,
                     harness: kind,
                     provider: "test".into(),
                     model: Some("model".into()),
@@ -1704,7 +1853,7 @@ mod agent_tests {
             record.title = "Archivist".into();
             record.harness_session_id = Some("existing-conversation".into());
             let session = cx.new(|cx| Session::new(record, cx));
-            let spawn = SpawnContext { harness: Arc::new(FakeHarness(kind, observed.clone())), binding: Binding::Native, env: Vec::new(),
+            let spawn = SpawnContext { effort: None, harness: Arc::new(FakeHarness(kind, observed.clone())), binding: Binding::Native, env: Vec::new(),
                 mcp_servers: vec![McpServer { name: "docs".into(), transport: McpTransport::Stdio { command: "docs".into(), args: Vec::new(), env: Vec::new() } }],
                 mcp_skipped: Vec::new(), agent_context: Some("Name: Archivist\nInstructions: Check dates\nSkills: skills/research/SKILL.md\nMemory: memory/index.md".into()) };
             session.update(cx, |s, cx| {

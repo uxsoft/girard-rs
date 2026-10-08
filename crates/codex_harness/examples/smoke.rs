@@ -33,6 +33,8 @@ async fn main() -> anyhow::Result<()> {
     let cwd = std::env::temp_dir().join("zedpilot-codex-smoke");
     std::fs::create_dir_all(&cwd)?;
     let (proc, mut events) = codex_harness::CodexHarness.spawn(SpawnRequest {
+        effort: None,
+        default_effort: None,
         mcp_servers: Vec::new(),
         cwd: cwd.clone(),
         model: Some(model.clone()),

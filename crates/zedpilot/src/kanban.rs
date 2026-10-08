@@ -77,6 +77,8 @@ pub struct Ticket {
     pub harness: HarnessKind,
     pub provider: String,
     pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
     pub execution_mode: String,
     pub stage: Stage,
     pub session_id: String,
@@ -113,6 +115,7 @@ impl Ticket {
             harness: defaults.harness,
             provider: defaults.provider,
             model: defaults.model,
+            effort: defaults.effort,
             execution_mode: defaults.mode,
             stage: Stage::Todo,
             session_id: uuid::Uuid::new_v4().to_string(),
@@ -128,6 +131,7 @@ impl Ticket {
     }
     pub fn defaults(&self) -> SessionDefaults {
         SessionDefaults {
+            effort: self.effort.clone(),
             harness: self.harness,
             provider: self.provider.clone(),
             model: self.model.clone(),
@@ -477,6 +481,7 @@ pub fn migrate(
                         record.title.clone(),
                         prompt,
                         SessionDefaults {
+                            effort: record.effort.clone(),
                             harness: record.harness,
                             provider: record.provider.clone(),
                             model: record.model.clone(),
@@ -515,6 +520,31 @@ pub fn migrate(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn ticket_effort_initializes_session_and_old_tickets_default() {
+        let project = ProjectRecord::new("Project".into(), "/project".into());
+        let ticket = Ticket::new(
+            &project,
+            "Ticket".into(),
+            "Prompt".into(),
+            SessionDefaults {
+                effort: Some("high".into()),
+                ..Default::default()
+            },
+        );
+        let record = SessionRecord::new(&project, ticket.defaults());
+        assert_eq!(record.effort.as_deref(), Some("high"));
+        let mut json = serde_json::to_value(&ticket).unwrap();
+        json.as_object_mut().unwrap().remove("effort");
+        assert!(
+            serde_json::from_value::<Ticket>(json)
+                .unwrap()
+                .effort
+                .is_none()
+        );
+    }
+
     use super::*;
     struct Repo {
         _temp: tempfile::TempDir,

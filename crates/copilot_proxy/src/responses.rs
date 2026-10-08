@@ -223,6 +223,9 @@ pub fn request_to_chat(req: &Value) -> (Value, ChatContext) {
     }
 
     let mut out = Map::new();
+    if let Some(effort) = req["reasoning"]["effort"].as_str() {
+        out.insert("reasoning_effort".into(), Value::String(effort.into()));
+    }
     out.insert("model".into(), req["model"].clone());
     out.insert("messages".into(), Value::Array(messages));
     for (from, to) in [
@@ -705,6 +708,23 @@ where
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn preserves_effort_when_translating_to_chat() {
+        for level in ["none", "minimal", "low", "medium", "high", "xhigh", "max"] {
+            let (chat, _) = request_to_chat(
+                &json!({"model":"model", "input":"hello", "reasoning":{"effort":level}}),
+            );
+            assert_eq!(chat["reasoning_effort"], level);
+        }
+        assert!(
+            request_to_chat(&json!({"model":"model", "input":"hello"}))
+                .0
+                .get("reasoning_effort")
+                .is_none()
+        );
+    }
+
     use super::*;
 
     #[test]
