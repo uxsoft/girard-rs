@@ -1,8 +1,11 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use anyhow::{Context, Result};
@@ -17,7 +20,7 @@ use tokio::{
 
 use agent_core::{Event, McpServer, McpTransport, PermissionDecision, secret_var, unique_keys};
 
-use crate::parse::{Parsed, parse_line};
+use crate::parse::{Parsed, context_usage, parse_line};
 
 /// Claude Code's own permission modes, in its Shift+Tab cycle order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -119,6 +122,8 @@ enum Outgoing {
 pub struct ClaudeProcess {
     tx: mpsc::UnboundedSender<Outgoing>,
     next_id: AtomicU64,
+    /// `get_context_usage` requests awaiting their reply.
+    context_requests: Arc<Mutex<HashSet<String>>>,
 }
 
 /// Locates the `claude` binary. GUI apps don't inherit the shell PATH, so
@@ -273,6 +278,8 @@ impl ClaudeProcess {
         let (tx, mut rx) = mpsc::unbounded_channel::<Outgoing>();
 
         let out_tx = events_tx.clone();
+        let context_requests = Arc::new(Mutex::new(HashSet::new()));
+        let pending_context = context_requests.clone();
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
@@ -284,8 +291,17 @@ impl ClaudeProcess {
                     Some(Parsed::Event(ev)) => {
                         let _ = out_tx.unbounded_send(ev);
                     }
-                    Some(Parsed::ControlResponse { request_id, error }) => {
-                        if let Some(error) = error {
+                    Some(Parsed::ControlResponse {
+                        request_id,
+                        error,
+                        response,
+                    }) => {
+                        let context = pending_context
+                            .lock()
+                            .is_ok_and(|mut ids| ids.remove(&request_id));
+                        if context {
+                            let _ = out_tx.unbounded_send(context_event(error, &response));
+                        } else if let Some(error) = error {
                             tracing::warn!("control request {request_id} failed: {error}");
                             let _ = out_tx.unbounded_send(Event::ControlError { error });
                         }
@@ -338,6 +354,7 @@ impl ClaudeProcess {
         let process = Self {
             tx,
             next_id: AtomicU64::new(1),
+            context_requests,
         };
         process.control(json!({ "subtype": "initialize", "hooks": null }));
         Ok((process, events_rx))
@@ -399,8 +416,29 @@ impl ClaudeProcess {
         self.control(json!({ "subtype": "set_model", "model": model }));
     }
 
+    /// Answered with [`Event::ContextUsage`] or [`Event::ContextUsageFailed`].
+    pub fn request_context_usage(&self) {
+        // Hold the lock so the reply can't arrive before its id is recorded.
+        let mut ids = self
+            .context_requests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        ids.insert(self.control(json!({ "subtype": "get_context_usage" })));
+    }
+
     pub fn kill(&self) {
         let _ = self.tx.send(Outgoing::Kill);
+    }
+}
+
+/// The event for a `get_context_usage` reply.
+fn context_event(error: Option<String>, response: &Value) -> Event {
+    match (error, context_usage(response)) {
+        (Some(error), _) => Event::ContextUsageFailed { error },
+        (None, Some(usage)) => Event::ContextUsage(usage),
+        (None, None) => Event::ContextUsageFailed {
+            error: "Claude Code sent a context breakdown Wisp can't read".into(),
+        },
     }
 }
 

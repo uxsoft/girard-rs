@@ -40,6 +40,11 @@ impl Driver {
 
     pub(super) fn update(&mut self, u: &Value) {
         match u["sessionUpdate"].as_str().unwrap_or_default() {
+            "usage_update" => {
+                if let Some(usage) = context_usage(u) {
+                    self.emit(Event::ContextUsage(usage));
+                }
+            }
             "agent_message_chunk" => {
                 if let Some(text) = u["content"]["text"].as_str() {
                     if !self.in_message {
@@ -139,4 +144,13 @@ impl Driver {
             }],
         });
     }
+}
+
+/// The context window from an ACP `usage_update`.
+pub(super) fn context_usage(u: &Value) -> Option<agent_core::ContextUsage> {
+    Some(agent_core::ContextUsage {
+        used: u["used"].as_u64()?,
+        limit: u["size"].as_u64().filter(|&s| s > 0),
+        ..Default::default()
+    })
 }

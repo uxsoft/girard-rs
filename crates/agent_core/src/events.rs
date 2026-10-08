@@ -40,6 +40,43 @@ pub struct Usage {
     pub cache_creation_input_tokens: u64,
 }
 
+/// What a slice of the context window holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ContextKind {
+    Used,
+    Free,
+    /// Reserved, e.g. Claude Code's autocompact buffer.
+    Buffer,
+    /// Available on demand but not loaded into the window.
+    Deferred,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContextCategory {
+    pub name: String,
+    pub tokens: u64,
+    pub kind: ContextKind,
+}
+
+/// A titled list of what takes up context, e.g. MCP tools or memory files.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContextSection {
+    pub title: String,
+    /// Label and tokens, largest first.
+    pub rows: Vec<(String, u64)>,
+}
+
+/// The context window as the harness reports it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ContextUsage {
+    pub used: u64,
+    pub limit: Option<u64>,
+    pub model: Option<String>,
+    /// Empty when the harness reports only a total.
+    pub categories: Vec<ContextCategory>,
+    pub sections: Vec<ContextSection>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResultInfo {
     pub subtype: String,
@@ -126,6 +163,12 @@ pub enum Event {
     /// The conversation was cleared (`/clear`); a new `Init` follows.
     ConversationReset,
     Result(ResultInfo),
+    /// How full the context window is.
+    ContextUsage(ContextUsage),
+    /// A requested context breakdown couldn't be read.
+    ContextUsageFailed {
+        error: String,
+    },
     /// Any other status message (compaction, hooks, warnings...).
     System {
         subtype: String,

@@ -7,6 +7,7 @@ mod assets;
 mod chat;
 mod clone_dialog;
 mod commands;
+mod context_panel;
 mod crash;
 mod design;
 mod git;
