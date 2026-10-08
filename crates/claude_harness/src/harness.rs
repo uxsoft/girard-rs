@@ -80,6 +80,7 @@ impl Harness for ClaudeHarness {
                 })
             }
         };
+        let extra_args = effort_settings(req.effort.as_deref(), proxy.is_some(), &mut settings_env);
         let (process, events) = ClaudeProcess::spawn(SpawnOptions {
             claude_path,
             cwd: req.cwd,
@@ -90,9 +91,60 @@ impl Harness for ClaudeHarness {
             settings_env,
             runtime_dir: req.runtime_dir,
             mcp_servers: req.mcp_servers,
-            extra_args: Vec::new(),
+            extra_args,
         })?;
         Ok((Box::new(process), events))
+    }
+}
+
+/// Session-only launch settings. Auto clears a previous Wisp effort on resume.
+fn effort_settings(
+    effort: Option<&str>,
+    gateway: bool,
+    env: &mut BTreeMap<String, String>,
+) -> Vec<String> {
+    if effort.is_some() && gateway {
+        let headers = env.entry("ANTHROPIC_CUSTOM_HEADERS".into()).or_default();
+        if !headers.is_empty() {
+            headers.push('\n');
+        }
+        headers.push_str("x-wisp-explicit-effort: true");
+    }
+    env.insert(
+        "CLAUDE_CODE_EFFORT_LEVEL".into(),
+        effort.unwrap_or("auto").into(),
+    );
+    effort
+        .map(|e| vec!["--effort".into(), e.into()])
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod effort_tests {
+    use super::*;
+    #[test]
+    fn launch_effort_preserves_headers_and_default_clears_session_override() {
+        let mut env = BTreeMap::from([(
+            "ANTHROPIC_CUSTOM_HEADERS".into(),
+            "x-existing: value".into(),
+        )]);
+        assert_eq!(
+            effort_settings(Some("max"), true, &mut env),
+            ["--effort", "max"]
+        );
+        assert_eq!(env["CLAUDE_CODE_EFFORT_LEVEL"], "max");
+        assert_eq!(
+            env["ANTHROPIC_CUSTOM_HEADERS"],
+            "x-existing: value\nx-wisp-explicit-effort: true"
+        );
+        // Each resumed process builds fresh per-process settings, never user settings.
+        let mut resumed = BTreeMap::new();
+        assert!(effort_settings(None, true, &mut resumed).is_empty());
+        assert_eq!(resumed["CLAUDE_CODE_EFFORT_LEVEL"], "auto");
+        assert!(!resumed.contains_key("ANTHROPIC_CUSTOM_HEADERS"));
+        let mut native = BTreeMap::new();
+        effort_settings(Some("low"), false, &mut native);
+        assert!(!native.contains_key("ANTHROPIC_CUSTOM_HEADERS"));
     }
 }
 

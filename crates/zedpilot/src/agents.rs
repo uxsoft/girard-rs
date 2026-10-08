@@ -821,6 +821,7 @@ pub(crate) fn seed_preview(data: &Path) -> Result<()> {
     let mut session = store::SessionRecord::new(
         &project,
         store::SessionDefaults {
+            effort: None,
             harness: config.harness,
             provider: providers::COPILOT_ID.into(),
             model: None,

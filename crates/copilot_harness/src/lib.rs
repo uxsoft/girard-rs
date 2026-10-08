@@ -2,6 +2,9 @@
 //! Protocol (`copilot --acp --stdio`). ACP tool kinds are mapped onto Claude
 //! Code's tool names so the chat view renders them the same way.
 
+mod models;
+pub use models::model_efforts;
+
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Instant};
 
 use agent_core::{
@@ -73,32 +76,7 @@ impl Harness for CopilotHarness {
         let binary = self.binary().ok_or_else(|| {
             anyhow::anyhow!("Copilot CLI not found. Install it or set ZEDPILOT_COPILOT_PATH.")
         })?;
-        let mut cmd = tokio::process::Command::new(binary);
-        cmd.args(["--acp", "--stdio"])
-            .current_dir(&req.cwd)
-            .envs(req.env.iter().cloned());
-        match &req.binding {
-            Binding::Native => {}
-            Binding::Endpoint {
-                base_url,
-                api_key,
-                wire,
-                ..
-            } => {
-                let wire = match wire {
-                    WireApi::ChatCompletions => "completions",
-                    WireApi::Responses => "responses",
-                    WireApi::Messages => bail!("Copilot CLI can't use an Anthropic endpoint"),
-                };
-                cmd.env("COPILOT_PROVIDER_BASE_URL", base_url)
-                    .env("COPILOT_PROVIDER_TYPE", "openai")
-                    .env("COPILOT_PROVIDER_API_KEY", api_key)
-                    .env("COPILOT_PROVIDER_WIRE_API", wire);
-                if let Some(model) = &req.model {
-                    cmd.env("COPILOT_MODEL", model);
-                }
-            }
-        }
+        let cmd = launch_command(binary, &req)?;
         let (rpc, incoming) = RpcClient::spawn(cmd)?;
         let (events_tx, events_rx) = fmpsc::unbounded();
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
@@ -125,6 +103,43 @@ impl Harness for CopilotHarness {
             events_rx,
         ))
     }
+}
+
+fn launch_command(binary: PathBuf, req: &SpawnRequest) -> Result<tokio::process::Command> {
+    let mut cmd = tokio::process::Command::new(binary);
+    cmd.args(["--acp", "--stdio"])
+        .current_dir(&req.cwd)
+        .envs(req.env.iter().cloned());
+    // Effort is validated at startup, before ACP session/set_model can run.
+    if let Some(model) = &req.model {
+        cmd.args(["--model", model]);
+    }
+    if let Some(effort) = req.effort.as_ref().or(req.default_effort.as_ref()) {
+        cmd.args(["--reasoning-effort", effort]);
+    }
+    match &req.binding {
+        Binding::Native => {}
+        Binding::Endpoint {
+            base_url,
+            api_key,
+            wire,
+            ..
+        } => {
+            let wire = match wire {
+                WireApi::ChatCompletions => "completions",
+                WireApi::Responses => "responses",
+                WireApi::Messages => bail!("Copilot CLI can't use an Anthropic endpoint"),
+            };
+            cmd.env("COPILOT_PROVIDER_BASE_URL", base_url)
+                .env("COPILOT_PROVIDER_TYPE", "openai")
+                .env("COPILOT_PROVIDER_API_KEY", api_key)
+                .env("COPILOT_PROVIDER_WIRE_API", wire);
+            if let Some(model) = &req.model {
+                cmd.env("COPILOT_MODEL", model);
+            }
+        }
+    }
+    Ok(cmd)
 }
 
 enum Command {
@@ -718,6 +733,44 @@ fn map_tool(call: &Value) -> (String, Value) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn launch_effort_is_explicit_and_default_overrides_resumed_effort() {
+        let mut req = SpawnRequest {
+            cwd: "/workspace".into(),
+            model: Some("model".into()),
+            mode: "auto".into(),
+            resume: Some("saved-session".into()),
+            binding: Binding::Native,
+            runtime_dir: "/tmp".into(),
+            env: vec![],
+            mcp_servers: vec![],
+            effort: Some("high".into()),
+            default_effort: Some("low".into()),
+        };
+        let args = |req: &SpawnRequest| {
+            launch_command("copilot".into(), req)
+                .unwrap()
+                .as_std()
+                .get_args()
+                .map(|s| s.to_string_lossy().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            args(&req)
+                .windows(2)
+                .any(|w| w == ["--reasoning-effort", "high"])
+        );
+        assert!(args(&req).windows(2).any(|w| w == ["--model", "model"]));
+        req.effort = None;
+        assert!(
+            args(&req)
+                .windows(2)
+                .any(|w| w == ["--reasoning-effort", "low"])
+        );
+        req.default_effort = None;
+        assert!(!args(&req).iter().any(|a| a == "--reasoning-effort"));
+    }
+
     use super::*;
 
     #[test]

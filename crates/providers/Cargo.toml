@@ -17,6 +17,7 @@ copilot_auth.workspace = true
 copilot_proxy.workspace = true
 claude_harness.workspace = true
 codex_harness.workspace = true
+copilot_harness.workspace = true
 secrets.workspace = true
 reqwest.workspace = true
 chrono = "0.4"

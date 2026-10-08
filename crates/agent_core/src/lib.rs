@@ -6,7 +6,9 @@
 //! [`route`] decides how a harness reaches a provider; harnesses translate
 //! their wire protocol into the common [`Event`] stream.
 
+mod effort;
 mod events;
+pub use effort::{EffortCapabilities, EffortLevel};
 mod mcp;
 pub mod rpc;
 mod tools;
@@ -133,6 +135,9 @@ pub struct ModelInfo {
     pub multiplier: Option<f64>,
     #[serde(default)]
     pub is_default: bool,
+    /// None means unknown; an empty list means explicitly unsupported.
+    #[serde(default)]
+    pub effort: Option<EffortCapabilities>,
 }
 
 impl ModelInfo {
@@ -144,6 +149,7 @@ impl ModelInfo {
             wires: Vec::new(),
             multiplier: None,
             is_default: false,
+            effort: None,
         }
     }
 
@@ -200,6 +206,9 @@ pub enum Binding {
 
 #[derive(Clone, Debug)]
 pub struct SpawnRequest {
+    pub effort: Option<String>,
+    /// Model default used to clear sticky runtime overrides on resume.
+    pub default_effort: Option<String>,
     pub cwd: PathBuf,
     pub model: Option<String>,
     /// A mode id from [`Harness::modes`].
@@ -232,6 +241,10 @@ pub trait AgentProcess: Send {
     /// Switches the model in place. Returns false when the harness has to be
     /// restarted (and the conversation resumed) to change it.
     fn set_model(&self, model: &str) -> bool;
+    /// False asks the session to restart and resume after the current turn.
+    fn set_effort(&self, _effort: Option<&str>, _default: Option<&str>) -> bool {
+        false
+    }
     fn kill(&self);
 }
 

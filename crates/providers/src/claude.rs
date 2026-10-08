@@ -6,7 +6,7 @@ use agent_core::{ModelInfo, ProviderKind, WireApi};
 use anyhow::{Context as _, Result, bail};
 use futures::future::BoxFuture;
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::{CLAUDE_ID, Connection, LoginPrompt, PromptFn, Provider, USAGE_TIMEOUT, Usage, usage};
 
@@ -125,6 +125,84 @@ fn models() -> Vec<ModelInfo> {
     .collect()
 }
 
+/// Query the same initialize response used by Claude's Agent SDK. No user turn.
+async fn discover_models() -> Result<Vec<ModelInfo>> {
+    let mut cmd = claude(&[
+        "--print",
+        "--verbose",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--no-session-persistence",
+    ])?;
+    cmd.current_dir(std::env::temp_dir())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = cmd.spawn()?;
+    let mut input = child.stdin.take().context("no Claude stdin")?;
+    let output = child.stdout.take().context("no Claude stdout")?;
+    let result = tokio::time::timeout(Duration::from_secs(10), async {
+        input.write_all(b"{\"type\":\"control_request\",\"request_id\":\"wisp-models\",\"request\":{\"subtype\":\"initialize\",\"hooks\":null}}\n").await?;
+        input.flush().await?;
+        let mut lines = BufReader::new(output).lines();
+        while let Some(line) = lines.next_line().await? {
+            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue; };
+            if v["response"]["request_id"] == "wisp-models" {
+                return Ok::<_, anyhow::Error>(merge_model_capabilities(&v["response"]["response"]["models"]));
+            }
+        }
+        bail!("Claude closed before reporting model capabilities")
+    }).await;
+    let _ = child.kill().await;
+    result.context("Claude model discovery timed out")?
+}
+
+fn merge_model_capabilities(v: &Value) -> Vec<ModelInfo> {
+    let mut result = models();
+    for raw in v.as_array().into_iter().flatten() {
+        let Some(id) = raw["value"].as_str() else {
+            continue;
+        };
+        // Keep the existing picker aliases and add explicit IDs reported by the CLI.
+        let index = result.iter().position(|m| m.id == id).unwrap_or_else(|| {
+            result.push(ModelInfo::new(
+                id,
+                raw["displayName"].as_str().unwrap_or(id),
+            ));
+            result.len() - 1
+        });
+        let model = &mut result[index];
+        model.wires = vec![WireApi::Messages];
+        if let Some(levels) = raw["supportedEffortLevels"].as_array() {
+            let ids: Vec<&str> = levels.iter().filter_map(Value::as_str).collect();
+            model.effort = Some(agent_core::EffortCapabilities::new(&ids, None));
+        } else if raw["supportsEffort"].as_bool() == Some(false) {
+            model.effort = Some(agent_core::EffortCapabilities::default());
+        }
+    }
+    // opusplan changes models with the mode; offer only their shared levels.
+    let shared = result
+        .iter()
+        .find(|m| m.id == "opus")
+        .and_then(|m| m.effort.clone())
+        .zip(
+            result
+                .iter()
+                .find(|m| m.id == "sonnet")
+                .and_then(|m| m.effort.as_ref()),
+        )
+        .map(|(mut caps, sonnet)| {
+            caps.levels.retain(|l| sonnet.supports(&l.id));
+            caps
+        });
+    if let Some(model) = result.iter_mut().find(|m| m.id == "opusplan") {
+        model.effort = shared;
+    }
+    result
+}
+
 impl Provider for ClaudeProvider {
     fn id(&self) -> &str {
         CLAUDE_ID
@@ -147,10 +225,19 @@ impl Provider for ClaudeProvider {
                     String::from_utf8_lossy(&out.stderr).trim()
                 )
             })?;
-            Ok(parse_status(&v).map(|(account, detail)| Connection {
+            let account = parse_status(&v);
+            let models = if account.is_some() {
+                discover_models().await.unwrap_or_else(|e| {
+                    tracing::debug!("Claude effort discovery unavailable: {e:#}");
+                    models()
+                })
+            } else {
+                models()
+            };
+            Ok(account.map(|(account, detail)| Connection {
                 account,
                 detail,
-                models: models(),
+                models,
                 upstream: None,
                 direct: None,
                 env: Vec::new(),
@@ -266,6 +353,31 @@ fn find_url(line: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn discovers_alias_capabilities_and_intersects_opusplan() {
+        let models = merge_model_capabilities(&serde_json::json!([
+            {"value":"opus", "supportedEffortLevels":["low","medium","high","max"]},
+            {"value":"sonnet", "supportedEffortLevels":["low","medium","high"]},
+            {"value":"haiku", "supportsEffort":false}
+        ]));
+        let caps = |id: &str| {
+            models
+                .iter()
+                .find(|m| m.id == id)
+                .unwrap()
+                .effort
+                .as_ref()
+                .unwrap()
+        };
+        assert!(caps("opus").supports("max"));
+        assert!(!caps("sonnet").supports("max"));
+        assert!(!caps("opusplan").supports("max"));
+        assert!(caps("opusplan").supports("high"));
+        assert!(caps("haiku").levels.is_empty());
+        assert!(super::models().iter().all(|m| m.effort.is_none()));
+    }
+
     use super::*;
     use serde_json::json;
 

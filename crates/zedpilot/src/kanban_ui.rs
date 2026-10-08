@@ -1015,13 +1015,19 @@ impl Workspace {
 
     fn ticket_operation_finished(
         &mut self,
-        ticket: Ticket,
+        mut ticket: Ticket,
         merging: bool,
         needs_agent: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.ticket_operations.remove(&ticket.id);
+        if let Some(session) = self.ticket_session(&ticket, cx) {
+            ticket.effort = session.read(cx).record.effort.clone();
+            if let Err(e) = ticket.save() {
+                window.push_notification(format!("Could not save ticket effort: {e:#}"), cx);
+            }
+        }
         let Some(saved) = self.tickets.iter_mut().find(|t| t.id == ticket.id) else {
             return;
         };
@@ -1660,6 +1666,7 @@ mod tests {
                 title.into(),
                 "Explore the current behavior and prepare a plan for this change.".into(),
                 SessionDefaults {
+                    effort: None,
                     harness: HarnessKind::Codex,
                     provider: "chatgpt".into(),
                     model: Some("gpt-5.4".into()),
