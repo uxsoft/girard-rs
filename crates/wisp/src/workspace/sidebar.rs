@@ -206,7 +206,7 @@ impl Workspace {
         let add_menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
             let (folder, clone) = (this.clone(), this.clone());
             menu.item(
-                PopupMenuItem::new("New project from folder…")
+                PopupMenuItem::new("Open Folder…")
                     .icon(IconName::FolderOpen)
                     .on_click(move |_, window, cx| {
                         folder

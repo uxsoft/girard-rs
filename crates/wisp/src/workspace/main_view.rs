@@ -70,7 +70,7 @@ impl Workspace {
                             crate::design::button("empty-folder")
                                 .primary()
                                 .icon(IconName::FolderOpen)
-                                .label("New project from folder")
+                                .label("Open Folder")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.new_project_from_folder(window, cx)
                                 })),
