@@ -26,7 +26,13 @@ use crate::{
     provider_hub::{self, ProviderHub, ProviderStatus},
 };
 
-const TABS: [&str; 5] = ["Providers", "Harnesses", "MCP servers", "General", "Shortcuts"];
+const TABS: [&str; 5] = [
+    "Providers",
+    "Harnesses",
+    "MCP servers",
+    "General",
+    "Shortcuts",
+];
 
 /// Adding or editing an OpenAI-compatible endpoint.
 struct EndpointForm {
@@ -161,9 +167,13 @@ impl SettingsDialog {
                             .justify_between()
                             .gap_3()
                             .child(div().text_sm().child(s.action))
-                            .child(h_flex().gap_1().children(s.keys.iter().map(|key| {
-                                Kbd::new(Keystroke::parse(key).unwrap()).outline()
-                            })))
+                            .child(
+                                h_flex().gap_1().children(
+                                    s.keys.iter().map(|key| {
+                                        Kbd::new(Keystroke::parse(key).unwrap()).outline()
+                                    }),
+                                ),
+                            )
                     }))
             }))
             .into_any_element()

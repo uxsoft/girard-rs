@@ -88,7 +88,11 @@ mod tests {
     use super::*;
 
     fn actions(query: &str) -> Vec<&'static str> {
-        search(query).into_iter().flat_map(|(_, hits)| hits).map(|s| s.action).collect()
+        search(query)
+            .into_iter()
+            .flat_map(|(_, hits)| hits)
+            .map(|s| s.action)
+            .collect()
     }
 
     #[test]
