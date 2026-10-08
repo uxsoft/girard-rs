@@ -241,12 +241,13 @@ impl Workspace {
                     .small()
                     .w_full()
                     .justify_start()
-                    .pl(px(design::CHILD_INDENT))
+                    .pl(px(design::CHILD_INSET))
                     .accessibility_label("Kanban")
                     .child(
                         h_flex()
                             .w_full()
                             .gap_2()
+                            .child(div().w(px(design::ROW_ICON)).flex_shrink_0())
                             .child(Icon::new(Lucide::Columns3).size(px(design::ROW_ICON)))
                             .child("Kanban"),
                     )
@@ -608,7 +609,7 @@ impl Workspace {
             .flex_shrink_0()
             .w_full()
             .gap_2()
-            .pl(px(design::CHILD_INDENT))
+            .pl(px(design::CHILD_INSET))
             .pr_1()
             .rounded(theme.radius)
             .cursor_pointer()
@@ -622,9 +623,19 @@ impl Workspace {
             .child(
                 div()
                     .w(px(design::ROW_ICON))
+                    .flex_shrink_0()
                     .flex()
                     .justify_center()
                     .child(indicator),
+            )
+            .child(
+                if s.record.project_master {
+                    Icon::new(Lucide::House)
+                } else {
+                    harness_icon(s.record.harness)
+                }
+                .size(px(design::ROW_ICON))
+                .flex_shrink_0(),
             )
             .child(
                 div()

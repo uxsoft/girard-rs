@@ -12,7 +12,7 @@ mod session;
 pub mod store;
 
 pub use device::{DeviceCode, poll_device_flow, start_device_flow};
-pub use models::{Model, claude_models, list_models};
+pub use models::{Model, ReasoningEffortSupport, claude_models, list_models};
 pub use session::{
     CopilotSession, CopilotToken, GithubUser, exchange_token, fetch_quota, fetch_user,
 };

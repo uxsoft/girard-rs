@@ -259,3 +259,18 @@ fn summarizes_file_changes() {
     assert_eq!(input["file_path"], "a.rs, b.rs");
     assert_eq!(input["diff"], "-a\n+b\n+c");
 }
+
+#[test]
+fn reads_context_window_from_token_usage() {
+    let usage = events::context_usage(&json!({
+        "total": {"totalTokens": 90_000},
+        "last": {"inputTokens": 40_000, "cachedInputTokens": 30_000, "outputTokens": 2_000, "totalTokens": 42_000},
+        "modelContextWindow": 272_000
+    }))
+    .unwrap();
+    assert_eq!((usage.used, usage.limit), (42_000, Some(272_000)));
+    assert!(usage.categories.is_empty());
+    let usage =
+        events::context_usage(&json!({"last": {"inputTokens": 10, "outputTokens": 5}})).unwrap();
+    assert_eq!((usage.used, usage.limit), (15, None));
+}

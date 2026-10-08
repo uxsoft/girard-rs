@@ -46,7 +46,16 @@ pub struct Capabilities {
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 pub struct Supports {
     #[serde(default)]
-    pub reasoning_effort: Option<bool>,
+    pub reasoning_effort: Option<ReasoningEffortSupport>,
+}
+
+/// `/models` reports `supports.reasoning_effort` either as a flag or as the
+/// list of accepted levels.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(untagged)]
+pub enum ReasoningEffortSupport {
+    Flag(bool),
+    Levels(Vec<String>),
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -97,6 +106,36 @@ impl Model {
     pub fn multiplier(&self) -> Option<f64> {
         self.billing.as_ref().and_then(|b| b.multiplier)
     }
+
+    fn reasoning_effort_support(&self) -> Option<&ReasoningEffortSupport> {
+        self.capabilities
+            .as_ref()
+            .and_then(|c| c.supports.as_ref())
+            .and_then(|s| s.reasoning_effort.as_ref())
+    }
+
+    /// Reasoning levels the model accepts, if the catalog lists them.
+    pub fn reasoning_levels(&self) -> Option<&[String]> {
+        self.supported_reasoning_efforts
+            .as_deref()
+            .or_else(|| {
+                self.capabilities
+                    .as_ref()
+                    .and_then(|c| c.supported_reasoning_efforts.as_deref())
+            })
+            .or(match self.reasoning_effort_support() {
+                Some(ReasoningEffortSupport::Levels(levels)) => Some(levels.as_slice()),
+                _ => None,
+            })
+    }
+
+    /// Whether the catalog explicitly says the model takes no reasoning effort.
+    pub fn reasoning_effort_unsupported(&self) -> bool {
+        matches!(
+            self.reasoning_effort_support(),
+            Some(ReasoningEffortSupport::Flag(false))
+        )
+    }
 }
 
 #[derive(Deserialize)]
@@ -130,4 +169,27 @@ pub fn claude_models(models: &[Model]) -> Vec<Model> {
     out.sort_by(|a, b| a.display_name().cmp(b.display_name()));
     out.dedup_by(|a, b| a.id == b.id);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_reasoning_effort_as_flag_or_levels() {
+        let listed: Model = serde_json::from_value(serde_json::json!({
+            "id": "m", "capabilities": {"supports": {"reasoning_effort": ["low", "high"], "streaming": true}}
+        }))
+        .unwrap();
+        assert_eq!(
+            listed.reasoning_levels(),
+            Some(&["low".to_string(), "high".to_string()][..])
+        );
+        let flagged: Model = serde_json::from_value(serde_json::json!({
+            "id": "m", "capabilities": {"supports": {"reasoning_effort": false}}
+        }))
+        .unwrap();
+        assert!(flagged.reasoning_effort_unsupported());
+        assert!(flagged.reasoning_levels().is_none());
+    }
 }

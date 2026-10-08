@@ -64,7 +64,18 @@ impl Session {
                 self.commands = commands;
                 cx.emit(SessionEvent::CommandsChanged);
             }
+            Event::ContextUsage(usage) => {
+                self.context = ContextState::Ready(usage);
+                cx.notify();
+                return;
+            }
+            Event::ContextUsageFailed { error } => {
+                self.context = ContextState::Failed(error);
+                cx.notify();
+                return;
+            }
             Event::ConversationReset => {
+                self.context = ContextState::Unavailable;
                 return self.conversation_reset(cx);
             }
             Event::Result(info) => {
@@ -345,6 +356,7 @@ impl Session {
         }
         self.turn_start = None;
         self.busy = false;
+        self._stop_timer = None;
         // A stopped or failed turn keeps the queue for the user to
         // decide on; steering stopped it on purpose.
         let steering = std::mem::take(&mut self.steering);
@@ -396,7 +408,12 @@ impl Session {
         self.process = None;
         self.turn_start = None;
         self._events = None;
+        // Its reply will never come.
+        if self.context == ContextState::Loading {
+            self.context = ContextState::Unavailable;
+        }
         let was_busy = std::mem::take(&mut self.busy);
+        self._stop_timer = None;
         self.steering = false;
         self.cancel_pending();
         if !self.killing && (was_busy || code.is_some_and(|c| c != 0)) {

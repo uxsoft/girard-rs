@@ -1,5 +1,8 @@
 use super::*;
 
+/// How long Stop waits for the harness to end the turn before killing it.
+pub(super) const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
 impl Session {
     /// Starts the harness if it isn't running. Starting is local (no model
     /// request) and reports the session's slash commands.
@@ -129,6 +132,53 @@ impl Session {
         if let Some(p) = &self.process {
             p.interrupt();
         }
+    }
+
+    /// The Stop button: interrupts the turn, and ends the process if the
+    /// harness hasn't finished the turn after `STOP_GRACE`. An interrupt is
+    /// only a request; a wedged harness (or Codex before it knows the turn id)
+    /// would otherwise leave the session busy forever.
+    pub fn request_stop(&mut self, cx: &mut Context<Self>) {
+        if !self.busy {
+            return;
+        }
+        if self.process.is_none() {
+            return self.force_stop(cx);
+        }
+        self.interrupt();
+        let turn = self.turn_serial;
+        self._stop_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(STOP_GRACE).await;
+            this.update(cx, |s, cx| {
+                if s.busy && s.turn_serial == turn {
+                    s.force_stop(cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// Ends an unresponsive turn by killing the process. The queue is kept for
+    /// the user, as after an interrupted turn; the next message resumes.
+    fn force_stop(&mut self, cx: &mut Context<Self>) {
+        self.restart();
+        self.busy = false;
+        self.turn_start = None;
+        self.steering = false;
+        self.queue_ready = false;
+        self.streaming_text = None;
+        self.streaming_thinking = None;
+        self.cancel_pending();
+        let label = self.harness_label();
+        self.notice(
+            NoticeKind::Info,
+            format!(
+                "{label} didn't respond to Stop, so Wisp ended it. The next message resumes the conversation."
+            ),
+        );
+        cx.emit(SessionEvent::TurnFinished);
+        self.save();
+        self.changed(cx);
     }
 
     /// Stops the harness process (e.g. on sign-out or deletion).

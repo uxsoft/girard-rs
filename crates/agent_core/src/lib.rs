@@ -20,8 +20,8 @@ use futures::channel::mpsc::UnboundedReceiver;
 use serde::{Deserialize, Serialize};
 
 pub use events::{
-    AgentEvent, ContentBlock, Event, ImageData, PermissionDecision, PermissionRequest, ResultInfo,
-    SlashCommand, ToolResult, Usage,
+    AgentEvent, ContentBlock, ContextCategory, ContextKind, ContextSection, ContextUsage, Event,
+    ImageData, PermissionDecision, PermissionRequest, ResultInfo, SlashCommand, ToolResult, Usage,
 };
 pub use mcp::{McpServer, McpTransport, secret_var, unique_keys};
 pub use tools::find_tool;
@@ -241,6 +241,12 @@ pub trait AgentProcess: Send {
     /// Switches the model in place. Returns false when the harness has to be
     /// restarted (and the conversation resumed) to change it.
     fn set_model(&self, model: &str) -> bool;
+    /// Asks for a context window breakdown. True when an
+    /// [`Event::ContextUsage`] or [`Event::ContextUsageFailed`] will follow;
+    /// harnesses that push usage on their own keep the default.
+    fn request_context_usage(&self) -> bool {
+        false
+    }
     /// False asks the session to restart and resume after the current turn.
     fn set_effort(&self, _effort: Option<&str>, _default: Option<&str>) -> bool {
         false

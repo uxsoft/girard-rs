@@ -16,7 +16,9 @@ pub const SIDEBAR_RAIL: f32 = 56.;
 pub const HEADER_LOGO: f32 = 28.;
 pub const FOOTER_ICON: f32 = 20.;
 pub const ROW_ICON: f32 = 16.;
-pub const CHILD_INDENT: f32 = 28.;
+/// Inset of project child rows before their status slot; with the 16px slot
+/// and gap, row icons land at a 28px indent.
+pub const CHILD_INSET: f32 = 4.;
 pub const CONTENT_WIDTH: f32 = 948.;
 pub const BOARD_COLUMN: f32 = 272.;
 pub const BUSY_RING: f32 = 40.;
@@ -150,6 +152,40 @@ pub fn brand(cx: &App) -> Brand {
         accent_soft: rgb(if dark { 0x3A2A0E } else { 0xFFF2DB }).into(),
         on_accent: rgb(0x1A1100).into(),
     }
+}
+
+/// Blue for work in progress, so orange "needs you" states stand out.
+#[derive(Clone, Copy)]
+pub struct Progress {
+    /// Blue text, dark enough to read on `soft`.
+    pub text: Hsla,
+    /// Soft blue fill behind `text`: the Kanban "In progress" badge.
+    pub soft: Hsla,
+}
+
+pub fn progress(cx: &App) -> Progress {
+    let dark = cx.theme().is_dark();
+    Progress {
+        text: rgb(if dark { 0x7DB3FF } else { 0x1F5FAD }).into(),
+        soft: rgb(if dark { 0x142A45 } else { 0xE6EFFB }).into(),
+    }
+}
+
+/// Light and dark fills for categories in data views such as the context
+/// window grid. Orange stays reserved for live state.
+const CATEGORY_COLORS: [(u32, u32); 6] = [
+    (0x3B6FD8, 0x6E9BFF),
+    (0x138A7E, 0x4CC7B8),
+    (0x7A52C7, 0xA98BF0),
+    (0xC2417A, 0xF07AAE),
+    (0x7A7A1E, 0xC4C45A),
+    (0x5A6B85, 0x93A3BD),
+];
+
+/// The fill for the `ix`th category, repeating after six.
+pub fn category_color(ix: usize, cx: &App) -> Hsla {
+    let (light, dark) = CATEGORY_COLORS[ix % CATEGORY_COLORS.len()];
+    rgb(if cx.theme().is_dark() { dark } else { light }).into()
 }
 
 #[cfg(test)]
