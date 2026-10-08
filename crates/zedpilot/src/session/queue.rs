@@ -77,10 +77,73 @@ impl Session {
         if self.workflow_running || ix >= self.queue.len() {
             return;
         }
-        let text = self.queue.remove(ix);
         if !self.busy {
+            let text = self.queue.remove(ix);
             return self.dispatch(text, spawn, cx);
         }
+        self.steer_running(ix, cx);
+    }
+
+    /// Delivers a message from another session (or Wisp) right away: steered
+    /// into the running turn, or starting a turn when idle. `spawn` is only
+    /// needed to start a turn.
+    pub fn deliver(
+        &mut self,
+        message: QueuedMessage,
+        spawn: Option<&SpawnContext>,
+        cx: &mut Context<Self>,
+    ) -> Result<Delivery, String> {
+        if self.read_only() {
+            return Err("The session is locked.".into());
+        }
+        if self.workflow_running {
+            self.queue.push(message);
+            self.changed(cx);
+            return Ok(Delivery::Queued);
+        }
+        if !self.busy {
+            let spawn = spawn.ok_or("The session cannot start a turn.")?;
+            self.dispatch(message, spawn, cx);
+            return if self.busy {
+                Ok(Delivery::StartedTurn)
+            } else {
+                Err(self
+                    .last_notice_error()
+                    .unwrap_or("The session could not start.".into()))
+            };
+        }
+        if self.record.ticket_stage == Some(crate::kanban::Stage::Planning) {
+            self.record.final_plan = None;
+            // A proposal awaiting approval blocks the turn: decline it, like
+            // a user message would, and send this next.
+            if let Some(ix) = self.record.items.iter().rposition(|i| {
+                matches!(
+                    i,
+                    ChatItem::Plan {
+                        decision: Decision::Pending,
+                        ..
+                    }
+                )
+            }) {
+                self.queue.insert(0, message);
+                self.steering = true;
+                self.respond_plan(ix, None, cx);
+                self.changed(cx);
+                return Ok(Delivery::Queued);
+            }
+        }
+        let items = self.record.items.len();
+        self.queue.push(message);
+        self.steer_running(self.queue.len() - 1, cx);
+        Ok(if self.record.items.len() > items {
+            Delivery::DeliveredNow
+        } else {
+            Delivery::Queued
+        })
+    }
+
+    fn steer_running(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let text = self.queue.remove(ix);
         match &self.process {
             Some(p) if p.steer(&text.text) => {
                 self.push(ChatItem::User {
@@ -96,6 +159,16 @@ impl Session {
                 self.interrupt();
                 cx.notify();
             }
+        }
+    }
+
+    fn last_notice_error(&self) -> Option<String> {
+        match self.record.items.last() {
+            Some(ChatItem::Notice {
+                kind: NoticeKind::Error,
+                text,
+            }) => Some(text.clone()),
+            _ => None,
         }
     }
 

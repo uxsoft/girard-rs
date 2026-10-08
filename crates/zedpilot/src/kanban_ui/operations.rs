@@ -132,6 +132,9 @@ impl Workspace {
             }
         }
         if ticket.stage == Stage::Done {
+            if merging && ticket.error.is_none() {
+                self.announce_merge(&ticket, window, cx);
+            }
             self.discard_done_session(&ticket, cx);
             cx.notify();
             return;

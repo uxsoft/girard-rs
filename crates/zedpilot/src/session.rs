@@ -63,6 +63,18 @@ pub enum SessionEvent {
     TurnFinished,
 }
 
+/// How [`Session::deliver`] got a message to the agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    /// Injected into the running turn.
+    DeliveredNow,
+    /// Started a turn with it.
+    StartedTurn,
+    /// Sent first once the current turn (interrupted if the harness can't
+    /// take it mid-turn) or Git workflow ends.
+    Queued,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QueuedMessage {
     pub text: String,

@@ -55,6 +55,11 @@ impl Workspace {
         } else {
             (ctx.mcp_servers, ctx.mcp_skipped) = self.mcp.read(cx).resolved();
         }
+        if r.project_id.is_some()
+            && let Some(peers) = &self.peers
+        {
+            ctx.mcp_servers.push(peers.mcp_server(&r.id));
+        }
         if r.ticket_stage == Some(crate::kanban::Stage::Planning) {
             ctx.agent_context = Some(crate::kanban::PLAN_INSTRUCTIONS.into());
         } else if r.ticket_stage == Some(crate::kanban::Stage::Merge) {
@@ -189,14 +194,17 @@ impl Workspace {
                                     .mt_0p5()
                                     .text_color(theme.muted_foreground),
                             )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_sm()
-                                    .line_clamp(3)
-                                    .child(text.text.clone()),
-                            ),
+                            .child(div().flex_1().min_w_0().text_sm().line_clamp(3).child(
+                                match &text.presentation {
+                                    Some(store::ChatPresentation::SessionMessage { from }) => {
+                                        format!(
+                                            "From {from}: {}",
+                                            crate::peers::message_body(&text.text)
+                                        )
+                                    }
+                                    _ => text.text.clone(),
+                                },
+                            )),
                     )
                     .child(
                         h_flex()

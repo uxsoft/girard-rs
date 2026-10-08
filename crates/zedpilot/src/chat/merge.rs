@@ -26,8 +26,10 @@ pub(super) fn merge_message(
     let label = match presentation {
         ChatPresentation::MergeInstructions => "Merge instructions",
         ChatPresentation::MergeReady => "Ready to Merge",
+        ChatPresentation::SessionMessage { .. } => "Message",
     };
     let session = session.clone();
+    let instructions = presentation == ChatPresentation::MergeInstructions;
     let body = merge_message_body(&text, presentation);
     v_flex()
         .w_full()
@@ -65,7 +67,7 @@ pub(super) fn merge_message(
                     .gap_1()
                     .text_sm()
                     .when(!body.is_empty(), |details| {
-                        details.child(if presentation == ChatPresentation::MergeInstructions {
+                        details.child(if instructions {
                             TextView::markdown(
                                 SharedString::from(format!("merge-text-{sid}-{ix}")),
                                 plain_text_markdown(body),

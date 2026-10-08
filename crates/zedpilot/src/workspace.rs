@@ -132,6 +132,8 @@ pub struct Workspace {
     /// Escape hides the popup until the composer text changes.
     completion_dismissed: bool,
     completion_scroll: ScrollHandle,
+    /// Lets agents list and message the other sessions of their project.
+    peers: Option<crate::peers::PeerServer>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -261,6 +263,7 @@ impl Workspace {
             completion_ix: 0,
             completion_dismissed: false,
             completion_scroll: ScrollHandle::new(),
+            peers: Self::start_peers(cx),
             _subscriptions: subs,
         }
     }
@@ -483,3 +486,5 @@ mod usage;
 mod completion;
 
 mod pickers;
+
+mod peers;

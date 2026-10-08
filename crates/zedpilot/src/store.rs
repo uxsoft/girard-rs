@@ -28,10 +28,14 @@ pub enum NoticeKind {
 }
 
 /// Presentation only; message roles, payloads and workflow gates remain unchanged.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChatPresentation {
     MergeInstructions,
     MergeReady,
+    /// A message from another session of the project, or from Wisp itself.
+    SessionMessage {
+        from: String,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -568,6 +572,12 @@ mod tests {
         for (role, presentation) in [
             ("User", ChatPresentation::MergeInstructions),
             ("Assistant", ChatPresentation::MergeReady),
+            (
+                "User",
+                ChatPresentation::SessionMessage {
+                    from: "Other ticket".into(),
+                },
+            ),
         ] {
             let old = serde_json::json!({role: {"text": "Original message <wisp_merge_ready/>"}});
             let mut item: ChatItem = serde_json::from_value(old.clone()).unwrap();
