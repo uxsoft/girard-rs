@@ -1,5 +1,5 @@
 //! The settings dialog: providers to sign in to, the installed harnesses, MCP
-//! servers, and (later) general preferences.
+//! servers, the tools Wisp itself gives agents, and general preferences.
 
 use std::collections::HashSet;
 
@@ -26,10 +26,11 @@ use crate::{
     provider_hub::{self, ProviderHub, ProviderStatus},
 };
 
-const TABS: [&str; 5] = [
+const TABS: [&str; 6] = [
     "Providers",
     "Harnesses",
     "MCP servers",
+    "Wisp tools",
     "General",
     "Shortcuts",
 ];
@@ -54,18 +55,31 @@ pub struct SettingsDialog {
     /// Providers whose model list is shown.
     expanded: HashSet<String>,
     shortcut_search: Entity<InputState>,
+    /// Wisp tool groups whose tools are shown, by index in `TOOL_GROUPS`.
+    tools_open: HashSet<usize>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl SettingsDialog {
     #[cfg(test)]
     pub(crate) fn preview_general(&mut self) {
+        self.tab = 4;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preview_wisp_tools(&mut self, open: &[usize]) {
         self.tab = 3;
+        self.tools_open = open.iter().copied().collect();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tools_open_contains(&self, ix: usize) -> bool {
+        self.tools_open.contains(&ix)
     }
 
     #[cfg(test)]
     pub(crate) fn preview_shortcuts(&mut self, query: &str, window: &mut Window, cx: &mut App) {
-        self.tab = 4;
+        self.tab = 5;
         let query = query.to_owned();
         self.shortcut_search
             .update(cx, |input, cx| input.set_value(query, window, cx));
@@ -97,6 +111,7 @@ impl SettingsDialog {
             form: None,
             expanded: HashSet::new(),
             shortcut_search,
+            tools_open: (0..crate::peers::TOOL_GROUPS.len()).collect(),
             _subscriptions: vec![observe, search],
         }
     }
@@ -198,7 +213,8 @@ impl Render for SettingsDialog {
             0 => self.render_providers(&theme, cx),
             1 => self.render_harnesses(&theme, cx),
             2 => self.mcp.clone().into_any_element(),
-            3 => self.render_general(&theme, cx),
+            3 => self.render_wisp_tools(&theme, cx),
+            4 => self.render_general(&theme, cx),
             _ => self.render_shortcuts(&theme, cx),
         };
         v_flex()
@@ -229,3 +245,4 @@ impl Render for SettingsDialog {
 mod endpoints;
 mod harness_rows;
 mod provider_rows;
+mod tool_rows;

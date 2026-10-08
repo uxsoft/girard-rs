@@ -16,7 +16,7 @@ impl Workspace {
     /// Starts the server and the loop handing its requests to the workspace.
     pub(super) fn start_peers(cx: &mut Context<Self>) -> Option<PeerServer> {
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<PeerRequest>();
-        let server = match PeerServer::start(tx) {
+        let server = match PeerServer::start(tx, crate::wisp_tools::shared(cx)) {
             Ok(server) => server,
             Err(err) => {
                 tracing::error!("session messaging server failed to start: {err:#}");

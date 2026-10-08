@@ -399,3 +399,83 @@ fn agent_ui_preview() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/wisp-tools-ui-test"]
+fn wisp_tools_ui_preview() {
+    use crate::{settings_dialog::SettingsDialog, store, wisp_tools};
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/wisp-tools-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            wisp_tools::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(900.), px(700.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        let settings = cx
+            .update_window(handle.into(), |_, window, cx| {
+                let dialog = workspace.update(cx, |w, cx| {
+                    cx.new(|cx| SettingsDialog::new(w.hub.clone(), w.mcp.clone(), window, cx))
+                });
+                dialog.update(cx, |s, _| s.preview_wisp_tools(&[0]));
+                let shown = dialog.clone();
+                window.open_dialog(cx, move |d, _, _| {
+                    d.title("Settings").w(px(680.)).child(shown.clone())
+                });
+                dialog
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            // A tool's switch turns off only that tool.
+            window.click("tool-send_message", cx);
+            assert!(!wisp_tools::enabled("send_message", cx));
+            assert!(wisp_tools::any_enabled(cx));
+            // The group switch turns off its tools without collapsing it.
+            window.click(("tool-group", 0usize), cx);
+            assert!(!wisp_tools::any_enabled(cx));
+            assert!(settings.read(cx).tools_open_contains(0));
+            window.render_frame(cx);
+        })
+        .unwrap();
+        for _ in 0..4 {
+            cx.advance_clock(Duration::from_millis(250));
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        }
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("wisp-tools-{appearance}.png")))
+            .unwrap();
+        let saved = std::fs::read_to_string(store::data_dir().join("wisp_tools.json")).unwrap();
+        assert!(saved.contains("intercom") && saved.contains("send_message"));
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.click(("tool-group", 0usize), cx);
+            window.render_frame(cx);
+            window.click("tool-send_message", cx);
+            assert!(wisp_tools::enabled("send_message", cx));
+            assert!(wisp_tools::enabled("intercom", cx));
+        })
+        .unwrap();
+    }
+}

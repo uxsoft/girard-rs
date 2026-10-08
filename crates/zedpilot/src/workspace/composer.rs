@@ -56,6 +56,7 @@ impl Workspace {
             (ctx.mcp_servers, ctx.mcp_skipped) = self.mcp.read(cx).resolved();
         }
         if r.project_id.is_some()
+            && crate::wisp_tools::any_enabled(cx)
             && let Some(peers) = &self.peers
         {
             ctx.mcp_servers.push(peers.mcp_server(&r.id));

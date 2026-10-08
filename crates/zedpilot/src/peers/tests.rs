@@ -19,6 +19,14 @@ fn echo() -> PeerSender {
     tx
 }
 
+fn none() -> DisabledTools {
+    DisabledTools::default()
+}
+
+fn disabling(ids: &[&str]) -> DisabledTools {
+    Arc::new(RwLock::new(ids.iter().map(|id| id.to_string()).collect()))
+}
+
 fn call(id: u64, method: &str, params: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
 }
@@ -30,6 +38,7 @@ async fn answers_mcp_lifecycle_and_tool_listing() {
         call(1, "initialize", json!({ "protocolVersion": "2025-03-26" })),
         "s1",
         &tx,
+        &none(),
     )
     .await
     .unwrap();
@@ -40,15 +49,16 @@ async fn answers_mcp_lifecycle_and_tool_listing() {
         call(2, "initialize", json!({ "protocolVersion": "1999-01-01" })),
         "s1",
         &tx,
+        &none(),
     )
     .await
     .unwrap();
     assert_eq!(unknown["result"]["protocolVersion"], PROTOCOL_VERSIONS[0]);
 
     let notification = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
-    assert!(handle_rpc(notification, "s1", &tx).await.is_none());
+    assert!(handle_rpc(notification, "s1", &tx, &none()).await.is_none());
 
-    let list = handle_rpc(call(3, "tools/list", json!({})), "s1", &tx)
+    let list = handle_rpc(call(3, "tools/list", json!({})), "s1", &tx, &none())
         .await
         .unwrap();
     let names: Vec<_> = list["result"]["tools"]
@@ -59,7 +69,7 @@ async fn answers_mcp_lifecycle_and_tool_listing() {
         .collect();
     assert_eq!(names, ["list_sessions", "send_message"]);
 
-    let missing = handle_rpc(call(4, "resources/list", json!({})), "s1", &tx)
+    let missing = handle_rpc(call(4, "resources/list", json!({})), "s1", &tx, &none())
         .await
         .unwrap();
     assert_eq!(missing["error"]["code"], -32601);
@@ -72,6 +82,7 @@ async fn forwards_tool_calls_with_the_caller() {
         call(1, "tools/call", json!({ "name": "list_sessions" })),
         "me",
         &tx,
+        &none(),
     )
     .await
     .unwrap();
@@ -89,6 +100,7 @@ async fn forwards_tool_calls_with_the_caller() {
         ),
         "me",
         &tx,
+        &none(),
     )
     .await
     .unwrap();
@@ -111,6 +123,7 @@ async fn forwards_tool_calls_with_the_caller() {
             ),
             "me",
             &tx,
+            &none(),
         )
         .await
         .unwrap();
@@ -120,7 +133,7 @@ async fn forwards_tool_calls_with_the_caller() {
 
 #[tokio::test]
 async fn server_requires_the_secret() {
-    let server = PeerServer::start(echo()).unwrap();
+    let server = PeerServer::start(echo(), none()).unwrap();
     let McpTransport::Http { url, headers } = server.mcp_server("s1").transport else {
         panic!()
     };
@@ -160,6 +173,48 @@ async fn server_requires_the_secret() {
         .await
         .unwrap();
     assert_eq!(notified.status(), 202);
+}
+
+#[tokio::test]
+async fn leaves_out_disabled_tool_groups() {
+    let tx = echo();
+    let messaging_off = disabling(&["send_message"]);
+    let rpc = |message| handle_rpc(message, "me", &tx, &messaging_off);
+    let list = rpc(call(1, "tools/list", json!({}))).await.unwrap();
+    let names: Vec<_> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["list_sessions"]);
+
+    let init = rpc(call(2, "initialize", json!({}))).await.unwrap();
+    let text = init["result"]["instructions"].as_str().unwrap();
+    assert!(text.contains("list_sessions") && !text.contains("send_message"));
+
+    let send = rpc(call(
+        3,
+        "tools/call",
+        json!({ "name": "send_message", "arguments": { "to": "all", "message": "hi" } }),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(send["result"]["isError"], true);
+    assert_eq!(
+        send["result"]["content"][0]["text"],
+        "This tool is turned off in Wisp settings."
+    );
+    let listed = rpc(call(4, "tools/call", json!({ "name": "list_sessions" })))
+        .await
+        .unwrap();
+    assert!(listed["result"].get("isError").is_none());
+
+    let all_off = disabling(&["intercom"]);
+    let list = handle_rpc(call(5, "tools/list", json!({})), "me", &tx, &all_off)
+        .await
+        .unwrap();
+    assert_eq!(list["result"]["tools"], json!([]));
 }
 
 #[test]
