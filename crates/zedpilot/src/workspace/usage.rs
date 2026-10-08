@@ -1,0 +1,262 @@
+use super::*;
+
+impl Workspace {
+    pub(super) fn render_active_usage(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let record = &self.active.as_ref()?.read(cx).record;
+        let id = record.provider.clone();
+        let hub = self.hub.read(cx);
+        let provider = hub.providers().iter().find(|p| p.id() == id)?.clone();
+        let model = hub
+            .models_for(record.harness)
+            .iter()
+            .find(|c| c.provider_id == id && Some(&c.model.id) == record.model.as_ref())
+            .map(|c| c.model.display_name().to_string())
+            .or_else(|| record.model.clone())
+            .unwrap_or_else(|| "Default model".into());
+        let connected = hub.connection(&id).is_some();
+        let entry = hub.usage(&id).cloned().unwrap_or_default();
+        let hub_entity = self.hub.clone();
+        if connected {
+            let id = id.clone();
+            let hub = hub_entity.clone();
+            cx.defer(move |cx| hub.update(cx, |hub, cx| hub.refresh_usage(&id, false, cx)));
+        }
+        let panel = self
+            .usage_panels
+            .entry(id.clone())
+            .or_insert_with(|| cx.new(|cx| UsagePanel::new(hub_entity.clone(), id.clone(), cx)))
+            .clone();
+        let title = match entry.usage.as_ref().and_then(|u| u.plan.as_ref()) {
+            Some(plan) => format!("{} · {plan}", provider.name()),
+            None => provider.name().to_string(),
+        };
+        let mut card = v_flex()
+            .gap_2()
+            .p_3()
+            .rounded(theme.radius)
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                Popover::new("active-usage-details")
+                    .anchor(Anchor::BottomLeft)
+                    .w(px(300.))
+                    .on_open_change(move |open, _, cx| {
+                        if *open {
+                            hub_entity.update(cx, |hub, cx| hub.refresh_usage(&id, false, cx));
+                        }
+                    })
+                    .trigger(
+                        Button::new("active-usage")
+                            .small()
+                            .ghost()
+                            .w_full()
+                            .px_0()
+                            .accessibility_label(format!("{title}: quota and usage details"))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .gap_1()
+                                    .child(provider_icon(&*provider).small())
+                                    .child(div().min_w_0().truncate().child(title)),
+                            )
+                            .tooltip("Provider quota and usage details"),
+                    )
+                    .content(move |_, _, _| panel.clone()),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .truncate()
+                    .child(model),
+            );
+        if let Some(usage) = &entry.usage {
+            // Keep the sidebar compact; every limit remains available in details.
+            for (ix, meter) in usage.meters.iter().take(2).enumerate() {
+                let color = if meter.used_percent >= 90. {
+                    theme.danger
+                } else if meter.used_percent >= 75. {
+                    theme.warning
+                } else {
+                    design::brand(cx).accent
+                };
+                card = card.child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(meter.label.clone()),
+                                )
+                                .child(format!("{:.0}% used", meter.used_percent)),
+                        )
+                        .child(
+                            gpui_kit::component::progress::Progress::new(("active-quota", ix))
+                                .value(meter.used_percent.clamp(0., 100.))
+                                .accessibility_label(meter.label.clone())
+                                .color(color)
+                                .h(px(3.)),
+                        ),
+                );
+            }
+            if usage.meters.is_empty() {
+                card = card.child(
+                    div().text_xs().text_color(theme.muted_foreground).child(
+                        usage
+                            .spend
+                            .as_ref()
+                            .map(|s| s.summary())
+                            .unwrap_or_else(|| "No quota reported".into()),
+                    ),
+                );
+            }
+        }
+        let status = if !connected {
+            Some("Provider disconnected")
+        } else if entry.error.is_some() && entry.usage.is_some() {
+            Some("Update failed · showing saved usage")
+        } else if entry.error.is_some() {
+            Some("Usage unavailable · open details to retry")
+        } else if entry.unsupported {
+            Some("Provider doesn't report usage")
+        } else if entry.usage.is_none() {
+            Some("Loading usage…")
+        } else {
+            None
+        };
+        if let Some(status) = status {
+            card = card.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(status),
+            );
+        }
+        Some(
+            div()
+                .px_2()
+                .pb_2()
+                .flex_shrink_0()
+                .child(card)
+                .into_any_element(),
+        )
+    }
+
+    /// A logo per connected provider, opening its plan usage, and the way to
+    /// settings.
+    pub(super) fn render_sidebar_footer(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let hub = self.hub.read(cx);
+        let connected: Vec<(Arc<dyn providers::Provider>, String)> = hub
+            .providers()
+            .iter()
+            .filter_map(|p| Some((p.clone(), hub.connection(p.id())?.account.clone())))
+            .collect();
+        let empty = match connected.is_empty() {
+            true if hub.checking() => Some(("Connecting…", None)),
+            true => Some(("No provider connected", Some("Open settings to sign in"))),
+            false => None,
+        };
+        let mut row = h_flex()
+            .px_2()
+            .h(px(56.))
+            .flex_shrink_0()
+            .gap_0p5()
+            .border_t_1()
+            .border_color(theme.sidebar_border);
+        if let Some((title, detail)) = empty {
+            row = row.child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .px_1()
+                    .child(div().text_sm().truncate().child(title))
+                    .when_some(detail, |d, detail| {
+                        d.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .truncate()
+                                .child(detail),
+                        )
+                    }),
+            );
+        }
+        let has_providers = !connected.is_empty();
+        let mut logos = h_flex()
+            .id("provider-shortcuts")
+            .flex_1()
+            .min_w_0()
+            .h(px(40.))
+            .gap_0p5()
+            .overflow_x_scrollbar();
+        for (provider, account) in connected {
+            let id = provider.id().to_string();
+            let hub = self.hub.clone();
+            let panel = self
+                .usage_panels
+                .entry(id.clone())
+                .or_insert_with(|| cx.new(|cx| UsagePanel::new(hub.clone(), id.clone(), cx)))
+                .clone();
+            logos = logos.child(
+                Popover::new(SharedString::from(format!("usage-{id}")))
+                    .anchor(Anchor::BottomLeft)
+                    .w(px(300.))
+                    .on_open_change(move |open, _, cx| {
+                        if *open {
+                            hub.update(cx, |hub, cx| hub.refresh_usage(&id, false, cx));
+                        }
+                    })
+                    .trigger(
+                        Button::new(SharedString::from(format!("provider-{}", provider.id())))
+                            .icon(provider_icon(&*provider))
+                            .small()
+                            .ghost()
+                            .tooltip(format!("{} · {account}", provider.name())),
+                    )
+                    .content(move |_, _, _| panel.clone()),
+            );
+        }
+        row.when(has_providers, |row| row.child(logos))
+            .child(
+                Button::new("appearance-toggle")
+                    .icon(if theme.is_dark() {
+                        Lucide::Sun
+                    } else {
+                        Lucide::Moon
+                    })
+                    .small()
+                    .ghost()
+                    .tooltip(if theme.is_dark() {
+                        "Switch to light mode"
+                    } else {
+                        "Switch to dark mode"
+                    })
+                    .on_click(|_, window, cx| design::toggle_appearance(window, cx)),
+            )
+            .child(
+                Button::new("settings")
+                    .icon(IconName::Settings)
+                    .small()
+                    .ghost()
+                    .tooltip("Settings (⌘,)")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
+            )
+    }
+}

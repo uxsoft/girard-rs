@@ -1,0 +1,461 @@
+use super::*;
+
+#[derive(Clone, Copy)]
+enum StreamKind {
+    Text,
+    Thinking,
+}
+
+impl Session {
+    pub(super) fn handle_event(&mut self, event: Event, cx: &mut Context<Self>) {
+        match event {
+            Event::ImplementationRequest { text } => {
+                self.push(ChatItem::ImplementationRequest { text });
+                self.save();
+            }
+            Event::Init {
+                session_id,
+                model,
+                permission_mode,
+                ..
+            } => {
+                return self.initialized(session_id, model, permission_mode, cx);
+            }
+            Event::ModeChanged { mode } => {
+                return self.mode_changed(mode, cx);
+            }
+            Event::MessageStart {
+                parent_tool_use_id: None,
+            } => {
+                self.streaming_text = None;
+                self.streaming_thinking = None;
+            }
+            Event::TextDelta {
+                parent_tool_use_id: None,
+                text,
+            } => self.stream_delta(text, StreamKind::Text),
+            Event::ThinkingDelta {
+                parent_tool_use_id: None,
+                text,
+            } => self.stream_delta(text, StreamKind::Thinking),
+            Event::Assistant {
+                parent_tool_use_id,
+                content,
+                ..
+            } => {
+                return self.assistant_message(parent_tool_use_id, content, cx);
+            }
+            Event::ToolResults { results, .. } => {
+                return self.tool_results(results, cx);
+            }
+            Event::PermissionRequest(req) => {
+                return self.permission_requested(req, cx);
+            }
+            Event::PermissionCancelled { request_id } => {
+                return self.permission_cancelled(request_id, cx);
+            }
+            Event::ControlError { error } => {
+                self.notice(
+                    NoticeKind::Error,
+                    format!("{} rejected the request: {error}", self.harness_label()),
+                );
+            }
+            Event::Commands(commands) => {
+                self.commands = commands;
+                cx.emit(SessionEvent::CommandsChanged);
+            }
+            Event::ConversationReset => {
+                return self.conversation_reset(cx);
+            }
+            Event::Result(info) => {
+                return self.turn_finished(info, cx);
+            }
+            Event::Stderr(line) => {
+                tracing::debug!("{} stderr: {line}", self.record.harness.id());
+                if self.stderr_tail.len() >= 12 {
+                    self.stderr_tail.pop_front();
+                }
+                self.stderr_tail.push_back(line);
+            }
+            Event::Exited { code } => {
+                return self.process_exited(code, cx);
+            }
+            _ => {}
+        }
+        self.changed(cx);
+    }
+
+    fn initialized(
+        &mut self,
+        session_id: String,
+        model: String,
+        permission_mode: String,
+        cx: &mut Context<Self>,
+    ) {
+        tracing::info!(
+            "session {} init: harness={} model={model} mode={permission_mode}",
+            self.record.id,
+            self.record.harness.id()
+        );
+        self.got_init = true;
+        self.record.harness_session_id = Some(session_id);
+        let harness = harnesses::get(self.record.harness);
+        let requested = harness.normalize_mode(&self.record.mode);
+        let known = harness.modes().iter().any(|m| m.id == permission_mode);
+        if self.record.ticket_stage == Some(crate::kanban::Stage::Planning)
+            && Some(permission_mode.clone()) != harness.plan_mode()
+        {
+            self.stop(cx);
+            self.notice(NoticeKind::Error, "Harness did not enter plan mode. Planning stopped; check the harness configuration and retry.".into());
+            self.save();
+            self.changed(cx);
+            return;
+        }
+        // The harness may refuse or override the requested mode
+        // (e.g. auto mode unavailable); show the one actually in use.
+        if known && permission_mode != requested {
+            self.notice(
+                NoticeKind::Info,
+                format!(
+                    "{} started in {} mode instead of {}.",
+                    self.harness_label(),
+                    harnesses::mode_label(self.record.harness, &permission_mode),
+                    harnesses::mode_label(self.record.harness, &requested),
+                ),
+            );
+            self.record.mode = permission_mode;
+            cx.emit(SessionEvent::ModeChanged);
+        } else if requested != self.record.mode {
+            // Legacy or foreign mode ids: store the harness's own.
+            self.record.mode = requested;
+            cx.emit(SessionEvent::ModeChanged);
+        }
+        self.save();
+        self.changed(cx);
+    }
+
+    fn mode_changed(&mut self, mode: String, cx: &mut Context<Self>) {
+        let harness = harnesses::get(self.record.harness);
+        if self.record.ticket_stage == Some(crate::kanban::Stage::Planning)
+            && Some(mode.clone()) != harness.plan_mode()
+        {
+            self.stop(cx);
+            self.notice(
+                NoticeKind::Error,
+                "Planning cannot enter execution until the ticket moves to In Progress.".into(),
+            );
+            self.save();
+            self.changed(cx);
+            return;
+        }
+        if harness.modes().iter().any(|m| m.id == mode) && mode != self.record.mode {
+            self.record.mode = mode;
+            cx.emit(SessionEvent::ModeChanged);
+            self.save();
+        }
+        self.changed(cx);
+    }
+
+    fn assistant_message(
+        &mut self,
+        parent_tool_use_id: Option<String>,
+        content: Vec<ContentBlock>,
+        cx: &mut Context<Self>,
+    ) {
+        let nested = parent_tool_use_id.is_some();
+        for block in content {
+            match block {
+                ContentBlock::Text(text) if !nested => {
+                    if let Some(ix) = self.streaming_text.take() {
+                        self.record.items[ix] = ChatItem::Assistant {
+                            text,
+                            presentation: None,
+                        };
+                        self.touch(ix);
+                    } else if !text.trim().is_empty() {
+                        self.push(ChatItem::Assistant {
+                            text,
+                            presentation: None,
+                        });
+                    }
+                }
+                ContentBlock::Thinking(text) if !nested => {
+                    if let Some(ix) = self.streaming_thinking.take() {
+                        self.record.items[ix] = ChatItem::Thinking { text };
+                        self.touch(ix);
+                    } else if !text.trim().is_empty() {
+                        self.push(ChatItem::Thinking { text });
+                    }
+                }
+                ContentBlock::ToolUse { id, name, input } => {
+                    let ix = self.push(ChatItem::Tool {
+                        id: id.clone(),
+                        name,
+                        input,
+                        result: None,
+                        images: Vec::new(),
+                        is_error: false,
+                        nested,
+                    });
+                    self.tool_index.insert(id, ix);
+                }
+                _ => {}
+            }
+        }
+        self.changed(cx);
+    }
+
+    fn tool_results(&mut self, results: Vec<agent_core::ToolResult>, cx: &mut Context<Self>) {
+        for r in results {
+            if let Some(&ix) = self.tool_index.get(&r.tool_use_id)
+                && let Some(ChatItem::Tool {
+                    result,
+                    images,
+                    is_error,
+                    ..
+                }) = self.record.items.get_mut(ix)
+            {
+                *result = Some(strip_reminders(&r.content));
+                *images = r
+                    .images
+                    .iter()
+                    .filter_map(|image| {
+                        store::save_image(image)
+                            .inspect_err(|err| tracing::warn!("{err:#}"))
+                            .ok()
+                    })
+                    .collect();
+                *is_error = r.is_error;
+                self.touch(ix);
+            }
+        }
+        self.changed(cx);
+    }
+
+    fn permission_requested(&mut self, req: agent_core::PermissionRequest, cx: &mut Context<Self>) {
+        if self.record.ticket_stage == Some(crate::kanban::Stage::Planning)
+            && req.tool_name == "ExitPlanMode"
+        {
+            if let Some(plan) = req.input["plan"].as_str().filter(|p| !p.trim().is_empty()) {
+                self.record.final_plan = Some(plan.to_string());
+            } else {
+                self.capture_plan();
+            }
+        }
+        let item = match req.tool_name.as_str() {
+            "ExitPlanMode" => ChatItem::Plan {
+                request_id: req.request_id,
+                input: req.input,
+                decision: Decision::Pending,
+            },
+            "AskUserQuestion" if req.input["questions"].is_array() => {
+                let n = req.input["questions"].as_array().map_or(0, Vec::len);
+                ChatItem::Question {
+                    request_id: req.request_id,
+                    input: req.input,
+                    answers: vec![None; n],
+                    decision: Decision::Pending,
+                }
+            }
+            _ => ChatItem::Permission {
+                request_id: req.request_id,
+                tool_name: req.tool_name,
+                input: req.input,
+                reason: req.decision_reason,
+                suggestions: req.permission_suggestions,
+                decision: Decision::Pending,
+            },
+        };
+        let auto_allow = matches!(item, ChatItem::Permission { .. })
+            && std::env::var_os("ZEDPILOT_DEV_UPSTREAM").is_some()
+            && std::env::var_os("ZEDPILOT_DEV_AUTO_ALLOW").is_some();
+        if matches!(item, ChatItem::Question { .. }) {
+            self.record.final_plan = None;
+        }
+        self.push(item);
+        self.save();
+        if auto_allow {
+            // Dev-only: lets scripted UI checks exercise the allow path.
+            let ix = self.record.items.len() - 1;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(4))
+                    .await;
+                this.update(cx, |this, cx| {
+                    this.respond_permission(ix, PermissionChoice::Allow, cx)
+                })
+                .ok();
+            })
+            .detach();
+        }
+        self.changed(cx);
+    }
+
+    fn permission_cancelled(&mut self, request_id: String, cx: &mut Context<Self>) {
+        for (ix, item) in self.record.items.iter_mut().enumerate() {
+            if let ChatItem::Permission {
+                request_id: id,
+                decision,
+                ..
+            }
+            | ChatItem::Plan {
+                request_id: id,
+                decision,
+                ..
+            }
+            | ChatItem::Question {
+                request_id: id,
+                decision,
+                ..
+            } = item
+                && *id == request_id
+                && *decision == Decision::Pending
+            {
+                *decision = Decision::Cancelled;
+                self.touched = Some(self.touched.map_or(ix, |t| t.min(ix)));
+            }
+        }
+        self.changed(cx);
+    }
+
+    fn conversation_reset(&mut self, cx: &mut Context<Self>) {
+        if self.record.agent_id.is_some() || self.record.ticket_stage.is_some() {
+            self.info(
+                "Harness context cleared. Full agent history is retained locally.".into(),
+                cx,
+            );
+            return;
+        }
+        self.record.items.clear();
+        self.turn_start = None;
+        self.tool_index.clear();
+        self.expanded.clear();
+        self.streaming_text = None;
+        self.streaming_thinking = None;
+        self.touched = None;
+        self.notice(NoticeKind::Info, "Conversation cleared".into());
+        self.save();
+        self.changed(cx);
+    }
+
+    fn turn_finished(&mut self, info: agent_core::ResultInfo, cx: &mut Context<Self>) {
+        if !info.is_error && info.subtype != "interrupted" {
+            self.capture_plan();
+            self.capture_merge_ready();
+        }
+        self.turn_start = None;
+        self.busy = false;
+        // A stopped or failed turn keeps the queue for the user to
+        // decide on; steering stopped it on purpose.
+        let steering = std::mem::take(&mut self.steering);
+        self.queue_ready = steering || !info.is_error && info.subtype != "interrupted";
+        cx.emit(SessionEvent::TurnFinished);
+        if !self.queue.is_empty() && self.queue_ready {
+            cx.emit(SessionEvent::SendQueued);
+        }
+        self.streaming_text = None;
+        self.streaming_thinking = None;
+        self.cancel_pending();
+        if info.is_error {
+            let msg = info
+                .result
+                .clone()
+                .filter(|r| !r.trim().is_empty())
+                .unwrap_or_else(|| format!("Turn ended with {}", info.subtype));
+            self.last_error = Some(msg.clone());
+            self.notice(NoticeKind::Error, msg);
+        }
+        // Slash commands like /clear or /context finish without a model
+        // turn; a "0 turns · 0 tokens" footer would just be noise.
+        if info.num_turns > 0 || info.is_error {
+            self.push(ChatItem::Result {
+                is_error: info.is_error,
+                duration_ms: info.duration_ms,
+                num_turns: info.num_turns,
+                input_tokens: info.usage.input_tokens
+                    + info.usage.cache_read_input_tokens
+                    + info.usage.cache_creation_input_tokens,
+                output_tokens: info.usage.output_tokens,
+                cached_tokens: info.usage.cache_read_input_tokens,
+                at: Some(chrono::Utc::now()),
+            });
+        }
+        if self.restart_after_turn {
+            self.restart();
+        }
+        self.save();
+        self.changed(cx);
+    }
+
+    fn process_exited(&mut self, code: Option<i32>, cx: &mut Context<Self>) {
+        tracing::info!(
+            "session {} {} exited: {code:?}",
+            self.record.id,
+            self.record.harness.id()
+        );
+        self.process = None;
+        self.turn_start = None;
+        self._events = None;
+        let was_busy = std::mem::take(&mut self.busy);
+        self.steering = false;
+        self.cancel_pending();
+        if !self.killing && (was_busy || code.is_some_and(|c| c != 0)) {
+            let tail = self
+                .stderr_tail
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n");
+            let label = self.harness_label();
+            if !self.got_init && self.record.harness_session_id.is_some() {
+                // Usually: the conversation to resume no longer exists.
+                self.record.harness_session_id = None;
+                self.notice(
+                    NoticeKind::Error,
+                    format!(
+                        "Couldn't resume the previous {label} conversation; the next message starts a new one.\n\n{tail}"
+                    ),
+                );
+            } else {
+                let msg = format!(
+                    "{label} exited unexpectedly (code {}).\n\n{tail}",
+                    code.map_or("?".into(), |c| c.to_string())
+                );
+                self.last_error = Some(msg.clone());
+                self.notice(NoticeKind::Error, msg);
+            }
+        }
+        self.killing = false;
+        self.save();
+        self.changed(cx);
+    }
+    fn stream_delta(&mut self, text: String, kind: StreamKind) {
+        let current = match kind {
+            StreamKind::Text => self.streaming_text,
+            StreamKind::Thinking => self.streaming_thinking,
+        };
+        let ix = current.unwrap_or_else(|| {
+            let item = match kind {
+                StreamKind::Text => ChatItem::Assistant {
+                    text: String::new(),
+                    presentation: None,
+                },
+                StreamKind::Thinking => ChatItem::Thinking {
+                    text: String::new(),
+                },
+            };
+            let ix = self.push(item);
+            match kind {
+                StreamKind::Text => self.streaming_text = Some(ix),
+                StreamKind::Thinking => self.streaming_thinking = Some(ix),
+            }
+            ix
+        });
+        if let Some(ChatItem::Assistant { text: value, .. } | ChatItem::Thinking { text: value }) =
+            self.record.items.get_mut(ix)
+        {
+            value.push_str(&text);
+        }
+        self.touch(ix);
+    }
+}

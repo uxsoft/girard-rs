@@ -16,6 +16,7 @@
 
 pub mod responses;
 mod server;
+mod sse;
 pub mod translate;
 
 use std::sync::Arc;
@@ -226,3 +227,6 @@ fn truncate(s: &str, n: usize) -> String {
         format!("{}…", s.chars().take(n).collect::<String>())
     }
 }
+
+#[cfg(test)]
+mod stream_tests;

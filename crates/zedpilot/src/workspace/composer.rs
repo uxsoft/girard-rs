@@ -1,0 +1,338 @@
+use super::*;
+
+impl Workspace {
+    /// How to launch `session`'s harness with its provider and model.
+    pub(super) fn spawn_context(
+        &self,
+        session: &Entity<Session>,
+        cx: &App,
+    ) -> Result<SpawnContext, String> {
+        let r = &session.read(cx).record;
+        if session.read(cx).read_only() {
+            return Err("This session is locked. Open Kanban to continue its workflow.".into());
+        }
+        if r.model.is_none() {
+            return Err(match self.hub.read(cx).connected_count() {
+                0 => "Connect a provider in Settings → Providers first.".to_string(),
+                _ => format!("Pick a model {} can use.", r.harness.label()),
+            });
+        }
+        let mut ctx =
+            self.hub
+                .read(cx)
+                .spawn_context(r.harness, &r.provider, r.model.as_deref())?;
+        if let Some(id) = &r.agent_id {
+            let agent = self
+                .agents
+                .read(cx)
+                .entry_for(id)
+                .ok_or("Agent is no longer registered.")?;
+            if agent.syncing {
+                return Err("Repository sync is in progress. Send again when it finishes.".into());
+            }
+            if !agent.mcp.read(cx).ready() || !self.mcp.read(cx).ready() {
+                return Err(
+                    "MCP secret values are still loading. Send again when they are ready.".into(),
+                );
+            }
+            let snapshot = agent.snapshot.as_ref().ok_or_else(|| {
+                agent
+                    .error
+                    .clone()
+                    .unwrap_or("Agent configuration is loading.".into())
+            })?;
+            let excluded = snapshot
+                .mcp
+                .servers
+                .iter()
+                .map(|s| s.id.clone())
+                .collect::<Vec<_>>();
+            (ctx.mcp_servers, ctx.mcp_skipped) = self.mcp.read(cx).resolved_excluding(&excluded);
+            let (own, skipped) = agent.mcp.read(cx).resolved();
+            ctx.mcp_servers.extend(own);
+            ctx.mcp_skipped.extend(skipped);
+            ctx.agent_context = Some(snapshot.context.clone());
+        } else {
+            (ctx.mcp_servers, ctx.mcp_skipped) = self.mcp.read(cx).resolved();
+        }
+        if r.ticket_stage == Some(crate::kanban::Stage::Planning) {
+            ctx.agent_context = Some(crate::kanban::PLAN_INSTRUCTIONS.into());
+        } else if r.ticket_stage == Some(crate::kanban::Stage::Merge) {
+            ctx.agent_context = Some(crate::kanban::MERGE_INSTRUCTIONS.into());
+        }
+        if r.ticket_stage.is_some() && r.harness_session_id.is_none() && !r.items.is_empty() {
+            let history = r
+                .items
+                .iter()
+                .filter_map(|i| match i {
+                    store::ChatItem::User { text, .. }
+                    | store::ChatItem::ImplementationRequest { text } => {
+                        Some(format!("User: {text}"))
+                    }
+                    store::ChatItem::Assistant { text, .. } => Some(format!("Assistant: {text}")),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            ctx.agent_context = Some(format!(
+                "{}\nPrevious conversation (historical context):\n{}",
+                ctx.agent_context.unwrap_or_default(),
+                history
+            ));
+        }
+        Ok(ctx)
+    }
+
+    pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.active.clone() else {
+            return;
+        };
+        if session.read(cx).read_only() {
+            return;
+        }
+        let text = self.composer.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        if let Some((name, args)) = commands::parse(&text)
+            && commands::is_local(name)
+        {
+            let (name, args) = (name.to_string(), args.to_string());
+            self.run_local_command(&name, args, &session, window, cx);
+            return;
+        }
+        self.send_text(text, &session, window, cx);
+    }
+
+    /// Sends `text` as a prompt; the harness itself runs any slash command in it.
+    pub(super) fn send_text(
+        &mut self,
+        text: String,
+        session: &Entity<Session>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.fill_missing_model(cx);
+        let ctx = match self.spawn_context(session, cx) {
+            Ok(ctx) => ctx,
+            Err(err) => {
+                window.push_notification(err, cx);
+                return;
+            }
+        };
+        self.composer
+            .update(cx, |c, cx| c.set_value("", window, cx));
+        self.mark_agent_busy(session, true, cx);
+        session.update(cx, |s, cx| s.send(text, &ctx, cx));
+        self.mark_agent_busy(session, session.read(cx).is_busy(), cx);
+    }
+
+    /// Sends queued message `ix` now, steering the turn in progress.
+    pub(super) fn steer_queued(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.active.clone() else {
+            return;
+        };
+        match self.spawn_context(&session, cx) {
+            Ok(ctx) => {
+                self.mark_agent_busy(&session, true, cx);
+                session.update(cx, |s, cx| s.steer(ix, &ctx, cx));
+                self.mark_agent_busy(&session, session.read(cx).is_busy(), cx);
+            }
+            Err(err) => window.push_notification(err, cx),
+        }
+    }
+
+    /// Takes queued message `ix` back into the composer, ahead of any draft.
+    pub(super) fn edit_queued(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.active.clone() else {
+            return;
+        };
+        let Some(text) = session.update(cx, |s, cx| s.unqueue(ix, cx)) else {
+            return;
+        };
+        self.composer.update(cx, |c, cx| {
+            let draft = c.value().trim().to_string();
+            let value = if draft.is_empty() {
+                text
+            } else {
+                format!("{text}\n\n{draft}")
+            };
+            c.set_value(value, window, cx);
+            c.focus(window, cx);
+        });
+    }
+
+    pub(super) fn render_queue(
+        &self,
+        queue: &[crate::session::QueuedMessage],
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        queue
+            .iter()
+            .enumerate()
+            .map(|(ix, text)| {
+                v_flex()
+                    .id(SharedString::from(format!("queued-{ix}")))
+                    .gap_1()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(8.))
+                    .bg(theme.muted)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_start()
+                            .child(
+                                Icon::new(Lucide::Clock)
+                                    .xsmall()
+                                    .mt_0p5()
+                                    .text_color(theme.muted_foreground),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .line_clamp(3)
+                                    .child(text.text.clone()),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                Button::new(SharedString::from(format!("steer-{ix}")))
+                                    .icon(Icon::new(Lucide::CornerDownRight))
+                                    .label("Steer")
+                                    .xsmall()
+                                    .primary()
+                                    .tooltip("Send now, into the running turn")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.steer_queued(ix, window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!("edit-{ix}")))
+                                    .icon(Icon::new(Lucide::Pencil))
+                                    .label("Edit")
+                                    .xsmall()
+                                    .ghost()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.edit_queued(ix, window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!("unqueue-{ix}")))
+                                    .icon(Icon::new(Lucide::X))
+                                    .label("Cancel")
+                                    .xsmall()
+                                    .ghost()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(s) = &this.active {
+                                            s.update(cx, |s, cx| s.unqueue(ix, cx));
+                                        }
+                                    })),
+                            ),
+                    )
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    /// The commands Wisp handles so its pickers stay in sync with them.
+    pub(super) fn run_local_command(
+        &mut self,
+        name: &str,
+        args: String,
+        session: &Entity<Session>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match name {
+            "plan" => {
+                let harness = session.read(cx).record.harness;
+                let Some(plan) = harnesses::get(harness).plan_mode() else {
+                    window.push_notification(format!("{} has no plan mode.", harness.label()), cx);
+                    return;
+                };
+                self.apply_mode(plan, cx);
+                session.update(cx, |s, cx| s.info("Enabled plan mode".into(), cx));
+                if args.is_empty() {
+                    self.composer
+                        .update(cx, |c, cx| c.set_value("", window, cx));
+                } else {
+                    self.send_text(args, session, window, cx);
+                }
+            }
+            "model" => {
+                let (harness, provider) = {
+                    let r = &session.read(cx).record;
+                    (r.harness, r.provider.clone())
+                };
+                let models = self.hub.read(cx).models_for(harness);
+                let choices = || {
+                    let mut ids: Vec<&str> = models.iter().map(|m| m.model.id.as_str()).collect();
+                    ids.dedup();
+                    ids.join(", ")
+                };
+                if models.is_empty() {
+                    window.push_notification(
+                        format!(
+                            "No connected provider has models {} can use. Connect one in Settings.",
+                            harness.label()
+                        ),
+                        cx,
+                    );
+                    return;
+                }
+                if args.is_empty() {
+                    window.push_notification(
+                        format!("Usage: /model <name>. Available: {}", choices()),
+                        cx,
+                    );
+                    return;
+                }
+                let Some(choice) = commands::resolve_model(&models, &provider, &args).cloned()
+                else {
+                    window.push_notification(
+                        format!("No model matches \"{args}\". Available: {}", choices()),
+                        cx,
+                    );
+                    return;
+                };
+                self.select_model(&choice, session, window, cx);
+            }
+            _ => {}
+        }
+    }
+
+    /// Switches `session` to `choice`, noting it in the transcript.
+    pub(super) fn select_model(
+        &mut self,
+        choice: &ModelChoice,
+        session: &Entity<Session>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = format!(
+            "Set model to {} ({})",
+            choice.model.display_name(),
+            choice.provider_name
+        );
+        self.apply_model(
+            ModelKey {
+                provider: choice.provider_id.clone().into(),
+                model: choice.model.id.clone().into(),
+            },
+            cx,
+        );
+        session.update(cx, |s, cx| s.info(label, cx));
+        self.composer
+            .update(cx, |c, cx| c.set_value("", window, cx));
+    }
+
+    // MARK: Slash commands
+
+    // MARK: Render
+}

@@ -1,0 +1,358 @@
+use super::Workspace;
+use crate::{agent_settings::AgentSettings, assets::Assets, design};
+use gpui_kit::component::{Theme, ThemeMode, WindowExt as _};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AppContext as _, HeadlessAppContext, ParentElement as _, px, size};
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/effort-ui-test"]
+fn effort_ui_preview() {
+    use crate::{kanban::Ticket, session::Session, store, ticket_dialog::TicketDialog};
+    use agent_core::HarnessKind;
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/effort-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Effort preview".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    for (width, height) in [(1240., 820.), (760., 600.)] {
+        for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+            let mut cx = HeadlessAppContext::with_platform(
+                Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+                Arc::new(Assets),
+                gpui_kit::platform::current_headless_renderer,
+            );
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                design::init(cx);
+                Theme::change(mode, None, cx);
+            });
+            let mut workspace = None;
+            let handle = cx
+                .open_window(size(px(width), px(height)), |window, cx| {
+                    let view = cx.new(|cx| Workspace::new(window, cx));
+                    view.update(cx, |w, cx| {
+                        w.hub.update(cx, |h, _| h.seed_effort_preview());
+                        let mut record = store::SessionRecord::new(
+                            &project,
+                            store::SessionDefaults {
+                                harness: HarnessKind::Codex,
+                                provider: providers::CHATGPT_ID.into(),
+                                model: Some("effort-model".into()),
+                                mode: "auto".into(),
+                                effort: None,
+                            },
+                        );
+                        record.project_master = true;
+                        record.title = "Model effort".into();
+                        let mut ticket = Ticket::new(
+                            &project,
+                            "Effort ticket".into(),
+                            "Prompt".into(),
+                            store::SessionDefaults::default(),
+                        );
+                        ticket.session_id = record.id.clone();
+                        ticket.save().unwrap();
+                        w.workflow.tickets.push(ticket);
+                        let session = cx.new(|cx| Session::new(record, cx));
+                        w._subscriptions
+                            .extend(Workspace::watch_session(&session, window, cx));
+                        w.sessions.push(session.clone());
+                        w.active = Some(session);
+                        w.settings.active_board = None;
+                        cx.notify();
+                    });
+                    workspace = Some(view.clone());
+                    cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+                })
+                .unwrap();
+            let workspace = workspace.unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                assert_eq!(
+                    window.find("effort-picker").label(),
+                    Some("Effort: Default")
+                );
+                window.click("effort-picker", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("composer-menu-{appearance}-{width}.png")))
+                .unwrap();
+            cx.update_window(handle.into(), |_, window, cx| {
+                // Menus start without a selected row: Default, Low, High.
+                window.press("down", cx);
+                window.press("down", cx);
+                window.press("down", cx);
+                window.press("enter", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| {
+                workspace.update(cx, |w, cx| {
+                    assert_eq!(
+                        w.active.as_ref().unwrap().read(cx).record.effort.as_deref(),
+                        Some("high")
+                    );
+                    let id = &w.active.as_ref().unwrap().read(cx).record.id;
+                    assert_eq!(
+                        w.workflow
+                            .tickets
+                            .iter()
+                            .find(|t| &t.session_id == id)
+                            .unwrap()
+                            .effort
+                            .as_deref(),
+                        Some("high")
+                    );
+                    assert_eq!(
+                        crate::kanban::load()
+                            .unwrap()
+                            .iter()
+                            .find(|t| &t.session_id == id)
+                            .unwrap()
+                            .effort
+                            .as_deref(),
+                        Some("high")
+                    );
+                    assert!(w.defaults(cx).effort.is_none());
+                });
+                window.render_frame(cx);
+                assert_eq!(window.find("effort-picker").label(), Some("Effort: High"));
+            })
+            .unwrap();
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("composer-{appearance}-{width}.png")))
+                .unwrap();
+            cx.update_window(handle.into(), |_, window, cx| {
+                workspace.update(cx, |w, cx| {
+                    let ticket = Ticket::new(
+                        &project,
+                        "Configure model effort".into(),
+                        "Plan and implement this ticket.".into(),
+                        store::SessionDefaults {
+                            harness: HarnessKind::Codex,
+                            provider: providers::CHATGPT_ID.into(),
+                            model: Some("effort-model".into()),
+                            mode: "auto".into(),
+                            effort: Some("high".into()),
+                        },
+                    );
+                    let view =
+                        cx.new(|cx| TicketDialog::new(ticket, false, w.hub.clone(), window, cx));
+                    window.open_dialog(cx, move |dialog, _, _| {
+                        dialog.title("New ticket").w(px(640.)).child(view.clone())
+                    });
+                });
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                assert_eq!(window.find("ticket-effort").label(), Some("Effort: High"));
+                window.click("ticket-effort", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("ticket-menu-{appearance}-{width}.png")))
+                .unwrap();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.press("down", cx);
+                window.press("enter", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                assert_eq!(
+                    window.find("ticket-effort").label(),
+                    Some("Effort: Default")
+                );
+                window.close_dialog(cx);
+                workspace.update(cx, |w, cx| {
+                    w.apply_model(
+                        super::ModelKey {
+                            provider: providers::CHATGPT_ID.into(),
+                            model: "basic-model".into(),
+                        },
+                        cx,
+                    );
+                    assert!(w.active.as_ref().unwrap().read(cx).record.effort.is_none());
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                assert!(window.try_find("effort-picker").is_none());
+            })
+            .unwrap();
+        }
+    }
+}
+
+/// Run against an isolated, seeded data directory; never touch real app data.
+#[test]
+#[ignore = "requires Vulkan and ZEDPILOT_DATA_DIR with an isolated agent fixture"]
+fn agent_ui_preview() {
+    let data =
+        PathBuf::from(std::env::var("ZEDPILOT_DATA_DIR").expect("Set isolated ZEDPILOT_DATA_DIR"));
+    assert!(data.to_string_lossy().contains("target/agent-ui-test"));
+    crate::agents::seed_preview(&data).unwrap();
+    let mut project = crate::store::ProjectRecord::new("Wisp".into(), data.join("checkout"));
+    project.id = "preview-project".into();
+    crate::store::save_projects(std::slice::from_ref(&project)).unwrap();
+    for (ix, title) in [
+        "Master",
+        "Improve the sidebar",
+        "Fix local Markdown links",
+        "A long session title that should truncate neatly",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut session =
+            crate::store::SessionRecord::new(&project, crate::store::SessionDefaults::default());
+        session.id = format!("preview-project-session-{ix}");
+        session.title = title.into();
+        session.project_master = ix == 0;
+        crate::store::save_session(&session).unwrap();
+    }
+    let output = data.join("screenshots");
+    std::fs::create_dir_all(&output).unwrap();
+    for (width, height) in [(1240., 820.), (760., 480.)] {
+        for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+            let mut cx = HeadlessAppContext::with_platform(
+                Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+                Arc::new(Assets),
+                gpui_kit::platform::current_headless_renderer,
+            );
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                design::init(cx);
+                Theme::change(mode, None, cx);
+            });
+            let mut workspace = None;
+            let handle = cx
+                .open_window(size(px(width), px(height)), |window, cx| {
+                    let view = cx.new(|cx| Workspace::new(window, cx));
+                    workspace = Some(view.clone());
+                    cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+                })
+                .unwrap();
+            let workspace = workspace.unwrap();
+            cx.run_until_parked();
+            cx.advance_clock(Duration::from_secs(4));
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| {
+                workspace.update(cx, |w, cx| {
+                    let id = w.active.as_ref().unwrap().read(cx).record.provider.clone();
+                    w.hub.update(cx, |h, _| h.seed_usage_preview(&id));
+                });
+                window.render_frame(cx);
+                // Exercise the actual footer control in both directions.
+                window.click("appearance-toggle", cx);
+                assert_eq!(cx.global::<Theme>().is_dark(), appearance == "light");
+                window.render_frame(cx);
+                window.click("appearance-toggle", cx);
+                assert_eq!(cx.global::<Theme>().is_dark(), appearance == "dark");
+                design::init(cx);
+                assert_eq!(cx.global::<Theme>().is_dark(), appearance == "dark");
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("agents-{appearance}-{width}.png")))
+                .unwrap();
+            cx.update_window(handle.into(), |_, window, cx| {
+                workspace.update(cx, |w, cx| {
+                    let settings = cx.new(|cx| {
+                        crate::settings_dialog::SettingsDialog::new(
+                            w.hub.clone(),
+                            w.mcp.clone(),
+                            window,
+                            cx,
+                        )
+                    });
+                    settings.update(cx, |s, _| s.preview_general());
+                    window.open_dialog(cx, move |d, _, _| {
+                        d.title("Settings").w(px(680.)).child(settings.clone())
+                    });
+                });
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("general-{appearance}-{width}.png")))
+                .unwrap();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.click("System", cx);
+                assert_eq!(design::preference(cx), design::Appearance::System);
+                window.close_dialog(cx);
+                Theme::change(mode, Some(window), cx);
+            })
+            .unwrap();
+            let settings = cx
+                .update_window(handle.into(), |_, window, cx| {
+                    workspace.update(cx, |w, cx| {
+                        let id = w
+                            .agents
+                            .read(cx)
+                            .entries
+                            .first()
+                            .expect("Seed an agent fixture")
+                            .record
+                            .id
+                            .clone();
+                        cx.new(|cx| {
+                            AgentSettings::new(w.agents.clone(), w.mcp.clone(), id, window, cx)
+                        })
+                    })
+                })
+                .unwrap();
+            cx.update_window(handle.into(), |_, window, cx| {
+                let settings = settings.clone();
+                window.open_dialog(cx, move |d, _, _| {
+                    d.title("Agent settings")
+                        .w(px(720.))
+                        .child(settings.clone())
+                });
+            })
+            .unwrap();
+            for tab in 0..6 {
+                cx.update_window(handle.into(), |_, window, cx| {
+                    settings.update(cx, |s, cx| s.preview_tab(tab, window, cx));
+                    window.render_frame(cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.advance_clock(Duration::from_millis(250));
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.capture_screenshot(handle.into())
+                    .unwrap()
+                    .save(output.join(format!("settings-{tab}-{appearance}-{width}.png")))
+                    .unwrap();
+            }
+        }
+    }
+}

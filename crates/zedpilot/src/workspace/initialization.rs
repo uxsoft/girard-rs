@@ -1,0 +1,107 @@
+//! Restore persisted projects, agents, tickets, and transcripts before creating views.
+use super::*;
+pub(super) struct Restored {
+    pub settings: Settings,
+    pub projects: Vec<ProjectRecord>,
+    pub records: Vec<SessionRecord>,
+    pub tickets: Vec<crate::kanban::Ticket>,
+    pub workflow_error: Option<String>,
+}
+pub(super) fn restore() -> Restored {
+    let settings = store::load_settings();
+    let mut projects = store::load_projects();
+    let mut records = store::load_sessions();
+    let registry = agents::load_registry();
+    for agent in registry.iter().filter(|a| !a.removed) {
+        if !records.iter().any(|r| r.id == agent.session_id) {
+            let project = ProjectRecord::new(store::folder_name(&agent.path), agent.path.clone());
+            let mut recovered = SessionRecord::new(
+                &project,
+                SessionDefaults {
+                    effort: None,
+                    harness: settings.last_harness.unwrap_or_default(),
+                    provider: settings
+                        .last_provider
+                        .clone()
+                        .unwrap_or_else(|| providers::COPILOT_ID.into()),
+                    model: settings.last_model.clone(),
+                    mode: String::new(),
+                },
+            );
+            recovered.id = agent.session_id.clone();
+            recovered.project_id = None;
+            recovered.agent_id = Some(agent.id.clone());
+            recovered.mode = harnesses::get(recovered.harness).default_mode();
+            recovered.title = project.name;
+            if let Err(e) = store::save_session(&recovered) {
+                tracing::warn!("Cannot recover agent chat: {e:#}");
+            }
+            records.push(recovered);
+        }
+    }
+    // Removed agents retain their transcript without appearing as orphan projects.
+    records.retain(|r| {
+        r.agent_id
+            .as_ref()
+            .is_none_or(|id| registry.iter().any(|a| &a.id == id && !a.removed))
+    });
+    let changed = store::assign_projects(&mut projects, &mut records);
+    if !changed.is_empty() {
+        for &ix in &changed {
+            if let Err(err) = store::save_session(&records[ix]) {
+                tracing::warn!("{err:#}");
+            }
+        }
+        if let Err(err) = store::save_projects(&projects) {
+            tracing::warn!("{err:#}");
+        }
+    }
+    let (mut tickets, mut workflow_error) = match crate::kanban::load() {
+        Ok(tickets) => (tickets, None),
+        Err(error) => (
+            Vec::new(),
+            Some(format!("Cannot load Kanban records: {error:#}")),
+        ),
+    };
+    let defaults = SessionDefaults {
+        effort: None,
+        harness: settings.last_harness.unwrap_or_default(),
+        provider: settings
+            .last_provider
+            .clone()
+            .unwrap_or_else(|| providers::COPILOT_ID.into()),
+        model: settings.last_model.clone(),
+        mode: harnesses::get(settings.last_harness.unwrap_or_default()).default_mode(),
+    };
+    if workflow_error.is_none()
+        && let Err(error) =
+            crate::kanban::migrate(&mut projects, &mut records, &mut tickets, defaults)
+    {
+        workflow_error = Some(format!("Kanban migration failed: {error:#}"));
+    }
+    for record in &mut records {
+        if record.project_master {
+            record.workflow_blocked = false;
+        }
+        if let Some(ticket) = tickets.iter().find(|t| t.session_id == record.id) {
+            record.ticket_stage = Some(ticket.stage);
+            record.workflow_blocked = ticket.deletion_pending
+                || !ticket.prepared
+                || ticket.stage == crate::kanban::Stage::Done;
+        }
+    }
+    if workflow_error.is_some() {
+        for record in &mut records {
+            if record.project_id.is_some() {
+                record.workflow_blocked = true;
+            }
+        }
+    }
+    Restored {
+        settings,
+        projects,
+        records,
+        tickets,
+        workflow_error,
+    }
+}

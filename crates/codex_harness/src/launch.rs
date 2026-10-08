@@ -1,0 +1,96 @@
+use super::*;
+
+pub(super) fn toml_str(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_default()
+}
+
+/// `-c` overrides adding `servers` to Codex's `mcp_servers`, and the
+/// environment carrying their secret values. The overrides end up on the
+/// command line, so they only name variables, never values: a stdio server's
+/// env is forwarded by name with `env_vars`, an HTTP server's headers are read
+/// from `env_http_headers` variables.
+pub(super) fn mcp_overrides(servers: &[McpServer]) -> (Vec<String>, Vec<(String, String)>) {
+    let mut config = Vec::new();
+    let mut env: Vec<(String, String)> = Vec::new();
+    for (ix, (server, key)) in servers.iter().zip(unique_keys(servers)).enumerate() {
+        let p = format!("mcp_servers.{key}");
+        match &server.transport {
+            McpTransport::Stdio {
+                command,
+                args,
+                env: vars,
+            } => {
+                config.push(format!("{p}.command={}", toml_str(command)));
+                config.push(format!("{p}.args={}", json!(args)));
+                if !vars.is_empty() {
+                    let names: Vec<&String> = vars.iter().map(|(name, _)| name).collect();
+                    config.push(format!("{p}.env_vars={}", json!(names)));
+                }
+                for (name, value) in vars {
+                    // Codex forwards variables under their own name, so two
+                    // servers can't give the same one different values.
+                    if env.iter().any(|(n, _)| n == name) {
+                        tracing::warn!("MCP env var {name} is set by more than one server");
+                    } else {
+                        env.push((name.clone(), value.clone()));
+                    }
+                }
+            }
+            McpTransport::Http { url, headers } => {
+                config.push(format!("{p}.url={}", toml_str(url)));
+                if !headers.is_empty() {
+                    let table: Vec<String> = headers
+                        .iter()
+                        .map(|(name, _)| {
+                            format!("{} = {}", toml_str(name), toml_str(&secret_var(ix, name)))
+                        })
+                        .collect();
+                    config.push(format!("{p}.env_http_headers={{ {} }}", table.join(", ")));
+                }
+                env.extend(server.secret_env(ix));
+            }
+        }
+    }
+    (config, env)
+}
+
+pub(super) fn command(
+    binary: PathBuf,
+    req: &SpawnRequest,
+) -> Result<(tokio::process::Command, String)> {
+    let mut config = Vec::new();
+    let mut cmd_env = Vec::new();
+    let model_provider = match &req.binding {
+        Binding::Native => "openai".to_string(),
+        Binding::Endpoint {
+            base_url,
+            api_key,
+            wire,
+            provider_name,
+            ..
+        } => {
+            if *wire != WireApi::Responses {
+                bail!("Codex only speaks the OpenAI Responses API");
+            }
+            let p = format!("model_providers.{PROVIDER_ID}");
+            config.push(format!("{p}.name={}", toml_str(provider_name)));
+            config.push(format!("{p}.base_url={}", toml_str(base_url)));
+            config.push(format!("{p}.env_key={}", toml_str(GATEWAY_KEY_ENV)));
+            config.push(format!("{p}.wire_api=\"responses\""));
+            if req.effort.is_some() {
+                config.push(format!(
+                    "{p}.http_headers={{\"x-wisp-explicit-effort\"=\"true\"}}"
+                ));
+            }
+            cmd_env.push((GATEWAY_KEY_ENV.to_string(), api_key.clone()));
+            PROVIDER_ID.to_string()
+        }
+    };
+    let (mcp_config, mcp_env) = mcp_overrides(&req.mcp_servers);
+    config.extend(mcp_config);
+    cmd_env.extend(mcp_env);
+    let mut cmd = account::command(&binary, &config);
+    cmd.current_dir(&req.cwd);
+    cmd.envs(req.env.iter().cloned()).envs(cmd_env);
+    Ok((cmd, model_provider))
+}

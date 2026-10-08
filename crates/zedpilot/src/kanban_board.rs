@@ -188,7 +188,7 @@ fn card_surface(
                 cx.stop_propagation();
                 workspace
                     .update(cx, |workspace, cx| {
-                        workspace.background_tickets.remove(&id);
+                        workspace.workflow.background_tickets.remove(&id);
                         match action {
                             CardAction::Delete | CardAction::RetryDeletion => {
                                 workspace.delete_ticket(&id, window, cx)

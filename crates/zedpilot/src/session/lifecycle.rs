@@ -1,0 +1,246 @@
+use super::*;
+
+impl Session {
+    /// Starts the harness if it isn't running. Starting is local (no model
+    /// request) and reports the session's slash commands.
+    pub fn ensure_started(&mut self, spawn: &SpawnContext, cx: &mut Context<Self>) -> Result<()> {
+        anyhow::ensure!(
+            !self.read_only(),
+            "This session is locked by its ticket workflow"
+        );
+        anyhow::ensure!(
+            !self.workflow_running,
+            "Repository synchronization is still running"
+        );
+        anyhow::ensure!(
+            self.record.effort.is_none() || spawn.effort.is_some(),
+            "Effort capabilities are temporarily unavailable. Reconnect the provider or choose another model before sending."
+        );
+        self.revalidate_effort(spawn.effort.as_ref(), cx);
+        let effort = (
+            self.record.effort.clone(),
+            spawn.effort.as_ref().and_then(|c| c.default.clone()),
+        );
+        if effort != self.process_effort
+            && let Some(process) = &self.process
+        {
+            if process.set_effort(effort.0.as_deref(), effort.1.as_deref()) {
+                self.process_effort = effort;
+            } else {
+                self.configuration_changed(cx);
+            }
+        }
+        if self.process.is_none() {
+            self.start(spawn, cx)?;
+        }
+        Ok(())
+    }
+
+    /// Effort is a conversation preference; a running turn keeps its old setting.
+    pub fn set_effort(&mut self, effort: Option<String>, cx: &mut Context<Self>) {
+        if self.read_only() || self.record.effort == effort {
+            return;
+        }
+        self.record.effort = effort;
+        // Restarting also clears launch-time flags and gateway headers when returning to Default.
+        self.configuration_changed(cx);
+        self.save();
+        cx.notify();
+    }
+
+    pub fn revalidate_effort(
+        &mut self,
+        caps: Option<&agent_core::EffortCapabilities>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only() {
+            return;
+        }
+        if self
+            .record
+            .effort
+            .as_deref()
+            .is_some_and(|e| !caps.is_some_and(|c| c.supports(e)))
+        {
+            self.set_effort(None, cx);
+            self.info("Effort reset to Default because the selected model and provider do not support the previous level.".into(), cx);
+        }
+    }
+
+    pub fn has_process(&self) -> bool {
+        self.process.is_some()
+    }
+
+    /// Adds an informational line to the transcript.
+    pub fn info(&mut self, text: String, cx: &mut Context<Self>) {
+        self.notice(NoticeKind::Info, text);
+        self.changed(cx);
+        self.save();
+    }
+
+    pub(super) fn start(&mut self, spawn: &SpawnContext, cx: &mut Context<Self>) -> Result<()> {
+        if !self.record.cwd.is_dir() {
+            anyhow::bail!("folder {} does not exist", self.record.cwd.display());
+        }
+        anyhow::ensure!(
+            spawn.harness.kind() == self.record.harness,
+            "spawn context is for {}, not {}",
+            spawn.harness.kind().label(),
+            self.harness_label()
+        );
+        let req = SpawnRequest {
+            effort: self.record.effort.clone(),
+            default_effort: spawn.effort.as_ref().and_then(|c| c.default.clone()),
+            cwd: self.record.cwd.clone(),
+            model: self.record.model.clone(),
+            mode: spawn.harness.normalize_mode(&self.record.mode),
+            resume: self.record.harness_session_id.clone(),
+            binding: spawn.binding.clone(),
+            runtime_dir: store::runtime_dir(),
+            env: spawn.env.clone(),
+            mcp_servers: spawn.mcp_servers.clone(),
+        };
+        for note in &spawn.mcp_skipped {
+            self.notice(NoticeKind::Error, note.clone());
+        }
+        let process_effort = (req.effort.clone(), req.default_effort.clone());
+        let (process, mut events) = {
+            let _guard = runtime::rt().enter();
+            spawn.harness.spawn(req)?
+        };
+        self.process = Some(process);
+        self.process_effort = process_effort;
+        self.process_provider = self.record.provider.clone();
+        self.restart_after_turn = false;
+        self.killing = false;
+        self.got_init = false;
+        self.stderr_tail.clear();
+        self._events = Some(cx.spawn(async move |this, cx| {
+            while let Some(event) = events.next().await {
+                if this.update(cx, |s, cx| s.handle_event(event, cx)).is_err() {
+                    break;
+                }
+            }
+        }));
+        Ok(())
+    }
+
+    pub fn interrupt(&mut self) {
+        if let Some(p) = &self.process {
+            p.interrupt();
+        }
+    }
+
+    /// Stops the harness process (e.g. on sign-out or deletion).
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if let Some(p) = self.process.take() {
+            self.killing = true;
+            p.kill();
+        }
+        self.busy = false;
+        self.turn_start = None;
+        self.queue_ready = false;
+        self.cancel_pending();
+        self.changed(cx);
+    }
+
+    pub fn deletion_idle(&self) -> bool {
+        !self.busy && !self.has_pending() && self.queue.is_empty() && !self.workflow_running
+    }
+
+    /// Detach callbacks before deleting persistence so late events cannot recreate it.
+    pub fn detach_for_deletion(&mut self, cx: &mut Context<Self>) {
+        self.deletion_detached = true;
+        self._events = None;
+        self.stop(cx);
+        self.record.workflow_blocked = true;
+        cx.notify();
+    }
+
+    pub fn restore_after_delete_failure(&mut self, cx: &mut Context<Self>) {
+        self.deletion_detached = false;
+        self.record.workflow_blocked = false;
+        cx.notify();
+    }
+
+    /// Uses `provider`'s `model` from now on. When the running process can't
+    /// switch in place it is restarted (resuming the conversation) after the
+    /// current turn.
+    pub fn set_model(&mut self, provider: String, model: String, cx: &mut Context<Self>) {
+        if self.record.provider == provider && self.record.model.as_deref() == Some(model.as_str())
+        {
+            return;
+        }
+        let in_place = match &self.process {
+            Some(p) => provider == self.process_provider && p.set_model(&model),
+            None => true,
+        };
+        self.record.provider = provider;
+        self.record.model = Some(model);
+        if !in_place {
+            if self.busy {
+                self.restart_after_turn = true;
+            } else {
+                self.restart();
+            }
+        }
+        self.save();
+        cx.notify();
+    }
+
+    /// Switches to another harness; only before the conversation started.
+    pub fn set_harness(
+        &mut self,
+        harness: agent_core::HarnessKind,
+        mode: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.record.harness == harness || self.record.started() {
+            return;
+        }
+        self.restart();
+        self.record.harness = harness;
+        self.record.mode = mode;
+        self.commands.clear();
+        self.save();
+        cx.emit(SessionEvent::ModeChanged);
+        cx.emit(SessionEvent::CommandsChanged);
+        cx.notify();
+    }
+
+    /// Stops the process quietly; the next message starts (and resumes) it.
+    pub fn configuration_changed(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            self.restart_after_turn = true;
+        } else {
+            self.restart();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn restart(&mut self) {
+        if let Some(p) = self.process.take() {
+            self.killing = true;
+            p.kill();
+        }
+        self.restart_after_turn = false;
+    }
+
+    pub fn set_mode(&mut self, mode: String, cx: &mut Context<Self>) {
+        if self.record.ticket_stage == Some(crate::kanban::Stage::Planning)
+            && Some(mode.clone()) != harnesses::get(self.record.harness).plan_mode()
+        {
+            return;
+        }
+        if self.record.mode == mode {
+            return;
+        }
+        if let Some(p) = &self.process {
+            p.set_mode(&mode);
+        }
+        self.record.mode = mode;
+        self.save();
+        cx.emit(SessionEvent::ModeChanged);
+        cx.notify();
+    }
+}

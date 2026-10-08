@@ -8,6 +8,7 @@ mod chat;
 mod clone_dialog;
 mod commands;
 mod design;
+mod git;
 mod github;
 mod harnesses;
 mod http;
