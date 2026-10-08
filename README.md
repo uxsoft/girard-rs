@@ -3,6 +3,19 @@
 A desktop agent orchestrator in the spirit of the GitHub Copilot app, built in Rust with [GPUI](https://www.gpui.rs/) (via `gpui-kit`).
 Sign in with your **Claude**, **ChatGPT** or **GitHub Copilot** subscription — or add any **OpenAI-compatible endpoint** (OpenRouter, a local server, …) — and run multiple coding agents side by side, each in its own folder. Every session picks its own **harness** (Claude Code, Codex or Copilot CLI) and **model**.
 
+## Install
+
+Releases are on the [Releases page](https://github.com/uxsoft/wisp/releases).
+
+| Platform | How |
+|---|---|
+| macOS (Apple Silicon) | `brew install --cask uxsoft/tap/wisp`, or open the `.dmg` and drag Wisp to Applications. |
+| Ubuntu 22.04+ / Debian | Download `wisp_<version>_amd64.deb`, then run `sudo apt install ./wisp_<version>_amd64.deb`. |
+| Arch | `yay -S wisp-bin` (prebuilt) or `yay -S wisp-git` (built from source). |
+| Any x86_64 Linux | `Wisp-<version>-x86_64.AppImage`. Run it directly. For the app menu and dock icon, integrate it with a tool such as Gear Lever. |
+
+Install the harness CLIs separately: Claude Code, `npm i -g @openai/codex`, `npm i -g @github/copilot`. When Wisp starts from the Dock or an app launcher, it loads your login shell's environment, so it finds the CLIs and `node` on the PATH your shell sets up.
+
 ## Quick start
 
 ```sh
@@ -115,6 +128,8 @@ Through the gateway, Claude Code is configured with a private `--settings` file 
 | `WISP_DATA_DIR` | Overrides the directory for all Wisp config and app data (default: `~/.wisp`). |
 | `RUST_LOG` | Log filter, e.g. `wisp=debug,providers=debug,copilot_proxy=debug`. |
 
+When stdin isn't a terminal (started from the Dock, Finder or an app launcher), Wisp first runs `$SHELL -l -i` once and takes its environment, with a 5-second limit. Started from a terminal, it keeps the terminal's environment.
+
 Wisp stores settings, providers, MCP configuration, agents, sessions, tickets, worktrees, images, caches, runtime files, and logs under `~/.wisp`. If the home directory cannot be resolved, it uses `<temp_dir>/.wisp`. Existing data in the previous OS data directory (`zedpilot`) is not migrated or read automatically; the new default starts with fresh state. Set `WISP_DATA_DIR` to the old directory to continue using it.
 
 ## Development
@@ -144,7 +159,34 @@ The icon's source is `crates/wisp/assets/app/icon.svg`. `mise run icons` (needs 
 
 - **macOS**: `mise run bundle` builds `Wisp.app` with `AppIcon.icns`, made from `icon-macos-1024.png`. A plain `cargo run` shows the generic icon.
 - **Windows**: `build.rs` embeds `icon.ico` in the executable. That covers Explorer, the taskbar and the window.
-- **Linux**: the window's app id is `dev.uxsoft.Wisp`, and desktops look the icon up through the matching `.desktop` file. `mise run install-linux` installs the binary, desktop entry and icons under `~/.local`. After that, dev builds get the icon too. X11 also receives the icon directly from the window.
+- **Linux**: the window's app id is `dev.uxsoft.Wisp`, and desktops look the icon up through the matching `.desktop` file. `scripts/install-files.sh <prefix> <binary>` lays out the binary, desktop entry, AppStream metainfo and icons. The packages and `wisp-git` use it, and `mise run install-linux` uses it to install under `~/.local`. After that, dev builds get the icon too. X11 also receives the icon directly from the window.
+
+Release files are built by:
+
+- `mise run dmg`: `target/dist/Wisp-<v>-macos-arm64.dmg`. Set `APPLE_SIGNING_IDENTITY` to sign with a Developer ID (hardened runtime), and `APPLE_API_KEY_PATH`, `APPLE_API_KEY_ID` and `APPLE_API_ISSUER_ID` to notarize and staple. Without them, the app is signed ad hoc.
+- `mise run package-linux`: in `target/dist`, the `/usr` tarball, the `.deb` (needs `cargo install cargo-deb`) and the AppImage (downloads `linuxdeploy` into `target/tools`).
+
+The Homebrew cask and the AUR PKGBUILDs are templates in `packaging/`. `scripts/render-packaging.sh` fills in the version and checksums.
+
+## Releasing
+
+`mise run release 1.2.3` bumps the workspace version, adds the AppStream release entry, commits and tags `v1.2.3`. `git push --follow-tags` then starts `.github/workflows/release.yml`, which:
+
+1. builds the DMG on macOS (signed and notarized) and the tarball, `.deb` and AppImage on Ubuntu 22.04,
+2. publishes them with `SHA256SUMS` as a GitHub Release,
+3. pushes `Casks/wisp.rb` to [uxsoft/homebrew-tap](https://github.com/uxsoft/homebrew-tap) and publishes `wisp-bin` and `wisp-git` to the AUR.
+
+It needs these repository secrets:
+
+| Secret | For |
+|---|---|
+| `APPLE_CERTIFICATE_P12_BASE64`, `APPLE_CERTIFICATE_PASSWORD` | The exported *Developer ID Application* certificate. |
+| `APPLE_SIGNING_IDENTITY` | e.g. `Developer ID Application: Name (TEAMID)`. |
+| `APPLE_API_KEY_P8_BASE64`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID` | An App Store Connect API key, for notarization. |
+| `HOMEBREW_TAP_TOKEN` | A token that can push to `uxsoft/homebrew-tap`. |
+| `AUR_SSH_PRIVATE_KEY`, `AUR_USERNAME`, `AUR_EMAIL` | The AUR account that maintains the packages. |
+
+Running the workflow by hand (*Actions → Release → Run workflow*) is a dry run. It builds everything and keeps the files as workflow artifacts. Without the Apple secrets, the app is signed ad hoc.
 
 ## Notes
 
