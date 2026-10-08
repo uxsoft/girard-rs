@@ -354,6 +354,12 @@ impl Workspace {
         ]
     }
 
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.settings.sidebar_collapsed = !self.settings.sidebar_collapsed;
+        self.save_settings();
+        cx.notify();
+    }
+
     fn save_settings(&self) {
         if let Err(err) = store::save_settings(&self.settings) {
             tracing::warn!("{err:#}");
