@@ -135,10 +135,17 @@ impl Workspace {
             },
         ));
         window.open_dialog(cx, move |dialog, _, _| {
+            let submit = view.clone();
             dialog
                 .title(if editing { "Edit ticket" } else { "New ticket" })
-                .w(px(640.))
+                .w(crate::design::layout_px(640.))
                 .child(view.clone())
+                // Enter confirms the dialog; save instead of just closing it.
+                // The `Saved` subscription closes it once the ticket is stored.
+                .on_ok(move |_, window, cx| {
+                    submit.update(cx, |dialog, cx| dialog.submit(window, cx));
+                    false
+                })
         });
     }
     pub(in crate::workspace) fn repository_settings(
@@ -176,7 +183,7 @@ impl Workspace {
             let id = project_id.clone();
             dialog
                 .title("Repository settings")
-                .w(px(440.))
+                .w(crate::design::layout_px(440.))
                 .child(
                     v_flex()
                         .gap_2()
@@ -226,5 +233,19 @@ impl Workspace {
         } else if let Some(session) = self.ticket_session(&ticket, cx) {
             self.activate(session, window, cx);
         }
+    }
+    pub(crate) fn new_ticket(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self
+            .settings
+            .active_board
+            .clone()
+            .filter(|id| self.project(id).is_some())
+        else {
+            return;
+        };
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        self.edit_ticket(&project, None, window, cx);
     }
 }

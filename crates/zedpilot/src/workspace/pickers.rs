@@ -42,7 +42,7 @@ impl Workspace {
             .unwrap_or_else(|| mode.clone());
         let this = cx.entity().downgrade();
 
-        let harness_button = Button::new("harness-picker")
+        let harness_button = crate::design::button("harness-picker")
             .ghost()
             .small()
             .icon(harness_icon(harness))
@@ -76,7 +76,8 @@ impl Workspace {
                 }
             });
 
-        let model_button = Button::new("model-picker")
+        let model_button = crate::design::button("model-picker")
+            .max_w(px(200.))
             .ghost()
             .small()
             .icon(model_icon(&current.model))
@@ -89,8 +90,8 @@ impl Workspace {
                     menu = menu
                         .check_side(Side::Right)
                         .scrollable(true)
-                        .max_h(px(420.))
-                        .min_w(px(260.));
+                        .max_h(crate::design::layout_px(420.))
+                        .min_w(crate::design::layout_px(260.));
                     let mut provider: Option<&str> = None;
                     for c in &models {
                         if provider != Some(c.provider_id.as_str()) {
@@ -119,7 +120,7 @@ impl Workspace {
                 }
             });
 
-        let mode_button = Button::new("mode-picker")
+        let mode_button = crate::design::button("mode-picker")
             .disabled(record.ticket_stage == Some(crate::kanban::Stage::Planning))
             .ghost()
             .small()
@@ -160,7 +161,7 @@ impl Workspace {
             let weak = cx.entity().downgrade();
             let busy = session.read(cx).is_busy();
             pickers.push(
-                Button::new("effort-picker")
+                crate::design::button("effort-picker")
                     .ghost()
                     .small()
                     .label(format!("Effort: {label}"))

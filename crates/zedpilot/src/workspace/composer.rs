@@ -177,7 +177,7 @@ impl Workspace {
                     .gap_1()
                     .px_3()
                     .py_2()
-                    .rounded(px(8.))
+                    .rounded(px(9.))
                     .bg(theme.muted)
                     .child(
                         h_flex()
@@ -202,37 +202,45 @@ impl Workspace {
                         h_flex()
                             .gap_1()
                             .child(
-                                Button::new(SharedString::from(format!("steer-{ix}")))
-                                    .icon(Icon::new(Lucide::CornerDownRight))
-                                    .label("Steer")
-                                    .xsmall()
-                                    .primary()
-                                    .tooltip("Send now, into the running turn")
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.steer_queued(ix, window, cx)
-                                    })),
+                                crate::design::compact_button(SharedString::from(format!(
+                                    "steer-{ix}"
+                                )))
+                                .icon(Icon::new(Lucide::CornerDownRight))
+                                .label("Steer")
+                                .xsmall()
+                                .primary()
+                                .tooltip("Send now, into the running turn")
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| this.steer_queued(ix, window, cx),
+                                )),
                             )
                             .child(
-                                Button::new(SharedString::from(format!("edit-{ix}")))
-                                    .icon(Icon::new(Lucide::Pencil))
-                                    .label("Edit")
-                                    .xsmall()
-                                    .ghost()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.edit_queued(ix, window, cx)
-                                    })),
+                                crate::design::compact_button(SharedString::from(format!(
+                                    "edit-{ix}"
+                                )))
+                                .icon(Icon::new(Lucide::Pencil))
+                                .label("Edit")
+                                .xsmall()
+                                .ghost()
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| this.edit_queued(ix, window, cx),
+                                )),
                             )
                             .child(
-                                Button::new(SharedString::from(format!("unqueue-{ix}")))
-                                    .icon(Icon::new(Lucide::X))
-                                    .label("Cancel")
-                                    .xsmall()
-                                    .ghost()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                crate::design::compact_button(SharedString::from(format!(
+                                    "unqueue-{ix}"
+                                )))
+                                .icon(Icon::new(Lucide::X))
+                                .label("Cancel")
+                                .xsmall()
+                                .ghost()
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
                                         if let Some(s) = &this.active {
                                             s.update(cx, |s, cx| s.unqueue(ix, cx));
                                         }
-                                    })),
+                                    },
+                                )),
                             ),
                     )
                     .into_any_element()

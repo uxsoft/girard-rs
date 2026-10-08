@@ -44,14 +44,14 @@ impl Workspace {
             .child(
                 Popover::new("active-usage-details")
                     .anchor(Anchor::BottomLeft)
-                    .w(px(300.))
+                    .w(crate::design::layout_px(300.))
                     .on_open_change(move |open, _, cx| {
                         if *open {
                             hub_entity.update(cx, |hub, cx| hub.refresh_usage(&id, false, cx));
                         }
                     })
                     .trigger(
-                        Button::new("active-usage")
+                        crate::design::button("active-usage")
                             .small()
                             .ghost()
                             .w_full()
@@ -175,7 +175,7 @@ impl Workspace {
         };
         let mut row = h_flex()
             .px_2()
-            .h(px(56.))
+            .h(px(design::SIDEBAR_FOOTER))
             .flex_shrink_0()
             .gap_0p5()
             .border_t_1()
@@ -217,30 +217,42 @@ impl Workspace {
             logos = logos.child(
                 Popover::new(SharedString::from(format!("usage-{id}")))
                     .anchor(Anchor::BottomLeft)
-                    .w(px(300.))
+                    .w(crate::design::layout_px(300.))
                     .on_open_change(move |open, _, cx| {
                         if *open {
                             hub.update(cx, |hub, cx| hub.refresh_usage(&id, false, cx));
                         }
                     })
                     .trigger(
-                        Button::new(SharedString::from(format!("provider-{}", provider.id())))
-                            .icon(provider_icon(&*provider))
-                            .small()
-                            .ghost()
-                            .tooltip(format!("{} · {account}", provider.name())),
+                        crate::design::button(SharedString::from(format!(
+                            "provider-{}",
+                            provider.id()
+                        )))
+                        .child(provider_icon(&*provider).size(px(design::FOOTER_ICON)))
+                        .w(px(design::CONTROL))
+                        .p_0()
+                        .small()
+                        .ghost()
+                        .accessibility_label(format!("{} usage", provider.name()))
+                        .tooltip(format!("{} · {account}", provider.name())),
                     )
                     .content(move |_, _, _| panel.clone()),
             );
         }
         row.when(has_providers, |row| row.child(logos))
             .child(
-                Button::new("appearance-toggle")
-                    .icon(if theme.is_dark() {
-                        Lucide::Sun
-                    } else {
-                        Lucide::Moon
-                    })
+                crate::design::button("appearance-toggle")
+                    .accessibility_label("Switch appearance")
+                    .child(
+                        Icon::new(if theme.is_dark() {
+                            Lucide::Sun
+                        } else {
+                            Lucide::Moon
+                        })
+                        .size(px(design::FOOTER_ICON)),
+                    )
+                    .w(px(design::CONTROL))
+                    .p_0()
                     .small()
                     .ghost()
                     .tooltip(if theme.is_dark() {
@@ -251,8 +263,11 @@ impl Workspace {
                     .on_click(|_, window, cx| design::toggle_appearance(window, cx)),
             )
             .child(
-                Button::new("settings")
-                    .icon(IconName::Settings)
+                crate::design::button("settings")
+                    .accessibility_label("Settings")
+                    .child(Icon::new(IconName::Settings).size(px(design::FOOTER_ICON)))
+                    .w(px(design::CONTROL))
+                    .p_0()
                     .small()
                     .ghost()
                     .tooltip("Settings (⌘,)")

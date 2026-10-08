@@ -276,6 +276,19 @@ fn cleanup(project: &ProjectRecord, ticket: &mut Ticket, path: &Path) -> Result<
             ],
         )?;
     }
+    // The ticket branch is merged and pushed; Done keeps only the card.
+    let reference = format!("refs/heads/{}", ticket.branch);
+    if ticket.branch == format!("wisp/{}", ticket.id)
+        && project.target_branch.as_deref() != Some(&ticket.branch)
+        && !text(
+            &project.path,
+            &["for-each-ref", "--format=%(refname)", &reference],
+        )?
+        .is_empty()
+    {
+        git(&project.path, &["branch", "-D", "--", &ticket.branch])
+            .context("Deleting ticket branch")?;
+    }
     ticket.stage = Stage::Done;
     ticket.error = None;
     checkpoint(ticket, MergeStep::Complete)?;

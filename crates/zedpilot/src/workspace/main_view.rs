@@ -18,13 +18,13 @@ impl Workspace {
                 .justify_center()
                 .gap_3()
                 .text_color(theme.muted_foreground)
-                .child(app_logo(px(72.)))
+                .child(app_logo(px(80.)))
                 .child("Create an agent or project to start chatting")
                 .child(
                     h_flex()
                         .gap_2()
                         .child(
-                            Button::new("empty-agent")
+                            crate::design::button("empty-agent")
                                 .label("New agent")
                                 .secondary()
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -32,7 +32,7 @@ impl Workspace {
                                 })),
                         )
                         .child(
-                            Button::new("empty-folder")
+                            crate::design::button("empty-folder")
                                 .primary()
                                 .icon(IconName::FolderOpen)
                                 .label("New project from folder")
@@ -41,7 +41,7 @@ impl Workspace {
                                 })),
                         )
                         .child(
-                            Button::new("empty-clone")
+                            crate::design::button("empty-clone")
                                 .icon(IconName::Github)
                                 .label("Clone from GitHub")
                                 .secondary()
@@ -87,6 +87,7 @@ impl Workspace {
         };
 
         let header = h_flex()
+            .flex_wrap()
             .px_4()
             .py_2()
             .gap_3()
@@ -124,7 +125,7 @@ impl Workspace {
             })
             .when_some(agent_id, |d, id| {
                 d.child(
-                    Button::new("agent-config")
+                    crate::design::button("agent-config")
                         .icon(IconName::Settings)
                         .small()
                         .ghost()
@@ -135,7 +136,7 @@ impl Workspace {
                 )
             })
             .child(
-                Button::new("reveal")
+                crate::design::button("reveal")
                     .icon(IconName::FolderOpen)
                     .small()
                     .ghost()
@@ -165,7 +166,7 @@ impl Workspace {
             .child(
                 v_flex()
                     .w_full()
-                    .max_w(px(860.))
+                    .max_w(px(crate::design::CONTENT_WIDTH))
                     .gap_2()
                     .children(queued)
                     .child(
@@ -221,10 +222,16 @@ impl Workspace {
                             ))
                             .child(
                                 h_flex()
-                                    .gap_0p5()
-                                    .flex_wrap()
-                                    .children(self.render_pickers(cx))
-                                    .child(div().flex_1())
+                                    .gap_1()
+                                    .items_end()
+                                    .child(
+                                        h_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex_wrap()
+                                            .gap_1()
+                                            .children(self.render_pickers(cx)),
+                                    )
                                     .child(
                                         SendButton::new("send", busy)
                                             .queue(busy && has_draft)

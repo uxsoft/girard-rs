@@ -68,14 +68,14 @@ pub(super) fn render(
                 .flex_wrap()
                 .children(ticket_plan_action(session, ix, cx))
                 .children(modes.into_iter().enumerate().map(|(i, m)| {
-                    Button::new(SharedString::from(format!("plan-{ix}-{}", m.id)))
+                    crate::design::button(SharedString::from(format!("plan-{ix}-{}", m.id)))
                         .label(format!("Approve · {}", m.label))
                         .small()
                         .map(|b| if i == 0 { b.primary() } else { b.secondary() })
                         .on_click(respond(Some(m.id)))
                 }))
                 .child(
-                    Button::new(("plan-no", ix))
+                    crate::design::button(("plan-no", ix))
                         .label("Keep planning")
                         .small()
                         .ghost()

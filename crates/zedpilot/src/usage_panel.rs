@@ -6,12 +6,8 @@ use chrono::{DateTime, Local, Utc};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, Theme,
-    button::{Button, ButtonVariants as _},
-    h_flex,
-    progress::Progress,
-    spinner::Spinner,
-    v_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, Theme, button::ButtonVariants as _, h_flex,
+    progress::Progress, spinner::Spinner, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -260,7 +256,7 @@ impl Render for UsagePanel {
                 None => String::new(),
             }))
             .child(
-                Button::new("usage-refresh")
+                crate::design::compact_button("usage-refresh")
                     .icon(IconName::RefreshCw)
                     .xsmall()
                     .ghost()

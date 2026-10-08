@@ -4,12 +4,8 @@ use gpui_kit::base::TextView;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
-    button::{Button, ButtonVariants as _},
-    h_flex,
-    message_scroller::MessageScroller,
-    spinner::Spinner,
-    v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, button::ButtonVariants as _,
+    h_flex, message_scroller::MessageScroller, spinner::Spinner, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -47,7 +43,7 @@ impl Render for Session {
                 .items_center()
                 .justify_center()
                 .gap_3()
-                .child(crate::assets::app_logo(px(48.)).opacity(0.6))
+                .child(crate::assets::app_logo(px(52.)).opacity(0.6))
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
                 .child(format!(
@@ -66,7 +62,7 @@ impl Render for Session {
                 div().w_full().flex().justify_center().px_4().pt(gap).child(
                     div()
                         .w_full()
-                        .max_w(px(860.))
+                        .max_w(px(design::CONTENT_WIDTH))
                         .child(render_item(&session, ix, window, cx)),
                 )
             },
@@ -81,8 +77,8 @@ const MAX_BLOCK_CHARS: usize = 6000;
 
 /// Largest size a tool's image is shown at; click it for the full picture.
 const THUMBNAIL: Size<f32> = Size {
-    width: 560.,
-    height: 320.,
+    width: 616.,
+    height: 352.,
 };
 
 /// A tool's image at most [`THUMBNAIL`] big, opening in the system viewer.
@@ -165,9 +161,9 @@ pub fn gap_before(session: &Entity<Session>, ix: usize, cx: &App) -> Pixels {
         _ if ix == 0 => px(0.),
         Some(ChatItem::User {
             presentation: None, ..
-        }) => px(32.),
-        item if compact(item) && compact(items.get(ix - 1)) => px(4.),
-        _ => px(16.),
+        }) => crate::design::layout_px(32.),
+        item if compact(item) && compact(items.get(ix - 1)) => px(4.4),
+        _ => px(17.6),
     }
 }
 
@@ -261,7 +257,7 @@ pub fn render_item(
             .gap_2()
             .child(
                 h_flex().child(
-                    Button::new(("implementation-request", ix))
+                    crate::design::button(("implementation-request", ix))
                         .ghost()
                         .small()
                         .icon(if expanded {
@@ -393,8 +389,9 @@ pub fn render_item(
                 .child(if pending {
                     h_flex()
                         .gap_2()
+                        .flex_wrap()
                         .child(
-                            Button::new(("allow", ix))
+                            crate::design::button(("allow", ix))
                                 .label("Allow")
                                 .small()
                                 .primary()
@@ -402,7 +399,7 @@ pub fn render_item(
                         )
                         .when(can_always, |d| {
                             d.child(
-                                Button::new(("always", ix))
+                                crate::design::button(("always", ix))
                                     .label("Always allow")
                                     .small()
                                     .secondary()
@@ -410,7 +407,7 @@ pub fn render_item(
                             )
                         })
                         .child(
-                            Button::new(("deny", ix))
+                            crate::design::button(("deny", ix))
                                 .label("Deny")
                                 .small()
                                 .ghost()
@@ -511,7 +508,7 @@ fn ticket_plan_action(session: &Entity<Session>, ix: usize, cx: &App) -> Option<
     let ready = s.plan_ready();
     let session = session.clone();
     Some(
-        Button::new(("approve-ticket-plan", ix))
+        crate::design::button(("approve-ticket-plan", ix))
             .primary()
             .small()
             .label("Approve plan")
@@ -548,12 +545,12 @@ pub(crate) fn card(theme: &gpui_kit::component::Theme, pending: bool) -> Div {
 /// A small icon on a soft orange tile, heading a card.
 pub(crate) fn icon_tile(icon: IconName, brand: &design::Brand) -> Div {
     div()
-        .size(px(22.))
+        .size(px(24.))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(6.))
+        .rounded(px(7.))
         .bg(brand.accent_soft)
         .child(Icon::new(icon).xsmall().text_color(brand.accent_text))
 }
@@ -576,10 +573,11 @@ pub fn human_tokens(n: u64) -> String {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
-mod merge_preview;
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, target_os = "linux"))]
+mod merge_preview;
 
 mod plan;
 mod tool;

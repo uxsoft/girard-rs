@@ -84,11 +84,10 @@ fn effort_ui_preview() {
                 .save(output.join(format!("composer-menu-{appearance}-{width}.png")))
                 .unwrap();
             cx.update_window(handle.into(), |_, window, cx| {
-                // Menus start without a selected row: Default, Low, High.
-                window.press("down", cx);
-                window.press("down", cx);
-                window.press("down", cx);
-                window.press("enter", cx);
+                // A menu opening above its trigger can already have a hovered row.
+                let mut menu = window.within("popup-menu");
+                assert_eq!(menu.find(2usize).label(), Some("High"));
+                menu.click(2usize, cx);
             })
             .unwrap();
             cx.run_until_parked();
@@ -165,8 +164,9 @@ fn effort_ui_preview() {
                 .save(output.join(format!("ticket-menu-{appearance}-{width}.png")))
                 .unwrap();
             cx.update_window(handle.into(), |_, window, cx| {
-                window.press("down", cx);
-                window.press("enter", cx);
+                let mut menu = window.within("popup-menu");
+                assert_eq!(menu.find(0usize).label(), Some("Default"));
+                menu.click(0usize, cx);
             })
             .unwrap();
             cx.run_until_parked();
@@ -261,6 +261,13 @@ fn agent_ui_preview() {
                     w.hub.update(cx, |h, _| h.seed_usage_preview(&id));
                 });
                 window.render_frame(cx);
+                let settings = window.find("settings").bounds();
+                let appearance_bounds = window.find("appearance-toggle").bounds();
+                assert_eq!(settings.size, size(px(32.), px(32.)));
+                assert_eq!(appearance_bounds.size, settings.size);
+                assert_eq!(appearance_bounds.top(), settings.top());
+                let board = window.find("board-preview-project").bounds();
+                assert_eq!(board.size.height, px(32.));
                 // Exercise the actual footer control in both directions.
                 window.click("appearance-toggle", cx);
                 assert_eq!(cx.global::<Theme>().is_dark(), appearance == "light");

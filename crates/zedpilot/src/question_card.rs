@@ -5,7 +5,7 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _,
-    button::{Button, ButtonVariants as _},
+    button::ButtonVariants as _,
     h_flex,
     input::{Input, InputEvent, InputState},
     v_flex,
@@ -316,18 +316,20 @@ impl Render for QuestionCard {
                 )
             })
             .child(
-                v_flex()
-                    .gap_1()
-                    .children(options)
-                    .child(Input::new(&self.other[q]).small()),
+                v_flex().gap_1().children(options).child(
+                    Input::new(&self.other[q])
+                        .small()
+                        .h(px(crate::design::CONTROL)),
+                ),
             )
             .child(
                 h_flex()
                     .gap_2()
+                    .flex_wrap()
                     .justify_end()
                     .when(q > 0, |d| {
                         d.child(
-                            Button::new("question-back")
+                            crate::design::button("question-back")
                                 .icon(IconName::ChevronLeft)
                                 .label("Back")
                                 .small()
@@ -339,14 +341,14 @@ impl Render for QuestionCard {
                         )
                     })
                     .child(if last {
-                        Button::new("question-submit")
+                        crate::design::button("question-submit")
                             .label("Submit")
                             .small()
                             .primary()
                             .disabled(!all_answered)
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
                     } else {
-                        Button::new("question-next")
+                        crate::design::button("question-next")
                             .label("Next")
                             .icon(IconName::ChevronRight)
                             .small()

@@ -142,7 +142,7 @@ impl Workspace {
             let submit = submit.clone();
             dialog
                 .title("Rename project")
-                .w(px(420.))
+                .w(crate::design::layout_px(420.))
                 .child(Input::new(&input))
                 .on_ok(move |_, window, cx| {
                     submit(window, cx);
@@ -250,7 +250,7 @@ impl Workspace {
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
                 .title("Clone from GitHub")
-                .w(px(600.))
+                .w(crate::design::layout_px(600.))
                 .child(view.clone())
         });
     }

@@ -6,7 +6,7 @@ use agent_core::{HarnessKind, SlashCommand};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Side, Sizable as _, Theme,
-    button::{Button, ButtonVariant, ButtonVariants as _},
+    button::{ButtonVariant, ButtonVariants as _},
     h_flex,
     input::{
         Enter, Escape, IndentInline, InlineToken, Input, InputEvent, InputState, InputToken,
@@ -371,7 +371,10 @@ impl Workspace {
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.new(|cx| SettingsDialog::new(self.hub.clone(), self.mcp.clone(), window, cx));
         window.open_dialog(cx, move |dialog, _, _| {
-            dialog.title("Settings").w(px(760.)).child(view.clone())
+            dialog
+                .title("Settings")
+                .w(crate::design::layout_px(760.))
+                .child(view.clone())
         });
     }
 }
@@ -397,7 +400,7 @@ impl Render for Workspace {
                 .text_xs()
                 .child(div().flex_1().child(text))
                 .child(
-                    Button::new("banner-settings")
+                    crate::design::compact_button("banner-settings")
                         .label("Open settings")
                         .xsmall()
                         .ghost()

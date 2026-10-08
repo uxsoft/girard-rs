@@ -34,7 +34,7 @@ pub(super) fn merge_message(
         .items_start()
         .gap_1()
         .child(
-            Button::new(SharedString::from(format!("merge-message-{sid}-{ix}")))
+            crate::design::compact_button(SharedString::from(format!("merge-message-{sid}-{ix}")))
                 .ghost()
                 .xsmall()
                 .icon(

@@ -79,6 +79,16 @@ pub(super) fn restore() -> Restored {
     {
         workflow_error = Some(format!("Kanban migration failed: {error:#}"));
     }
+    // Finished tickets keep only their card; drop chats left by older versions.
+    records.retain(|r| {
+        let done = tickets
+            .iter()
+            .any(|t| t.session_id == r.id && t.stage == crate::kanban::Stage::Done);
+        if done && let Err(e) = store::delete_session(&r.id) {
+            tracing::warn!("Cannot delete finished ticket session: {e:#}");
+        }
+        !done
+    });
     for record in &mut records {
         if record.project_master {
             record.workflow_blocked = false;

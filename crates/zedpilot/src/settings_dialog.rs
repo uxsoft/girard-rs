@@ -100,7 +100,7 @@ impl SettingsDialog {
                     ]
                     .into_iter()
                     .map(|(label, value)| {
-                        Button::new(label)
+                        crate::design::button(label)
                             .label(label)
                             .small()
                             .secondary()
@@ -118,7 +118,7 @@ impl SettingsDialog {
 }
 
 fn open_button(id: &str, url: String) -> Button {
-    Button::new(SharedString::from(format!("open-{id}")))
+    crate::design::compact_button(SharedString::from(format!("open-{id}")))
         .icon(IconName::ExternalLink)
         .label("Open page")
         .xsmall()
@@ -131,7 +131,7 @@ fn open_button(id: &str, url: String) -> Button {
 }
 
 impl Render for SettingsDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let content = match self.tab {
             0 => self.render_providers(&theme, cx),
@@ -154,7 +154,9 @@ impl Render for SettingsDialog {
             .child(
                 div()
                     .id("settings-content")
-                    .h(px(480.))
+                    .h((window.viewport_size().height - px(220.))
+                        .min(crate::design::layout_px(480.))
+                        .max(px(120.)))
                     .overflow_y_scroll()
                     .pr_1()
                     .child(content),

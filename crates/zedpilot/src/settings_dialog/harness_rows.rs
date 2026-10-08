@@ -92,7 +92,7 @@ impl SettingsDialog {
                             ),
                     )
                     .child(
-                        Button::new("rescan")
+                        crate::design::compact_button("rescan")
                             .icon(IconName::RefreshCw)
                             .label("Rescan")
                             .xsmall()

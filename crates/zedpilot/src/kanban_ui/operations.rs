@@ -136,6 +136,11 @@ impl Workspace {
                 });
             }
         }
+        if ticket.stage == Stage::Done {
+            self.discard_done_session(&ticket, cx);
+            cx.notify();
+            return;
+        }
         let session = if let Some(session) = self.ticket_session(&ticket, cx) {
             Some(session)
         } else if ticket.prepared && ticket.stage != Stage::Todo {
@@ -237,5 +242,29 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+
+    pub(in crate::workspace) fn discard_done_session(
+        &mut self,
+        ticket: &Ticket,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = self.ticket_session(ticket, cx) {
+            session.update(cx, |s, cx| s.detach_for_deletion(cx));
+            let active = self.active.as_ref() == Some(&session);
+            self.sessions.retain(|s| s != &session);
+            if active {
+                self.open_board(&ticket.project_id, cx);
+            }
+        }
+        self.workflow.merge_assisting.remove(&ticket.id);
+        self.workflow.background_tickets.remove(&ticket.id);
+        if self.settings.active_session.as_deref() == Some(&ticket.session_id) {
+            self.settings.active_session = None;
+            self.save_settings();
+        }
+        if let Err(error) = store::delete_session(&ticket.session_id) {
+            tracing::warn!("Cannot delete finished ticket session: {error:#}");
+        }
     }
 }

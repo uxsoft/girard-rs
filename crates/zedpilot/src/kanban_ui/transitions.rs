@@ -263,7 +263,6 @@ impl Workspace {
             t.project_id == project && Some(t.id.as_str()) != own && t.stage == Stage::Merge
         })
     }
-
     pub(in crate::workspace) fn ticket_turn_finished(
         &mut self,
         session: &Entity<Session>,

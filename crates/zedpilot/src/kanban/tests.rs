@@ -270,6 +270,11 @@ fn full_workflow_is_isolated_and_retryable() {
     merge(&r.project, &mut t).unwrap();
     assert_eq!(t.stage, Stage::Done);
     assert!(!t.worktree.exists());
+    assert!(
+        text(&r.project.path, &["branch", "--list", &t.branch])
+            .unwrap()
+            .is_empty()
+    );
     assert!(r.project.path.join("feature.txt").exists());
     let merged = head(&r.project.path).unwrap();
     assert_eq!(text(&r.remote, &["rev-parse", "main"]).unwrap(), merged);

@@ -5,7 +5,7 @@ on the ChatGPT desktop app: neutral surfaces, quiet chrome, and the conversation
 Orange is the only brand color, and it means "live" or "do this".
 
 Mockups:
-- [`docs/design/wisp-main.html`](docs/design/wisp-main.html): the main screen in light and dark (toggle at the bottom right).
+- [`docs/design/wisp-main.html`](docs/design/wisp-main.html): the main screen in light and dark (appearance controls in the preview toolbar).
 - [`docs/design/wisp-buttons.html`](docs/design/wisp-buttons.html): every button variant and state.
 
 They're standalone HTML, with tokens as CSS variables matching this document, so edit them directly
@@ -16,7 +16,7 @@ https://claude.ai/artifact/9EVxJpXJ9sbyz1Nct5vBx3
 
 1. **Flat.** No gradients, inner highlights, bevels or drop shadows on controls. Depth comes
    from fills and 1px hairlines. Only floating layers (popovers, menus, dialogs) cast a shadow.
-2. **Dense, not cramped.** 14px base text, 28px rows and buttons, 4px spacing grid. Fit a lot
+2. **Dense, not cramped.** 15.4px base text, 32px rows and buttons, a scaled spacing rhythm. Fit a lot
    on screen and keep the rhythm regular.
 3. **Neutral first, orange with intent.** Surfaces are grays. Orange marks what is live (a
    running session, a card waiting for you, the send button) or the one main action in a group.
@@ -84,7 +84,7 @@ Diff colors follow success and danger: `+n` in success, `−n` in danger.
   `font.family` in the theme).
 - **Code, paths, commands, tokens:** the platform mono font. The mockups use Geist Mono as a
   stand-in.
-- **Base size:** 14px (`font.size`), so `text_sm` ≈ 12.25px and `text_xs` ≈ 10.5px.
+- **Base size:** 15.4px (`font.size`), so `text_sm` ≈ 13.48px and `text_xs` ≈ 11.55px.
   - Prose and messages: `text_sm`.
   - Metadata, tool rows, badges and buttons: `text_xs`.
 - **Weights:**
@@ -92,26 +92,26 @@ Diff colors follow success and danger: `+n` in success, `−n` in danger.
   - 500 for labels and the active row.
   - 600 for titles and badge text.
   - Never use bold for whole paragraphs.
-- Titles stay small (14–15px, 600). Hierarchy comes from weight and color, not size.
+- Titles stay small (15.4–16.5px, 600). Hierarchy comes from weight and color, not size.
 
 ## Shape, spacing and elevation
 
 - **Radii:**
-  - `radius` 6px: buttons, rows, inputs, tool rows.
-  - 8px: queued-message cards.
-  - `radius.lg` 10px: cards, user bubble, composer, popovers.
+  - `radius` 7px: buttons, rows, inputs, tool rows.
+  - 9px: queued-message cards.
+  - `radius.lg` 11px: cards, user bubble, composer, popovers.
   - Pills and circles only for status dots.
-- **Spacing:** 4px grid.
-  - Sidebar rows and buttons are 28px high.
-  - Card padding is 12px. The transcript column is at most 860px wide.
-  - Gaps: 4px between consecutive tool rows, 16px around prose and cards, 32px before a user message.
+- **Spacing:** relative spacing inherits the 15.4px rem (10% larger). Fixed major dimensions round to the nearest 4px; do not scale relative spacing twice.
+  - Sidebar rows and standard buttons are 32px high; compact buttons are 28px.
+  - Card padding is `p_3` (11.55px at this rem). Transcript and composer share a 948px maximum width and `px_4` outer gutters.
+  - Gaps: 4.4px between consecutive tool rows, 17.6px around prose, 36px before a user message.
 - **Elevation:** none on controls (`shadow: false` in the theme). Hairline borders separate panes.
   Popovers and menus get a single soft shadow.
 
 ## Buttons
 
-All buttons are flat fills with no border, highlight or shadow. Height is 28px (`small`) or
-24px (`xsmall`), with 6px corners. Use the gpui-component variants; the theme gives them these
+All buttons are flat fills with no border, highlight or shadow. Height is 32px (standard) or
+28px (compact), with 7px corners. Use `design::button` / `design::compact_button` for app-owned dimensions and the gpui-component variants; the theme gives them these
 looks:
 
 | Variant | Look | Use |
@@ -126,18 +126,21 @@ Rules:
   not part of the language.
 - **One primary per group.** Order: primary first, then secondary, then ghost.
 - **Icon-only buttons** are ghost and need a tooltip.
-- **Send button** (`SendButton`): a 28px square, solid `brand.accent` with an `on_accent`
+- **Send button** (`SendButton`): a 32px square, solid `brand.accent` with an `on_accent`
   arrow, for both Send and Queue. While busy with an empty composer it becomes Stop: a
-  `secondary` gray fill with a square. A rounded ring in `brand.accent` ripples out while
-  the agent works.
+  `secondary` gray fill with a square. A rounded ring in `brand.accent` ripples out to 40px while
+  the agent works. The ring is an overlay: all three states keep the same 32px bounds, aligned
+  with the composer pickers. Pickers wrap on narrow windows while Send/Stop stays at the right.
 
 ## Components
 
 - **Sidebar.**
-  - 256px wide, sentence-case section labels, and a 56px footer.
+  - 280px wide, sentence-case section labels, and a 64px footer.
   - Active model provider quota sits above the footer; full usage stays available from provider buttons.
+  - Provider, theme, and Settings buttons are 32px squares with centered 20px artwork. Provider shortcuts scroll horizontally; theme and Settings remain fixed.
+  - Agent rows use 24px avatars and show one line; full sync/error detail is in the row tooltip. Status and trailing action slots stay reserved. Child session and Kanban rows share a 28px indent and 16px icon slot.
   - The theme toggle sits immediately left of Settings. Settings → General offers System, Light, and Dark.
-  - Rows: `sidebar.background`, 28px rows, 6px corners. The selected row uses
+  - Rows: `sidebar.background`, single-line 32px rows, 7px corners. The selected row uses
     `sidebar.accent.background`, and hover uses the same at 50%.
   - Status sits left of the title:
     - working: orange spinner
@@ -146,25 +149,25 @@ Rules:
     - error: danger dot
     - idle: nothing
 - **Header.** Session title (600) and path (muted), with hairline separation only.
-- **User message.** Right-aligned `muted.background` bubble with 10px corners and no border.
+- **User message.** Right-aligned `muted.background` bubble with 11px corners and no border.
 - **Assistant message.** Plain prose with no container.
-- **Tool rows.** Borderless 6px-radius rows: status icon, tool name (600), and a mono
+- **Tool rows.** Borderless 7px-radius rows: status icon, tool name (600), and a mono
   summary in muted text. `muted.background` on hover. Expanded details use mono blocks on
   `muted.background`.
 - **Cards** (permission, plan, question).
-  - A `background` fill with a 1px border, 10px corners and 12px padding.
+  - A `background` fill with a 1px border, 11px corners and `p_3` padding.
   - The border is `ACCENT` at 55% while the card waits for the user, and `border` once decided.
-  - The header is a 22px icon tile (`accent_soft` fill, `accent_text` icon) plus a 600 title.
+  - The header is a 24px icon tile (`accent_soft` fill, `accent_text` icon) plus a 600 title.
 - **Question options.** 1px `border` rows. A selected option gets an `ACCENT` border, an
   `accent_soft` fill and an `accent_text` indicator.
-- **Queued messages.** `muted.background` blocks with 8px corners above the composer.
+- **Queued messages.** `muted.background` blocks with 9px corners above the composer.
   Steer is primary; Edit and Cancel are ghost.
 - **Composer.**
-  - A `background` box with a 1px `border` and 10px corners.
+  - A `background` box with a 1px `border` and 11px corners.
   - Slash-command tokens are mono `accent_text` on `accent_soft`.
   - Pickers are ghost buttons, and Send sits at the right.
-- **Popovers and menus.** `popover.background`, a 1px border, 10px corners and one soft shadow.
-- **Notices.** Tinted with the status color (8% fill, 50% border), with 6px corners.
+- **Popovers and menus.** `popover.background`, a 1px border, 11px corners and one soft shadow.
+- **Notices.** Tinted with the status color (8% fill, 50% border), with 7px corners.
 
 ## Iconography
 
@@ -187,10 +190,24 @@ Keep it minimal: hover and active fills change instantly, the busy ring on Send 
 ## Implementation
 
 - [`assets/themes/wisp.json`](crates/zedpilot/assets/themes/wisp.json) defines "Wisp Light" and
-  "Wisp Dark": colors, `font.size` 14, `radius` 6, `radius.lg` 10, `shadow` false.
+  "Wisp Dark": colors, `font.size` 15.4, `radius` 7, `radius.lg` 11, `shadow` false.
 - [`src/design.rs`](crates/zedpilot/src/design.rs):
   - `design::init` registers both themes and applies the saved appearance (System by default).
   - `follow_system_appearance` keeps it in step when the system appearance changes, unless Light or Dark is selected.
   - `brand(cx)` gives the orange tokens.
 - Read colors from `cx.theme()` and `design::brand(cx)`. Never hard-code hex values in views.
   The one exception is `design::ACCENT` where no `cx` is at hand.
+
+## Alignment and sizing implementation
+
+- `design.rs` owns control, sidebar, content-column, footer, and Kanban dimensions.
+  `layout_px` scales fixed layout dimensions by 1.1 onto the 4px grid; never use it for
+  hairlines, measured bounds, drag coordinates, or already-relative dimensions.
+- GPUI component `small` / `xsmall` presets do not guarantee Wisp's documented heights.
+  Use the app button constructors, which set explicit heights and minimum widths.
+- Footer artwork is a centered child with zero button padding so component icon presets
+  cannot override its 20px size. Every icon-only control keeps its tooltip.
+- Kanban columns are 272px wide, with equal-height headers and reserved action rows so
+  the first cards align. Cards keep their natural content height.
+- Settings content heights are bounded by the viewport and scroll. Native window sizes,
+  OS display scaling, palette, font family, and animation timing remain unchanged.

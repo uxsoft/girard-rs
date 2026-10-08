@@ -164,3 +164,16 @@ was recorded, so this is a post-change observation, not a before/after compariso
 
 These are headless CPU frame measurements, not compositor latency or end-to-end
 frame rate. See [Kanban validation](kanban-validation.md) for fixture details.
+
+## Integration with origin/master
+
+Merged target commit `5cf3bde` during ticket preparation. The size measurements and
+performance comparisons above describe the refactoring before this integration.
+Upstream's larger controls, layout helpers, ticket keyboard/Enter handling,
+background board transitions, Claude Auto default, and completed-ticket branch/chat
+cleanup were ported into the extracted modules. Updated upstream UI fixtures were
+retained. No product decision conflicts were found.
+
+Post-integration validation: **140 regular workspace tests and all five native UI
+previews passed**. Workspace Clippy, formatting, and whitespace checks passed.
+The same opt-in external-service/keychain and cross-platform limitations apply.

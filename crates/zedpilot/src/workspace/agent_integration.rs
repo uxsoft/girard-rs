@@ -149,7 +149,7 @@ impl Workspace {
         );
         window.open_dialog(cx, move |d, _, _| {
             d.title("New agent · choose a repository")
-                .w(px(600.))
+                .w(crate::design::layout_px(600.))
                 .child(view.clone())
         });
     }
@@ -290,7 +290,9 @@ impl Workspace {
             cx.notify();
         }));
         window.open_dialog(cx, move |d, _, _| {
-            d.title("Agent settings").w(px(760.)).child(view.clone())
+            d.title("Agent settings")
+                .w(crate::design::layout_px(760.))
+                .child(view.clone())
         });
     }
 }

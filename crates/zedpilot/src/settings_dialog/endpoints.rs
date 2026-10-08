@@ -138,7 +138,7 @@ impl SettingsDialog {
         let editing = form.id.is_some();
         let label = |text: &'static str| {
             div()
-                .w(px(88.))
+                .w(crate::design::layout_px(88.))
                 .flex_shrink_0()
                 .text_sm()
                 .text_color(theme.muted_foreground)
@@ -158,7 +158,7 @@ impl SettingsDialog {
             .when(!editing, |d| {
                 d.child(h_flex().gap_1().child(label("Preset")).children(
                     PRESETS.iter().enumerate().map(|(ix, preset)| {
-                        Button::new(("preset", ix))
+                        crate::design::compact_button(("preset", ix))
                             .label(preset.name)
                             .xsmall()
                             .secondary()
@@ -172,19 +172,22 @@ impl SettingsDialog {
                 h_flex()
                     .gap_1()
                     .child(label("Name"))
-                    .child(Input::new(&form.name).small()),
+                    .child(Input::new(&form.name).small().h(px(crate::design::CONTROL))),
             )
             .child(
-                h_flex()
-                    .gap_1()
-                    .child(label("Base URL"))
-                    .child(Input::new(&form.base_url).small()),
+                h_flex().gap_1().child(label("Base URL")).child(
+                    Input::new(&form.base_url)
+                        .small()
+                        .h(px(crate::design::CONTROL)),
+                ),
             )
             .child(
-                h_flex()
-                    .gap_1()
-                    .child(label("API key"))
-                    .child(Input::new(&form.api_key).small().mask_toggle()),
+                h_flex().gap_1().child(label("API key")).child(
+                    Input::new(&form.api_key)
+                        .small()
+                        .h(px(crate::design::CONTROL))
+                        .mask_toggle(),
+                ),
             )
             .child(
                 h_flex().gap_1().child(label("")).child(
@@ -209,7 +212,7 @@ impl SettingsDialog {
                     .gap_2()
                     .justify_end()
                     .child(
-                        Button::new("endpoint-cancel")
+                        crate::design::button("endpoint-cancel")
                             .label("Cancel")
                             .small()
                             .ghost()
@@ -219,7 +222,7 @@ impl SettingsDialog {
                             })),
                     )
                     .child(
-                        Button::new("endpoint-save")
+                        crate::design::button("endpoint-save")
                             .label(if editing { "Save" } else { "Add and connect" })
                             .small()
                             .primary()
