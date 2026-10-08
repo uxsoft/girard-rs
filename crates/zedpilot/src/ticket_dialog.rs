@@ -57,6 +57,18 @@ impl TicketDialog {
         }
         cx.notify();
     }
+    /// Validates the form and emits [`Saved`]; the opener closes the dialog.
+    pub fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let title = self.title.read(cx).value().trim().to_string();
+        let prompt = self.prompt.read(cx).value().trim().to_string();
+        if title.is_empty() || prompt.is_empty() {
+            window.push_notification("Enter a title and prompt.", cx);
+            return;
+        }
+        self.ticket.title = title;
+        self.ticket.prompt = prompt;
+        cx.emit(Saved(self.ticket.clone()));
+    }
 }
 impl Render for TicketDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -107,11 +119,8 @@ impl Render for TicketDialog {
                     for mode in &modes { let weak=weak.clone(); let id=mode.id.clone(); menu=menu.item(PopupMenuItem::new(mode.label.clone()).on_click(move |_,_,cx|{ weak.update(cx,|this,cx|{this.ticket.execution_mode=id.clone();cx.notify();}).ok(); })); } menu
                 })))
             .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Planning always starts in plan mode. Execution settings apply when you move to In Progress."))
-            .child(h_flex().gap_2().child(Button::new("save-ticket").primary().label(if self.editing { "Save" } else { "Add" }).on_click(cx.listener(|this,_,window,cx| {
-                let title=this.title.read(cx).value().trim().to_string(); let prompt=this.prompt.read(cx).value().trim().to_string();
-                if title.is_empty() || prompt.is_empty() { window.push_notification("Enter a title and prompt.",cx); return; }
-                this.ticket.title=title;this.ticket.prompt=prompt;
-                cx.emit(Saved(this.ticket.clone()));
-            }))).child(Button::new("cancel-ticket").ghost().label("Cancel").on_click(|_,window,cx|window.close_dialog(cx))))
+            .child(h_flex().gap_2().justify_end()
+                .child(Button::new("cancel-ticket").ghost().label("Cancel").on_click(|_,window,cx|window.close_dialog(cx)))
+                .child(Button::new("save-ticket").primary().label(if self.editing { "Save" } else { "Add" }).on_click(cx.listener(|this,_,window,cx| this.submit(window,cx)))))
     }
 }

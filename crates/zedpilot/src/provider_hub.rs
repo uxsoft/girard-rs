@@ -494,8 +494,11 @@ impl ProviderHub {
         let provider_default = |provider: &str| {
             let conn = self.connection(provider)?;
             let ofp = || models.iter().filter(|c| c.provider_id == provider);
-            conn.default_model()
-                .and_then(|d| ofp().find(|c| c.model.id == d.id))
+            harness_preferred(harness, ofp())
+                .or_else(|| {
+                    conn.default_model()
+                        .and_then(|d| ofp().find(|c| c.model.id == d.id))
+                })
                 .or_else(|| ofp().next())
                 .cloned()
         };
@@ -575,4 +578,53 @@ impl ProviderHub {
 /// What the provider kind needs to connect, for the settings UI.
 pub fn signs_in(kind: ProviderKind) -> bool {
     kind != ProviderKind::OpenAiCompatible
+}
+
+/// The model `harness` starts on when nothing was chosen before: Claude Code
+/// gets the newest Opus (not the `opusplan` hybrid).
+fn harness_preferred<'a>(
+    harness: HarnessKind,
+    choices: impl Iterator<Item = &'a ModelChoice>,
+) -> Option<&'a ModelChoice> {
+    match harness {
+        HarnessKind::ClaudeCode => choices
+            .filter(|c| c.model.id.contains("opus") && !c.model.id.contains("opusplan"))
+            .max_by(|a, b| a.model.id.cmp(&b.model.id)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn choices(ids: &[&str]) -> Vec<ModelChoice> {
+        ids.iter()
+            .map(|id| ModelChoice {
+                provider_id: "p".into(),
+                provider_name: "P".into(),
+                model: ModelInfo::new(*id, *id),
+            })
+            .collect()
+    }
+
+    #[::core::prelude::v1::test]
+    fn claude_prefers_opus() {
+        let native = choices(&["sonnet", "opus", "haiku", "opusplan"]);
+        let pick = harness_preferred(HarnessKind::ClaudeCode, native.iter());
+        assert_eq!(pick.map(|c| c.model.id.as_str()), Some("opus"));
+
+        let copilot = choices(&[
+            "claude-sonnet-5",
+            "claude-opus-4.1",
+            "claude-opus-4.5",
+            "gpt-5",
+        ]);
+        let pick = harness_preferred(HarnessKind::ClaudeCode, copilot.iter());
+        assert_eq!(pick.map(|c| c.model.id.as_str()), Some("claude-opus-4.5"));
+
+        let none = choices(&["gpt-5"]);
+        assert!(harness_preferred(HarnessKind::ClaudeCode, none.iter()).is_none());
+        assert!(harness_preferred(HarnessKind::Codex, native.iter()).is_none());
+    }
 }

@@ -577,11 +577,33 @@ impl Workspace {
             },
         ));
         window.open_dialog(cx, move |dialog, _, _| {
+            let submit = view.clone();
             dialog
                 .title(if editing { "Edit ticket" } else { "New ticket" })
                 .w(px(640.))
                 .child(view.clone())
+                // Enter confirms the dialog; save instead of just closing it.
+                // The `Saved` subscription closes it once the ticket is stored.
+                .on_ok(move |_, window, cx| {
+                    submit.update(cx, |dialog, cx| dialog.submit(window, cx));
+                    false
+                })
         });
+    }
+    /// Opens the new-ticket dialog for the board on screen, if any.
+    pub(crate) fn new_ticket(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self
+            .settings
+            .active_board
+            .clone()
+            .filter(|id| self.project(id).is_some())
+        else {
+            return;
+        };
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        self.edit_ticket(&project, None, window, cx);
     }
     fn repository_settings(
         &mut self,
@@ -1018,6 +1040,11 @@ impl Workspace {
                 });
             }
         }
+        if ticket.stage == Stage::Done {
+            self.discard_done_session(&ticket, cx);
+            cx.notify();
+            return;
+        }
         let session = if let Some(session) = self.ticket_session(&ticket, cx) {
             Some(session)
         } else if ticket.prepared && ticket.stage != Stage::Todo {
@@ -1109,6 +1136,27 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+
+    /// A finished ticket keeps its card only: stop and forget its chat.
+    fn discard_done_session(&mut self, ticket: &Ticket, cx: &mut Context<Self>) {
+        if let Some(session) = self.ticket_session(ticket, cx) {
+            session.update(cx, |s, cx| s.detach_for_deletion(cx));
+            let active = self.active.as_ref() == Some(&session);
+            self.sessions.retain(|s| s != &session);
+            if active {
+                self.open_board(&ticket.project_id, cx);
+            }
+        }
+        self.merge_assisting.remove(&ticket.id);
+        self.background_tickets.remove(&ticket.id);
+        if self.settings.active_session.as_deref() == Some(&ticket.session_id) {
+            self.settings.active_session = None;
+            self.save_settings();
+        }
+        if let Err(error) = store::delete_session(&ticket.session_id) {
+            tracing::warn!("Cannot delete finished ticket session: {error:#}");
+        }
     }
 
     pub(super) fn ticket_turn_finished(

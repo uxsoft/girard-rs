@@ -511,6 +511,19 @@ pub fn merge(project: &ProjectRecord, ticket: &mut Ticket) -> Result<()> {
                 ],
             )?;
         }
+        // The ticket branch is merged and pushed; Done keeps only the card.
+        let reference = format!("refs/heads/{}", ticket.branch);
+        if ticket.branch == format!("wisp/{}", ticket.id)
+            && project.target_branch.as_deref() != Some(&ticket.branch)
+            && !text(
+                &project.path,
+                &["for-each-ref", "--format=%(refname)", &reference],
+            )?
+            .is_empty()
+        {
+            git(&project.path, &["branch", "-D", "--", &ticket.branch])
+                .context("Deleting ticket branch")?;
+        }
         ticket.stage = Stage::Done;
         ticket.error = None;
         checkpoint(ticket, MergeStep::Complete)?;
@@ -879,6 +892,11 @@ mod tests {
         merge(&r.project, &mut t).unwrap();
         assert_eq!(t.stage, Stage::Done);
         assert!(!t.worktree.exists());
+        assert!(
+            text(&r.project.path, &["branch", "--list", &t.branch])
+                .unwrap()
+                .is_empty()
+        );
         assert!(r.project.path.join("feature.txt").exists());
         let merged = head(&r.project.path).unwrap();
         assert_eq!(text(&r.remote, &["rev-parse", "main"]).unwrap(), merged);
