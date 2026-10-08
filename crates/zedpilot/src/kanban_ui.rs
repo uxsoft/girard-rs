@@ -4,6 +4,107 @@ use crate::{
     ticket_dialog::{Saved, TicketDialog},
 };
 
+/// Transient presentation state, shared by board cards and ticket conversations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TicketActivity {
+    Idle,
+    Waiting,
+    Working,
+    Ready,
+    Error,
+    Done,
+}
+
+impl TicketActivity {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Idle => "Idle",
+            Self::Waiting => "Waiting for input",
+            Self::Working => "In progress",
+            Self::Ready => "Ready",
+            Self::Error => "Error",
+            Self::Done => "Done",
+        }
+    }
+}
+
+#[derive(Default)]
+struct ActivitySignals {
+    operation: bool,
+    pending_action: bool,
+    busy: bool,
+    error: bool,
+    needs_input: bool,
+    plan_ready: bool,
+    merge_ready: bool,
+    session_present: bool,
+    queued: bool,
+    blocked: bool,
+}
+
+impl ActivitySignals {
+    fn from_session(session: Option<&Session>) -> Self {
+        use store::{ChatItem, Decision};
+        Self {
+            pending_action: session.is_some_and(|s| {
+                s.record.items.iter().any(|item| {
+                    matches!(
+                        item,
+                        ChatItem::Question {
+                            decision: Decision::Pending,
+                            ..
+                        } | ChatItem::Permission {
+                            decision: Decision::Pending,
+                            ..
+                        }
+                    )
+                })
+            }),
+            busy: session.is_some_and(|s| s.is_busy()),
+            error: session.is_some_and(|s| s.error().is_some()),
+            needs_input: session.is_some_and(|s| s.status() == Status::NeedsInput),
+            plan_ready: session.is_some_and(|s| s.plan_ready()),
+            merge_ready: session.is_some_and(|s| s.merge_ready()),
+            session_present: session.is_some(),
+            queued: session.is_some_and(|s| !s.queue.is_empty()),
+            ..Default::default()
+        }
+    }
+}
+
+fn resolve_activity(stage: Stage, prepared: bool, s: &ActivitySignals) -> TicketActivity {
+    // Native plan approval holds a busy harness open, but is precisely the
+    // point at which the board can advance it into implementation.
+    let planning_ready = stage == Stage::Planning && s.plan_ready && !s.queued;
+    if stage == Stage::Done {
+        TicketActivity::Done
+    } else if s.operation {
+        TicketActivity::Working
+    } else if s.pending_action {
+        TicketActivity::Waiting
+    } else if s.busy && !s.needs_input && !planning_ready {
+        TicketActivity::Working
+    } else if s.error {
+        TicketActivity::Error
+    } else if !s.blocked
+        && !s.queued
+        && s.session_present
+        && prepared
+        && match stage {
+            Stage::Planning => planning_ready,
+            Stage::InProgress => !s.needs_input,
+            Stage::Merge => s.merge_ready,
+            _ => false,
+        }
+    {
+        TicketActivity::Ready
+    } else if s.needs_input {
+        TicketActivity::Waiting
+    } else {
+        TicketActivity::Idle
+    }
+}
+
 #[derive(Clone)]
 struct DragTicket {
     id: String,
@@ -21,6 +122,92 @@ impl Render for DragTicket {
     }
 }
 impl Workspace {
+    pub(super) fn ticket_activity_badge(&self, ticket: &Ticket, cx: &App) -> AnyElement {
+        let session = self.ticket_session(ticket, cx);
+        let session = session.as_ref().map(|s| s.read(cx));
+        let merge_blocked = matches!(ticket.stage, Stage::InProgress | Stage::Merge)
+            && self.project_merge_busy(&ticket.project_id, Some(&ticket.id), cx);
+        let session_blocked = session.is_some_and(|s| s.record.workflow_blocked);
+        let signals = ActivitySignals {
+            operation: self.ticket_operations.contains(&ticket.id)
+                || session.is_some_and(|s| s.workflow_running),
+            error: self.workflow_error.is_some()
+                || ticket.error.is_some()
+                || session.is_some_and(|s| s.error().is_some()),
+            blocked: merge_blocked || session_blocked || self.workflow_error.is_some(),
+            ..ActivitySignals::from_session(session)
+        };
+        let activity = resolve_activity(ticket.stage, ticket.prepared, &signals);
+        let tooltip = match activity {
+            TicketActivity::Waiting => "Waiting for user input".to_string(),
+            TicketActivity::Ready => format!(
+                "Ready for {}",
+                match ticket.stage {
+                    Stage::Planning => "In Progress",
+                    Stage::InProgress => "Merge",
+                    Stage::Merge => "final integration and Done",
+                    _ => unreachable!(),
+                }
+            ),
+            TicketActivity::Idle => (if ticket.stage == Stage::Todo {
+                "Work has not started"
+            } else if session.is_none() {
+                "Ticket session is unavailable"
+            } else if signals.queued {
+                "Queued messages must finish before advancing"
+            } else if merge_blocked {
+                "Waiting for Master or another merge to finish"
+            } else if session_blocked || !ticket.prepared {
+                "Ticket session must be prepared before advancing"
+            } else if ticket.stage == Stage::Planning {
+                "A final plan and answers to all questions are required"
+            } else if ticket.stage == Stage::Merge {
+                "Merge preparation is not yet complete"
+            } else {
+                "No work is running"
+            })
+            .to_string(),
+            TicketActivity::Error => self
+                .workflow_error
+                .as_ref()
+                .or(ticket.error.as_ref())
+                .cloned()
+                .or_else(|| session.and_then(|s| s.error()).map(str::to_owned))
+                .unwrap_or_else(|| "Session failed; see the conversation for details".into()),
+            TicketActivity::Working => "Work is in progress".into(),
+            TicketActivity::Done => "Ticket is complete".into(),
+        };
+        let theme = cx.theme();
+        let brand = design::brand(cx);
+        let (foreground, background) = match activity {
+            TicketActivity::Idle => (theme.muted_foreground, theme.secondary),
+            TicketActivity::Waiting | TicketActivity::Working => {
+                (brand.accent_text, brand.accent_soft)
+            }
+            TicketActivity::Ready | TicketActivity::Done => {
+                (theme.success, theme.success.opacity(0.08))
+            }
+            TicketActivity::Error => (theme.danger, theme.danger.opacity(0.08)),
+        };
+        div()
+            .id(SharedString::from(format!("ticket-activity-{}", ticket.id)))
+            .flex_shrink_0()
+            .px_2()
+            .py_1()
+            .rounded(px(6.))
+            .text_xs()
+            .font_semibold()
+            .whitespace_nowrap()
+            .text_color(foreground)
+            .bg(background)
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+            })
+            .child(activity.label())
+            .test_support()
+            .into_any_element()
+    }
+
     pub(super) fn prepare_migrated_tickets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.workflow_error.is_some() {
             return;
@@ -735,26 +922,6 @@ impl Workspace {
             for ticket in tickets {
                 let session = self.ticket_session(&ticket, cx);
                 let working = self.ticket_operations.contains(&ticket.id);
-                let state = if working {
-                    "Working"
-                } else if ticket.error.is_some() {
-                    "Needs attention"
-                } else if let Some(s) = &session {
-                    match s.read(cx).status() {
-                        Status::Working => "Working",
-                        Status::NeedsInput => "Needs input",
-                        Status::Error => "Error",
-                        Status::Idle => {
-                            if stage == Stage::Planning && s.read(cx).plan_ready() {
-                                "Plan ready"
-                            } else {
-                                "Idle"
-                            }
-                        }
-                    }
-                } else {
-                    ""
-                };
                 let id = ticket.id.clone();
                 let key_id = id.clone();
                 let focus_color = design::brand(cx).accent;
@@ -785,6 +952,11 @@ impl Workspace {
                     .border_color(theme.border)
                     .focus(move |d| d.border_color(focus_color))
                     .cursor_pointer()
+                    .child(
+                        h_flex()
+                            .justify_end()
+                            .child(self.ticket_activity_badge(&ticket, cx)),
+                    )
                     .child(div().text_sm().font_semibold().child(ticket.title.clone()))
                     .child(
                         div()
@@ -796,18 +968,6 @@ impl Workspace {
                                 ticket.model.as_deref().unwrap_or("Choose model")
                             )),
                     )
-                    .when(!state.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_xs()
-                                .text_color(if ticket.error.is_some() {
-                                    theme.danger
-                                } else {
-                                    theme.muted_foreground
-                                })
-                                .child(state),
-                        )
-                    })
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.open_ticket(&id, window, cx)),
                     )
@@ -969,6 +1129,138 @@ impl Workspace {
     }
 }
 
+#[cfg(test)]
+mod activity_tests {
+    use super::{ActivitySignals, TicketActivity, resolve_activity};
+    use crate::{
+        kanban::Stage,
+        session::Session,
+        store::{self, ProjectRecord, SessionDefaults, SessionRecord},
+    };
+    use gpui_kit::{AppContext as _, TestAppContext};
+
+    #[gpui_kit::test]
+    fn ticket_activity_tracks_session_requests(cx: &mut TestAppContext) {
+        use store::{ChatItem, Decision};
+        let project = ProjectRecord::new("Preview".into(), "/tmp".into());
+        let mut record = SessionRecord::new(&project, SessionDefaults::default());
+        record.ticket_stage = Some(Stage::Planning);
+        record.final_plan = Some("Approved implementation outline".into());
+        let session = cx.new(|cx| Session::new(record, cx));
+        session.update(cx, |s, _| {
+            let activity = |s: &Session| {
+                resolve_activity(
+                    Stage::Planning,
+                    true,
+                    &ActivitySignals::from_session(Some(s)),
+                )
+            };
+            assert_eq!(activity(s), TicketActivity::Ready);
+            s.record.items.push(ChatItem::Plan {
+                request_id: "plan".into(),
+                input: serde_json::json!({}),
+                decision: Decision::Pending,
+            });
+            assert_eq!(activity(s), TicketActivity::Ready);
+            for request in [
+                ChatItem::Question {
+                    request_id: "question".into(),
+                    input: serde_json::json!({}),
+                    answers: vec![],
+                    decision: Decision::Pending,
+                },
+                ChatItem::Permission {
+                    request_id: "permission".into(),
+                    tool_name: "shell".into(),
+                    input: serde_json::json!({}),
+                    reason: None,
+                    suggestions: serde_json::json!([]),
+                    decision: Decision::Pending,
+                },
+            ] {
+                s.record.items.push(request);
+                assert_eq!(activity(s), TicketActivity::Waiting);
+                s.record.items.pop();
+                assert_eq!(activity(s), TicketActivity::Ready);
+            }
+            s.record.items.clear();
+            s.queue.push("One more requirement".into());
+            assert_eq!(activity(s), TicketActivity::Idle);
+            s.queue.clear();
+            assert_eq!(activity(s), TicketActivity::Ready);
+        });
+    }
+
+    #[test]
+    fn ticket_activity_readiness_and_precedence() {
+        use TicketActivity::*;
+        let mut s = ActivitySignals::default();
+        assert_eq!(resolve_activity(Stage::Todo, false, &s), Idle);
+        assert_eq!(resolve_activity(Stage::InProgress, true, &s), Idle);
+        s.session_present = true;
+        assert_eq!(resolve_activity(Stage::InProgress, false, &s), Idle);
+        assert_eq!(resolve_activity(Stage::InProgress, true, &s), Ready);
+        assert_eq!(resolve_activity(Stage::Planning, true, &s), Idle);
+        s.plan_ready = true;
+        assert_eq!(resolve_activity(Stage::Planning, true, &s), Ready);
+        s.busy = true;
+        s.needs_input = true; // Native plan approval holds the harness open.
+        assert_eq!(resolve_activity(Stage::Planning, true, &s), Ready);
+        s.pending_action = true; // A question or permission supersedes the plan.
+        assert_eq!(resolve_activity(Stage::Planning, true, &s), Waiting);
+        s.error = true;
+        assert_eq!(resolve_activity(Stage::Planning, true, &s), Waiting);
+        s.operation = true; // An active retry supersedes stale errors/input.
+        assert_eq!(resolve_activity(Stage::Planning, true, &s), Working);
+        assert_eq!(resolve_activity(Stage::Done, true, &s), Done);
+        s.operation = false;
+        s.pending_action = false;
+        assert_eq!(resolve_activity(Stage::Planning, true, &s), Error);
+        s.plan_ready = false;
+        // A harness held open for a plan decision is not executing work.
+        assert_eq!(resolve_activity(Stage::Planning, true, &s), Error);
+        s.needs_input = false;
+        assert_eq!(resolve_activity(Stage::Planning, true, &s), Working);
+        s.needs_input = true;
+        s.busy = false;
+        assert_eq!(resolve_activity(Stage::Planning, true, &s), Error);
+        s.error = false;
+        assert_eq!(resolve_activity(Stage::Planning, true, &s), Waiting);
+        s.busy = true;
+        assert_eq!(resolve_activity(Stage::Planning, true, &s), Waiting);
+        assert_eq!(resolve_activity(Stage::InProgress, true, &s), Waiting);
+    }
+
+    #[test]
+    fn ticket_activity_blockers_and_merge_readiness() {
+        use TicketActivity::*;
+        for stage in [Stage::Planning, Stage::InProgress, Stage::Merge] {
+            let mut s = ActivitySignals {
+                session_present: true,
+                plan_ready: true,
+                merge_ready: true,
+                ..Default::default()
+            };
+            assert_eq!(resolve_activity(stage, true, &s), Ready);
+            s.queued = true;
+            assert_eq!(resolve_activity(stage, true, &s), Idle);
+            s.queued = false;
+            s.blocked = true; // Master, another merge, or session preparation.
+            assert_eq!(resolve_activity(stage, true, &s), Idle);
+            s.error = true; // Includes global workflow failures.
+            assert_eq!(resolve_activity(stage, true, &s), Error);
+            s.operation = true;
+            assert_eq!(resolve_activity(stage, true, &s), Working);
+        }
+        let s = ActivitySignals {
+            session_present: true,
+            ..Default::default()
+        };
+        assert_eq!(resolve_activity(Stage::Merge, true, &s), Idle);
+        assert_eq!(resolve_activity(Stage::Todo, true, &s), Idle);
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
@@ -999,6 +1291,11 @@ mod tests {
             (Stage::Todo, "Keyboard shortcuts for the board"),
             (Stage::Todo, "Improve repository error messages"),
             (Stage::Planning, "Search conversations across projects"),
+            (
+                Stage::Planning,
+                "Clarify keyboard behavior for very long ticket titles",
+            ),
+            (Stage::Planning, "Prepare the ticket worktree"),
             (Stage::InProgress, "Stream tool output in the transcript"),
             (Stage::Merge, "Persist window layout"),
             (Stage::Done, "Support light and dark themes"),
@@ -1042,6 +1339,7 @@ mod tests {
         store::save_settings(&settings).unwrap();
         for (width, height) in [(1540., 820.), (760., 600.)] {
             for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+                store::save_settings(&settings).unwrap();
                 let mut cx = HeadlessAppContext::with_platform(
                     Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
                     Arc::new(crate::assets::Assets),
@@ -1056,6 +1354,24 @@ mod tests {
                 let handle = cx
                     .open_window(size(px(width), px(height)), |window, cx| {
                         let view = cx.new(|cx| Workspace::new(window, cx));
+                        view.update(cx, |w, cx| {
+                            for ticket in w.tickets.clone() {
+                                if ticket.title == "Prepare the ticket worktree" {
+                                    w.ticket_operations.insert(ticket.id.clone());
+                                }
+                                if ticket.title.starts_with("Clarify keyboard") {
+                                    w.ticket_session(&ticket, cx).unwrap().update(cx, |s, cx| {
+                                        s.record.items.push(store::ChatItem::Question {
+                                            request_id: "preview-question".into(),
+                                            input: serde_json::json!({"questions": [{"header": "Keyboard", "question": "Which shortcut should open a ticket?", "options": [{"label": "Enter", "description": "Use the existing shortcut"}]}]}),
+                                            answers: vec![None],
+                                            decision: store::Decision::Pending,
+                                        });
+                                        cx.notify();
+                                    });
+                                }
+                            }
+                        });
                         workspace = Some(view.clone());
                         cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
                     })
@@ -1070,6 +1386,83 @@ mod tests {
                     .unwrap()
                     .save(output.join(format!("kanban-{appearance}-{width}.png")))
                     .unwrap();
+                if width > 1000. {
+                    cx.update_window(handle.into(), |_, window, cx| {
+                        let view = workspace.as_ref().unwrap();
+                        let ticket = view
+                            .read(cx)
+                            .tickets
+                            .iter()
+                            .find(|t| t.title == "Search conversations across projects")
+                            .unwrap()
+                            .clone();
+                        let badge_id = SharedString::from(format!("ticket-activity-{}", ticket.id));
+                        // The noninteractive badge must bubble clicks to its card.
+                        window.click(badge_id.clone(), cx);
+                        assert_eq!(
+                            view.read(cx).active.as_ref().unwrap().read(cx).id(),
+                            ticket.session_id
+                        );
+                        view.update(cx, |w, cx| w.open_board(&project.id, cx));
+                        window.render_frame(cx);
+                        // Dragging from the badge still reaches the card's drag handler.
+                        // Drop on its own column to avoid starting any agent work.
+                        let from = window.find(badge_id).bounds().center();
+                        window.drag(from, from + point(px(-20.), px(40.)), cx);
+                        assert_eq!(
+                            view.read(cx)
+                                .tickets
+                                .iter()
+                                .find(|t| t.id == ticket.id)
+                                .unwrap()
+                                .stage,
+                            Stage::Planning
+                        );
+                        view.update(cx, |w, cx| w.open_board(&project.id, cx));
+                        window.render_frame(cx);
+                        view.read(cx).ticket_focus[&ticket.id]
+                            .clone()
+                            .focus(window, cx);
+                        window.press("enter", cx);
+                        assert_eq!(
+                            view.read(cx).active.as_ref().unwrap().read(cx).id(),
+                            ticket.session_id
+                        );
+                    })
+                    .unwrap();
+                }
+                // Capture the same live resolver in the conversation header for
+                // every session-backed card, including the long waiting label.
+                let ids = cx.update(|cx| {
+                    workspace
+                        .as_ref()
+                        .unwrap()
+                        .read(cx)
+                        .tickets
+                        .iter()
+                        .filter(|t| t.stage != Stage::Todo)
+                        .map(|t| t.id.clone())
+                        .collect::<Vec<_>>()
+                });
+                for (index, id) in ids.iter().enumerate() {
+                    cx.update_window(handle.into(), |_, window, cx| {
+                        workspace
+                            .as_ref()
+                            .unwrap()
+                            .update(cx, |w, cx| w.open_ticket(id, window, cx));
+                        window.render_frame(cx);
+                    })
+                    .unwrap();
+                    cx.run_until_parked();
+                    cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                        .unwrap();
+                    cx.capture_screenshot(handle.into())
+                        .unwrap()
+                        .save(
+                            output.join(format!("ticket-header-{appearance}-{width}-{index}.png")),
+                        )
+                        .unwrap();
+                }
                 cx.update_window(handle.into(), |_, window, cx| {
                     workspace.as_ref().unwrap().update(cx, |w, cx| {
                         let ticket = w
@@ -1079,6 +1472,7 @@ mod tests {
                             .unwrap()
                             .id
                             .clone();
+                        w.open_board(&project.id, cx);
                         w.edit_ticket(&project.id, Some(ticket), window, cx);
                     });
                     window.render_frame(cx);

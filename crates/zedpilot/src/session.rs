@@ -152,6 +152,10 @@ impl Session {
         }
     }
 
+    pub fn error(&self) -> Option<&str> {
+        self.last_error.as_deref()
+    }
+
     pub fn read_only(&self) -> bool {
         self.record.workflow_blocked || self.record.ticket_stage == Some(crate::kanban::Stage::Done)
     }
