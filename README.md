@@ -94,8 +94,8 @@ On Linux without a Secret Service (no GNOME Keyring, or KWallet without its Secr
 
 - **Modes** – each harness exposes its own permission modes (for Claude Code: *Manual*, *Accept edits*, *Plan*, *Auto*). Tool calls that need permission show Allow / Always allow / Deny cards, and plans can be approved into any non-plan mode.
 - **Multi-session sidebar** with live status (working / needs input / error), transcripts persisted as JSON, and conversations resumed across restarts.
-- **Canvas** – a collapsible right-hand panel (**⌘⇧B** / **Ctrl+Shift+B**) with per-project tabs for tools such as diff, files, markdown and browser; the tools themselves are still placeholders.
-- Streaming markdown, collapsible thinking and tool-call rows, question cards, per-turn time/turns/tokens footer.
+- **Canvas** – a collapsible right-hand panel (**⌘⇧B** / **Ctrl+Shift+B**) with per-project tabs for tools such as diff, files, markdown and browser. The **Markdown viewer** shows files agents and assistants open with the `wisp` MCP tool `open_markdown` (Settings → Wisp tools → Canvas): GitHub-flavoured Markdown, tables, highlighted code, Mermaid diagrams and LaTeX math, reloaded as the file changes. The other tools are still placeholders.
+- Streaming markdown with Mermaid diagrams (```` ```mermaid ````) and LaTeX math (`$…$`, `$$…$$`), collapsible thinking and tool-call rows, question cards, per-turn time/turns/tokens footer.
 
 ## Architecture
 
@@ -155,7 +155,7 @@ For native assistant UI screenshots on Linux with Vulkan available, run the opt-
 WISP_DATA_DIR="$PWD/target/assistant-ui-test" cargo test -p wisp assistant_ui_preview -- --ignored
 ```
 
-`cargo test -p wisp canvas_ui_preview -- --ignored` drives the canvas (toggle, add and close tabs, board view) and writes screenshots to `target/canvas-ui-test/`.
+`cargo test -p wisp canvas_ui_preview -- --ignored` drives the canvas (toggle, add and close tabs, board view) and writes screenshots to `target/canvas-ui-test/`. `cargo test -p wisp markdown_viewer_preview -- --ignored` opens a Markdown file with diagrams and math in the canvas, rewrites it, and writes screenshots to `target/markdown-viewer-test/`.
 
 ## App icon and packaging
 

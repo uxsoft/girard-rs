@@ -1,5 +1,10 @@
 //! The canvas: tool tabs in the collapsible right-hand panel, kept per
-//! project. The tools themselves are placeholders for now.
+//! project. Markdown tabs show a file; the other tools are placeholders for
+//! now.
+
+use std::path::{Path, PathBuf};
+
+pub mod markdown_viewer;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{ActiveTheme as _, Icon, StyledExt as _, v_flex};
@@ -41,6 +46,20 @@ impl CanvasTool {
 pub struct CanvasTab {
     pub id: String,
     pub tool: CanvasTool,
+    /// The file the tab shows, for tools that show one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+}
+
+impl CanvasTab {
+    /// The file's name, else the tool's.
+    pub fn label(&self) -> SharedString {
+        self.path
+            .as_deref()
+            .and_then(Path::file_name)
+            .map(|name| name.to_string_lossy().into_owned().into())
+            .unwrap_or_else(|| self.tool.label().into())
+    }
 }
 
 /// The open tabs of one scope (a project, or a session outside one).
@@ -59,8 +78,28 @@ impl CanvasTabs {
         self.tabs.push(CanvasTab {
             id: id.clone(),
             tool,
+            path: None,
         });
         self.active = Some(id.clone());
+        id
+    }
+
+    /// Activates the tab showing `path` in `tool`, appending one if there is
+    /// none.
+    pub fn open_file(&mut self, tool: CanvasTool, path: PathBuf) -> String {
+        if let Some(tab) = self
+            .tabs
+            .iter()
+            .find(|t| t.tool == tool && t.path.as_ref() == Some(&path))
+        {
+            let id = tab.id.clone();
+            self.active = Some(id.clone());
+            return id;
+        }
+        let id = self.add(tool);
+        if let Some(tab) = self.tabs.last_mut() {
+            tab.path = Some(path);
+        }
         id
     }
 
@@ -95,9 +134,14 @@ impl CanvasTabs {
     }
 }
 
-/// Stands in for a tool until it's implemented.
+/// Stands in for a tool until it's implemented, or for a Markdown tab
+/// without a file.
 pub fn placeholder(tool: CanvasTool, cx: &App) -> AnyElement {
     let theme = cx.theme();
+    let note = match tool {
+        CanvasTool::Markdown => "Agents open Markdown files here",
+        _ => "Coming soon",
+    };
     v_flex()
         .flex_1()
         .items_center()
@@ -109,7 +153,7 @@ pub fn placeholder(tool: CanvasTool, cx: &App) -> AnyElement {
             div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child("Coming soon"),
+                .child(note),
         )
         .into_any_element()
 }
@@ -160,6 +204,32 @@ mod tests {
         tabs.close(&ids[0]);
         assert_eq!(tabs.active.as_deref(), Some(ids[2].as_str()));
         assert_eq!(tabs.tabs.len(), 2);
+    }
+
+    #[::core::prelude::v1::test]
+    fn opening_a_file_reuses_its_tab() {
+        let (mut tabs, ids) = tabs(1);
+        let a = tabs.open_file(CanvasTool::Markdown, PathBuf::from("/r/a.md"));
+        let b = tabs.open_file(CanvasTool::Markdown, PathBuf::from("/r/b.md"));
+        assert_eq!(tabs.tabs.len(), 3);
+        assert_eq!(tabs.active.as_deref(), Some(b.as_str()));
+        assert_eq!(
+            tabs.open_file(CanvasTool::Markdown, PathBuf::from("/r/a.md")),
+            a
+        );
+        assert_eq!(tabs.tabs.len(), 3);
+        assert_eq!(tabs.active.as_deref(), Some(a.as_str()));
+        assert_eq!(tabs.tabs[1].label(), "a.md");
+        assert_eq!(tabs.tabs[0].id, ids[0]);
+        assert_eq!(tabs.tabs[0].label(), "Diff");
+    }
+
+    #[::core::prelude::v1::test]
+    fn tabs_saved_without_a_path_still_load() {
+        let tab: CanvasTab = serde_json::from_str(r#"{ "id": "t", "tool": "markdown" }"#).unwrap();
+        assert_eq!(tab.path, None);
+        let json = serde_json::to_string(&tab).unwrap();
+        assert!(!json.contains("path"));
     }
 
     #[::core::prelude::v1::test]

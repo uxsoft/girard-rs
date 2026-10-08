@@ -135,6 +135,8 @@ pub struct Workspace {
     /// Escape hides the popup until the composer text changes.
     completion_dismissed: bool,
     completion_scroll: ScrollHandle,
+    /// Markdown viewers of open canvas tabs, by tab id.
+    markdown_viewers: HashMap<String, Entity<crate::canvas::markdown_viewer::MarkdownViewer>>,
     /// Lets project sessions and assistants list and message their peers.
     peers: Option<crate::peers::PeerServer>,
     _subscriptions: Vec<Subscription>,
@@ -267,6 +269,7 @@ impl Workspace {
             completion_ix: 0,
             completion_dismissed: false,
             completion_scroll: ScrollHandle::new(),
+            markdown_viewers: HashMap::new(),
             peers: Self::start_peers(cx),
             _subscriptions: subs,
         }

@@ -6,7 +6,8 @@ use gpui_kit::component::{
 };
 
 use super::*;
-use crate::canvas::{self, CanvasTabs, CanvasTool};
+use crate::canvas::{self, CanvasTab, CanvasTabs, CanvasTool, markdown_viewer::MarkdownViewer};
+use crate::store::SessionRecord;
 
 /// The payload a canvas edge drag carries; the handle itself is the
 /// affordance, so it draws nothing.
@@ -41,10 +42,20 @@ pub(super) fn canvas_toggle_button(open: bool) -> Button {
         .tooltip_with_action(label, &crate::ToggleCanvas, None)
 }
 
+/// Whose canvas tabs a session's tools open in: its project's, else its
+/// assistant's or its own.
+pub(super) fn session_canvas_scope(record: &SessionRecord) -> String {
+    match (&record.project_id, &record.assistant_id) {
+        (Some(project), _) => project.clone(),
+        (None, Some(assistant)) => format!("assistant:{assistant}"),
+        (None, None) => format!("session:{}", record.id),
+    }
+}
+
 impl Workspace {
     /// Whose tabs the canvas shows: the visible board's or session's project,
     /// else the assistant or session itself.
-    fn canvas_scope(&self, cx: &App) -> Option<String> {
+    pub(super) fn canvas_scope(&self, cx: &App) -> Option<String> {
         if let Some(id) = self
             .settings
             .active_board
@@ -53,13 +64,7 @@ impl Workspace {
         {
             return Some(id.clone());
         }
-        let session = self.active.as_ref()?.read(cx);
-        let record = &session.record;
-        Some(match (&record.project_id, &record.assistant_id) {
-            (Some(project), _) => project.clone(),
-            (None, Some(assistant)) => format!("assistant:{assistant}"),
-            (None, None) => format!("session:{}", session.id()),
-        })
+        Some(session_canvas_scope(&self.active.as_ref()?.read(cx).record))
     }
 
     fn canvas_width(&self) -> f32 {
@@ -113,6 +118,7 @@ impl Workspace {
         if tabs.tabs.is_empty() {
             self.settings.canvas_tabs.remove(&scope);
         }
+        self.drop_closed_viewers();
         self.save_settings();
         cx.notify();
     }
@@ -120,7 +126,55 @@ impl Workspace {
     /// Forgets the canvas tabs of a removed project, assistant or session.
     pub(super) fn forget_canvas_tabs(&mut self, scope: &str) {
         if self.settings.canvas_tabs.remove(scope).is_some() {
+            self.drop_closed_viewers();
             self.save_settings();
+        }
+    }
+
+    /// Shows `path` in a Markdown tab of `scope`, reusing one already showing
+    /// it, and opens the canvas when that scope is on screen. Returns whether
+    /// the file is now visible.
+    pub(super) fn open_markdown(
+        &mut self,
+        scope: String,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.settings
+            .canvas_tabs
+            .entry(scope.clone())
+            .or_default()
+            .open_file(CanvasTool::Markdown, path);
+        let visible = self.canvas_scope(cx).as_deref() == Some(scope.as_str());
+        if visible {
+            self.settings.canvas_open = true;
+        }
+        self.save_settings();
+        cx.notify();
+        visible
+    }
+
+    /// Drops the viewers of tabs no longer open in any scope.
+    fn drop_closed_viewers(&mut self) {
+        let tabs = &self.settings.canvas_tabs;
+        self.markdown_viewers.retain(|id, _| {
+            tabs.values()
+                .any(|t| t.tabs.iter().any(|tab| &tab.id == id))
+        });
+    }
+
+    /// What the active tab shows.
+    fn canvas_body(&mut self, tab: &CanvasTab, cx: &mut Context<Self>) -> AnyElement {
+        match (&tab.tool, &tab.path) {
+            (CanvasTool::Markdown, Some(path)) => {
+                let viewer = self
+                    .markdown_viewers
+                    .entry(tab.id.clone())
+                    .or_insert_with(|| cx.new(|cx| MarkdownViewer::new(path.clone(), cx)))
+                    .clone();
+                viewer.into_any_element()
+            }
+            (tool, _) => canvas::placeholder(*tool, cx),
         }
     }
 
@@ -200,13 +254,24 @@ impl Workspace {
             .selected_index(selected)
             .children(tabs.tabs.iter().map(|tab| {
                 let id = tab.id.clone();
+                let label = h_flex()
+                    .gap_1p5()
+                    .child(tab.tool.icon().small())
+                    .child(div().max_w(px(160.)).truncate().child(tab.label()));
                 Tab::new()
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .child(tab.tool.icon().small())
-                            .child(tab.tool.label()),
-                    )
+                    .child(match &tab.path {
+                        Some(path) => {
+                            let path = SharedString::from(path.to_string_lossy().into_owned());
+                            label
+                                .id(SharedString::from(format!("canvas-tab-label-{id}")))
+                                .tooltip(move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(path.clone())
+                                        .build(window, cx)
+                                })
+                                .into_any_element()
+                        }
+                        None => label.into_any_element(),
+                    })
                     .suffix(
                         crate::design::button(SharedString::from(format!("canvas-close-{id}")))
                             .icon(Lucide::X)
@@ -229,7 +294,7 @@ impl Workspace {
 
         let body =
             match active {
-                Some(tab) => canvas::placeholder(tab.tool, cx),
+                Some(tab) => self.canvas_body(&tab, cx),
                 None => v_flex()
                     .flex_1()
                     .items_center()

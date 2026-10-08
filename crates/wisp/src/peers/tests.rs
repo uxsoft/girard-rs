@@ -34,6 +34,7 @@ fn echo() -> PeerSender {
                     title,
                     description,
                 } => json!({ "id": id, "title": title, "description": description }),
+                PeerCall::OpenMarkdown { path } => json!({ "caller": req.caller, "path": path }),
             };
             req.reply.send(Ok(value)).ok();
         }
@@ -108,7 +109,8 @@ async fn answers_mcp_lifecycle_and_tool_listing() {
             "send_message",
             "list_tickets",
             "create_ticket",
-            "edit_ticket"
+            "edit_ticket",
+            "open_markdown"
         ]
     );
 
@@ -246,7 +248,8 @@ async fn leaves_out_disabled_tool_groups() {
             "list_sessions",
             "list_tickets",
             "create_ticket",
-            "edit_ticket"
+            "edit_ticket",
+            "open_markdown"
         ]
     );
 
@@ -271,7 +274,7 @@ async fn leaves_out_disabled_tool_groups() {
         .unwrap();
     assert!(listed["result"].get("isError").is_none());
 
-    let all_off = disabling(&["intercom", "tickets"]);
+    let all_off = disabling(&["intercom", "tickets", "canvas"]);
     let list = handle_rpc(
         call(5, "tools/list", json!({})),
         "me",
@@ -314,7 +317,7 @@ async fn ticket_tools_turn_off_apart_from_intercom() {
     .unwrap();
     assert_eq!(create["result"]["isError"], true);
 
-    let intercom_off = disabling(&["intercom", "create_ticket"]);
+    let intercom_off = disabling(&["intercom", "create_ticket", "canvas"]);
     let init = handle_rpc(
         call(3, "initialize", json!({})),
         "me",
@@ -417,11 +420,12 @@ async fn assistants_get_only_their_own_tools() {
     let list = rpc(call(1, "tools/list", json!({})), none()).await;
     assert_eq!(
         tool_names(&list),
-        ["list_assistants", "send_assistant_message"]
+        ["list_assistants", "send_assistant_message", "open_markdown"]
     );
     let init = rpc(call(2, "initialize", json!({})), none()).await;
     let text = init["result"]["instructions"].as_str().unwrap();
     assert!(text.contains("persistent assistants") && text.contains("send_assistant_message"));
+    assert!(text.contains("open_markdown"));
     assert!(!text.contains("ticket") && !text.contains("list_sessions"));
 
     let listed = rpc(
@@ -483,7 +487,8 @@ async fn assistant_intercom_turns_off_apart_from_project_tools() {
     )
     .await
     .unwrap();
-    assert_eq!(assistant_list["result"]["tools"], json!([]));
+    // The canvas is a group of its own.
+    assert_eq!(tool_names(&assistant_list), ["open_markdown"]);
     let project_list = handle_rpc(
         call(2, "tools/list", json!({})),
         "s1",
@@ -493,7 +498,7 @@ async fn assistant_intercom_turns_off_apart_from_project_tools() {
     )
     .await
     .unwrap();
-    assert_eq!(tool_names(&project_list).len(), 5);
+    assert_eq!(tool_names(&project_list).len(), 6);
     let refused = handle_rpc(
         call(3, "tools/call", json!({ "name": "list_assistants" })),
         "a1",
@@ -508,7 +513,7 @@ async fn assistant_intercom_turns_off_apart_from_project_tools() {
         "This tool is turned off in Wisp settings."
     );
 
-    let project_off = disabling(&["intercom", "tickets"]);
+    let project_off = disabling(&["intercom", "tickets", "canvas"]);
     assert_eq!(
         enabled_tools(&project_off.read().unwrap(), Scope::Project),
         Vec::<&str>::new()
@@ -543,6 +548,75 @@ async fn assistants_reach_the_server_at_their_own_path() {
         serde_json::from_str::<Value>(text).unwrap()["scope"],
         "assistants"
     );
+}
+
+#[tokio::test]
+async fn forwards_and_checks_open_markdown() {
+    let tx = echo();
+    let rpc = |args: Value, disabled: DisabledTools| {
+        let tx = tx.clone();
+        let message = call(
+            1,
+            "tools/call",
+            json!({ "name": "open_markdown", "arguments": args }),
+        );
+        async move {
+            handle_rpc(message, "me", Scope::Project, &tx, &disabled)
+                .await
+                .unwrap()
+        }
+    };
+    let opened = rpc(json!({ "path": " docs/report.md " }), none()).await;
+    assert_eq!(
+        opened["result"]["content"][0]["text"],
+        serde_json::to_string_pretty(&json!({ "caller": "me", "path": "docs/report.md" })).unwrap()
+    );
+    for args in [
+        json!({}),
+        json!({ "path": "  " }),
+        json!({ "path": 5 }),
+        json!({ "path": "x".repeat(MAX_PATH_CHARS + 1) }),
+    ] {
+        let bad = rpc(args.clone(), none()).await;
+        assert_eq!(bad["result"]["isError"], true, "{args}");
+    }
+
+    let off = rpc(json!({ "path": "a.md" }), disabling(&["canvas"])).await;
+    assert_eq!(
+        off["result"]["content"][0]["text"],
+        "This tool is turned off in Wisp settings."
+    );
+    let init = handle_rpc(
+        call(2, "initialize", json!({})),
+        "me",
+        Scope::Project,
+        &tx,
+        &none(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        init["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("open_markdown")
+    );
+
+    // Assistants have a canvas too.
+    let from_assistant = handle_rpc(
+        call(
+            3,
+            "tools/call",
+            json!({ "name": "open_markdown", "arguments": { "path": "a.md" } }),
+        ),
+        "a1",
+        Scope::Assistants,
+        &tx,
+        &none(),
+    )
+    .await
+    .unwrap();
+    assert!(from_assistant["result"].get("isError").is_none());
 }
 
 #[test]
