@@ -27,6 +27,13 @@ pub enum NoticeKind {
     Error,
 }
 
+/// Presentation only; message roles, payloads and workflow gates remain unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChatPresentation {
+    MergeInstructions,
+    MergeReady,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ChatItem {
     /// An automatically generated prompt, distinct from user-authored messages.
@@ -35,9 +42,13 @@ pub enum ChatItem {
     },
     User {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        presentation: Option<ChatPresentation>,
     },
     Assistant {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        presentation: Option<ChatPresentation>,
     },
     Thinking {
         text: String,
@@ -526,6 +537,33 @@ mod tests {
         SessionRecord {
             project_id: project_id.map(str::to_string),
             ..SessionRecord::new(&project, SessionDefaults::default())
+        }
+    }
+
+    #[test]
+    fn merge_presentation_is_opt_in_and_round_trips() {
+        for (role, presentation) in [
+            ("User", ChatPresentation::MergeInstructions),
+            ("Assistant", ChatPresentation::MergeReady),
+        ] {
+            let old = serde_json::json!({role: {"text": "Original message <wisp_merge_ready/>"}});
+            let mut item: ChatItem = serde_json::from_value(old.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&item).unwrap(), old);
+            let (ChatItem::User {
+                presentation: tag, ..
+            }
+            | ChatItem::Assistant {
+                presentation: tag, ..
+            }) = &mut item
+            else {
+                panic!()
+            };
+            assert_eq!(*tag, None);
+            *tag = Some(presentation);
+            let saved = serde_json::to_value(&item).unwrap();
+            let loaded: ChatItem = serde_json::from_value(saved.clone()).unwrap();
+            assert_eq!(serde_json::to_value(loaded).unwrap(), saved);
+            assert_eq!(saved[role]["text"], old[role]["text"]);
         }
     }
 

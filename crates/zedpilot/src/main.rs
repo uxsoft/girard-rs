@@ -11,9 +11,8 @@ mod design;
 mod github;
 mod harnesses;
 mod http;
-mod markdown;
 mod kanban;
-mod ticket_dialog;
+mod markdown;
 mod mcp;
 mod mcp_settings;
 mod provider_hub;
@@ -24,6 +23,7 @@ mod send_button;
 mod session;
 mod settings_dialog;
 mod store;
+mod ticket_dialog;
 mod usage_panel;
 mod workspace;
 
