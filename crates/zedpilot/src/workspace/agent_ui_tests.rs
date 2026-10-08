@@ -320,6 +320,42 @@ fn agent_ui_preview() {
             .unwrap();
             let settings = cx
                 .update_window(handle.into(), |_, window, cx| {
+                    let settings = workspace.update(cx, |w, cx| {
+                        cx.new(|cx| {
+                            crate::settings_dialog::SettingsDialog::new(
+                                w.hub.clone(),
+                                w.mcp.clone(),
+                                window,
+                                cx,
+                            )
+                        })
+                    });
+                    let dialog = settings.clone();
+                    window.open_dialog(cx, move |d, _, _| {
+                        d.title("Settings").w(px(680.)).child(dialog.clone())
+                    });
+                    settings
+                })
+                .unwrap();
+            for (name, query) in [("shortcuts", ""), ("shortcuts-search", "esc")] {
+                cx.update_window(handle.into(), |_, window, cx| {
+                    settings.update(cx, |s, cx| s.preview_shortcuts(query, window, cx));
+                    window.render_frame(cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.advance_clock(Duration::from_millis(250));
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.capture_screenshot(handle.into())
+                    .unwrap()
+                    .save(output.join(format!("{name}-{appearance}-{width}.png")))
+                    .unwrap();
+            }
+            cx.update_window(handle.into(), |_, window, cx| window.close_dialog(cx))
+                .unwrap();
+            let settings = cx
+                .update_window(handle.into(), |_, window, cx| {
                     workspace.update(cx, |w, cx| {
                         let id = w
                             .agents

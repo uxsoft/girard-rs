@@ -26,7 +26,13 @@ use crate::{
     provider_hub::{self, ProviderHub, ProviderStatus},
 };
 
-const TABS: [&str; 4] = ["Providers", "Harnesses", "MCP servers", "General"];
+const TABS: [&str; 5] = [
+    "Providers",
+    "Harnesses",
+    "MCP servers",
+    "General",
+    "Shortcuts",
+];
 
 /// Adding or editing an OpenAI-compatible endpoint.
 struct EndpointForm {
@@ -47,6 +53,7 @@ pub struct SettingsDialog {
     form: Option<EndpointForm>,
     /// Providers whose model list is shown.
     expanded: HashSet<String>,
+    shortcut_search: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -56,13 +63,28 @@ impl SettingsDialog {
         self.tab = 3;
     }
 
+    #[cfg(test)]
+    pub(crate) fn preview_shortcuts(&mut self, query: &str, window: &mut Window, cx: &mut App) {
+        self.tab = 4;
+        let query = query.to_owned();
+        self.shortcut_search
+            .update(cx, |input, cx| input.set_value(query, window, cx));
+    }
+
     pub fn new(
         hub: Entity<ProviderHub>,
         mcp: Entity<McpHub>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let observe = cx.observe(&hub, |_, _, cx| cx.notify());
+        let shortcut_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search shortcuts"));
+        let search = cx.subscribe(&shortcut_search, |_, _, event: &InputEvent, cx| {
+            if let InputEvent::Change = event {
+                cx.notify();
+            }
+        });
         let tab = std::env::var("ZEDPILOT_DEV_SETTINGS")
             .ok()
             .and_then(|t| t.parse().ok())
@@ -74,7 +96,8 @@ impl SettingsDialog {
             tab,
             form: None,
             expanded: HashSet::new(),
-            _subscriptions: vec![observe],
+            shortcut_search,
+            _subscriptions: vec![observe, search],
         }
     }
 
@@ -115,6 +138,46 @@ impl SettingsDialog {
             )
             .into_any_element()
     }
+
+    fn render_shortcuts(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        use gpui_kit::component::kbd::Kbd;
+        let query = self.shortcut_search.read(cx).value();
+        let groups = crate::shortcuts::search(&query);
+        v_flex()
+            .gap_4()
+            .child(
+                Input::new(&self.shortcut_search)
+                    .prefix(Icon::new(IconName::Search).text_color(theme.muted_foreground))
+                    .cleanable(true),
+            )
+            .when(groups.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("No shortcuts match “{}”.", query.trim())),
+                )
+            })
+            .children(groups.into_iter().map(|(group, shortcuts)| {
+                v_flex()
+                    .gap_2()
+                    .child(div().text_sm().font_medium().child(group))
+                    .children(shortcuts.into_iter().map(|s| {
+                        h_flex()
+                            .justify_between()
+                            .gap_3()
+                            .child(div().text_sm().child(s.action))
+                            .child(
+                                h_flex().gap_1().children(
+                                    s.keys.iter().map(|key| {
+                                        Kbd::new(Keystroke::parse(key).unwrap()).outline()
+                                    }),
+                                ),
+                            )
+                    }))
+            }))
+            .into_any_element()
+    }
 }
 
 fn open_button(id: &str, url: String) -> Button {
@@ -135,7 +198,8 @@ impl Render for SettingsDialog {
             0 => self.render_providers(&theme, cx),
             1 => self.render_harnesses(&theme, cx),
             2 => self.mcp.clone().into_any_element(),
-            _ => self.render_general(&theme, cx),
+            3 => self.render_general(&theme, cx),
+            _ => self.render_shortcuts(&theme, cx),
         };
         v_flex()
             .gap_3()

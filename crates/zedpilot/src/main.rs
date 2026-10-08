@@ -27,6 +27,7 @@ mod runtime;
 mod send_button;
 mod session;
 mod settings_dialog;
+mod shortcuts;
 mod store;
 mod ticket_dialog;
 mod usage_panel;
@@ -38,6 +39,11 @@ actions!(
     zedpilot,
     [Quit, OpenSettings, NewTicket, OpenKanban, ToggleSidebar]
 );
+
+/// Quits the app.
+pub(crate) const QUIT_KEY: &str = "cmd-q";
+/// Opens the settings dialog.
+pub(crate) const OPEN_SETTINGS_KEY: &str = "cmd-,";
 
 /// Opens the new-ticket dialog on the Kanban board; shown on its button.
 pub(crate) const NEW_TICKET_KEY: &str = "secondary-n";
@@ -81,8 +87,8 @@ fn main() {
 
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.bind_keys([
-                KeyBinding::new("cmd-q", Quit, None),
-                KeyBinding::new("cmd-,", OpenSettings, None),
+                KeyBinding::new(QUIT_KEY, Quit, None),
+                KeyBinding::new(OPEN_SETTINGS_KEY, OpenSettings, None),
                 // Cmd+N on macOS, Ctrl+N elsewhere; only acts on a visible board.
                 KeyBinding::new(NEW_TICKET_KEY, NewTicket, None),
                 // Cmd+K on macOS, Ctrl+K elsewhere; only acts in a project conversation.
