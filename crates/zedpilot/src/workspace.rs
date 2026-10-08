@@ -6,7 +6,7 @@ use agent_core::{HarnessKind, SlashCommand};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Side, Sizable as _, Theme,
-    button::{Button, ButtonVariant, ButtonVariants as _},
+    button::{ButtonVariant, ButtonVariants as _},
     h_flex,
     input::{
         Enter, Escape, IndentInline, InlineToken, Input, InputEvent, InputState, InputToken,
@@ -615,7 +615,7 @@ impl Workspace {
         );
         window.open_dialog(cx, move |d, _, _| {
             d.title("New agent · choose a repository")
-                .w(px(600.))
+                .w(crate::design::layout_px(600.))
                 .child(view.clone())
         });
     }
@@ -751,14 +751,19 @@ impl Workspace {
             cx.notify();
         }));
         window.open_dialog(cx, move |d, _, _| {
-            d.title("Agent settings").w(px(760.)).child(view.clone())
+            d.title("Agent settings")
+                .w(crate::design::layout_px(760.))
+                .child(view.clone())
         });
     }
 
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.new(|cx| SettingsDialog::new(self.hub.clone(), self.mcp.clone(), window, cx));
         window.open_dialog(cx, move |dialog, _, _| {
-            dialog.title("Settings").w(px(760.)).child(view.clone())
+            dialog
+                .title("Settings")
+                .w(crate::design::layout_px(760.))
+                .child(view.clone())
         });
     }
 
@@ -1098,7 +1103,7 @@ impl Workspace {
             let submit = submit.clone();
             dialog
                 .title("Rename project")
-                .w(px(420.))
+                .w(crate::design::layout_px(420.))
                 .child(Input::new(&input))
                 .on_ok(move |_, window, cx| {
                     submit(window, cx);
@@ -1193,7 +1198,7 @@ impl Workspace {
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
                 .title("Clone from GitHub")
-                .w(px(600.))
+                .w(crate::design::layout_px(600.))
                 .child(view.clone())
         });
     }
@@ -1467,7 +1472,7 @@ impl Workspace {
                     .gap_1()
                     .px_3()
                     .py_2()
-                    .rounded(px(8.))
+                    .rounded(px(9.))
                     .bg(theme.muted)
                     .child(
                         h_flex()
@@ -1492,37 +1497,45 @@ impl Workspace {
                         h_flex()
                             .gap_1()
                             .child(
-                                Button::new(SharedString::from(format!("steer-{ix}")))
-                                    .icon(Icon::new(Lucide::CornerDownRight))
-                                    .label("Steer")
-                                    .xsmall()
-                                    .primary()
-                                    .tooltip("Send now, into the running turn")
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.steer_queued(ix, window, cx)
-                                    })),
+                                crate::design::compact_button(SharedString::from(format!(
+                                    "steer-{ix}"
+                                )))
+                                .icon(Icon::new(Lucide::CornerDownRight))
+                                .label("Steer")
+                                .xsmall()
+                                .primary()
+                                .tooltip("Send now, into the running turn")
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| this.steer_queued(ix, window, cx),
+                                )),
                             )
                             .child(
-                                Button::new(SharedString::from(format!("edit-{ix}")))
-                                    .icon(Icon::new(Lucide::Pencil))
-                                    .label("Edit")
-                                    .xsmall()
-                                    .ghost()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.edit_queued(ix, window, cx)
-                                    })),
+                                crate::design::compact_button(SharedString::from(format!(
+                                    "edit-{ix}"
+                                )))
+                                .icon(Icon::new(Lucide::Pencil))
+                                .label("Edit")
+                                .xsmall()
+                                .ghost()
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| this.edit_queued(ix, window, cx),
+                                )),
                             )
                             .child(
-                                Button::new(SharedString::from(format!("unqueue-{ix}")))
-                                    .icon(Icon::new(Lucide::X))
-                                    .label("Cancel")
-                                    .xsmall()
-                                    .ghost()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                crate::design::compact_button(SharedString::from(format!(
+                                    "unqueue-{ix}"
+                                )))
+                                .icon(Icon::new(Lucide::X))
+                                .label("Cancel")
+                                .xsmall()
+                                .ghost()
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
                                         if let Some(s) = &this.active {
                                             s.update(cx, |s, cx| s.unqueue(ix, cx));
                                         }
-                                    })),
+                                    },
+                                )),
                             ),
                     )
                     .into_any_element()
@@ -1785,9 +1798,9 @@ impl Workspace {
         let theme = cx.theme().clone();
         let section = |label: &str| {
             h_flex()
-                .h(px(28.))
+                .h(px(design::CONTROL))
                 .px_2()
-                .pt_2()
+                .items_center()
                 .justify_between()
                 .text_xs()
                 .font_medium()
@@ -1827,7 +1840,7 @@ impl Workspace {
 
         let mut list = v_flex().gap_0p5().p_2().child(
             section("Agents").child(
-                Button::new("add-agent")
+                crate::design::compact_button("add-agent")
                     .icon(IconName::Plus)
                     .xsmall()
                     .ghost()
@@ -1872,16 +1885,24 @@ impl Workspace {
                 .as_ref()
                 .map(|s| s.read(cx).status())
                 .unwrap_or(Status::Idle);
+            let has_error =
+                error.is_some() || snapshot.as_ref().is_some_and(|s| s.icon_error.is_some());
             let detail = error
                 .or_else(|| snapshot.as_ref().and_then(|s| s.icon_error.clone()))
                 .unwrap_or(sync_status);
             let settings_id = id.clone();
+            let agent_tooltip = format!("{name} · {detail}");
             list = list.child(
                 h_flex()
                     .id(SharedString::from(format!("agent-{id}")))
+                    .h(px(design::CONTROL))
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(agent_tooltip.clone())
+                            .build(window, cx)
+                    })
                     .gap_2()
                     .px_2()
-                    .py_1()
+                    .flex_shrink_0()
                     .rounded(theme.radius)
                     .cursor_pointer()
                     .when(active, |d| d.bg(theme.sidebar_accent))
@@ -1889,42 +1910,35 @@ impl Workspace {
                         d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
                     })
                     .child(match snapshot.and_then(|s| s.icon) {
-                        Some(path) => img(path).size(px(22.)).flex_shrink_0().into_any_element(),
-                        None => Icon::new(Lucide::Bot).small().into_any_element(),
+                        Some(path) => img(path).size(px(24.)).flex_shrink_0().into_any_element(),
+                        None => Icon::new(Lucide::Bot).size(px(24.)).into_any_element(),
                     })
                     .child(
-                        v_flex()
+                        div()
                             .flex_1()
                             .min_w_0()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .overflow_hidden()
-                                    .child(name),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .overflow_hidden()
-                                    .child(detail),
-                            ),
+                            .text_sm()
+                            .truncate()
+                            .child(name.clone()),
                     )
-                    .when(status == Status::Working, |d| {
-                        d.child(Spinner::new().xsmall().color(design::brand(cx).accent))
-                    })
-                    .when(status == Status::NeedsInput, |d| {
-                        d.child(div().text_xs().child("Review"))
-                    })
-                    .when(status == Status::Error, |d| {
-                        d.child(div().text_xs().text_color(theme.danger).child("Error"))
-                    })
                     .child(
-                        Button::new(SharedString::from(format!("settings-{id}")))
+                        div()
+                            .w(px(44.))
+                            .flex_shrink_0()
+                            .flex()
+                            .justify_end()
+                            .when(status == Status::Working && !has_error, |d| {
+                                d.child(Spinner::new().xsmall().color(design::brand(cx).accent))
+                            })
+                            .when(status == Status::NeedsInput && !has_error, |d| {
+                                d.child(div().text_xs().child("Review"))
+                            })
+                            .when(status == Status::Error || has_error, |d| {
+                                d.child(div().text_xs().text_color(theme.danger).child("Error"))
+                            }),
+                    )
+                    .child(
+                        crate::design::compact_button(SharedString::from(format!("settings-{id}")))
                             .icon(IconName::Settings)
                             .xsmall()
                             .ghost()
@@ -1943,7 +1957,7 @@ impl Workspace {
         }
         list = list.child(
             section("Projects").child(
-                Button::new("add-project")
+                crate::design::compact_button("add-project")
                     .icon(IconName::Plus)
                     .xsmall()
                     .ghost()
@@ -1963,18 +1977,18 @@ impl Workspace {
             }
             let board_id = project.id.clone();
             list = list.child(
-                Button::new(SharedString::from(format!("board-{}", project.id)))
+                crate::design::button(SharedString::from(format!("board-{}", project.id)))
                     .ghost()
                     .small()
                     .w_full()
                     .justify_start()
-                    .pl(px(26.))
+                    .pl(px(design::CHILD_INDENT))
                     .accessibility_label("Kanban")
                     .child(
                         h_flex()
                             .w_full()
                             .gap_2()
-                            .child(Icon::new(Lucide::Columns3).xsmall())
+                            .child(Icon::new(Lucide::Columns3).size(px(design::ROW_ICON)))
                             .child("Kanban"),
                     )
                     .when(
@@ -1994,7 +2008,7 @@ impl Workspace {
         }
 
         v_flex()
-            .w(px(256.))
+            .w(px(design::SIDEBAR_WIDTH))
             .h_full()
             .flex_shrink_0()
             .bg(theme.sidebar)
@@ -2006,7 +2020,7 @@ impl Workspace {
                     .px_3()
                     .py_2()
                     .gap_2()
-                    .child(app_logo(px(18.)))
+                    .child(app_logo(px(20.)))
                     .child(div().font_semibold().child("Wisp")),
             )
             .child(
@@ -2060,14 +2074,14 @@ impl Workspace {
             .child(
                 Popover::new("active-usage-details")
                     .anchor(Anchor::BottomLeft)
-                    .w(px(300.))
+                    .w(crate::design::layout_px(300.))
                     .on_open_change(move |open, _, cx| {
                         if *open {
                             hub_entity.update(cx, |hub, cx| hub.refresh_usage(&id, false, cx));
                         }
                     })
                     .trigger(
-                        Button::new("active-usage")
+                        crate::design::button("active-usage")
                             .small()
                             .ghost()
                             .w_full()
@@ -2187,7 +2201,7 @@ impl Workspace {
         };
         let mut row = h_flex()
             .px_2()
-            .h(px(56.))
+            .h(px(design::SIDEBAR_FOOTER))
             .flex_shrink_0()
             .gap_0p5()
             .border_t_1()
@@ -2229,30 +2243,42 @@ impl Workspace {
             logos = logos.child(
                 Popover::new(SharedString::from(format!("usage-{id}")))
                     .anchor(Anchor::BottomLeft)
-                    .w(px(300.))
+                    .w(crate::design::layout_px(300.))
                     .on_open_change(move |open, _, cx| {
                         if *open {
                             hub.update(cx, |hub, cx| hub.refresh_usage(&id, false, cx));
                         }
                     })
                     .trigger(
-                        Button::new(SharedString::from(format!("provider-{}", provider.id())))
-                            .icon(provider_icon(&*provider))
-                            .small()
-                            .ghost()
-                            .tooltip(format!("{} · {account}", provider.name())),
+                        crate::design::button(SharedString::from(format!(
+                            "provider-{}",
+                            provider.id()
+                        )))
+                        .child(provider_icon(&*provider).size(px(design::FOOTER_ICON)))
+                        .w(px(design::CONTROL))
+                        .p_0()
+                        .small()
+                        .ghost()
+                        .accessibility_label(format!("{} usage", provider.name()))
+                        .tooltip(format!("{} · {account}", provider.name())),
                     )
                     .content(move |_, _, _| panel.clone()),
             );
         }
         row.when(has_providers, |row| row.child(logos))
             .child(
-                Button::new("appearance-toggle")
-                    .icon(if theme.is_dark() {
-                        Lucide::Sun
-                    } else {
-                        Lucide::Moon
-                    })
+                crate::design::button("appearance-toggle")
+                    .accessibility_label("Switch appearance")
+                    .child(
+                        Icon::new(if theme.is_dark() {
+                            Lucide::Sun
+                        } else {
+                            Lucide::Moon
+                        })
+                        .size(px(design::FOOTER_ICON)),
+                    )
+                    .w(px(design::CONTROL))
+                    .p_0()
                     .small()
                     .ghost()
                     .tooltip(if theme.is_dark() {
@@ -2263,8 +2289,11 @@ impl Workspace {
                     .on_click(|_, window, cx| design::toggle_appearance(window, cx)),
             )
             .child(
-                Button::new("settings")
-                    .icon(IconName::Settings)
+                crate::design::button("settings")
+                    .accessibility_label("Settings")
+                    .child(Icon::new(IconName::Settings).size(px(design::FOOTER_ICON)))
+                    .w(px(design::CONTROL))
+                    .p_0()
                     .small()
                     .ghost()
                     .tooltip("Settings (⌘,)")
@@ -2323,7 +2352,8 @@ impl Workspace {
         h_flex()
             .id(group.clone())
             .group(group.clone())
-            .h(px(28.))
+            .h(px(design::CONTROL))
+            .flex_shrink_0()
             .w_full()
             .gap_1()
             .pl_1()
@@ -2336,7 +2366,6 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .gap_1p5()
-                    .py_1()
                     .cursor_pointer()
                     .child(
                         Icon::new(if project.collapsed {
@@ -2377,22 +2406,26 @@ impl Workspace {
                     .invisible()
                     .group_hover(group, |d| d.visible())
                     .child(
-                        Button::new(SharedString::from(format!("project-new-{id}")))
-                            .icon(IconName::Plus)
-                            .xsmall()
-                            .ghost()
-                            .tooltip("Open Kanban")
-                            .on_click(cx.listener({
-                                let id = id.clone();
-                                move |this, _, _window, cx| this.open_board(&id, cx)
-                            })),
+                        crate::design::compact_button(SharedString::from(format!(
+                            "project-new-{id}"
+                        )))
+                        .icon(IconName::Plus)
+                        .xsmall()
+                        .ghost()
+                        .tooltip("Open Kanban")
+                        .on_click(cx.listener({
+                            let id = id.clone();
+                            move |this, _, _window, cx| this.open_board(&id, cx)
+                        })),
                     )
                     .child(
-                        Button::new(SharedString::from(format!("project-more-{id}")))
-                            .icon(IconName::Ellipsis)
-                            .xsmall()
-                            .ghost()
-                            .dropdown_menu(self.project_menu(project, cx)),
+                        crate::design::compact_button(SharedString::from(format!(
+                            "project-more-{id}"
+                        )))
+                        .icon(IconName::Ellipsis)
+                        .xsmall()
+                        .ghost()
+                        .dropdown_menu(self.project_menu(project, cx)),
                     ),
             )
             .context_menu(self.project_menu(project, cx))
@@ -2446,10 +2479,11 @@ impl Workspace {
         h_flex()
             .id(group.clone())
             .group(group.clone())
-            .h(px(28.))
+            .h(px(design::CONTROL))
+            .flex_shrink_0()
             .w_full()
             .gap_2()
-            .pl(px(26.))
+            .pl(px(design::CHILD_INDENT))
             .pr_1()
             .rounded(theme.radius)
             .cursor_pointer()
@@ -2460,7 +2494,13 @@ impl Workspace {
             .when(!active, |d| {
                 d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
             })
-            .child(div().w(px(12.)).flex().justify_center().child(indicator))
+            .child(
+                div()
+                    .w(px(design::ROW_ICON))
+                    .flex()
+                    .justify_center()
+                    .child(indicator),
+            )
             .child(
                 div()
                     .flex_1()
@@ -2480,7 +2520,8 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .min_w(px(20.))
+                    .min_w(px(44.))
+                    .flex_shrink_0()
                     .child(
                         div()
                             .when(!self.session_is_master(s), |d| {
@@ -2508,28 +2549,30 @@ impl Workspace {
                                 .invisible()
                                 .group_hover(group, |d| d.visible())
                                 .child(
-                                    Button::new(SharedString::from(format!("delete-{key}")))
-                                        .icon(
-                                            Icon::new(gpui_kit::assets::IconName::Trash)
-                                                .text_color(theme.danger),
-                                        )
-                                        .xsmall()
-                                        .ghost()
-                                        .disabled(delete_reason.is_some())
-                                        .tooltip(delete_reason.unwrap_or(
-                                            if s.record.ticket_stage.is_some() {
-                                                "Delete ticket and session"
-                                            } else {
-                                                "Delete session"
-                                            },
-                                        ))
-                                        .on_click(cx.listener({
-                                            let session = session.clone();
-                                            move |this, _, window, cx| {
-                                                cx.stop_propagation();
-                                                this.delete_session(session.clone(), window, cx)
-                                            }
-                                        })),
+                                    crate::design::compact_button(SharedString::from(format!(
+                                        "delete-{key}"
+                                    )))
+                                    .icon(
+                                        Icon::new(gpui_kit::assets::IconName::Trash)
+                                            .text_color(theme.danger),
+                                    )
+                                    .xsmall()
+                                    .ghost()
+                                    .disabled(delete_reason.is_some())
+                                    .tooltip(delete_reason.unwrap_or(
+                                        if s.record.ticket_stage.is_some() {
+                                            "Delete ticket and session"
+                                        } else {
+                                            "Delete session"
+                                        },
+                                    ))
+                                    .on_click(cx.listener({
+                                        let session = session.clone();
+                                        move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.delete_session(session.clone(), window, cx)
+                                        }
+                                    })),
                                 ),
                         )
                     }),
@@ -2558,13 +2601,13 @@ impl Workspace {
                 .justify_center()
                 .gap_3()
                 .text_color(theme.muted_foreground)
-                .child(app_logo(px(72.)))
+                .child(app_logo(px(80.)))
                 .child("Create an agent or project to start chatting")
                 .child(
                     h_flex()
                         .gap_2()
                         .child(
-                            Button::new("empty-agent")
+                            crate::design::button("empty-agent")
                                 .label("New agent")
                                 .secondary()
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -2572,7 +2615,7 @@ impl Workspace {
                                 })),
                         )
                         .child(
-                            Button::new("empty-folder")
+                            crate::design::button("empty-folder")
                                 .primary()
                                 .icon(IconName::FolderOpen)
                                 .label("New project from folder")
@@ -2581,7 +2624,7 @@ impl Workspace {
                                 })),
                         )
                         .child(
-                            Button::new("empty-clone")
+                            crate::design::button("empty-clone")
                                 .icon(IconName::Github)
                                 .label("Clone from GitHub")
                                 .secondary()
@@ -2626,6 +2669,7 @@ impl Workspace {
         };
 
         let header = h_flex()
+            .flex_wrap()
             .px_4()
             .py_2()
             .gap_3()
@@ -2663,7 +2707,7 @@ impl Workspace {
             })
             .when_some(agent_id, |d, id| {
                 d.child(
-                    Button::new("agent-config")
+                    crate::design::button("agent-config")
                         .icon(IconName::Settings)
                         .small()
                         .ghost()
@@ -2674,7 +2718,7 @@ impl Workspace {
                 )
             })
             .child(
-                Button::new("reveal")
+                crate::design::button("reveal")
                     .icon(IconName::FolderOpen)
                     .small()
                     .ghost()
@@ -2704,7 +2748,7 @@ impl Workspace {
             .child(
                 v_flex()
                     .w_full()
-                    .max_w(px(860.))
+                    .max_w(px(crate::design::CONTENT_WIDTH))
                     .gap_2()
                     .children(queued)
                     .child(
@@ -2760,10 +2804,16 @@ impl Workspace {
                             ))
                             .child(
                                 h_flex()
-                                    .gap_0p5()
-                                    .flex_wrap()
-                                    .children(self.render_pickers(cx))
-                                    .child(div().flex_1())
+                                    .gap_1()
+                                    .items_end()
+                                    .child(
+                                        h_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex_wrap()
+                                            .gap_1()
+                                            .children(self.render_pickers(cx)),
+                                    )
                                     .child(
                                         SendButton::new("send", busy)
                                             .queue(busy && has_draft)
@@ -2840,7 +2890,7 @@ impl Workspace {
             .unwrap_or_else(|| mode.clone());
         let this = cx.entity().downgrade();
 
-        let harness_button = Button::new("harness-picker")
+        let harness_button = crate::design::button("harness-picker")
             .ghost()
             .small()
             .icon(harness_icon(harness))
@@ -2874,7 +2924,8 @@ impl Workspace {
                 }
             });
 
-        let model_button = Button::new("model-picker")
+        let model_button = crate::design::button("model-picker")
+            .max_w(px(200.))
             .ghost()
             .small()
             .icon(model_icon(&current.model))
@@ -2887,8 +2938,8 @@ impl Workspace {
                     menu = menu
                         .check_side(Side::Right)
                         .scrollable(true)
-                        .max_h(px(420.))
-                        .min_w(px(260.));
+                        .max_h(crate::design::layout_px(420.))
+                        .min_w(crate::design::layout_px(260.));
                     let mut provider: Option<&str> = None;
                     for c in &models {
                         if provider != Some(c.provider_id.as_str()) {
@@ -2917,7 +2968,7 @@ impl Workspace {
                 }
             });
 
-        let mode_button = Button::new("mode-picker")
+        let mode_button = crate::design::button("mode-picker")
             .disabled(record.ticket_stage == Some(crate::kanban::Stage::Planning))
             .ghost()
             .small()
@@ -2958,7 +3009,7 @@ impl Workspace {
             let weak = cx.entity().downgrade();
             let busy = session.read(cx).is_busy();
             pickers.push(
-                Button::new("effort-picker")
+                crate::design::button("effort-picker")
                     .ghost()
                     .small()
                     .label(format!("Effort: {label}"))
@@ -3058,7 +3109,7 @@ impl Workspace {
             .left_0()
             .right_0()
             .mb_1()
-            .max_h(px(8. * 28. + 10.))
+            .max_h(px(8. * design::CONTROL + 12.))
             .overflow_y_scroll()
             .track_scroll(&self.completion_scroll)
             .p_1()
@@ -3076,7 +3127,7 @@ impl Workspace {
                         h_flex()
                             .id(("completion", i))
                             .w_full()
-                            .h(px(28.))
+                            .h(px(design::CONTROL))
                             .gap_3()
                             .px_2()
                             .rounded(theme.radius)
@@ -3132,7 +3183,7 @@ impl Render for Workspace {
                 .text_xs()
                 .child(div().flex_1().child(text))
                 .child(
-                    Button::new("banner-settings")
+                    crate::design::compact_button("banner-settings")
                         .label("Open settings")
                         .xsmall()
                         .ghost()
@@ -3276,11 +3327,10 @@ mod agent_ui_tests {
                     .save(output.join(format!("composer-menu-{appearance}-{width}.png")))
                     .unwrap();
                 cx.update_window(handle.into(), |_, window, cx| {
-                    // Menus start without a selected row: Default, Low, High.
-                    window.press("down", cx);
-                    window.press("down", cx);
-                    window.press("down", cx);
-                    window.press("enter", cx);
+                    // A menu opening above its trigger can already have a hovered row.
+                    let mut menu = window.within("popup-menu");
+                    assert_eq!(menu.find(2usize).label(), Some("High"));
+                    menu.click(2usize, cx);
                 })
                 .unwrap();
                 cx.run_until_parked();
@@ -3356,8 +3406,9 @@ mod agent_ui_tests {
                     .save(output.join(format!("ticket-menu-{appearance}-{width}.png")))
                     .unwrap();
                 cx.update_window(handle.into(), |_, window, cx| {
-                    window.press("down", cx);
-                    window.press("enter", cx);
+                    let mut menu = window.within("popup-menu");
+                    assert_eq!(menu.find(0usize).label(), Some("Default"));
+                    menu.click(0usize, cx);
                 })
                 .unwrap();
                 cx.run_until_parked();
@@ -3455,6 +3506,13 @@ mod agent_ui_tests {
                         w.hub.update(cx, |h, _| h.seed_usage_preview(&id));
                     });
                     window.render_frame(cx);
+                    let settings = window.find("settings").bounds();
+                    let appearance_bounds = window.find("appearance-toggle").bounds();
+                    assert_eq!(settings.size, size(px(32.), px(32.)));
+                    assert_eq!(appearance_bounds.size, settings.size);
+                    assert_eq!(appearance_bounds.top(), settings.top());
+                    let board = window.find("board-preview-project").bounds();
+                    assert_eq!(board.size.height, px(32.));
                     // Exercise the actual footer control in both directions.
                     window.click("appearance-toggle", cx);
                     assert_eq!(cx.global::<Theme>().is_dark(), appearance == "light");

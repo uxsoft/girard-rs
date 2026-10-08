@@ -22,19 +22,19 @@
   --g-hover: rgba(255,255,255,.08);
   --accent: #FFA500; --on-accent: #1A1100;
 }
-body { margin: 0; padding: 40px 48px; background: #FFFFFF; color: #0D0D0D; font: 13px/1.5 Figtree, system-ui, sans-serif; }
+body { margin: 0; padding: 40px 48px; background: #FFFFFF; color: #0D0D0D; font: 15.4px/1.5 Figtree, system-ui, sans-serif; }
 h1 { margin: 0 0 4px; font-size: 22px; font-weight: 600; letter-spacing: -.01em; }
 .lede { margin: 0 0 24px; color: #5D5D5D; }
 .panels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 @media (max-width: 900px) { .panels { grid-template-columns: minmax(0, 1fr); } body { padding: 24px 16px; } }
-.panel { display: flex; flex-direction: column; gap: 16px; padding: 20px; border-radius: 10px; background: var(--bg); color: var(--text); box-shadow: inset 0 0 0 1px var(--line); }
+.panel { display: flex; flex-direction: column; gap: 16px; padding: 20px; border-radius: 11px; background: var(--bg); color: var(--text); box-shadow: inset 0 0 0 1px var(--line); }
 .panel h2 { margin: 0; font-size: 12px; font-weight: 500; color: var(--muted); }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .row .label { width: 84px; font-size: 12px; color: var(--muted); }
 /* Every button is a flat fill: no border, highlight or shadow. */
-.btn { height: 28px; padding: 0 12px; border: 0; border-radius: 6px; font: 500 12.5px Figtree, system-ui, sans-serif; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
-.btn.xs { height: 24px; padding: 0 8px; font-size: 12px; }
-.btn.icon { width: 28px; padding: 0; justify-content: center; }
+.btn { height: 32px; padding: 0 12px; border: 0; border-radius: 7px; font: 500 13.48px Figtree, system-ui, sans-serif; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.btn.xs { height: 28px; padding: 0 8px; font-size: 12px; }
+.btn.icon { width: 32px; padding: 0; justify-content: center; }
 .primary { background: var(--p-bg); color: var(--p-fg); }
 .primary:hover, .primary.is-hover { background: var(--p-hover); }
 .primary:active { background: var(--p-active); }
@@ -50,7 +50,7 @@ h1 { margin: 0 0 4px; font-size: 22px; font-weight: 600; letter-spacing: -.01em;
 </head>
 <body>
 <h1>Flat buttons · Tint</h1>
-<p class="lede">No gradients, highlights or shadows. 28px (small) or 24px (xsmall) high, 6px corners, 12.5px/500 text. One primary per group: primary, then secondary, then ghost.</p>
+<p class="lede">No gradients, highlights or shadows. 32px (standard) or 28px (compact) high, 7px corners, 13.48px/500 text. One primary per group: primary, then secondary, then ghost.</p>
 
 <div class="panels">
   <section class="panel light" aria-label="Light">

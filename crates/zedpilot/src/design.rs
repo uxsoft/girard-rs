@@ -3,7 +3,40 @@
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, ThemeRegistry};
+use gpui_kit::component::{Sizable as _, button::Button};
 use gpui_kit::*;
+
+// Fixed dimensions complement the theme's 15.4px rem. Relative spacing and
+// typography already inherit the 10% increase; never scale them again.
+pub const CONTROL: f32 = 32.;
+pub const COMPACT_CONTROL: f32 = 28.;
+pub const SIDEBAR_WIDTH: f32 = 280.;
+pub const SIDEBAR_FOOTER: f32 = 64.;
+pub const FOOTER_ICON: f32 = 20.;
+pub const ROW_ICON: f32 = 16.;
+pub const CHILD_INDENT: f32 = 28.;
+pub const CONTENT_WIDTH: f32 = 948.;
+pub const BOARD_COLUMN: f32 = 272.;
+pub const BUSY_RING: f32 = 40.;
+
+/// App-owned sizing: component presets depend on rem and do not match Wisp's
+/// row grid. Explicit height/minimum width also work for icon-only controls.
+pub fn button(id: impl Into<ElementId>) -> Button {
+    Button::new(id).small().h(px(CONTROL)).min_w(px(CONTROL))
+}
+
+pub fn compact_button(id: impl Into<ElementId>) -> Button {
+    Button::new(id)
+        .xsmall()
+        .h(px(COMPACT_CONTROL))
+        .min_w(px(COMPACT_CONTROL))
+}
+
+/// Scale fixed layout dimensions onto the 4px grid. Hairlines and measured
+/// content/drag bounds must not pass through this conversion.
+pub fn layout_px(base: f32) -> Pixels {
+    px((base * 1.1 / 4.).round() * 4.)
+}
 
 const THEMES: &str = include_str!("../assets/themes/wisp.json");
 const LIGHT: &str = "Wisp Light";

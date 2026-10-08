@@ -580,7 +580,7 @@ impl Workspace {
             let submit = view.clone();
             dialog
                 .title(if editing { "Edit ticket" } else { "New ticket" })
-                .w(px(640.))
+                .w(crate::design::layout_px(640.))
                 .child(view.clone())
                 // Enter confirms the dialog; save instead of just closing it.
                 // The `Saved` subscription closes it once the ticket is stored.
@@ -639,7 +639,7 @@ impl Workspace {
             let id = project_id.clone();
             dialog
                 .title("Repository settings")
-                .w(px(440.))
+                .w(crate::design::layout_px(440.))
                 .child(
                     v_flex()
                         .gap_2()
@@ -1832,7 +1832,16 @@ mod tests {
                                 cx,
                             );
                             window.render_frame(cx);
-                            for offset in [point(px(20.), px(20.)), point(px(20.), px(260.))] {
+                            // Keep the entire preview visible and separate from its
+                            // source. On narrow windows the sidebar has enough room;
+                            // below the source there may be less than one card height.
+                            // Integral travel also preserves the text rasterization phase.
+                            let destination = if width == 760. {
+                                point(px(20.) - source.size.width - px(12.), px(20.))
+                            } else {
+                                point(px(20.), px(260.))
+                            };
+                            for offset in [point(px(20.), px(20.)), destination] {
                                 window.dispatch_event(
                                     MouseMoveEvent {
                                         position: start + offset,
@@ -1992,17 +2001,27 @@ mod tests {
                         Some(project.id.as_str())
                     );
                     assert!(workspace.read(cx).active.is_none());
-                    // Dropping into the current position does not change order.
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| {
+                    // Reordering changes retained list geometry. Measure the next
+                    // gesture only after its notification has reached the board.
+                    window.render_frame(cx);
+                    let workspace = workspace.as_ref().unwrap();
                     let before = workspace.read(cx).board_orders[&project.id].clone();
+                    let id = before.column(Stage::Todo)[0].clone();
                     let card = window
-                        .find(SharedString::from(format!("ticket-{}", ids[1])))
+                        .find(SharedString::from(format!("ticket-{id}")))
                         .bounds();
-                    window.drag(
-                        card.origin + point(px(18.), px(18.)),
-                        card.origin + point(px(50.), px(30.)),
-                        cx,
-                    );
+                    let start = card.origin + point(px(18.), card.size.height * 0.4);
+                    // Dropping into the current position does not change order.
+                    window.drag(start, start + point(px(32.), px(12.)), cx);
                     assert_eq!(workspace.read(cx).board_orders[&project.id], before);
+                    assert!(
+                        !window.has_active_dialog(cx),
+                        "Reordering must not activate a toolbar button"
+                    );
                     // A rejected write leaves the prior manual order visible.
                     let path = store::data_dir()
                         .join("board-order")
@@ -2010,12 +2029,7 @@ mod tests {
                     std::fs::remove_file(&path).unwrap();
                     std::fs::create_dir(&path).unwrap();
                     workspace.update(cx, |w, cx| {
-                        w.save_board_order(
-                            &project.id,
-                            Some((&ids[1], Stage::Todo, None)),
-                            window,
-                            cx,
-                        )
+                        w.save_board_order(&project.id, Some((&id, Stage::Todo, None)), window, cx)
                     });
                     assert_eq!(workspace.read(cx).board_orders[&project.id], before);
                     std::fs::remove_dir(&path).unwrap();
@@ -2289,21 +2303,50 @@ mod tests {
                     })
                     .unwrap();
                 }
+                // Commit the retained list's scroll reset before measuring a click.
+                cx.update_window(handle.into(), |_, _, cx| {
+                    let board =
+                        workspace.as_ref().unwrap().read(cx).board_views[&project.id].clone();
+                    board.update(cx, |board, cx| board.test_reset_scroll(cx));
+                })
+                .unwrap();
+                cx.run_until_parked();
                 cx.update_window(handle.into(), |_, window, cx| {
                     window.render_frame(cx);
                     let id = workspace.as_ref().unwrap().read(cx).board_orders[&project.id]
                         .column(Stage::Todo)[0]
                         .clone();
+                    assert!(
+                        !window.has_active_dialog(cx),
+                        "Unexpected dialog before card click at {width} {appearance}"
+                    );
+                    let card = window
+                        .find(SharedString::from(format!("ticket-{id}")))
+                        .bounds();
                     window.click_at(
                         SharedString::from(format!("ticket-{id}")),
-                        point(px(18.), px(18.)),
+                        point(px(18.), card.size.height * 0.4),
                         cx,
                     );
                     assert!(
                         window.has_active_dialog(cx),
                         "Clicking a To Do card must open editing"
                     );
+                    assert_eq!(
+                        window.find("save-ticket").label(),
+                        Some("Save"),
+                        "Click must edit an existing ticket at {width} {appearance}"
+                    );
                     window.close_dialog(cx);
+                    // Refresh the dispatch tree after removing the modal layer.
+                    window.render_frame(cx);
+                    assert_eq!(
+                        window
+                            .find(SharedString::from(format!("ticket-{id}")))
+                            .focused(),
+                        Some(true),
+                        "Card focus must survive closing its dialog at {width} {appearance}"
+                    );
                     window.press("enter", cx);
                     assert!(
                         window.has_active_dialog(cx),

@@ -231,7 +231,7 @@ impl SettingsDialog {
         } else if self.form.is_none() {
             list = list.child(
                 h_flex().child(
-                    Button::new("add-endpoint")
+                    crate::design::button("add-endpoint")
                         .icon(IconName::Plus)
                         .label("Add OpenAI-compatible endpoint")
                         .small()
@@ -331,7 +331,7 @@ impl SettingsDialog {
             ProviderStatus::SigningIn(_) => {
                 let id = id.clone();
                 actions = actions.child(
-                    Button::new(btn("cancel"))
+                    crate::design::compact_button(btn("cancel"))
                         .label("Cancel")
                         .xsmall()
                         .ghost()
@@ -343,7 +343,7 @@ impl SettingsDialog {
             ProviderStatus::Connected(_) => {
                 let refresh_id = id.clone();
                 actions = actions.child(
-                    Button::new(btn("refresh"))
+                    crate::design::compact_button(btn("refresh"))
                         .icon(IconName::RefreshCw)
                         .xsmall()
                         .ghost()
@@ -355,7 +355,7 @@ impl SettingsDialog {
                 if signs_in {
                     let id = id.clone();
                     actions = actions.child(
-                        Button::new(btn("sign-out"))
+                        crate::design::compact_button(btn("sign-out"))
                             .label("Sign out")
                             .xsmall()
                             .secondary()
@@ -369,7 +369,7 @@ impl SettingsDialog {
                 if signs_in {
                     let id = id.clone();
                     actions = actions.child(
-                        Button::new(btn("sign-in"))
+                        crate::design::compact_button(btn("sign-in"))
                             .label("Sign in")
                             .xsmall()
                             .primary()
@@ -380,7 +380,7 @@ impl SettingsDialog {
                 } else {
                     let id = id.clone();
                     actions = actions.child(
-                        Button::new(btn("retry"))
+                        crate::design::compact_button(btn("retry"))
                             .label("Retry")
                             .xsmall()
                             .secondary()
@@ -396,7 +396,7 @@ impl SettingsDialog {
             let remove_id = id.clone();
             actions = actions
                 .child(
-                    Button::new(btn("edit"))
+                    crate::design::compact_button(btn("edit"))
                         .label("Edit")
                         .xsmall()
                         .ghost()
@@ -406,7 +406,7 @@ impl SettingsDialog {
                         })),
                 )
                 .child(
-                    Button::new(btn("remove"))
+                    crate::design::compact_button(btn("remove"))
                         .icon(IconName::Delete)
                         .xsmall()
                         .ghost()
@@ -451,7 +451,7 @@ impl SettingsDialog {
         let model_toggle = matches!(&status, ProviderStatus::Connected(c) if !c.models.is_empty())
             .then(|| {
                 let id = id.clone();
-                Button::new(btn("models"))
+                crate::design::compact_button(btn("models"))
                     .label(if expanded {
                         "Hide models"
                     } else {
@@ -556,7 +556,7 @@ impl SettingsDialog {
                                     .child(code.clone()),
                             )
                             .child(
-                                Button::new(SharedString::from(format!("copy-code-{id}")))
+                                crate::design::compact_button(SharedString::from(format!("copy-code-{id}")))
                                     .icon(IconName::Copy)
                                     .label("Copy")
                                     .xsmall()
@@ -594,14 +594,16 @@ impl SettingsDialog {
                         )
                         .child({
                             let url = url.clone();
-                            Button::new(SharedString::from(format!("copy-url-{id}")))
-                                .icon(IconName::Copy)
-                                .xsmall()
-                                .ghost()
-                                .tooltip("Copy link")
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))
-                                })
+                            crate::design::compact_button(SharedString::from(format!(
+                                "copy-url-{id}"
+                            )))
+                            .icon(IconName::Copy)
+                            .xsmall()
+                            .ghost()
+                            .tooltip("Copy link")
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))
+                            })
                         })
                         .child(open_button(id, url.clone())),
                 )
@@ -625,7 +627,7 @@ impl SettingsDialog {
         let editing = form.id.is_some();
         let label = |text: &'static str| {
             div()
-                .w(px(88.))
+                .w(crate::design::layout_px(88.))
                 .flex_shrink_0()
                 .text_sm()
                 .text_color(theme.muted_foreground)
@@ -645,7 +647,7 @@ impl SettingsDialog {
             .when(!editing, |d| {
                 d.child(h_flex().gap_1().child(label("Preset")).children(
                     PRESETS.iter().enumerate().map(|(ix, preset)| {
-                        Button::new(("preset", ix))
+                        crate::design::compact_button(("preset", ix))
                             .label(preset.name)
                             .xsmall()
                             .secondary()
@@ -659,19 +661,22 @@ impl SettingsDialog {
                 h_flex()
                     .gap_1()
                     .child(label("Name"))
-                    .child(Input::new(&form.name).small()),
+                    .child(Input::new(&form.name).small().h(px(crate::design::CONTROL))),
             )
             .child(
-                h_flex()
-                    .gap_1()
-                    .child(label("Base URL"))
-                    .child(Input::new(&form.base_url).small()),
+                h_flex().gap_1().child(label("Base URL")).child(
+                    Input::new(&form.base_url)
+                        .small()
+                        .h(px(crate::design::CONTROL)),
+                ),
             )
             .child(
-                h_flex()
-                    .gap_1()
-                    .child(label("API key"))
-                    .child(Input::new(&form.api_key).small().mask_toggle()),
+                h_flex().gap_1().child(label("API key")).child(
+                    Input::new(&form.api_key)
+                        .small()
+                        .h(px(crate::design::CONTROL))
+                        .mask_toggle(),
+                ),
             )
             .child(
                 h_flex().gap_1().child(label("")).child(
@@ -696,7 +701,7 @@ impl SettingsDialog {
                     .gap_2()
                     .justify_end()
                     .child(
-                        Button::new("endpoint-cancel")
+                        crate::design::button("endpoint-cancel")
                             .label("Cancel")
                             .small()
                             .ghost()
@@ -706,7 +711,7 @@ impl SettingsDialog {
                             })),
                     )
                     .child(
-                        Button::new("endpoint-save")
+                        crate::design::button("endpoint-save")
                             .label(if editing { "Save" } else { "Add and connect" })
                             .small()
                             .primary()
@@ -809,7 +814,7 @@ impl SettingsDialog {
                             ),
                     )
                     .child(
-                        Button::new("rescan")
+                        crate::design::compact_button("rescan")
                             .icon(IconName::RefreshCw)
                             .label("Rescan")
                             .xsmall()
@@ -844,7 +849,7 @@ impl SettingsDialog {
                     ]
                     .into_iter()
                     .map(|(label, value)| {
-                        Button::new(label)
+                        crate::design::button(label)
                             .label(label)
                             .small()
                             .secondary()
@@ -862,7 +867,7 @@ impl SettingsDialog {
 }
 
 fn open_button(id: &str, url: String) -> Button {
-    Button::new(SharedString::from(format!("open-{id}")))
+    crate::design::compact_button(SharedString::from(format!("open-{id}")))
         .icon(IconName::ExternalLink)
         .label("Open page")
         .xsmall()
@@ -875,7 +880,7 @@ fn open_button(id: &str, url: String) -> Button {
 }
 
 impl Render for SettingsDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let content = match self.tab {
             0 => self.render_providers(&theme, cx),
@@ -898,7 +903,9 @@ impl Render for SettingsDialog {
             .child(
                 div()
                     .id("settings-content")
-                    .h(px(480.))
+                    .h((window.viewport_size().height - px(220.))
+                        .min(crate::design::layout_px(480.))
+                        .max(px(120.)))
                     .overflow_y_scroll()
                     .pr_1()
                     .child(content),
