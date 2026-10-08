@@ -55,6 +55,10 @@ gpui-component = { version = "0.7", features = [
     "tree-sitter-yaml",
 ] }
 dirs = "6"
+# Mermaid diagrams in Markdown, rendered to SVG without a browser.
+merman = { version = "0.8", default-features = false, features = ["all-diagrams", "svg", "layout-cytoscape"] }
+# LaTeX math in Markdown, laid out and rendered to SVG.
+latex-rust = "2.1"
 open = "5"
 chrono = { version = "0.4", features = ["serde"] }
 # Same major as GPUI's, for the window icon.

@@ -1,6 +1,7 @@
 //! A loopback MCP server through which agents see the other sessions of
 //! their project, message them, and work with the project's Kanban tickets,
-//! and through which assistants see and message each other.
+//! through which assistants see and message each other, and through which
+//! both show files in the canvas.
 //! Each session reaches it at its own URL,
 //! so a call always knows which session made it.
 
@@ -30,6 +31,8 @@ pub const MAX_MESSAGE_CHARS: usize = 8000;
 pub const MAX_TITLE_CHARS: usize = 200;
 /// Longest ticket description they accept, in characters.
 pub const MAX_DESCRIPTION_CHARS: usize = 20_000;
+/// Longest path `open_markdown` accepts, in characters.
+pub const MAX_PATH_CHARS: usize = 4096;
 
 const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -47,16 +50,17 @@ pub struct ToolGroup {
     pub id: &'static str,
     pub name: &'static str,
     pub description: &'static str,
-    pub scope: Scope,
+    /// The sessions the tools are offered to.
+    pub scopes: &'static [Scope],
     pub tools: &'static [&'static str],
 }
 
-pub const TOOL_GROUPS: [ToolGroup; 3] = [
+pub const TOOL_GROUPS: [ToolGroup; 4] = [
     ToolGroup {
         id: "intercom",
         name: "Agent Intercom",
         description: "Let agents see the other sessions in their project and message them.",
-        scope: Scope::Project,
+        scopes: &[Scope::Project],
         tools: &["list_sessions", "send_message"],
     },
     ToolGroup {
@@ -64,15 +68,23 @@ pub const TOOL_GROUPS: [ToolGroup; 3] = [
         name: "Kanban Tickets",
         description: "Let agents see their project's Kanban board and add or edit To Do tickets. \
 Moving tickets stays with you.",
-        scope: Scope::Project,
+        scopes: &[Scope::Project],
         tools: &["list_tickets", "create_ticket", "edit_ticket"],
     },
     ToolGroup {
         id: "assistant_intercom",
         name: "Assistant Intercom",
         description: "Let assistants see each other and message one another.",
-        scope: Scope::Assistants,
+        scopes: &[Scope::Assistants],
         tools: &["list_assistants", "send_assistant_message"],
+    },
+    ToolGroup {
+        id: "canvas",
+        name: "Canvas",
+        description: "Let agents and assistants show Markdown files they wrote in the canvas \
+viewer.",
+        scopes: &[Scope::Project, Scope::Assistants],
+        tools: &["open_markdown"],
     },
 ];
 
@@ -84,7 +96,7 @@ pub type DisabledTools = Arc<RwLock<BTreeSet<String>>>;
 pub fn enabled_tools(disabled: &BTreeSet<String>, scope: Scope) -> Vec<&'static str> {
     TOOL_GROUPS
         .iter()
-        .filter(|g| g.scope == scope && !disabled.contains(g.id))
+        .filter(|g| g.scopes.contains(&scope) && !disabled.contains(g.id))
         .flat_map(|g| g.tools.iter().copied())
         .filter(|tool| !disabled.contains(*tool))
         .collect()
@@ -95,6 +107,7 @@ fn enabled_now(disabled: &DisabledTools, scope: Scope) -> Vec<&'static str> {
 }
 
 fn instructions(tools: &[&str]) -> String {
+    let mut parts = Vec::new();
     let list = tools.contains(&"list_assistants");
     let send = tools.contains(&"send_assistant_message");
     if list || send {
@@ -113,11 +126,10 @@ interrupting its turn if needed.",
 immediately, interrupting its turn if needed.",
             ),
         }
-        return text;
+        parts.push(text);
     }
     let list = tools.contains(&"list_sessions");
     let send = tools.contains(&"send_message");
-    let mut parts = Vec::new();
     if list || send {
         let mut text =
             String::from("Wisp runs other agent sessions in this project alongside you.");
@@ -159,6 +171,13 @@ interrupting its turn if needed.",
             "Use {uses}. Only the user moves tickets between columns."
         ));
     }
+    if tools.contains(&"open_markdown") {
+        parts.push(
+            "Use open_markdown to show the user a Markdown file you wrote, such as a report, \
+plan or document, in Wisp's canvas next to the conversation."
+                .into(),
+        );
+    }
     parts.join(" ")
 }
 
@@ -182,6 +201,11 @@ pub enum PeerCall {
         id: String,
         title: Option<String>,
         description: Option<String>,
+    },
+    /// Shows a file in the caller's canvas; `path` may be relative to the
+    /// caller's working directory.
+    OpenMarkdown {
+        path: String,
     },
 }
 
@@ -372,7 +396,7 @@ pub async fn handle_rpc(
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
             let group = TOOL_GROUPS.iter().find(|g| g.tools.contains(&name));
-            let outcome = if group.is_some_and(|g| g.scope != scope) {
+            let outcome = if group.is_some_and(|g| !g.scopes.contains(&scope)) {
                 Err(format!("Unknown tool: {name}"))
             } else if group.is_some() && !enabled_now(disabled, scope).contains(&name) {
                 Err("This tool is turned off in Wisp settings.".into())
@@ -423,6 +447,12 @@ pub fn tool_description(name: &str) -> &'static str {
         "edit_ticket" => {
             "Change the title or description of a ticket that is still in To Do. Tickets in \
     later stages cannot be edited; moving tickets through the board is up to the user."
+        }
+        "open_markdown" => {
+            "Show a Markdown file in Wisp's canvas viewer, next to the conversation. It renders \
+    GitHub-flavoured Markdown with tables and highlighted code, Mermaid diagrams (```mermaid \
+    fences) and LaTeX math ($…$ inline, $$…$$ blocks), and reloads as the file changes. Use it \
+    for reports, plans or documents you wrote for the user."
         }
         _ => "",
     }
@@ -479,6 +509,16 @@ fn tool_definition(name: &str) -> Value {
                 "description": { "type": "string", "description": "The new description." },
             },
             "required": ["id"],
+        }),
+        "open_markdown" => json!({
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "The file, absolute or relative to your working directory.",
+                },
+            },
+            "required": ["path"],
         }),
         _ => json!({ "type": "object", "properties": {} }),
     };
@@ -567,6 +607,9 @@ fn parse_call(name: &str, args: &Value) -> Result<PeerCall, String> {
                 description,
             })
         }
+        "open_markdown" => Ok(PeerCall::OpenMarkdown {
+            path: text_arg(args, "path", MAX_PATH_CHARS)?.ok_or("`path` is required.")?,
+        }),
         _ => Err(format!("Unknown tool: {name}")),
     }
 }

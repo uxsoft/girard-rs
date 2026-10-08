@@ -1,0 +1,248 @@
+//! The canvas's Markdown tool: one file, rendered, and reloaded while it is
+//! shown whenever it changes on disk.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::{
+    ActiveTheme as _, Sizable as _, button::ButtonVariants as _, h_flex, v_flex,
+};
+use gpui_kit::*;
+
+/// Largest file the viewer reads, in bytes.
+pub const MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
+/// How often a shown file is checked for changes.
+const POLL: Duration = Duration::from_secs(1);
+/// How recently the viewer must have been drawn to count as shown.
+const SHOWN: Duration = Duration::from_secs(2);
+
+/// Extensions rendered as Markdown; anything else shows as code.
+const MARKDOWN_EXTENSIONS: [&str; 6] = ["md", "markdown", "mdown", "mkd", "mkdn", "mdx"];
+
+#[derive(Clone, Debug, PartialEq)]
+enum Content {
+    Loading,
+    Text(SharedString),
+    Missing,
+    Unreadable(String),
+}
+
+/// When and how big the file was when read; a change in either reloads it.
+type Stamp = Option<(SystemTime, u64)>;
+
+pub struct MarkdownViewer {
+    path: PathBuf,
+    content: Content,
+    stamp: Stamp,
+    /// When the viewer was last drawn; polling pauses while it isn't.
+    drawn: Option<Instant>,
+    _poll: Task<()>,
+}
+
+impl MarkdownViewer {
+    pub fn new(path: PathBuf, cx: &mut Context<Self>) -> Self {
+        let poll = cx.spawn(async move |this, cx| {
+            let mut first = true;
+            loop {
+                let Ok((path, stamp, shown)) = this.read_with(cx, |this, _| {
+                    let shown = this.drawn.is_some_and(|at| at.elapsed() < SHOWN);
+                    (this.path.clone(), this.stamp, shown)
+                }) else {
+                    break;
+                };
+                if first || shown {
+                    let loaded = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let now = file_stamp(&path);
+                            (now != stamp || first).then(|| (now, read(&path)))
+                        })
+                        .await;
+                    if let Some((stamp, content)) = loaded {
+                        let updated = this.update(cx, |this, cx| {
+                            this.stamp = stamp;
+                            if this.content != content {
+                                this.content = content;
+                                cx.notify();
+                            }
+                        });
+                        if updated.is_err() {
+                            break;
+                        }
+                    }
+                    first = false;
+                }
+                cx.background_executor().timer(POLL).await;
+            }
+        });
+        Self {
+            path,
+            content: Content::Loading,
+            stamp: None,
+            drawn: None,
+            _poll: poll,
+        }
+    }
+
+    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let path = self.path.clone();
+        h_flex()
+            .flex_shrink_0()
+            .gap_2()
+            .pl_4()
+            .pr_2()
+            .py_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(self.path.to_string_lossy().into_owned()),
+            )
+            .child(
+                crate::design::button("markdown-open-external")
+                    .icon(Lucide::ExternalLink)
+                    .xsmall()
+                    .ghost()
+                    .accessibility_label("Open in default app")
+                    .tooltip("Open in default app")
+                    .on_click(move |_, _, _| crate::launch::open_url(&path)),
+            )
+    }
+}
+
+impl Render for MarkdownViewer {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.drawn = Some(Instant::now());
+        let theme = cx.theme();
+        let note = |text: String| {
+            v_flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .p_4()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(text)
+                .into_any_element()
+        };
+        let body = match &self.content {
+            Content::Loading => note(String::new()),
+            Content::Missing => note("This file no longer exists.".into()),
+            Content::Unreadable(error) => note(error.clone()),
+            Content::Text(text) => {
+                let folder = self.path.parent().unwrap_or(Path::new("/"));
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .text_sm()
+                    .child(
+                        crate::markdown::markdown(
+                            SharedString::from(format!(
+                                "canvas-markdown-{}",
+                                self.path.to_string_lossy()
+                            )),
+                            text.clone(),
+                            folder,
+                        )
+                        .scrollable(true)
+                        .size_full()
+                        .px_4()
+                        .py_3(),
+                    )
+                    .into_any_element()
+            }
+        };
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .child(self.toolbar(cx))
+            .child(body)
+    }
+}
+
+fn file_stamp(path: &Path) -> Stamp {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+fn read(path: &Path) -> Content {
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Content::Missing,
+        Err(e) => return Content::Unreadable(format!("Couldn't read this file: {e}")),
+    };
+    if !meta.is_file() {
+        return Content::Unreadable("This isn't a file.".into());
+    }
+    if meta.len() > MAX_FILE_BYTES {
+        return Content::Unreadable("This file is larger than 5 MB.".into());
+    }
+    match std::fs::read(path) {
+        Ok(bytes) => match String::from_utf8(bytes) {
+            Ok(text) => Content::Text(as_markdown(path, text).into()),
+            Err(_) => Content::Unreadable("This file isn't text.".into()),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Content::Missing,
+        Err(e) => Content::Unreadable(format!("Couldn't read this file: {e}")),
+    }
+}
+
+/// Markdown files as they are; anything else as a code block in the language
+/// its extension names.
+fn as_markdown(path: &Path, text: String) -> String {
+    let extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if MARKDOWN_EXTENSIONS.contains(&extension.as_str()) {
+        return text;
+    }
+    // A fence longer than any run of backticks in the file.
+    let longest = text
+        .split(|c| c != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or_default();
+    let fence = "`".repeat(longest.max(2) + 1);
+    format!("{fence}{extension}\n{text}\n{fence}\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn wraps_other_files_in_code_blocks() {
+        assert_eq!(as_markdown(Path::new("a.md"), "# A".into()), "# A");
+        assert_eq!(as_markdown(Path::new("a.MD"), "# A".into()), "# A");
+        assert_eq!(
+            as_markdown(Path::new("main.rs"), "fn main() {}".into()),
+            "```rs\nfn main() {}\n```\n"
+        );
+        assert_eq!(
+            as_markdown(Path::new("notes"), "a ```` b".into()),
+            "`````\na ```` b\n`````\n"
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn reads_text_and_reports_problems() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = dir.path().join("a.md");
+        std::fs::write(&text, "# Hi").unwrap();
+        assert_eq!(read(&text), Content::Text("# Hi".into()));
+        let binary = dir.path().join("b.md");
+        std::fs::write(&binary, [0xff, 0xfe, 0x00]).unwrap();
+        assert!(matches!(read(&binary), Content::Unreadable(_)));
+        assert_eq!(read(&dir.path().join("gone.md")), Content::Missing);
+        assert!(matches!(read(dir.path()), Content::Unreadable(_)));
+    }
+}

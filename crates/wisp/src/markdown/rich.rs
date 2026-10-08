@@ -1,0 +1,549 @@
+//! Markdown beyond what the text view draws itself: Mermaid diagrams and
+//! LaTeX math, both rendered to SVG off the main thread while parsing.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hasher as _};
+use std::rc::Rc;
+use std::sync::{Arc, LazyLock, Mutex};
+
+use gpui_kit::base::markdown_ast::Node;
+use gpui_kit::base::{
+    InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode, MarkdownParseContext,
+    MarkdownPlugin,
+};
+use gpui_kit::component::clipboard::Clipboard;
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::*;
+
+/// Mermaid diagrams and LaTeX math, for every Markdown view. Built once so
+/// the parsed documents survive re-renders.
+pub fn extensions() -> MarkdownExtensions {
+    static EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
+        MarkdownExtensions::default()
+            .plugin(MermaidPlugin)
+            .plugin(MathBlockPlugin)
+            .plugin(MathInlinePlugin)
+            .parser_revision(1)
+    });
+    EXTENSIONS.clone()
+}
+
+/// Rendered SVG, sized in its own pixels.
+#[derive(Clone)]
+struct Svg {
+    image: Arc<Image>,
+    width: f32,
+    height: f32,
+}
+
+/// Entries kept per cache before it starts over.
+const CACHE_LIMIT: usize = 256;
+
+/// Renders shared by every view, so re-parses and re-renders reuse them.
+type Cache<K, V> = LazyLock<Mutex<HashMap<K, V>>>;
+
+/// Looks `key` up in `cache`, computing and remembering it when missing.
+fn cached<K: Eq + std::hash::Hash + Clone, V: Clone>(
+    cache: &Mutex<HashMap<K, V>>,
+    key: &K,
+    compute: impl FnOnce() -> V,
+) -> V {
+    if let Some(value) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(key) {
+        return value.clone();
+    }
+    let value = compute();
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= CACHE_LIMIT {
+        cache.clear();
+    }
+    cache.insert(key.clone(), value.clone());
+    value
+}
+
+fn hash(value: impl std::hash::Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
+// ---------------------------------------------------------------------------
+// Mermaid
+
+/// A diagram in both appearances.
+struct Diagram {
+    source: SharedString,
+    light: Result<Svg, String>,
+    dark: Result<Svg, String>,
+}
+
+struct MermaidPlugin;
+
+impl MarkdownPlugin for MermaidPlugin {
+    fn is_block(&self) -> bool {
+        true
+    }
+
+    fn name(&self) -> &str {
+        "mermaid"
+    }
+
+    fn parse(&self, node: &Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let Node::Code(code) = node else {
+            return None;
+        };
+        if !code
+            .lang
+            .as_deref()
+            .is_some_and(|lang| lang.eq_ignore_ascii_case("mermaid"))
+        {
+            return None;
+        }
+        // While an answer streams in, an unclosed fence stays a code block
+        // instead of flashing errors for half-written diagrams.
+        if !fence_is_closed(cx.node_source(node)?) {
+            return None;
+        }
+        let diagram = mermaid(&code.value);
+        let source = cx.node_source(node).unwrap_or_default().to_string();
+        Some(
+            MarkdownNode::new("mermaid", diagram)
+                .text(code.value.clone())
+                .markdown(source)
+                .accessibility_label("Mermaid diagram"),
+        )
+    }
+
+    fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Some(diagram) = node.data::<Arc<Diagram>>() else {
+            return Empty.into_any_element();
+        };
+        let svg = if cx.theme().is_dark() {
+            &diagram.dark
+        } else {
+            &diagram.light
+        };
+        let key = hash((&*diagram.source, node.source_range().map(|r| r.start)));
+        match svg {
+            Ok(svg) => {
+                let copy = Clipboard::new(SharedString::from(format!("mermaid-copy-{key}")))
+                    .tooltip("Copy Mermaid source")
+                    .value(diagram.source.clone());
+                fitted_image(("mermaid", key), svg, window, cx)
+                    .child(div().absolute().top_1().right_1().child(copy))
+                    .into_any_element()
+            }
+            Err(error) => failed_source(
+                "Couldn't render this Mermaid diagram",
+                error,
+                &diagram.source,
+                cx,
+            ),
+        }
+    }
+}
+
+/// Whether a fenced code block's source has its closing fence.
+fn fence_is_closed(source: &str) -> bool {
+    let source = source.trim_end();
+    let fence: String = source
+        .trim_start()
+        .chars()
+        .take_while(|c| matches!(c, '`' | '~'))
+        .collect();
+    fence.len() >= 3
+        && source.contains('\n')
+        && source
+            .lines()
+            .last()
+            .is_some_and(|line| line.trim().starts_with(&fence))
+}
+
+fn mermaid(source: &str) -> Arc<Diagram> {
+    static CACHE: Cache<String, Arc<Diagram>> = LazyLock::new(Default::default);
+    cached(&CACHE, &source.to_string(), || {
+        use merman::svg::HostThemePreset;
+        Arc::new(Diagram {
+            source: source.to_string().into(),
+            light: mermaid_svg(source, HostThemePreset::EditorLight),
+            dark: mermaid_svg(source, HostThemePreset::EditorDark),
+        })
+    })
+}
+
+fn mermaid_svg(source: &str, preset: merman::svg::HostThemePreset) -> Result<Svg, String> {
+    use merman::svg::{HostTheme, Presentation, SvgOutputPolicy, SvgPipelinePreset};
+    use merman::{OperationControl, RenderOutput, RenderRequest, Renderer, SvgRequest};
+
+    let resolved = Presentation::new()
+        .with_theme(HostTheme::from_preset(preset))
+        .resolve();
+    let renderer = Renderer::new().with_engine(resolved.materialize_engine(merman::Engine::new()));
+    let output = SvgOutputPolicy {
+        // GPUI draws SVG images with resvg.
+        preset: SvgPipelinePreset::ResvgSafe,
+        // On the view's own background, in either appearance.
+        root_background_color: Some("transparent".into()),
+        ..Default::default()
+    };
+    let request = SvgRequest {
+        pipeline: Some(output.pipeline()),
+        presentation: resolved.render_policy(),
+        ..Default::default()
+    };
+    let output = renderer
+        .render(RenderRequest::svg(source, OperationControl::new(), request))
+        .map_err(|e| e.to_string())?;
+    let RenderOutput::Svg(Some(svg)) = output else {
+        return Err("No Mermaid diagram found.".into());
+    };
+    svg_image(svg.svg().as_bytes().to_vec())
+}
+
+/// An SVG image and its size, checked to parse.
+fn svg_image(bytes: Vec<u8>) -> Result<Svg, String> {
+    let tree = resvg::usvg::Tree::from_data(&bytes, &resvg::usvg::Options::default())
+        .map_err(|e| e.to_string())?;
+    let size = tree.size();
+    if size.width() <= 0. || size.height() <= 0. {
+        return Err("The diagram is empty.".into());
+    }
+    Ok(Svg {
+        image: Arc::new(Image::from_bytes(ImageFormat::Svg, bytes)),
+        width: size.width(),
+        height: size.height(),
+    })
+}
+
+/// `svg` at its own size, scaled down to fit the available width.
+fn fitted_image(id: impl Into<ElementId>, svg: &Svg, window: &mut Window, cx: &mut App) -> Div {
+    let available = window.use_keyed_state(id, cx, |_, _| Rc::new(Cell::new(None::<f32>)));
+    let width = available.read(cx).clone();
+    let scale = width.get().map_or(1., |w| (w / svg.width).min(1.));
+    let measure = canvas(
+        move |bounds, window, _| {
+            let measured = f32::from(bounds.size.width);
+            if width.get() != Some(measured) {
+                width.set(Some(measured));
+                window.refresh();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
+    div().relative().w_full().child(measure).child(
+        img(ImageSource::Image(svg.image.clone()))
+            .w(px(svg.width * scale))
+            .h(px(svg.height * scale)),
+    )
+}
+
+/// The source of a diagram or formula that couldn't be drawn, and why.
+fn failed_source(title: &str, error: &str, source: &str, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    v_flex()
+        .w_full()
+        .gap_1()
+        .p_3()
+        .rounded(theme.radius)
+        .bg(theme.muted)
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(format!("{title}: {error}")),
+        )
+        .child(
+            div()
+                .text_sm()
+                .font_family(theme.mono_font_family.clone())
+                .whitespace_normal()
+                .child(source.trim_end().to_string()),
+        )
+        .into_any_element()
+}
+
+// ---------------------------------------------------------------------------
+// Math
+
+/// A laid-out formula, in em units of the surrounding text.
+struct Formula {
+    /// SVG whose glyph fill is [`FILL_SENTINEL`].
+    svg: String,
+    width: f32,
+    height: f32,
+    depth: f32,
+}
+
+/// Math is drawn a little larger than the text around it, as KaTeX does.
+const MATH_SCALE: f32 = 1.15;
+/// Em size the SVG is drawn at; GPUI rasterises it at twice that.
+const MATH_EM_PT: i64 = 24;
+/// The fill the formula is laid out with, swapped for the text colour.
+const FILL_SENTINEL: (u8, u8, u8) = (1, 2, 3);
+
+struct MathData {
+    tex: SharedString,
+    formula: Result<Arc<Formula>, String>,
+}
+
+fn math(tex: &str, display: bool) -> Result<Arc<Formula>, String> {
+    static FONT: LazyLock<Result<latex_rust::MathFont, String>> =
+        LazyLock::new(|| latex_rust::MathFont::stix_two_math().map_err(|e| e.to_string()));
+    static CACHE: Cache<(String, bool), Result<Arc<Formula>, String>> =
+        LazyLock::new(Default::default);
+    cached(&CACHE, &(tex.to_string(), display), || {
+        let font = FONT.as_ref().map_err(Clone::clone)?;
+        let ast = latex_rust::parse(tex).map_err(|e| e.to_string())?;
+        let style = if display {
+            latex_rust::MathStyle::Display
+        } else {
+            latex_rust::MathStyle::Text
+        };
+        let em = latex_rust::Dim::from_i64(MATH_EM_PT);
+        let tree = latex_rust::layout_with_em_size_pt(&ast, font, style, &em)
+            .map_err(|e| e.to_string())?;
+        let mut options = latex_rust::SvgOptions::new();
+        options.font_size_pt = em;
+        let (r, g, b) = FILL_SENTINEL;
+        options.color = latex_rust::Color::rgb(r, g, b);
+        let svg = latex_rust::render_svg(&tree, font, &options).map_err(|e| e.to_string())?;
+        let (width, height, depth) = (
+            dim(&tree.width),
+            dim(&tree.height),
+            dim(&tree.depth).max(0.),
+        );
+        if width <= 0. || height + depth <= 0. {
+            return Err("The formula is empty.".into());
+        }
+        Ok(Arc::new(Formula {
+            svg,
+            width,
+            height,
+            depth,
+        }))
+    })
+}
+
+fn dim(value: &latex_rust::Dim) -> f32 {
+    value
+        .as_ratio()
+        .map(|(n, d)| (n as f64 / d as f64) as f32)
+        .unwrap_or_else(|| value.to_dec_string().parse().unwrap_or(0.))
+}
+
+impl Formula {
+    /// The formula drawn in `color`.
+    fn image(&self, color: Hsla) -> Arc<Image> {
+        static CACHE: Cache<(u64, u32), Arc<Image>> = LazyLock::new(Default::default);
+        let rgba = color.to_rgb();
+        let packed = u32::from(rgba);
+        cached(&CACHE, &(hash(&self.svg), packed), || {
+            let (r, g, b) = FILL_SENTINEL;
+            let sentinel = format!("fill=\"#{r:02x}{g:02x}{b:02x}\"");
+            let fill = format!(
+                "fill=\"#{:06x}\" fill-opacity=\"{}\"",
+                packed >> 8,
+                rgba.a.clamp(0., 1.)
+            );
+            let svg = self.svg.replace(&sentinel, &fill);
+            Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
+        })
+    }
+}
+
+/// `$$…$$` blocks and ```` ```math ```` fences.
+struct MathBlockPlugin;
+
+impl MarkdownPlugin for MathBlockPlugin {
+    fn is_block(&self) -> bool {
+        true
+    }
+
+    fn name(&self) -> &str {
+        "math_block"
+    }
+
+    fn parse(&self, node: &Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let tex = match node {
+            Node::Math(math) => &math.value,
+            Node::Code(code)
+                if code
+                    .lang
+                    .as_deref()
+                    .is_some_and(|lang| lang.eq_ignore_ascii_case("math"))
+                    && fence_is_closed(cx.node_source(node)?) =>
+            {
+                &code.value
+            }
+            _ => return None,
+        };
+        if tex.trim().is_empty() {
+            return None;
+        }
+        let source = cx.node_source(node).unwrap_or_default().to_string();
+        Some(
+            MarkdownNode::new(
+                "math_block",
+                MathData {
+                    tex: tex.clone().into(),
+                    formula: math(tex, true),
+                },
+            )
+            .text(tex.clone())
+            .markdown(source),
+        )
+    }
+
+    fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Some(data) = node.data::<MathData>() else {
+            return Empty.into_any_element();
+        };
+        let formula = match &data.formula {
+            Ok(formula) => formula,
+            Err(error) => {
+                return failed_source("Couldn't render this formula", error, &data.tex, cx);
+            }
+        };
+        let em = f32::from(window.text_style().font_size.to_pixels(window.rem_size())) * MATH_SCALE;
+        let key = hash((&*data.tex, node.source_range().map(|r| r.start)));
+        div()
+            .id(("math-block", key))
+            .w_full()
+            .py_1()
+            .overflow_x_scroll()
+            .child(
+                h_flex().min_w_full().justify_center().child(
+                    img(ImageSource::Image(formula.image(cx.theme().foreground)))
+                        .flex_shrink_0()
+                        .w(px(formula.width * em))
+                        .h(px((formula.height + formula.depth) * em)),
+                ),
+            )
+            .into_any_element()
+    }
+}
+
+/// `$…$` inside a line of text.
+struct MathInlinePlugin;
+
+impl MarkdownPlugin for MathInlinePlugin {
+    fn name(&self) -> &str {
+        "math_inline"
+    }
+
+    fn parse(&self, node: &Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let Node::InlineMath(math_node) = node else {
+            return None;
+        };
+        let tex = &math_node.value;
+        let end = node.position()?.end.offset;
+        let next = cx.source().get(end..).and_then(|rest| rest.chars().next());
+        if !looks_like_math(tex, next) {
+            return None;
+        }
+        let source = cx.node_source(node).unwrap_or_default().to_string();
+        Some(
+            MarkdownNode::new(
+                "math_inline",
+                MathData {
+                    tex: tex.clone().into(),
+                    formula: math(tex, false),
+                },
+            )
+            // Copied and read out as the TeX it was written in.
+            .text(source.clone())
+            .markdown(source),
+        )
+    }
+
+    fn render_inline(
+        &self,
+        node: &MarkdownNode,
+        context: &InlineRenderContext,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Option<InlineElement> {
+        // A formula that can't be drawn shows its source as text.
+        let formula = node.data::<MathData>()?.formula.as_ref().ok()?;
+        let em = f32::from(context.font_size()) * MATH_SCALE;
+        let image = formula.image(context.text_style().color);
+        Some(
+            InlineElement::new(
+                img(ImageSource::Image(image))
+                    .flex_shrink_0()
+                    .w(px(formula.width * em))
+                    .h(px((formula.height + formula.depth) * em)),
+            )
+            .with_baseline(px(formula.height * em)),
+        )
+    }
+}
+
+/// Whether `$tex$` is math rather than prose with two prices in it, by
+/// GitHub's rules: no space just inside the dollars and no digit right after.
+fn looks_like_math(tex: &str, next: Option<char>) -> bool {
+    !tex.is_empty()
+        && !tex.starts_with(char::is_whitespace)
+        && !tex.ends_with(char::is_whitespace)
+        && !next.is_some_and(|c| c.is_ascii_digit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn closed_fences() {
+        assert!(fence_is_closed("```mermaid\ngraph TD\n```"));
+        assert!(fence_is_closed("~~~~mermaid\ngraph TD\n~~~~\n"));
+        assert!(!fence_is_closed("```mermaid\ngraph TD\n"));
+        assert!(!fence_is_closed("```mermaid"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn prices_are_not_math() {
+        assert!(looks_like_math("x^2", None));
+        assert!(looks_like_math("a", Some('.')));
+        assert!(!looks_like_math("5 and ", None));
+        assert!(!looks_like_math(" x", None));
+        assert!(!looks_like_math("x", Some('1')));
+        assert!(!looks_like_math("", None));
+    }
+
+    #[::core::prelude::v1::test]
+    fn renders_mermaid_in_both_appearances() {
+        let diagram = mermaid("flowchart TD\n  A[Start] --> B[Done]\n");
+        for svg in [&diagram.light, &diagram.dark] {
+            let svg = svg.as_ref().unwrap();
+            assert!(svg.width > 0. && svg.height > 0.);
+        }
+        let sequence = mermaid("sequenceDiagram\n  Alice->>Bob: Hi\n");
+        assert!(sequence.light.is_ok());
+    }
+
+    #[::core::prelude::v1::test]
+    fn reports_broken_mermaid() {
+        let diagram = mermaid("flowchart TD\n  A -->\n  [[[\n");
+        assert!(diagram.light.is_err());
+    }
+
+    #[::core::prelude::v1::test]
+    fn lays_out_math() {
+        let fraction = math(r"\frac{a}{b}", true).unwrap();
+        assert!(fraction.width > 0. && fraction.height > 0. && fraction.depth > 0.);
+        let (r, g, b) = FILL_SENTINEL;
+        assert!(
+            fraction
+                .svg
+                .contains(&format!("fill=\"#{r:02x}{g:02x}{b:02x}\""))
+        );
+        assert!(math(r"e^{i\pi}+1=0", false).is_ok());
+        assert!(math(r"\begin{aligned}a&=b\\c&=d\end{aligned}", true).is_ok());
+        assert!(math(r"\frac{a}{", false).is_err());
+        assert!(math(r"\notacommand", false).is_err());
+    }
+}

@@ -57,9 +57,18 @@ impl Workspace {
             .ok_or("Your session is no longer open in Wisp.")?;
         let caller_record = &caller_session.read(cx).record;
         match (scope, caller_record.assistant_id.is_some()) {
-            (Scope::Assistants, true) => return self.assistant_call(&caller_session, call, cx),
-            (Scope::Project, false) => {}
+            (Scope::Assistants, true) | (Scope::Project, false) => {}
             _ => return Err("This tool is not available to your session.".into()),
+        }
+        // Projects and assistants each have a canvas of their own.
+        if let PeerCall::OpenMarkdown { path } = call {
+            let path = markdown_file(&path, &caller_record.cwd)?;
+            let canvas = super::canvas_panel::session_canvas_scope(caller_record);
+            let visible = self.open_markdown(canvas, path.clone(), cx);
+            return Ok(json!({ "opened": path, "visible": visible }));
+        }
+        if scope == Scope::Assistants {
+            return self.assistant_call(&caller_session, call, cx);
         }
         let project_id = caller_record
             .project_id
@@ -297,6 +306,22 @@ fn session_plan(r: &store::SessionRecord) -> Option<String> {
         _ => None,
     }
     .filter(|plan| !plan.trim().is_empty())
+}
+
+/// The readable file `path` names, resolved against `cwd`.
+fn markdown_file(path: &str, cwd: &std::path::Path) -> Result<PathBuf, String> {
+    let resolved =
+        crate::markdown::local_path(path, cwd).ok_or("`path` must be a file path, not a URL.")?;
+    let meta =
+        std::fs::metadata(&resolved).map_err(|_| format!("No file at {}.", resolved.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{} is not a file.", resolved.display()));
+    }
+    if meta.len() > crate::canvas::markdown_viewer::MAX_FILE_BYTES {
+        return Err(format!("{} is larger than 5 MB.", resolved.display()));
+    }
+    // Keep one tab per file however the agent spells its path.
+    Ok(std::fs::canonicalize(&resolved).unwrap_or(resolved))
 }
 
 #[cfg(test)]

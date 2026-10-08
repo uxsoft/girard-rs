@@ -69,7 +69,9 @@ impl Workspace {
                 cx.notify();
                 Ok(entry)
             }
-            PeerCall::List | PeerCall::Send { .. } => Err("Not a ticket tool.".into()),
+            PeerCall::List | PeerCall::Send { .. } | PeerCall::OpenMarkdown { .. } => {
+                Err("Not a ticket tool.".into())
+            }
         }
     }
 
