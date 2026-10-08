@@ -1,0 +1,115 @@
+//! The keyboard shortcuts listed on the Shortcuts tab of the settings dialog.
+
+use crate::{NEW_TICKET_KEY, OPEN_KANBAN_KEY, OPEN_SETTINGS_KEY, QUIT_KEY, TOGGLE_SIDEBAR_KEY};
+
+pub(crate) struct Shortcut {
+    /// Keystrokes in `Keystroke::parse` syntax; several are alternatives.
+    pub keys: &'static [&'static str],
+    pub action: &'static str,
+}
+
+const fn shortcut(keys: &'static [&'static str], action: &'static str) -> Shortcut {
+    Shortcut { keys, action }
+}
+
+pub(crate) const GROUPS: &[(&str, &[Shortcut])] = &[
+    (
+        "General",
+        &[
+            shortcut(&[OPEN_SETTINGS_KEY], "Open settings"),
+            shortcut(&[QUIT_KEY], "Quit Wisp"),
+            shortcut(&[TOGGLE_SIDEBAR_KEY], "Collapse or expand the sidebar"),
+        ],
+    ),
+    (
+        "Projects & Kanban",
+        &[
+            shortcut(&[OPEN_KANBAN_KEY], "Open the project's Kanban board"),
+            shortcut(&[NEW_TICKET_KEY], "New ticket (on a visible board)"),
+            shortcut(&["escape"], "Cancel dragging a ticket"),
+        ],
+    ),
+    (
+        "Composer",
+        &[
+            shortcut(&["enter"], "Send message"),
+            shortcut(&["shift-enter"], "New line"),
+        ],
+    ),
+    (
+        "Slash commands",
+        &[
+            shortcut(&["up", "down"], "Move the selection"),
+            shortcut(&["tab"], "Insert the command"),
+            shortcut(&["enter"], "Run the command"),
+            shortcut(&["escape"], "Dismiss the popup"),
+        ],
+    ),
+    (
+        "Dialogs & forms",
+        &[
+            shortcut(&["enter"], "Submit the form"),
+            shortcut(&["escape"], "Close the dialog"),
+        ],
+    ),
+];
+
+/// The groups and shortcuts matching every whitespace-separated term of `query`
+/// in the group name, the action, or a key (raw like `escape` or shown like `Esc`).
+pub(crate) fn search(query: &str) -> Vec<(&'static str, Vec<&'static Shortcut>)> {
+    let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    GROUPS
+        .iter()
+        .map(|(group, shortcuts)| {
+            let hits = shortcuts
+                .iter()
+                .filter(|s| {
+                    let mut haystack = format!("{group} {}", s.action);
+                    for key in s.keys {
+                        haystack.push(' ');
+                        haystack.push_str(key);
+                        if let Ok(stroke) = gpui_kit::Keystroke::parse(key) {
+                            haystack.push(' ');
+                            haystack.push_str(&gpui_kit::component::kbd::Kbd::format(&stroke));
+                        }
+                    }
+                    let haystack = haystack.to_lowercase();
+                    terms.iter().all(|t| haystack.contains(t.as_str()))
+                })
+                .collect::<Vec<_>>();
+            (*group, hits)
+        })
+        .filter(|(_, hits)| !hits.is_empty())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn actions(query: &str) -> Vec<&'static str> {
+        search(query).into_iter().flat_map(|(_, hits)| hits).map(|s| s.action).collect()
+    }
+
+    #[test]
+    fn search_filters_by_action_group_and_key() {
+        assert_eq!(search("").len(), GROUPS.len());
+        assert_eq!(actions("SIDEBAR"), ["Collapse or expand the sidebar"]);
+        assert_eq!(actions("composer"), ["Send message", "New line"]);
+        assert_eq!(actions("shift enter"), ["New line"]);
+        assert!(actions("esc").contains(&"Cancel dragging a ticket"));
+        assert!(actions("escape").contains(&"Close the dialog"));
+        assert!(search("no such shortcut").is_empty());
+    }
+
+    #[test]
+    fn every_key_parses() {
+        for (_, shortcuts) in GROUPS {
+            for s in *shortcuts {
+                for key in s.keys {
+                    gpui_kit::Keystroke::parse(key).unwrap_or_else(|e| panic!("{key}: {e}"));
+                }
+            }
+        }
+    }
+}
