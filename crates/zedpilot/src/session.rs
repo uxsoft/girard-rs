@@ -131,6 +131,10 @@ pub struct Session {
     touched: Option<usize>,
     plan_ui: Option<(usize, bool, bool)>,
     _events: Option<Task<()>>,
+    /// Counts dispatched turns, so a stop timer only ends the turn it was set for.
+    turn_serial: u64,
+    /// Ends the process if it ignores an interrupt; dropped when the turn ends.
+    _stop_timer: Option<Task<()>>,
     _scroller_subscription: Subscription,
     /// Accept chat messages while Wisp finishes Git synchronization, but do not
     /// run a harness concurrently with changes to its checkout.
@@ -180,6 +184,8 @@ impl Session {
             touched: None,
             plan_ui: None,
             _events: None,
+            turn_serial: 0,
+            _stop_timer: None,
             _scroller_subscription: scroller_subscription,
             workflow_running: false,
         };

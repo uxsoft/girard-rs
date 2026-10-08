@@ -702,6 +702,76 @@ fn streamed_messages_replace_deltas_and_keep_nested_tools(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn stop_kills_a_harness_that_ignores_the_interrupt(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let spawn = SpawnContext {
+        effort: None,
+        harness: Arc::new(FakeHarness(HarnessKind::Codex, observed.clone())),
+        binding: Binding::Native,
+        env: vec![],
+        mcp_servers: vec![],
+        mcp_skipped: vec![],
+        agent_context: None,
+    };
+    let mut record = SessionRecord::new(&project, SessionDefaults::default());
+    record.harness = HarnessKind::Codex;
+    let session = cx.new(|cx| Session::new(record, cx));
+    let finished = Arc::new(Mutex::new(0));
+    let count = finished.clone();
+    let _sub = cx.update(|cx| {
+        cx.subscribe(&session, move |_, event, _| {
+            if matches!(event, SessionEvent::TurnFinished) {
+                *count.lock().unwrap() += 1;
+            }
+        })
+    });
+    let grace = super::lifecycle::STOP_GRACE + std::time::Duration::from_millis(100);
+
+    // A turn that ends in time after the interrupt is left alone.
+    session.update(cx, |s, cx| {
+        s.send("Work".into(), &spawn, cx);
+        s.request_stop(cx);
+        s.handle_event(result(false), cx);
+    });
+    cx.executor().advance_clock(grace);
+    cx.run_until_parked();
+    assert_eq!(observed.lock().unwrap().kills, 0);
+    assert_eq!(*finished.lock().unwrap(), 1);
+
+    // An ignored interrupt ends the process after the grace period.
+    session.update(cx, |s, cx| {
+        s.send("Hang".into(), &spawn, cx);
+        s.queue.push("Queued".to_string().into());
+        s.request_stop(cx);
+        assert!(s.is_busy(), "the interrupt gets a chance first");
+    });
+    cx.executor().advance_clock(grace);
+    cx.run_until_parked();
+    session.update(cx, |s, _| {
+        assert!(!s.is_busy());
+        assert!(!s.has_process());
+        assert_eq!(s.queue.len(), 1, "queued messages wait for the user");
+        assert!(!s.can_continue_queue());
+        assert!(matches!(
+            s.record.items.last(),
+            Some(ChatItem::Notice { text, .. }) if text.contains("didn't respond to Stop")
+        ));
+    });
+    assert_eq!(observed.lock().unwrap().kills, 1);
+    assert_eq!(*finished.lock().unwrap(), 2);
+
+    // Busy without a process (nothing left to interrupt) clears at once.
+    session.update(cx, |s, cx| {
+        s.busy = true;
+        s.request_stop(cx);
+        assert!(!s.is_busy());
+    });
+}
+
+#[gpui_kit::test]
 fn approving_a_native_plan_leaves_plan_mode_before_resuming(cx: &mut TestAppContext) {
     use crate::{kanban::Stage, store::Decision};
     let temp = tempfile::tempdir().unwrap();

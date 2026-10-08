@@ -278,7 +278,7 @@ impl Workspace {
                                             }))
                                             .on_stop(cx.listener(|this, _, _, cx| {
                                                 if let Some(s) = &this.active {
-                                                    s.update(cx, |s, _| s.interrupt());
+                                                    s.update(cx, |s, cx| s.request_stop(cx));
                                                 }
                                             })),
                                     ),

@@ -14,7 +14,9 @@ pub const SIDEBAR_WIDTH: f32 = 280.;
 pub const SIDEBAR_FOOTER: f32 = 64.;
 pub const FOOTER_ICON: f32 = 20.;
 pub const ROW_ICON: f32 = 16.;
-pub const CHILD_INDENT: f32 = 28.;
+/// Inset of project child rows before their status slot; with the 16px slot
+/// and gap, row icons land at a 28px indent.
+pub const CHILD_INSET: f32 = 4.;
 pub const CONTENT_WIDTH: f32 = 948.;
 pub const BOARD_COLUMN: f32 = 272.;
 pub const BUSY_RING: f32 = 40.;
@@ -147,6 +149,23 @@ pub fn brand(cx: &App) -> Brand {
         accent_text: rgb(if dark { 0xFFB733 } else { 0x9A5800 }).into(),
         accent_soft: rgb(if dark { 0x3A2A0E } else { 0xFFF2DB }).into(),
         on_accent: rgb(0x1A1100).into(),
+    }
+}
+
+/// Blue for work in progress, so orange "needs you" states stand out.
+#[derive(Clone, Copy)]
+pub struct Progress {
+    /// Blue text, dark enough to read on `soft`.
+    pub text: Hsla,
+    /// Soft blue fill behind `text`: the Kanban "In progress" badge.
+    pub soft: Hsla,
+}
+
+pub fn progress(cx: &App) -> Progress {
+    let dark = cx.theme().is_dark();
+    Progress {
+        text: rgb(if dark { 0x7DB3FF } else { 0x1F5FAD }).into(),
+        soft: rgb(if dark { 0x142A45 } else { 0xE6EFFB }).into(),
     }
 }
 

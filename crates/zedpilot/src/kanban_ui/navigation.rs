@@ -248,4 +248,20 @@ impl Workspace {
         }
         self.edit_ticket(&project, None, window, cx);
     }
+
+    /// Shows the Kanban board of the active conversation's project, if it has one.
+    pub(crate) fn open_active_kanban(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let Some(project) = self
+            .active
+            .as_ref()
+            .and_then(|s| s.read(cx).record.project_id.clone())
+            .filter(|id| self.project(id).is_some())
+        else {
+            return;
+        };
+        self.open_board(&project, cx);
+    }
 }
