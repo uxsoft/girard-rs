@@ -15,6 +15,154 @@ pub(super) struct PendingBoardMove {
 }
 
 impl Workspace {
+    pub(super) fn session_is_master(&self, session: &Session) -> bool {
+        session.record.project_master
+            || self
+                .projects
+                .iter()
+                .any(|p| p.master_session_id.as_deref() == Some(session.id()))
+    }
+
+    fn deletion_running(&self, project: &str) -> bool {
+        self.tickets.iter().any(|t| {
+            t.project_id == project && t.deletion_pending && self.ticket_operations.contains(&t.id)
+        })
+    }
+
+    pub(super) fn ticket_delete_reason(&self, ticket: &Ticket, cx: &App) -> Option<&'static str> {
+        if self.workflow_error.is_some() {
+            return Some("Repair the workflow metadata before deleting tickets");
+        }
+        if self
+            .projects
+            .iter()
+            .any(|p| p.master_session_id.as_deref() == Some(&ticket.session_id))
+            || self
+                .ticket_session(ticket, cx)
+                .is_some_and(|s| self.session_is_master(s.read(cx)))
+        {
+            return Some("Master cannot be deleted");
+        }
+        if self.tickets.iter().any(|t| {
+            t.project_id == ticket.project_id
+                && (self.ticket_operations.contains(&t.id)
+                    || (self.merge_assisting.contains(&t.id)
+                        && self
+                            .ticket_session(t, cx)
+                            .is_some_and(|s| !s.read(cx).deletion_idle())))
+        }) {
+            return Some("Wait for project Git operations to finish");
+        }
+        if self
+            .ticket_session(ticket, cx)
+            .is_some_and(|s| !s.read(cx).deletion_idle())
+        {
+            return Some(
+                "Stop the agent and resolve pending input or queued messages before deleting",
+            );
+        }
+        None
+    }
+
+    pub(super) fn delete_ticket(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ticket) = self.tickets.iter().find(|t| t.id == id).cloned() else {
+            return;
+        };
+        if let Some(reason) = self.ticket_delete_reason(&ticket, cx) {
+            window.push_notification(reason, cx);
+            return;
+        }
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let this = this.clone();
+            let id = ticket.id.clone();
+            dialog.title(format!("Delete “{}”?", ticket.title))
+                .description(format!("Permanently deletes this ticket, its session and chat history, and all worktree files, including uncommitted, untracked, and ignored files. Deletes local branch {}. This cannot be undone.\n\nWorktree: {}", ticket.branch, ticket.worktree.display()))
+                .ok_text(if ticket.deletion_pending { "Retry deletion" } else { "Delete" })
+                .ok_variant(ButtonVariant::Danger).show_cancel(true)
+                .on_ok(move |_, window, cx| {
+                    this.update(cx, |this, cx| this.delete_ticket_now(&id, window, cx)).ok();
+                    true
+                })
+        });
+    }
+
+    fn delete_ticket_now(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut ticket) = self.tickets.iter().find(|t| t.id == id).cloned() else {
+            return;
+        };
+        if let Some(reason) = self.ticket_delete_reason(&ticket, cx) {
+            window.push_notification(reason, cx);
+            return;
+        }
+        let Some(project) = self.project(&ticket.project_id).cloned() else {
+            return;
+        };
+        ticket.deletion_pending = true;
+        ticket.error = None;
+        if let Err(error) = ticket.save() {
+            window.push_notification(format!("Cannot start deletion: {error:#}"), cx);
+            return;
+        }
+        if let Some(session) = self.ticket_session(&ticket, cx) {
+            session.update(cx, |s, cx| s.detach_for_deletion(cx));
+        }
+        *self.tickets.iter_mut().find(|t| t.id == id).unwrap() = ticket.clone();
+        self.ticket_operations.insert(id.to_string());
+        let task = cx.background_executor().spawn(async move {
+            let result = kanban::delete_ticket(&project, &ticket);
+            (ticket, result)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (mut ticket, result) = task.await;
+            this.update_in(cx, |this, window, cx| {
+                this.ticket_operations.remove(&ticket.id);
+                match result {
+                    Ok(()) => {
+                        let active = this
+                            .active
+                            .as_ref()
+                            .is_some_and(|s| s.read(cx).id() == ticket.session_id);
+                        this.sessions
+                            .retain(|s| s.read(cx).id() != ticket.session_id);
+                        this.tickets.retain(|t| t.id != ticket.id);
+                        this.pending_board_moves.remove(&ticket.id);
+                        this.background_tickets.remove(&ticket.id);
+                        this.save_board_order(&ticket.project_id, None, window, cx);
+                        this.merge_assisting.remove(&ticket.id);
+                        if this.settings.active_session.as_deref() == Some(&ticket.session_id) {
+                            this.settings.active_session = None;
+                        }
+                        if active {
+                            this.open_board(&ticket.project_id, cx);
+                        }
+                        this.save_settings();
+                    }
+                    Err(error) => {
+                        let message = format!(
+                            "Deletion failed: {error:#}. Retry deletion to finish cleanup."
+                        );
+                        ticket.error = Some(message.clone());
+                        if let Err(save_error) = ticket.save() {
+                            window.push_notification(
+                                format!("Cannot save deletion error: {save_error:#}"),
+                                cx,
+                            );
+                        }
+                        if let Some(saved) = this.tickets.iter_mut().find(|t| t.id == ticket.id) {
+                            *saved = ticket;
+                        }
+                        window.push_notification(message, cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub(super) fn prepare_migrated_tickets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.workflow_error.is_some() {
             return;
@@ -23,7 +171,11 @@ impl Workspace {
             .tickets
             .iter()
             .filter(|t| {
-                t.stage == Stage::InProgress && !t.prepared && t.base.is_some() && t.error.is_none()
+                !t.deletion_pending
+                    && t.stage == Stage::InProgress
+                    && !t.prepared
+                    && t.base.is_some()
+                    && t.error.is_none()
             })
             .map(|t| t.id.clone())
             .collect::<Vec<_>>();
@@ -97,14 +249,25 @@ impl Workspace {
                 }
                 Ticket::new(project, String::new(), String::new(), defaults)
             });
-        if ticket.stage != Stage::Todo || self.ticket_operations.contains(&ticket.id) {
+        if ticket.deletion_pending
+            || ticket.stage != Stage::Todo
+            || self.ticket_operations.contains(&ticket.id)
+        {
             return;
         }
         let view = cx.new(|cx| TicketDialog::new(ticket, editing, self.hub.clone(), window, cx));
         self._subscriptions.push(cx.subscribe_in(
             &view,
             window,
-            |this, _, saved: &Saved, window, cx| {
+            move |this, _, saved: &Saved, window, cx| {
+                if editing
+                    && !this.tickets.iter().any(|t| {
+                        t.id == saved.0.id && !t.deletion_pending && t.stage == Stage::Todo
+                    })
+                {
+                    window.push_notification("Ticket changed; reopen it before editing.", cx);
+                    return;
+                }
                 if let Err(error) = saved.0.save() {
                     window.push_notification(format!("Could not save ticket: {error:#}"), cx);
                     return;
@@ -197,6 +360,9 @@ impl Workspace {
         let Some(ticket) = self.tickets.iter().find(|t| t.id == id).cloned() else {
             return;
         };
+        if ticket.deletion_pending || self.deletion_running(&ticket.project_id) {
+            return;
+        }
         if ticket.stage == Stage::Todo {
             self.edit_ticket(&ticket.project_id, Some(ticket.id), window, cx);
         } else if let Some(session) = self.ticket_session(&ticket, cx) {
@@ -217,6 +383,9 @@ impl Workspace {
         let Some(ticket) = self.tickets.iter().find(|t| t.id == id).cloned() else {
             return;
         };
+        if ticket.deletion_pending || self.deletion_running(&ticket.project_id) {
+            return;
+        }
         if self.ticket_operations.contains(id) || ticket.stage.next() != Some(destination) {
             return;
         }
@@ -320,6 +489,9 @@ impl Workspace {
         let Some(ticket) = self.tickets.iter().find(|t| t.id == id).cloned() else {
             return;
         };
+        if ticket.deletion_pending || self.deletion_running(&ticket.project_id) {
+            return;
+        }
         let Some(session) = self.ticket_session(&ticket, cx) else {
             return;
         };
@@ -368,6 +540,9 @@ impl Workspace {
         let Some(ticket) = self.tickets.iter().find(|t| t.id == id).cloned() else {
             return;
         };
+        if ticket.deletion_pending || self.deletion_running(&ticket.project_id) {
+            return;
+        }
         let Some(project) = self.project(&ticket.project_id).cloned() else {
             return;
         };
@@ -407,7 +582,7 @@ impl Workspace {
         match self.spawn_context(&session, cx) {
             Ok(ctx) => {
                 self.merge_assisting.insert(ticket.id);
-                session.update(cx, |s, cx| s.send(prompt, &ctx, cx));
+                session.update(cx, |s, cx| s.send_merge_instructions(prompt, &ctx, cx));
                 self.activate_workflow_session(session, window, cx);
             }
             Err(error) => window.push_notification(error, cx),
@@ -438,7 +613,10 @@ impl Workspace {
         let Some(mut ticket) = self.tickets.iter().find(|t| t.id == id).cloned() else {
             return;
         };
-        if self.ticket_operations.contains(id) {
+        if ticket.deletion_pending
+            || self.deletion_running(&ticket.project_id)
+            || self.ticket_operations.contains(id)
+        {
             return;
         }
         let Some(project) = self.project(&ticket.project_id).cloned() else {
@@ -602,7 +780,7 @@ impl Workspace {
                         }
                         self.merge_assisting.insert(ticket.id.clone());
                         session.update(cx, |s, cx| {
-                            s.send(
+                            s.send_merge_instructions(
                                 format!(
                                     "Resolve this pending merge in this chat. {}",
                                     kanban::MERGE_INSTRUCTIONS
@@ -652,7 +830,7 @@ impl Workspace {
         else {
             return;
         };
-        if ticket.stage != Stage::Merge {
+        if ticket.deletion_pending || ticket.stage != Stage::Merge {
             return;
         }
         // TurnFinished is emitted before Session clears busy; defer to the next UI update.
@@ -685,6 +863,8 @@ impl Workspace {
     ) -> Option<String> {
         let reason = if self.workflow_error.is_some() {
             "Repair the workflow metadata before moving tickets"
+        } else if ticket.deletion_pending || self.deletion_running(&ticket.project_id) {
+            "Finish ticket deletion before moving tickets"
         } else if self.ticket_operations.contains(&ticket.id) {
             "Wait for the ticket operation to finish"
         } else {
@@ -732,7 +912,9 @@ impl Workspace {
         else {
             return;
         };
-        if ticket.project_id != drag.project
+        if ticket.deletion_pending
+            || self.deletion_running(&ticket.project_id)
+            || ticket.project_id != drag.project
             || ticket.stage != drag.card.stage
             || self.workflow_error.is_some()
             || self.ticket_operations.contains(&ticket.id)
@@ -856,7 +1038,9 @@ impl Workspace {
         for ticket in self.tickets.iter().filter(|t| t.project_id == project_id) {
             let session = sessions.get(ticket.session_id.as_str()).copied();
             let working = self.ticket_operations.contains(&ticket.id);
-            let state = if working {
+            let state = if ticket.deletion_pending {
+                "Deletion pending"
+            } else if working {
                 "Working"
             } else if ticket.error.is_some() {
                 "Needs attention"
@@ -907,6 +1091,21 @@ impl Workspace {
                     false,
                 ));
             }
+            if ticket.deletion_pending {
+                actions.clear();
+            }
+            let delete_blocked = self.ticket_delete_reason(ticket, cx).map(str::to_owned);
+            actions.insert(
+                0,
+                (
+                    if ticket.deletion_pending {
+                        CardAction::RetryDeletion
+                    } else {
+                        CardAction::Delete
+                    },
+                    delete_blocked.is_some(),
+                ),
+            );
             cards.insert(
                 ticket.id.clone(),
                 Arc::new(CardPresentation {
@@ -920,7 +1119,10 @@ impl Workspace {
                     stage: ticket.stage,
                     state,
                     error: ticket.error.clone(),
-                    working,
+                    working: working
+                        || ticket.deletion_pending
+                        || self.deletion_running(project_id),
+                    delete_blocked,
                     move_blocked,
                     actions,
                 }),
@@ -1005,6 +1207,7 @@ mod tests {
                 r.title = ticket.title.clone();
                 r.ticket_stage = Some(stage);
                 r.items.push(store::ChatItem::Assistant {
+                    presentation: None,
                     text: "Ready for review.".into(),
                 });
                 if stage == Stage::Planning {
@@ -1040,6 +1243,7 @@ mod tests {
                             record.final_plan = Some("Benchmark plan".into());
                         }
                         record.items.push(store::ChatItem::Assistant {
+                            presentation: None,
                             text: "Ready".into(),
                         });
                         store::save_session(&record).unwrap();
@@ -1200,6 +1404,64 @@ mod tests {
                     })
                     .unwrap();
                 }
+                cx.update_window(handle.into(), |_, window, cx| {
+                    workspace.as_ref().unwrap().update(cx, |w, cx| {
+                        let ticket = w
+                            .tickets
+                            .iter()
+                            .find(|t| t.stage == Stage::Planning)
+                            .unwrap()
+                            .clone();
+                        assert!(w.ticket_delete_reason(&ticket, cx).is_none());
+                        let master = w
+                            .sessions
+                            .iter()
+                            .find(|s| s.read(cx).record.project_master)
+                            .unwrap()
+                            .clone();
+                        let mut linked_master = ticket.clone();
+                        linked_master.session_id = master.read(cx).id().into();
+                        assert_eq!(
+                            w.ticket_delete_reason(&linked_master, cx),
+                            Some("Master cannot be deleted")
+                        );
+                        w.ticket_operations.insert(ticket.id.clone());
+                        assert!(w.ticket_delete_reason(&ticket, cx).is_some());
+                        w.ticket_operations.remove(&ticket.id);
+                        let session = w.ticket_session(&ticket, cx).unwrap();
+                        session.update(cx, |s, _| s.queue.push("queued".into()));
+                        assert!(w.ticket_delete_reason(&ticket, cx).is_some());
+                        session.update(cx, |s, _| s.queue.clear());
+                        // Both entry points resolve to the same confirmation; closing cancels.
+                        w.delete_session(session, window, cx);
+                    });
+                    window.render_frame(cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.advance_clock(Duration::from_millis(250));
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.capture_screenshot(handle.into())
+                    .unwrap()
+                    .save(output.join(format!("delete-{appearance}-{width}.png")))
+                    .unwrap();
+                cx.update_window(handle.into(), |_, window, cx| {
+                    window.close_dialog(cx);
+                    workspace.as_ref().unwrap().update(cx, |w, cx| {
+                        let ticket = w
+                            .tickets
+                            .iter()
+                            .find(|t| t.stage == Stage::Planning)
+                            .unwrap()
+                            .clone();
+                        assert!(!ticket.deletion_pending);
+                        assert!(w.ticket_session(&ticket, cx).is_some());
+                        w.delete_ticket(&ticket.id, window, cx);
+                    });
+                    window.close_dialog(cx);
+                })
+                .unwrap();
                 cx.update_window(handle.into(), |_, window, cx| {
                     window.press("escape", cx);
                     assert!(!cx.has_active_drag());
@@ -1420,7 +1682,7 @@ mod tests {
                             let time = std::time::Instant::now();
                             if streaming {
                                 session.update(cx, |session, cx| {
-                                    if let Some(store::ChatItem::Assistant { text }) = session.record.items.last_mut() {
+                                    if let Some(store::ChatItem::Assistant { text, .. }) = session.record.items.last_mut() {
                                         text.push_str(" token");
                                     }
                                     cx.notify();

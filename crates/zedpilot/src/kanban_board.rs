@@ -4,6 +4,8 @@ use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum CardAction {
+    Delete,
+    RetryDeletion,
     Move(Stage),
     Prepare,
     RetryMerge,
@@ -14,6 +16,8 @@ pub(super) enum CardAction {
 impl CardAction {
     fn label(&self) -> String {
         match self {
+            Self::Delete => "Delete".into(),
+            Self::RetryDeletion => "Retry deletion".into(),
             Self::Move(stage) => format!("Move to {}", stage.label()),
             Self::Prepare => "Prepare session".into(),
             Self::RetryMerge => "Retry merge".into(),
@@ -32,6 +36,7 @@ pub(super) struct CardPresentation {
     pub state: &'static str,
     pub error: Option<String>,
     pub working: bool,
+    pub delete_blocked: Option<String>,
     pub move_blocked: Option<String>,
     pub actions: Vec<(CardAction, bool)>,
 }
@@ -155,6 +160,16 @@ fn card_surface(
             .small()
             .disabled(*disabled)
             .label(action.label());
+        if matches!(action, CardAction::Delete | CardAction::RetryDeletion) {
+            button = button
+                .ghost()
+                .icon(Icon::new(gpui_kit::assets::IconName::Trash).text_color(theme.danger))
+                .tooltip(
+                    card.delete_blocked
+                        .clone()
+                        .unwrap_or_else(|| "Delete ticket and session".into()),
+                );
+        }
         if let CardAction::Move(_) = action {
             button = button.tooltip(
                 card.move_blocked
@@ -169,6 +184,9 @@ fn card_surface(
                     .update(cx, |workspace, cx| {
                         workspace.background_tickets.remove(&id);
                         match action {
+                            CardAction::Delete | CardAction::RetryDeletion => {
+                                workspace.delete_ticket(&id, window, cx)
+                            }
                             CardAction::Move(stage) => {
                                 workspace.transition_ticket(&id, stage, window, cx)
                             }
@@ -792,6 +810,7 @@ mod tests {
             state: "Idle",
             error: None,
             working: false,
+            delete_blocked: None,
             move_blocked: None,
             actions: vec![],
         });
