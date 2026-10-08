@@ -68,6 +68,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Err(error) = self.store_board_order(project, placement, cx) {
+            window.push_notification(format!("Cannot save board order: {error:#}"), cx);
+        }
+    }
+
+    /// [`Self::save_board_order`] without a window, returning the save error.
+    pub(in crate::workspace) fn store_board_order(
+        &mut self,
+        project: &str,
+        placement: Option<(&str, Stage, Option<&str>)>,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
         let previous = self
             .workflow
             .board_orders
@@ -80,13 +92,14 @@ impl Workspace {
             order.place(id, stage, before);
         }
         if order == previous {
-            return;
+            return Ok(());
         }
-        match order.save(project) {
+        let result = order.save(project);
+        match &result {
             Ok(()) => {
                 self.workflow.board_orders.insert(project.to_owned(), order);
             }
-            Err(error) => {
+            Err(_) => {
                 // Reconcile successful workflow changes, but do not claim a failed
                 // manual reorder was saved. Ticket metadata always owns its stage.
                 let mut fallback = previous;
@@ -94,10 +107,10 @@ impl Workspace {
                 self.workflow
                     .board_orders
                     .insert(project.to_owned(), fallback);
-                window.push_notification(format!("Cannot save board order: {error:#}"), cx);
             }
         }
         cx.notify();
+        result
     }
 
     pub(in crate::workspace) fn finish_board_move(

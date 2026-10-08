@@ -1,5 +1,6 @@
 //! A loopback MCP server through which agents see the other sessions of
-//! their project and message them. Each session reaches it at its own URL,
+//! their project, message them, and work with the project's Kanban tickets.
+//! Each session reaches it at its own URL,
 //! so a call always knows which session made it.
 
 use std::collections::BTreeSet;
@@ -18,10 +19,16 @@ use axum::{
 use futures::channel::{mpsc, oneshot};
 use serde_json::{Value, json};
 
+use crate::kanban::Stage;
+
 /// The MCP server's name, as agents see it in tool names.
 pub const SERVER_NAME: &str = "wisp";
 /// Longest message `send_message` accepts, in characters.
 pub const MAX_MESSAGE_CHARS: usize = 8000;
+/// Longest ticket title `create_ticket` and `edit_ticket` accept, in characters.
+pub const MAX_TITLE_CHARS: usize = 200;
+/// Longest ticket description they accept, in characters.
+pub const MAX_DESCRIPTION_CHARS: usize = 20_000;
 
 const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -33,12 +40,21 @@ pub struct ToolGroup {
     pub tools: &'static [&'static str],
 }
 
-pub const TOOL_GROUPS: [ToolGroup; 1] = [ToolGroup {
-    id: "intercom",
-    name: "Agent Intercom",
-    description: "Let agents see the other sessions in their project and message them.",
-    tools: &["list_sessions", "send_message"],
-}];
+pub const TOOL_GROUPS: [ToolGroup; 2] = [
+    ToolGroup {
+        id: "intercom",
+        name: "Agent Intercom",
+        description: "Let agents see the other sessions in their project and message them.",
+        tools: &["list_sessions", "send_message"],
+    },
+    ToolGroup {
+        id: "tickets",
+        name: "Kanban Tickets",
+        description: "Let agents see their project's Kanban board and add or edit To Do tickets. \
+Moving tickets stays with you.",
+        tools: &["list_tickets", "create_ticket", "edit_ticket"],
+    },
+];
 
 /// The group ids and tool names turned off in settings, shared with the
 /// server. A tool is offered when neither it nor its group is in the set.
@@ -61,27 +77,72 @@ fn enabled_now(disabled: &DisabledTools) -> Vec<&'static str> {
 fn instructions(tools: &[&str]) -> String {
     let list = tools.contains(&"list_sessions");
     let send = tools.contains(&"send_message");
-    let mut text = String::from("Wisp runs other agent sessions in this project alongside you.");
-    match (list, send) {
-        (true, true) => text.push_str(
-            " Use list_sessions to see what they are working on and send_message to message \
+    let mut parts = Vec::new();
+    if list || send {
+        let mut text =
+            String::from("Wisp runs other agent sessions in this project alongside you.");
+        match (list, send) {
+            (true, true) => text.push_str(
+                " Use list_sessions to see what they are working on and send_message to message \
 them; a message reaches the session immediately, interrupting its turn if needed.",
-        ),
-        (true, false) => text.push_str(" Use list_sessions to see what they are working on."),
-        (false, true) => text.push_str(
-            " Use send_message to message them; a message reaches the session immediately, \
+            ),
+            (true, false) => text.push_str(" Use list_sessions to see what they are working on."),
+            _ => text.push_str(
+                " Use send_message to message them; a message reaches the session immediately, \
 interrupting its turn if needed.",
-        ),
-        (false, false) => {}
+            ),
+        }
+        parts.push(text);
     }
-    text
+    let uses: Vec<&str> = [
+        (
+            "list_tickets",
+            "list_tickets to see this project's Kanban board",
+        ),
+        ("create_ticket", "create_ticket to add To Do tickets"),
+        (
+            "edit_ticket",
+            "edit_ticket to change tickets still in To Do",
+        ),
+    ]
+    .into_iter()
+    .filter(|(tool, _)| tools.contains(tool))
+    .map(|(_, use_)| use_)
+    .collect();
+    if let Some((last, rest)) = uses.split_last() {
+        let uses = if rest.is_empty() {
+            last.to_string()
+        } else {
+            format!("{} and {last}", rest.join(", "))
+        };
+        parts.push(format!(
+            "Use {uses}. Only the user moves tickets between columns."
+        ));
+    }
+    parts.join(" ")
 }
 
 /// What a session asks the workspace for.
 #[derive(Debug, PartialEq)]
 pub enum PeerCall {
     List,
-    Send { to: Vec<String>, message: String },
+    Send {
+        to: Vec<String>,
+        message: String,
+    },
+    /// The project's tickets in `stages`, or in every stage when empty.
+    ListTickets {
+        stages: Vec<Stage>,
+    },
+    CreateTicket {
+        title: String,
+        description: String,
+    },
+    EditTicket {
+        id: String,
+        title: Option<String>,
+        description: Option<String>,
+    },
 }
 
 pub struct PeerRequest {
@@ -265,6 +326,20 @@ pub fn tool_description(name: &str) -> &'static str {
     injected into a running turn (or interrupting it), or starting a turn if the session is \
     idle. Use session ids from list_sessions, or \"all\" for every listed session."
         }
+        "list_tickets" => {
+            "List this project's Kanban tickets in board order: their id, title, stage (todo, \
+    planning, in_progress, merge, done), whether you may edit them, and their description. \
+    Tickets past To Do also show their session id and branch."
+        }
+        "create_ticket" => {
+            "Add a ticket to the bottom of this project's To Do column, with a title and a \
+    description written as the prompt for the agent that will work on it. The user decides when \
+    it moves on."
+        }
+        "edit_ticket" => {
+            "Change the title or description of a ticket that is still in To Do. Tickets in \
+    later stages cannot be edited; moving tickets through the board is up to the user."
+        }
         _ => "",
     }
 }
@@ -285,6 +360,37 @@ fn tool_definition(name: &str) -> Value {
                 },
             },
             "required": ["to", "message"],
+        }),
+        "list_tickets" => json!({
+            "type": "object",
+            "properties": {
+                "stages": {
+                    "type": "array",
+                    "items": { "type": "string", "enum": Stage::ALL.map(Stage::id) },
+                    "description": "Only tickets in these stages. Leave out for every stage.",
+                },
+            },
+        }),
+        "create_ticket" => json!({
+            "type": "object",
+            "properties": {
+                "title": { "type": "string", "description": "A short ticket title." },
+                "description": {
+                    "type": "string",
+                    "description": "What should be done, written as the prompt for the agent \
+        that will plan and implement the ticket.",
+                },
+            },
+            "required": ["title", "description"],
+        }),
+        "edit_ticket" => json!({
+            "type": "object",
+            "properties": {
+                "id": { "type": "string", "description": "A ticket id from list_tickets." },
+                "title": { "type": "string", "description": "The new title." },
+                "description": { "type": "string", "description": "The new description." },
+            },
+            "required": ["id"],
         }),
         _ => json!({ "type": "object", "properties": {} }),
     };
@@ -326,8 +432,66 @@ fn parse_call(name: &str, args: &Value) -> Result<PeerCall, String> {
             }
             Ok(PeerCall::Send { to, message })
         }
+        "list_tickets" => {
+            let stages = match args.get("stages") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(Value::Array(ids)) => ids
+                    .iter()
+                    .map(|id| {
+                        id.as_str().and_then(Stage::from_id).ok_or_else(|| {
+                            format!(
+                                "Unknown stage {id}. Use {}.",
+                                Stage::ALL.map(Stage::id).join(", ")
+                            )
+                        })
+                    })
+                    .collect::<Result<_, _>>()?,
+                Some(_) => return Err("`stages` must be a list of stage names.".into()),
+            };
+            Ok(PeerCall::ListTickets { stages })
+        }
+        "create_ticket" => Ok(PeerCall::CreateTicket {
+            title: text_arg(args, "title", MAX_TITLE_CHARS)?.ok_or("`title` is required.")?,
+            description: text_arg(args, "description", MAX_DESCRIPTION_CHARS)?
+                .ok_or("`description` is required.")?,
+        }),
+        "edit_ticket" => {
+            let id = args
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .ok_or("`id` needs a ticket id from list_tickets.")?
+                .to_string();
+            let title = text_arg(args, "title", MAX_TITLE_CHARS)?;
+            let description = text_arg(args, "description", MAX_DESCRIPTION_CHARS)?;
+            if title.is_none() && description.is_none() {
+                return Err("Give a new `title`, `description`, or both.".into());
+            }
+            Ok(PeerCall::EditTicket {
+                id,
+                title,
+                description,
+            })
+        }
         _ => Err(format!("Unknown tool: {name}")),
     }
+}
+
+/// The trimmed text argument `key`; `None` when left out.
+fn text_arg(args: &Value, key: &str, max: usize) -> Result<Option<String>, String> {
+    let text = match args.get(key) {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(text)) => text.trim(),
+        Some(_) => return Err(format!("`{key}` must be text.")),
+    };
+    if text.is_empty() {
+        return Err(format!("`{key}` cannot be empty."));
+    }
+    if text.chars().count() > max {
+        return Err(format!("`{key}` is longer than {max} characters."));
+    }
+    Ok(Some(text.to_string()))
 }
 
 async fn request(caller: &str, call: PeerCall, tx: &PeerSender) -> Result<Value, String> {

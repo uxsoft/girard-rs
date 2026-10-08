@@ -72,6 +72,15 @@ impl Workspace {
             .find(|s| s.read(cx).id() == ticket.session_id)
             .cloned()
     }
+    /// The settings a new ticket starts with: the workspace defaults, never in
+    /// plan mode since planning always starts there anyway.
+    pub(in crate::workspace) fn new_ticket_defaults(&self, cx: &App) -> SessionDefaults {
+        let mut defaults = self.defaults(cx);
+        if Some(defaults.mode.clone()) == harnesses::get(defaults.harness).plan_mode() {
+            defaults.mode = harnesses::get(defaults.harness).default_mode();
+        }
+        defaults
+    }
     pub(in crate::workspace) fn edit_ticket(
         &mut self,
         project: &str,
@@ -90,11 +99,12 @@ impl Workspace {
         let ticket = ticket
             .and_then(|id| self.workflow.tickets.iter().find(|t| t.id == id).cloned())
             .unwrap_or_else(|| {
-                let mut defaults = self.defaults(cx);
-                if Some(defaults.mode.clone()) == harnesses::get(defaults.harness).plan_mode() {
-                    defaults.mode = harnesses::get(defaults.harness).default_mode();
-                }
-                Ticket::new(project, String::new(), String::new(), defaults)
+                Ticket::new(
+                    project,
+                    String::new(),
+                    String::new(),
+                    self.new_ticket_defaults(cx),
+                )
             });
         if ticket.deletion_pending
             || ticket.stage != Stage::Todo
@@ -102,6 +112,9 @@ impl Workspace {
         {
             return;
         }
+        // An agent may edit the ticket while the dialog is open; saving must
+        // not silently undo that.
+        let opened = (ticket.title.clone(), ticket.prompt.clone());
         let view = cx.new(|cx| TicketDialog::new(ticket, editing, self.hub.clone(), window, cx));
         self._subscriptions.push(cx.subscribe_in(
             &view,
@@ -109,7 +122,10 @@ impl Workspace {
             move |this, _, saved: &Saved, window, cx| {
                 if editing
                     && !this.workflow.tickets.iter().any(|t| {
-                        t.id == saved.0.id && !t.deletion_pending && t.stage == Stage::Todo
+                        t.id == saved.0.id
+                            && !t.deletion_pending
+                            && t.stage == Stage::Todo
+                            && (&t.title, &t.prompt) == (&opened.0, &opened.1)
                     })
                 {
                     window.push_notification("Ticket changed; reopen it before editing.", cx);

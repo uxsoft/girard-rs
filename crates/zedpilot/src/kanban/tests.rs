@@ -22,6 +22,15 @@ fn ticket_effort_initializes_session_and_old_tickets_default() {
     );
 }
 
+#[test]
+fn stage_ids_round_trip() {
+    for stage in Stage::ALL {
+        assert_eq!(Stage::from_id(stage.id()), Some(stage));
+    }
+    assert_eq!(Stage::InProgress.id(), "in_progress");
+    assert_eq!(Stage::from_id("In Progress"), None);
+}
+
 use super::*;
 struct Repo {
     _temp: tempfile::TempDir,

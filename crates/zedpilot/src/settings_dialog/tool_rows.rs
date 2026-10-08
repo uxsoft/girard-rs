@@ -10,7 +10,10 @@ impl SettingsDialog {
     pub(super) fn render_wisp_tools(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity().downgrade();
         let accordion = TOOL_GROUPS.iter().enumerate().fold(
+            // Separate cards rather than one card split by dividers.
             Accordion::new("wisp-tools")
+                .bordered(false)
+                .gap_2()
                 .multiple(true)
                 .on_toggle_click(move |open, _, cx| {
                     this.update(cx, |this, cx| {
@@ -24,6 +27,9 @@ impl SettingsDialog {
                 let id = group.id;
                 accordion.item(|item| {
                     item.open(self.tools_open.contains(&ix))
+                        .border_1()
+                        .border_color(theme.border)
+                        .rounded(theme.radius_lg)
                         .title(
                             h_flex()
                                 .w_full()

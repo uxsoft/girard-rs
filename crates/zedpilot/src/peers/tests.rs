@@ -12,6 +12,18 @@ fn echo() -> PeerSender {
                 PeerCall::Send { to, message } => {
                     json!({ "caller": req.caller, "to": to, "message": message })
                 }
+                PeerCall::ListTickets { stages } => {
+                    let stages: Vec<_> = stages.into_iter().map(Stage::id).collect();
+                    json!({ "caller": req.caller, "stages": stages })
+                }
+                PeerCall::CreateTicket { title, description } => {
+                    json!({ "caller": req.caller, "title": title, "description": description })
+                }
+                PeerCall::EditTicket {
+                    id,
+                    title,
+                    description,
+                } => json!({ "id": id, "title": title, "description": description }),
             };
             req.reply.send(Ok(value)).ok();
         }
@@ -67,7 +79,16 @@ async fn answers_mcp_lifecycle_and_tool_listing() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["list_sessions", "send_message"]);
+    assert_eq!(
+        names,
+        [
+            "list_sessions",
+            "send_message",
+            "list_tickets",
+            "create_ticket",
+            "edit_ticket"
+        ]
+    );
 
     let missing = handle_rpc(call(4, "resources/list", json!({})), "s1", &tx, &none())
         .await
@@ -187,7 +208,15 @@ async fn leaves_out_disabled_tool_groups() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["list_sessions"]);
+    assert_eq!(
+        names,
+        [
+            "list_sessions",
+            "list_tickets",
+            "create_ticket",
+            "edit_ticket"
+        ]
+    );
 
     let init = rpc(call(2, "initialize", json!({}))).await.unwrap();
     let text = init["result"]["instructions"].as_str().unwrap();
@@ -210,11 +239,104 @@ async fn leaves_out_disabled_tool_groups() {
         .unwrap();
     assert!(listed["result"].get("isError").is_none());
 
-    let all_off = disabling(&["intercom"]);
+    let all_off = disabling(&["intercom", "tickets"]);
     let list = handle_rpc(call(5, "tools/list", json!({})), "me", &tx, &all_off)
         .await
         .unwrap();
     assert_eq!(list["result"]["tools"], json!([]));
+}
+
+#[tokio::test]
+async fn ticket_tools_turn_off_apart_from_intercom() {
+    let tx = echo();
+    let tickets_off = disabling(&["tickets"]);
+    let init = handle_rpc(call(1, "initialize", json!({})), "me", &tx, &tickets_off)
+        .await
+        .unwrap();
+    let text = init["result"]["instructions"].as_str().unwrap();
+    assert!(text.contains("send_message") && !text.contains("ticket"));
+    let create = handle_rpc(
+        call(
+            2,
+            "tools/call",
+            json!({ "name": "create_ticket", "arguments": { "title": "a", "description": "b" } }),
+        ),
+        "me",
+        &tx,
+        &tickets_off,
+    )
+    .await
+    .unwrap();
+    assert_eq!(create["result"]["isError"], true);
+
+    let intercom_off = disabling(&["intercom", "create_ticket"]);
+    let init = handle_rpc(call(3, "initialize", json!({})), "me", &tx, &intercom_off)
+        .await
+        .unwrap();
+    assert_eq!(
+        init["result"]["instructions"],
+        "Use list_tickets to see this project's Kanban board and edit_ticket to change tickets \
+still in To Do. Only the user moves tickets between columns."
+    );
+}
+
+#[tokio::test]
+async fn forwards_and_checks_ticket_calls() {
+    let tx = echo();
+    let tool = |name: &str, args: Value| {
+        let tx = tx.clone();
+        let message = call(1, "tools/call", json!({ "name": name, "arguments": args }));
+        async move { handle_rpc(message, "me", &tx, &none()).await.unwrap() }
+    };
+    let text = |reply: &Value| {
+        serde_json::from_str::<Value>(reply["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap()
+    };
+
+    let all = tool("list_tickets", json!({})).await;
+    assert_eq!(text(&all), json!({ "caller": "me", "stages": [] }));
+    let some = tool("list_tickets", json!({ "stages": ["todo", "in_progress"] })).await;
+    assert_eq!(text(&some)["stages"], json!(["todo", "in_progress"]));
+
+    let created = tool(
+        "create_ticket",
+        json!({ "title": " Fix it ", "description": " Do the fix. " }),
+    )
+    .await;
+    assert_eq!(
+        text(&created),
+        json!({ "caller": "me", "title": "Fix it", "description": "Do the fix." })
+    );
+
+    let edited = tool("edit_ticket", json!({ "id": "t1", "title": "New" })).await;
+    assert_eq!(
+        text(&edited),
+        json!({ "id": "t1", "title": "New", "description": null })
+    );
+
+    for (name, args) in [
+        ("list_tickets", json!({ "stages": ["doing"] })),
+        ("list_tickets", json!({ "stages": "todo" })),
+        (
+            "create_ticket",
+            json!({ "title": "  ", "description": "d" }),
+        ),
+        ("create_ticket", json!({ "title": "t" })),
+        (
+            "create_ticket",
+            json!({ "title": "x".repeat(MAX_TITLE_CHARS + 1), "description": "d" }),
+        ),
+        (
+            "create_ticket",
+            json!({ "title": "t", "description": "x".repeat(MAX_DESCRIPTION_CHARS + 1) }),
+        ),
+        ("edit_ticket", json!({ "id": "t1" })),
+        ("edit_ticket", json!({ "title": "t" })),
+        ("edit_ticket", json!({ "id": "t1", "description": 5 })),
+    ] {
+        let bad = tool(name, args.clone()).await;
+        assert_eq!(bad["result"]["isError"], true, "{name} {args}");
+    }
 }
 
 #[test]

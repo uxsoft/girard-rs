@@ -111,7 +111,7 @@ impl SettingsDialog {
             form: None,
             expanded: HashSet::new(),
             shortcut_search,
-            tools_open: (0..crate::peers::TOOL_GROUPS.len()).collect(),
+            tools_open: HashSet::new(),
             _subscriptions: vec![observe, search],
         }
     }
