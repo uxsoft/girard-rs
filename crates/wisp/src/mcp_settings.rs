@@ -17,7 +17,8 @@ use gpui_kit::*;
 use crate::mcp::{McpDraft, McpHub, McpKind, McpServerConfig};
 
 /// A warning when secrets only last until reboot: Linux without a Secret
-/// Service (GNOME Keyring, or KWallet with its Secret Service enabled).
+/// Service (GNOME Keyring, or KWallet with its Secret Service enabled) or
+/// `systemd-creds` (systemd 256 or later).
 pub fn keychain_warning(theme: &Theme) -> Option<AnyElement> {
     if secrets::is_persistent() {
         return None;
@@ -37,9 +38,10 @@ pub fn keychain_warning(theme: &Theme) -> Option<AnyElement> {
                     .text_color(theme.warning),
             )
             .child(div().flex_1().min_w_0().whitespace_normal().child(
-                "No system keyring (Secret Service) is running, so API keys and MCP values \
-                 are kept in memory and forgotten when you restart the computer. Install \
-                 GNOME Keyring, or enable KWallet's Secret Service, to keep them.",
+                "No system keyring (Secret Service) or systemd credential encryption is \
+                 available, so API keys and MCP values are kept in memory and forgotten when \
+                 you restart the computer. Install GNOME Keyring or KWallet, or use systemd \
+                 256 or later, to keep them.",
             ))
             .into_any_element(),
     )

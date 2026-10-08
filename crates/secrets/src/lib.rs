@@ -2,13 +2,18 @@
 //! plain text: macOS Keychain, Windows Credential Manager, and on Linux the
 //! Secret Service (GNOME Keyring / KWallet).
 //!
-//! Linux desktops without a Secret Service fall back to the kernel keyring,
-//! which keeps secrets in memory only and loses them on reboot;
+//! Linux desktops without a Secret Service fall back to files encrypted by
+//! `systemd-creds` (systemd 256 or later), and failing that to the kernel
+//! keyring, which keeps secrets in memory only and loses them on reboot;
 //! [`is_persistent`] tells the UI so it can warn.
 //!
 //! Calls can block on an unlock prompt; keep them off the UI thread.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(target_os = "linux")]
+mod creds;
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use anyhow::{Context as _, Result};
 
@@ -19,13 +24,35 @@ pub const SERVICE_PREFIX: &str = "dev.uxsoft.wisp.";
 /// entries found under it to [`SERVICE_PREFIX`].
 const LEGACY_PREFIX: &str = "dev.zedpilot.";
 
-/// Set once the Secret Service turned out to be unavailable.
-static FALLBACK: AtomicBool = AtomicBool::new(false);
+/// Where secrets are kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+enum Backend {
+    /// The OS keychain; on Linux, the Secret Service.
+    Native = 0,
+    /// Linux without a Secret Service: `systemd-creds` encrypted files.
+    Creds = 1,
+    /// Linux without either: the kernel keyring, until reboot.
+    Keyutils = 2,
+}
+
+/// The [`Backend`] in use; it only moves away from `Native` once the Secret
+/// Service turned out to be unavailable.
+static BACKEND: AtomicU8 = AtomicU8::new(Backend::Native as u8);
+
+fn backend() -> Backend {
+    match BACKEND.load(Ordering::Relaxed) {
+        1 => Backend::Creds,
+        2 => Backend::Keyutils,
+        _ => Backend::Native,
+    }
+}
 
 /// Whether secrets survive a reboot. Only false on Linux without a Secret
-/// Service, once a keychain call has found that out (see [`probe`]).
+/// Service or `systemd-creds`, once a keychain call has found that out (see
+/// [`probe`]).
 pub fn is_persistent() -> bool {
-    !FALLBACK.load(Ordering::Relaxed)
+    backend() != Backend::Keyutils
 }
 
 /// Touches the keychain so [`is_persistent`] is accurate.
@@ -35,41 +62,134 @@ pub fn probe() {
     }
 }
 
-fn entry(service: &str, account: &str) -> keyring::Result<keyring::Entry> {
+/// Where secrets go as `systemd-creds` encrypted files when Linux has no
+/// Secret Service. Call it before anything else here; without it that
+/// fallback is skipped.
+pub fn set_file_dir(dir: PathBuf) {
     #[cfg(target_os = "linux")]
-    if FALLBACK.load(Ordering::Relaxed) {
+    creds::set_dir(dir);
+    #[cfg(not(target_os = "linux"))]
+    let _ = dir;
+}
+
+fn entry(backend: Backend, service: &str, account: &str) -> keyring::Result<keyring::Entry> {
+    #[cfg(target_os = "linux")]
+    if backend == Backend::Keyutils {
         let credential =
             keyring::keyutils::KeyutilsCredential::new_with_target(None, service, account)?;
         return Ok(keyring::Entry::new_with_credential(Box::new(credential)));
     }
+    let _ = backend;
     keyring::Entry::new(service, account)
 }
 
-/// Runs `op` on the entry, switching to the kernel keyring if the Secret
-/// Service isn't there.
-fn with_entry<T>(
-    service: &str,
-    account: &str,
-    op: impl Fn(&keyring::Entry) -> keyring::Result<T>,
-) -> keyring::Result<T> {
+#[cfg(target_os = "linux")]
+fn creds_error(err: std::io::Error) -> keyring::Error {
+    keyring::Error::PlatformFailure(Box::new(err))
+}
+
+fn get(backend: Backend, service: &str, account: &str) -> keyring::Result<String> {
     #[cfg(target_os = "linux")]
-    let used_fallback = FALLBACK.load(Ordering::Relaxed);
-    let result = op(&entry(service, account)?);
+    if backend == Backend::Creds {
+        return creds::read(service, account)
+            .map_err(creds_error)?
+            .ok_or(keyring::Error::NoEntry);
+    }
+    entry(backend, service, account)?.get_password()
+}
+
+fn set(backend: Backend, service: &str, account: &str, secret: &str) -> keyring::Result<()> {
+    #[cfg(target_os = "linux")]
+    if backend == Backend::Creds {
+        return creds::write(service, account, secret).map_err(creds_error);
+    }
+    entry(backend, service, account)?.set_password(secret)
+}
+
+/// Deletes the entry; a missing one is [`keyring::Error::NoEntry`].
+fn delete(backend: Backend, service: &str, account: &str) -> keyring::Result<()> {
+    #[cfg(target_os = "linux")]
+    if backend == Backend::Creds {
+        // Removing a missing file succeeds, which callers treat the same.
+        return creds::remove(service, account).map_err(creds_error);
+    }
+    entry(backend, service, account)?.delete_credential()
+}
+
+/// Runs `op` on the current backend, moving on to the next one if the
+/// Secret Service isn't there.
+fn with_backend<T>(op: impl Fn(Backend) -> keyring::Result<T>) -> keyring::Result<T> {
+    let used = backend();
+    let result = op(used);
     // A concurrent call may have switched over while this one tried the
     // Secret Service; retry with the fallback either way.
     #[cfg(target_os = "linux")]
-    if let Err(keyring::Error::PlatformFailure(err) | keyring::Error::NoStorageAccess(err)) =
-        &result
-        && !used_fallback
+    if used == Backend::Native
+        && let Err(keyring::Error::PlatformFailure(err) | keyring::Error::NoStorageAccess(err)) =
+            &result
     {
-        if !FALLBACK.swap(true, Ordering::Relaxed) {
-            tracing::warn!(
-                "No Secret Service ({err}); keeping secrets in the kernel keyring until reboot"
-            );
+        let fallback = if creds::available() {
+            Backend::Creds
+        } else {
+            Backend::Keyutils
+        };
+        if BACKEND
+            .compare_exchange(
+                Backend::Native as u8,
+                fallback as u8,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            )
+            .is_ok()
+        {
+            match fallback {
+                Backend::Creds => tracing::warn!(
+                    "No Secret Service ({err}); keeping secrets in files encrypted by systemd-creds"
+                ),
+                _ => tracing::warn!(
+                    "No Secret Service ({err}) or systemd-creds; keeping secrets in the kernel \
+                     keyring until reboot"
+                ),
+            }
         }
-        return op(&entry(service, account)?);
+        return op(backend());
     }
     result
+}
+
+/// Where a secret saved under another backend may be waiting: in the kernel
+/// keyring from before `systemd-creds` was used, or in a `systemd-creds` file
+/// from before a Secret Service was installed.
+#[cfg(target_os = "linux")]
+fn stranded_in(backend: Backend) -> Option<Backend> {
+    match backend {
+        Backend::Native => Some(Backend::Creds),
+        Backend::Creds => Some(Backend::Keyutils),
+        Backend::Keyutils => None,
+    }
+}
+
+/// Moves a secret found in [`stranded_in`] to the current backend.
+#[cfg(target_os = "linux")]
+fn rescue_stranded(service: &str, account: &str) -> Option<String> {
+    let source = stranded_in(backend())?;
+    let secret = match get(source, service, account) {
+        Ok(secret) => secret,
+        Err(keyring::Error::NoEntry) => return None,
+        Err(err) => {
+            tracing::warn!("Couldn't read {service} from {source:?}: {err}");
+            return None;
+        }
+    };
+    match save_exact(service, account, &secret) {
+        Ok(()) => {
+            if let Err(err) = delete(source, service, account) {
+                tracing::warn!("Couldn't remove {service} from {source:?}: {err}");
+            }
+        }
+        Err(err) => tracing::warn!("{err:#}"),
+    }
+    Some(secret)
 }
 
 /// The pre-rename service name for `service`, if it has one.
@@ -80,9 +200,14 @@ fn legacy_service(service: &str) -> Option<String> {
 }
 
 /// The secret stored for `service` / `account`, if any. A secret only found
-/// under the legacy name is moved to `service`.
+/// under the legacy name, or in a fallback store used earlier, is moved to
+/// `service` in the current one.
 pub fn load(service: &str, account: &str) -> Result<Option<String>> {
     if let Some(secret) = load_exact(service, account)? {
+        return Ok(Some(secret));
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(secret) = rescue_stranded(service, account) {
         return Ok(Some(secret));
     }
     let Some(legacy) = legacy_service(service) else {
@@ -108,7 +233,7 @@ pub fn load(service: &str, account: &str) -> Result<Option<String>> {
 }
 
 fn load_exact(service: &str, account: &str) -> Result<Option<String>> {
-    match with_entry(service, account, |e| e.get_password()) {
+    match with_backend(|b| get(b, service, account)) {
         Ok(secret) => Ok(Some(secret)),
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(e) => Err(e).with_context(|| format!("Couldn't read {service} from the keychain")),
@@ -120,23 +245,35 @@ pub fn save(service: &str, account: &str, secret: &str) -> Result<()> {
     if secret.is_empty() {
         return clear(service, account);
     }
-    with_entry(service, account, |e| e.set_password(secret))
+    save_exact(service, account, secret)
+}
+
+fn save_exact(service: &str, account: &str, secret: &str) -> Result<()> {
+    with_backend(|b| set(b, service, account, secret))
         .with_context(|| format!("Couldn't save {service} to the keychain"))
 }
 
-/// Removes the entry, and any legacy one so [`load`] can't bring it back; a
-/// missing one is fine.
+/// Removes the entry, and any legacy or stranded one so [`load`] can't bring
+/// it back; a missing one is fine.
 pub fn clear(service: &str, account: &str) -> Result<()> {
     if let Some(legacy) = legacy_service(service)
         && let Err(err) = clear_exact(&legacy, account)
     {
         tracing::warn!("{err:#}");
     }
-    clear_exact(service, account)
+    clear_exact(service, account)?;
+    #[cfg(target_os = "linux")]
+    if let Some(source) = stranded_in(backend()) {
+        match delete(source, service, account) {
+            Ok(()) | Err(keyring::Error::NoEntry) => {}
+            Err(err) => tracing::warn!("Couldn't remove {service} from {source:?}: {err}"),
+        }
+    }
+    Ok(())
 }
 
 fn clear_exact(service: &str, account: &str) -> Result<()> {
-    match with_entry(service, account, |e| e.delete_credential()) {
+    match with_backend(|b| delete(b, service, account)) {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(e).with_context(|| format!("Couldn't remove {service} from the keychain")),
     }
@@ -159,6 +296,8 @@ mod tests {
     #[test]
     #[ignore]
     fn round_trips_through_the_keychain() {
+        #[cfg(target_os = "linux")]
+        crate::creds::use_test_dir();
         let (service, account) = (&format!("{SERVICE_PREFIX}test"), "round-trip");
         if let Err(err) = super::save(service, account, "s3cret") {
             panic!("{err:#}");
@@ -176,6 +315,8 @@ mod tests {
     #[test]
     #[ignore]
     fn moves_legacy_secrets_on_load() {
+        #[cfg(target_os = "linux")]
+        crate::creds::use_test_dir();
         let (service, account) = (&format!("{SERVICE_PREFIX}test"), "migration");
         let legacy = legacy_service(service).unwrap();
         super::save(&legacy, account, "old").unwrap();

@@ -88,6 +88,7 @@ fn main() {
     // Start the IO runtime before any window exists.
     runtime::rt();
     providers::api_cost::set_cache_dir(store::data_dir());
+    secrets::set_file_dir(store::data_dir().join("secrets"));
 
     gpui_kit::application()
         .with_assets(assets::Assets)

@@ -457,8 +457,7 @@ impl CloneDialog {
         self.check = None;
         self._check = None;
         self.text = name.clone();
-        self.input
-            .update(cx, |i, cx| i.set_value(name, window, cx));
+        self.input.update(cx, |i, cx| i.set_value(name, window, cx));
         self.highlighted = None;
         self.error = None;
         cx.notify();
@@ -583,10 +582,11 @@ impl CloneDialog {
         });
         let clone = cx.spawn(async move |this, cx| {
             let (to, url) = (dest.clone(), target.url.clone());
-            let result = on_tokio_cancellable(async move {
-                github::clone(url, &to, account, options, tx).await
-            })
-            .await;
+            let result =
+                on_tokio_cancellable(
+                    async move { github::clone(url, &to, account, options, tx).await },
+                )
+                .await;
             this.update(cx, |this, cx| {
                 this.cloning = None;
                 this.cloning_dest = None;
@@ -678,19 +678,20 @@ impl CloneDialog {
         let busy = self.cloning.is_some();
         let protocol = self.account.clone().map(|account| {
             let ssh = self.uses_ssh(Some(&account));
-            let button = |id: &'static str, label: &'static str, on: bool, cx: &mut Context<Self>| {
-                let account = account.clone();
-                crate::design::compact_button(id)
-                    .label(label)
-                    .xsmall()
-                    .with_variant(if on == ssh {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Ghost
-                    })
-                    .disabled(busy)
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_ssh(&account, on, cx)))
-            };
+            let button =
+                |id: &'static str, label: &'static str, on: bool, cx: &mut Context<Self>| {
+                    let account = account.clone();
+                    crate::design::compact_button(id)
+                        .label(label)
+                        .xsmall()
+                        .with_variant(if on == ssh {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Ghost
+                        })
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_ssh(&account, on, cx)))
+                };
             h_flex()
                 .gap_1()
                 .child(div().text_color(theme.muted_foreground).child("Protocol"))
@@ -735,17 +736,17 @@ impl CloneDialog {
                 format!("Reachable as {}", a.label()),
                 theme.success,
             ),
-            Some(Reachability::Reachable { via: None }) => {
-                (Some(IconName::CircleCheck), "Reachable".into(), theme.success)
-            }
+            Some(Reachability::Reachable { via: None }) => (
+                Some(IconName::CircleCheck),
+                "Reachable".into(),
+                theme.success,
+            ),
             Some(Reachability::NotFound) => (
                 Some(IconName::CircleX),
                 "Not found, or no signed-in account has access".into(),
                 theme.danger,
             ),
-            Some(Reachability::Error(err)) => {
-                (Some(IconName::CircleX), err.clone(), theme.danger)
-            }
+            Some(Reachability::Error(err)) => (Some(IconName::CircleX), err.clone(), theme.danger),
         };
         Some(
             h_flex()
@@ -913,9 +914,8 @@ impl Render for CloneDialog {
                                 .child(Spinner::new().small())
                                 .into_any_element(),
                         ),
-                        Some(Err(err)) => children.push(
-                            status(format!("{}: {err}", account.label())).into_any_element(),
-                        ),
+                        Some(Err(err)) => children
+                            .push(status(format!("{}: {err}", account.label())).into_any_element()),
                         Some(Ok(_)) => {}
                     }
                 }
@@ -1049,7 +1049,10 @@ impl Render for CloneDialog {
                             .small()
                             .primary()
                             .disabled(
-                                busy || matches!(self.check, Some((_, Some(Reachability::NotFound)))),
+                                busy || matches!(
+                                    self.check,
+                                    Some((_, Some(Reachability::NotFound)))
+                                ),
                             )
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.clone_repo(window, cx)),
@@ -1079,10 +1082,8 @@ mod tests {
             gpui_kit::init(cx);
             crate::design::init(cx);
         });
-        let parent = std::env::temp_dir().join(format!(
-            "wisp-clone-ui-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let parent =
+            std::env::temp_dir().join(format!("wisp-clone-ui-{}", uuid::Uuid::new_v4().simple()));
         let mut dialog = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
             let view = cx.new(|cx| {
@@ -1097,7 +1098,11 @@ mod tests {
                 d.accounts = Some(Ok(vec![account.clone()]));
                 d.repos = vec![(
                     account,
-                    Some(Ok(vec![repo("me/alpha"), repo("me/beta"), repo("me/gamma")])),
+                    Some(Ok(vec![
+                        repo("me/alpha"),
+                        repo("me/beta"),
+                        repo("me/gamma"),
+                    ])),
                 )];
                 d.prefs = Prefs::default();
                 d
@@ -1130,9 +1135,7 @@ mod tests {
         assert!(fuzzy_score("zp", "uxsoft/zedpilot").is_some());
         assert!(fuzzy_score("pz", "uxsoft/zedpilot").is_none());
         // Substrings and segment starts beat scattered letters.
-        assert!(
-            fuzzy_score("pilot", "uxsoft/zedpilot") > fuzzy_score("pilot", "a/p-xixlxoxt")
-        );
+        assert!(fuzzy_score("pilot", "uxsoft/zedpilot") > fuzzy_score("pilot", "a/p-xixlxoxt"));
         assert!(fuzzy_score("zed", "uxsoft/zedpilot") > fuzzy_score("zed", "a/fizzled"));
     }
 }
