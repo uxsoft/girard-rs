@@ -408,7 +408,7 @@ fn assistant_ui_preview() {
 #[test]
 #[ignore = "requires Vulkan; writes isolated screenshots under target/wisp-tools-ui-test"]
 fn wisp_tools_ui_preview() {
-    use crate::{settings_dialog::SettingsDialog, store, wisp_tools};
+    use crate::{peers::Scope, settings_dialog::SettingsDialog, store, wisp_tools};
     let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/wisp-tools-ui-test");
     std::fs::create_dir_all(&output).unwrap();
     let temp = tempfile::tempdir().unwrap();
@@ -454,17 +454,23 @@ fn wisp_tools_ui_preview() {
             // A tool's switch turns off only that tool.
             window.click("tool-send_message", cx);
             assert!(!wisp_tools::enabled("send_message", cx));
-            assert!(wisp_tools::any_enabled(cx));
+            assert!(wisp_tools::any_enabled(Scope::Project, cx));
             // The group switch turns off its tools without collapsing it.
             window.click(("tool-group", 0usize), cx);
             assert!(!wisp_tools::enabled("intercom", cx));
             assert!(settings.read(cx).tools_open_contains(0));
             // The other group's tools stay on.
-            assert!(wisp_tools::any_enabled(cx));
+            assert!(wisp_tools::any_enabled(Scope::Project, cx));
             window.click(("tool-group", 1usize), cx);
-            assert!(!wisp_tools::any_enabled(cx));
+            assert!(!wisp_tools::any_enabled(Scope::Project, cx));
+            // Assistant Intercom turns off apart from the project groups.
+            assert!(wisp_tools::any_enabled(Scope::Assistants, cx));
+            window.click(("tool-group", 2usize), cx);
+            assert!(!wisp_tools::any_enabled(Scope::Assistants, cx));
+            window.click(("tool-group", 2usize), cx);
             window.click(("tool-group", 1usize), cx);
             assert!(wisp_tools::enabled("tickets", cx));
+            assert!(wisp_tools::enabled("assistant_intercom", cx));
             window.render_frame(cx);
         })
         .unwrap();

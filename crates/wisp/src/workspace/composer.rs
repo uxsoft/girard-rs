@@ -55,11 +55,16 @@ impl Workspace {
         } else {
             (ctx.mcp_servers, ctx.mcp_skipped) = self.mcp.read(cx).resolved();
         }
-        if r.project_id.is_some()
-            && crate::wisp_tools::any_enabled(cx)
+        let scope = if r.assistant_id.is_some() {
+            Some(crate::peers::Scope::Assistants)
+        } else {
+            r.project_id.as_ref().map(|_| crate::peers::Scope::Project)
+        };
+        if let Some(scope) = scope
+            && crate::wisp_tools::any_enabled(scope, cx)
             && let Some(peers) = &self.peers
         {
-            ctx.mcp_servers.push(peers.mcp_server(&r.id));
+            ctx.mcp_servers.push(peers.mcp_server(&r.id, scope));
         }
         if r.ticket_stage == Some(crate::kanban::Stage::Planning) {
             ctx.agent_context = Some(crate::kanban::PLAN_INSTRUCTIONS.into());

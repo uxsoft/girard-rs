@@ -1,5 +1,6 @@
 //! Answers the session messaging server: which sessions share a project,
-//! and delivering messages between them.
+//! and delivering messages between them. Assistants are answered in
+//! `peer_assistants`.
 
 use futures::StreamExt as _;
 use serde_json::{Value, json};
@@ -7,7 +8,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::{
     kanban::{self, Stage},
-    peers::{self, PeerCall, PeerRequest, PeerServer},
+    peers::{self, PeerCall, PeerRequest, PeerServer, Scope, Sender},
     session::{Delivery, QueuedMessage},
     store::{ChatItem, ChatPresentation},
 };
@@ -26,12 +27,13 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             while let Some(PeerRequest {
                 caller,
+                scope,
                 call,
                 reply,
             }) = rx.next().await
             {
                 let result = this
-                    .update(cx, |this, cx| this.peer_call(&caller, call, cx))
+                    .update(cx, |this, cx| this.peer_call(&caller, scope, call, cx))
                     .unwrap_or_else(|_| Err("Wisp is closing.".into()));
                 reply.send(result).ok();
             }
@@ -43,6 +45,7 @@ impl Workspace {
     fn peer_call(
         &mut self,
         caller: &str,
+        scope: Scope,
         call: PeerCall,
         cx: &mut Context<Self>,
     ) -> Result<Value, String> {
@@ -53,6 +56,11 @@ impl Workspace {
             .cloned()
             .ok_or("Your session is no longer open in Wisp.")?;
         let caller_record = &caller_session.read(cx).record;
+        match (scope, caller_record.assistant_id.is_some()) {
+            (Scope::Assistants, true) => return self.assistant_call(&caller_session, call, cx),
+            (Scope::Project, false) => {}
+            _ => return Err("This tool is not available to your session.".into()),
+        }
         let project_id = caller_record
             .project_id
             .clone()
@@ -64,47 +72,72 @@ impl Workspace {
                 peers.iter().map(|s| self.peer_entry(s, cx)).collect(),
             )),
             PeerCall::Send { to, message } => {
-                let targets: Vec<(String, Option<Entity<Session>>)> =
-                    if to.iter().any(|id| id == "all") {
-                        peers
-                            .iter()
-                            .map(|s| (s.read(cx).id().to_string(), Some(s.clone())))
-                            .collect()
-                    } else {
-                        to.into_iter()
-                            .map(|id| {
-                                let session = peers.iter().find(|s| s.read(cx).id() == id).cloned();
-                                (id, session)
-                            })
-                            .collect()
-                    };
-                if targets.is_empty() {
-                    return Err("There are no other sessions in this project.".into());
-                }
-                let results = targets
-                    .into_iter()
-                    .map(|(id, session)| {
-                        let result = match session {
-                            Some(session) => self.deliver_peer_message(
-                                &session,
-                                &from_label,
-                                Some(caller),
-                                &message,
-                                cx,
-                            ),
-                            None if id == caller => Err("That is your own session.".into()),
-                            None => Err("No such session in this project.".into()),
-                        };
-                        match result {
-                            Ok(delivery) => json!({ "id": id, "result": delivery_name(delivery) }),
-                            Err(error) => json!({ "id": id, "result": "error", "error": error }),
-                        }
-                    })
-                    .collect();
-                Ok(Value::Array(results))
+                let from = Sender::Session {
+                    name: &from_label,
+                    id: caller,
+                };
+                self.send_to_peers(&peers, to, from, &message, cx)
             }
             call => self.ticket_call(&project_id, call, cx),
         }
+    }
+
+    /// Delivers `message` to the sessions of `peers` that `to` names, or to
+    /// all of them for "all", with a result per target.
+    pub(super) fn send_to_peers(
+        &self,
+        peers: &[Entity<Session>],
+        to: Vec<String>,
+        from: Sender,
+        message: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<Value, String> {
+        let (caller, assistants) = match from {
+            Sender::Session { id, .. } => (id, false),
+            Sender::Assistant { id, .. } => (id, true),
+            Sender::Wisp => ("", false),
+        };
+        let targets: Vec<(String, Option<Entity<Session>>)> = if to.iter().any(|id| id == "all") {
+            peers
+                .iter()
+                .map(|s| (s.read(cx).id().to_string(), Some(s.clone())))
+                .collect()
+        } else {
+            to.into_iter()
+                .map(|id| {
+                    let session = peers.iter().find(|s| s.read(cx).id() == id).cloned();
+                    (id, session)
+                })
+                .collect()
+        };
+        if targets.is_empty() {
+            return Err(if assistants {
+                "There are no other assistants."
+            } else {
+                "There are no other sessions in this project."
+            }
+            .into());
+        }
+        let results = targets
+            .into_iter()
+            .map(|(id, session)| {
+                let result = match session {
+                    Some(session) if assistants => {
+                        self.deliver_to_assistant(&session, from, message, cx)
+                    }
+                    Some(session) => self.deliver_peer_message(&session, from, message, cx),
+                    None if id == caller && assistants => Err("That is you.".into()),
+                    None if id == caller => Err("That is your own session.".into()),
+                    None if assistants => Err("No such assistant.".into()),
+                    None => Err("No such session in this project.".into()),
+                };
+                match result {
+                    Ok(delivery) => json!({ "id": id, "result": delivery_name(delivery) }),
+                    Err(error) => json!({ "id": id, "result": "error", "error": error }),
+                }
+            })
+            .collect();
+        Ok(Value::Array(results))
     }
 
     /// The sessions of `project_id` that can receive messages, except `caller`.
@@ -126,8 +159,6 @@ impl Workspace {
             "ticket"
         } else if r.project_master {
             "master"
-        } else if r.assistant_id.is_some() {
-            "agent"
         } else {
             "chat"
         };
@@ -135,12 +166,7 @@ impl Workspace {
             "id": r.id,
             "title": r.title,
             "kind": kind,
-            "status": match s.status() {
-                Status::Idle => "idle",
-                Status::Working => "working",
-                Status::NeedsInput => "needs_input",
-                Status::Error => "error",
-            },
+            "status": status_name(s.status()),
             "cwd": r.cwd,
         });
         if let Some(ticket) = ticket {
@@ -151,30 +177,21 @@ impl Workspace {
         if let Some(plan) = session_plan(r) {
             entry["plan"] = peers::excerpt(&plan, 1500).into();
         }
-        if let Some(request) = r.items.iter().rev().find_map(|i| match i {
-            ChatItem::User { text, .. } | ChatItem::ImplementationRequest { text } => Some(text),
-            _ => None,
-        }) {
-            entry["last_request"] = peers::excerpt(peers::message_body(request), 300).into();
+        if let Some(request) = last_request(r) {
+            entry["last_request"] = request.into();
         }
         entry
     }
 
-    /// Delivers `body` to `target` from session `from_id` (or Wisp itself).
+    /// Delivers `body` to `target` from `from`.
     pub(super) fn deliver_peer_message(
         &self,
         target: &Entity<Session>,
-        from_label: &str,
-        from_id: Option<&str>,
+        from: Sender,
         body: &str,
         cx: &mut Context<Self>,
     ) -> Result<Delivery, String> {
-        let message = QueuedMessage {
-            text: format!("{}\n{body}", peers::message_header(from_label, from_id)),
-            presentation: Some(ChatPresentation::SessionMessage {
-                from: from_label.to_string(),
-            }),
-        };
+        let message = peer_message(from, body);
         let spawn = self.spawn_context(target, cx);
         if !target.read(cx).is_busy()
             && let Err(error) = &spawn
@@ -206,7 +223,7 @@ your current task.",
             if session.read(cx).read_only() {
                 continue;
             }
-            if let Err(error) = self.deliver_peer_message(&session, "Wisp", None, &body, cx) {
+            if let Err(error) = self.deliver_peer_message(&session, Sender::Wisp, &body, cx) {
                 let title = session.read(cx).record.title.clone();
                 window
                     .push_notification(format!("Could not ask \"{title}\" to rebase: {error}"), cx);
@@ -226,6 +243,35 @@ fn rebase_targets<'a>(
             && t.project_id == merged.project_id
             && !t.deletion_pending
             && matches!(t.stage, Stage::Planning | Stage::InProgress)
+    })
+}
+
+/// `body` as delivered from `from`: headed for the agent, labelled in the chat.
+pub(super) fn peer_message(from: Sender, body: &str) -> QueuedMessage {
+    QueuedMessage {
+        text: format!("{}\n{body}", peers::message_header(from)),
+        presentation: Some(ChatPresentation::SessionMessage {
+            from: from.name().to_string(),
+        }),
+    }
+}
+
+pub(super) fn status_name(status: Status) -> &'static str {
+    match status {
+        Status::Idle => "idle",
+        Status::Working => "working",
+        Status::NeedsInput => "needs_input",
+        Status::Error => "error",
+    }
+}
+
+/// The session's latest request, shortened, without a message header.
+pub(super) fn last_request(r: &store::SessionRecord) -> Option<String> {
+    r.items.iter().rev().find_map(|i| match i {
+        ChatItem::User { text, .. } | ChatItem::ImplementationRequest { text } => {
+            Some(peers::excerpt(peers::message_body(text), 300))
+        }
+        _ => None,
     })
 }
 

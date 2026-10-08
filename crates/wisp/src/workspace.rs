@@ -518,5 +518,6 @@ mod completion;
 
 mod pickers;
 
+mod peer_assistants;
 mod peer_tickets;
 mod peers;

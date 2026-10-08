@@ -652,7 +652,7 @@ fn persistent_assistant_context_resume_and_history_work_for_every_harness(cx: &m
 fn failed_or_stopped_turn_does_not_automatically_resume_assistant_queue(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let _data = TestDataDir::new(temp.path().into());
-    let project = ProjectRecord::new("Agent".into(), temp.path().into());
+    let project = ProjectRecord::new("Assistant".into(), temp.path().into());
     let mut record = SessionRecord::new(&project, SessionDefaults::default());
     record.assistant_id = Some("assistant".into());
     let session = cx.new(|cx| Session::new(record, cx));
@@ -664,6 +664,30 @@ fn failed_or_stopped_turn_does_not_automatically_resume_assistant_queue(cx: &mut
         s.queue_ready = true;
         s.stop(cx);
         assert!(!s.can_continue_queue());
+    });
+}
+
+#[gpui_kit::test]
+fn enqueued_messages_wait_for_the_workspace_to_send_them(cx: &mut TestAppContext) {
+    use crate::{session::QueuedMessage, store::ChatPresentation};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().into());
+    let project = ProjectRecord::new("Assistant".into(), temp.path().into());
+    let mut record = SessionRecord::new(&project, SessionDefaults::default());
+    record.assistant_id = Some("assistant".into());
+    let session = cx.new(|cx| Session::new(record, cx));
+    session.update(cx, |s, cx| {
+        assert!(!s.can_continue_queue());
+        s.enqueue(
+            QueuedMessage {
+                text: "[Wisp message from assistant \"A\" (id a)]\nHello".into(),
+                presentation: Some(ChatPresentation::SessionMessage { from: "A".into() }),
+            },
+            cx,
+        );
+        assert!(!s.is_busy());
+        assert_eq!(s.queue.len(), 1);
+        assert!(s.can_continue_queue());
     });
 }
 

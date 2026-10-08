@@ -1,5 +1,6 @@
 //! A loopback MCP server through which agents see the other sessions of
-//! their project, message them, and work with the project's Kanban tickets.
+//! their project, message them, and work with the project's Kanban tickets,
+//! and through which assistants see and message each other.
 //! Each session reaches it at its own URL,
 //! so a call always knows which session made it.
 
@@ -32,19 +33,30 @@ pub const MAX_DESCRIPTION_CHARS: usize = 20_000;
 
 const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
+/// Which sessions a set of tools is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    /// Sessions of a project: Master, tickets and chats.
+    Project,
+    /// Persistent assistants, outside any project.
+    Assistants,
+}
+
 /// A set of tools that settings turn on or off together.
 pub struct ToolGroup {
     pub id: &'static str,
     pub name: &'static str,
     pub description: &'static str,
+    pub scope: Scope,
     pub tools: &'static [&'static str],
 }
 
-pub const TOOL_GROUPS: [ToolGroup; 2] = [
+pub const TOOL_GROUPS: [ToolGroup; 3] = [
     ToolGroup {
         id: "intercom",
         name: "Agent Intercom",
         description: "Let agents see the other sessions in their project and message them.",
+        scope: Scope::Project,
         tools: &["list_sessions", "send_message"],
     },
     ToolGroup {
@@ -52,7 +64,15 @@ pub const TOOL_GROUPS: [ToolGroup; 2] = [
         name: "Kanban Tickets",
         description: "Let agents see their project's Kanban board and add or edit To Do tickets. \
 Moving tickets stays with you.",
+        scope: Scope::Project,
         tools: &["list_tickets", "create_ticket", "edit_ticket"],
+    },
+    ToolGroup {
+        id: "assistant_intercom",
+        name: "Assistant Intercom",
+        description: "Let assistants see each other and message one another.",
+        scope: Scope::Assistants,
+        tools: &["list_assistants", "send_assistant_message"],
     },
 ];
 
@@ -60,21 +80,41 @@ Moving tickets stays with you.",
 /// server. A tool is offered when neither it nor its group is in the set.
 pub type DisabledTools = Arc<RwLock<BTreeSet<String>>>;
 
-/// The tools `disabled` leaves on, in [`TOOL_GROUPS`] order.
-pub fn enabled_tools(disabled: &BTreeSet<String>) -> Vec<&'static str> {
+/// The tools of `scope` that `disabled` leaves on, in [`TOOL_GROUPS`] order.
+pub fn enabled_tools(disabled: &BTreeSet<String>, scope: Scope) -> Vec<&'static str> {
     TOOL_GROUPS
         .iter()
-        .filter(|g| !disabled.contains(g.id))
+        .filter(|g| g.scope == scope && !disabled.contains(g.id))
         .flat_map(|g| g.tools.iter().copied())
         .filter(|tool| !disabled.contains(*tool))
         .collect()
 }
 
-fn enabled_now(disabled: &DisabledTools) -> Vec<&'static str> {
-    enabled_tools(&disabled.read().unwrap_or_else(|e| e.into_inner()))
+fn enabled_now(disabled: &DisabledTools, scope: Scope) -> Vec<&'static str> {
+    enabled_tools(&disabled.read().unwrap_or_else(|e| e.into_inner()), scope)
 }
 
 fn instructions(tools: &[&str]) -> String {
+    let list = tools.contains(&"list_assistants");
+    let send = tools.contains(&"send_assistant_message");
+    if list || send {
+        let mut text = String::from("Wisp runs other persistent assistants alongside you.");
+        match (list, send) {
+            (true, true) => text.push_str(
+                " Use list_assistants to see who they are and what they are doing, and \
+send_assistant_message to message them; a message reaches the assistant immediately, \
+interrupting its turn if needed.",
+            ),
+            (true, false) => {
+                text.push_str(" Use list_assistants to see who they are and what they are doing.")
+            }
+            _ => text.push_str(
+                " Use send_assistant_message to message them; a message reaches the assistant \
+immediately, interrupting its turn if needed.",
+            ),
+        }
+        return text;
+    }
     let list = tools.contains(&"list_sessions");
     let send = tools.contains(&"send_message");
     let mut parts = Vec::new();
@@ -148,6 +188,8 @@ pub enum PeerCall {
 pub struct PeerRequest {
     /// The calling session's id.
     pub caller: String,
+    /// Whose tools the call came through.
+    pub scope: Scope,
     pub call: PeerCall,
     pub reply: oneshot::Sender<Result<Value, String>>,
 }
@@ -185,12 +227,17 @@ impl PeerServer {
         })
     }
 
-    /// The MCP server handed to session `session_id`'s harness.
-    pub fn mcp_server(&self, session_id: &str) -> McpServer {
+    /// The MCP server handed to session `session_id`'s harness, offering
+    /// the tools of `scope`.
+    pub fn mcp_server(&self, session_id: &str, scope: Scope) -> McpServer {
+        let path = match scope {
+            Scope::Project => "mcp",
+            Scope::Assistants => "mcp/assistant",
+        };
         McpServer {
             name: SERVER_NAME.into(),
             transport: McpTransport::Http {
-                url: format!("{}/mcp/{session_id}", self.base_url),
+                url: format!("{}/{path}/{session_id}", self.base_url),
                 headers: vec![("Authorization".into(), format!("Bearer {}", self.secret))],
             },
         }
@@ -207,7 +254,11 @@ fn router(secret: String, tx: PeerSender, disabled: DisabledTools) -> Router {
     Router::new()
         .route(
             "/mcp/{session_id}",
-            post(mcp).get(not_allowed).delete(not_allowed),
+            post(project_mcp).get(not_allowed).delete(not_allowed),
+        )
+        .route(
+            "/mcp/assistant/{session_id}",
+            post(assistant_mcp).get(not_allowed).delete(not_allowed),
         )
         .with_state(Arc::new(AppState {
             secret,
@@ -220,9 +271,28 @@ async fn not_allowed() -> StatusCode {
     StatusCode::METHOD_NOT_ALLOWED
 }
 
+async fn project_mcp(
+    state: State<Arc<AppState>>,
+    session_id: Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    mcp(state, session_id, Scope::Project, headers, body).await
+}
+
+async fn assistant_mcp(
+    state: State<Arc<AppState>>,
+    session_id: Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    mcp(state, session_id, Scope::Assistants, headers, body).await
+}
+
 async fn mcp(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
+    scope: Scope,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -248,11 +318,13 @@ async fn mcp(
         Value::Array(batch) => {
             let mut replies = Vec::new();
             for message in batch {
-                replies.extend(handle_rpc(message, &session_id, &state.tx, &state.disabled).await);
+                replies.extend(
+                    handle_rpc(message, &session_id, scope, &state.tx, &state.disabled).await,
+                );
             }
             (!replies.is_empty()).then_some(Value::Array(replies))
         }
-        message => handle_rpc(message, &session_id, &state.tx, &state.disabled).await,
+        message => handle_rpc(message, &session_id, scope, &state.tx, &state.disabled).await,
     };
     match reply {
         Some(reply) => axum::Json(reply).into_response(),
@@ -260,11 +332,12 @@ async fn mcp(
     }
 }
 
-/// Answers one JSON-RPC message from session `caller`; `None` for
-/// notifications and responses, which get no reply.
+/// Answers one JSON-RPC message from session `caller` through the tools of
+/// `scope`; `None` for notifications and responses, which get no reply.
 pub async fn handle_rpc(
     message: Value,
     caller: &str,
+    scope: Scope,
     tx: &PeerSender,
     disabled: &DisabledTools,
 ) -> Option<Value> {
@@ -283,13 +356,13 @@ pub async fn handle_rpc(
                     "protocolVersion": version,
                     "capabilities": { "tools": {} },
                     "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
-                    "instructions": instructions(&enabled_now(disabled)),
+                    "instructions": instructions(&enabled_now(disabled, scope)),
                 }),
             )
         }
         "ping" => result(id, json!({})),
         "tools/list" => {
-            let tools: Vec<Value> = enabled_now(disabled)
+            let tools: Vec<Value> = enabled_now(disabled, scope)
                 .into_iter()
                 .map(tool_definition)
                 .collect();
@@ -298,12 +371,14 @@ pub async fn handle_rpc(
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            let known = TOOL_GROUPS.iter().any(|g| g.tools.contains(&name));
-            let outcome = if known && !enabled_now(disabled).contains(&name) {
+            let group = TOOL_GROUPS.iter().find(|g| g.tools.contains(&name));
+            let outcome = if group.is_some_and(|g| g.scope != scope) {
+                Err(format!("Unknown tool: {name}"))
+            } else if group.is_some() && !enabled_now(disabled, scope).contains(&name) {
                 Err("This tool is turned off in Wisp settings.".into())
             } else {
                 match parse_call(name, &args) {
-                    Ok(call) => request(caller, call, tx).await,
+                    Ok(call) => request(caller, scope, call, tx).await,
                     Err(e) => Err(e),
                 }
             };
@@ -318,13 +393,22 @@ pub fn tool_description(name: &str) -> &'static str {
     match name {
         "list_sessions" => {
             "List the other live agent sessions in this Wisp project: their id, title, kind \
-    (ticket, master, chat, agent), Kanban stage, status, branch and what they are working on \
+    (ticket, master, chat), Kanban stage, status, branch and what they are working on \
     (ticket description, plan, latest request)."
         }
         "send_message" => {
             "Send a message to other sessions of this project. It is delivered immediately: \
     injected into a running turn (or interrupting it), or starting a turn if the session is \
     idle. Use session ids from list_sessions, or \"all\" for every listed session."
+        }
+        "list_assistants" => {
+            "List the other Wisp assistants: their id, name, status, repository folder, a \
+    summary of their instructions and their latest request."
+        }
+        "send_assistant_message" => {
+            "Send a message to other Wisp assistants. It is delivered immediately: injected \
+    into a running turn (or interrupting it), or starting a turn if the assistant is idle. Use \
+    assistant ids from list_assistants, or \"all\" for every listed assistant."
         }
         "list_tickets" => {
             "List this project's Kanban tickets in board order: their id, title, stage (todo, \
@@ -346,13 +430,17 @@ pub fn tool_description(name: &str) -> &'static str {
 
 fn tool_definition(name: &str) -> Value {
     let input_schema = match name {
-        "send_message" => json!({
+        "send_message" | "send_assistant_message" => json!({
             "type": "object",
             "properties": {
                 "to": {
                     "type": "array",
                     "items": { "type": "string" },
-                    "description": "Session ids, or [\"all\"].",
+                    "description": if name == "send_message" {
+                        "Session ids, or [\"all\"]."
+                    } else {
+                        "Assistant ids, or [\"all\"]."
+                    },
                 },
                 "message": {
                     "type": "string",
@@ -403,8 +491,8 @@ fn tool_definition(name: &str) -> Value {
 
 fn parse_call(name: &str, args: &Value) -> Result<PeerCall, String> {
     match name {
-        "list_sessions" => Ok(PeerCall::List),
-        "send_message" => {
+        "list_sessions" | "list_assistants" => Ok(PeerCall::List),
+        "send_message" | "send_assistant_message" => {
             let to = match args.get("to") {
                 Some(Value::String(id)) => vec![id.clone()],
                 Some(Value::Array(ids)) => ids
@@ -414,7 +502,12 @@ fn parse_call(name: &str, args: &Value) -> Result<PeerCall, String> {
                 _ => Vec::new(),
             };
             if to.is_empty() {
-                return Err("`to` needs at least one session id, or \"all\".".into());
+                let whom = if name == "send_message" {
+                    "session"
+                } else {
+                    "assistant"
+                };
+                return Err(format!("`to` needs at least one {whom} id, or \"all\"."));
             }
             let message = args
                 .get("message")
@@ -494,10 +587,16 @@ fn text_arg(args: &Value, key: &str, max: usize) -> Result<Option<String>, Strin
     Ok(Some(text.to_string()))
 }
 
-async fn request(caller: &str, call: PeerCall, tx: &PeerSender) -> Result<Value, String> {
+async fn request(
+    caller: &str,
+    scope: Scope,
+    call: PeerCall,
+    tx: &PeerSender,
+) -> Result<Value, String> {
     let (reply, response) = oneshot::channel();
     tx.unbounded_send(PeerRequest {
         caller: caller.to_string(),
+        scope,
         call,
         reply,
     })
@@ -530,14 +629,36 @@ fn error(id: Value, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
+/// Who a delivered message is from.
+#[derive(Clone, Copy, Debug)]
+pub enum Sender<'a> {
+    Session { name: &'a str, id: &'a str },
+    Assistant { name: &'a str, id: &'a str },
+    Wisp,
+}
+
+impl Sender<'_> {
+    /// The sender's name, as the chat shows it.
+    pub fn name(&self) -> &str {
+        match self {
+            Sender::Session { name, .. } | Sender::Assistant { name, .. } => name,
+            Sender::Wisp => "Wisp",
+        }
+    }
+}
+
 /// The first line of a delivered message, naming its sender for the agent.
-pub fn message_header(from_label: &str, from_id: Option<&str>) -> String {
-    match from_id {
-        Some(id) => format!(
-            "[Wisp message from session \"{from_label}\" (id {id}). Reply with the {SERVER_NAME} \
+pub fn message_header(from: Sender) -> String {
+    match from {
+        Sender::Session { name, id } => format!(
+            "[Wisp message from session \"{name}\" (id {id}). Reply with the {SERVER_NAME} \
 send_message tool if a response is needed.]"
         ),
-        None => format!("[Wisp message from {from_label}]"),
+        Sender::Assistant { name, id } => format!(
+            "[Wisp message from assistant \"{name}\" (id {id}). Reply with the {SERVER_NAME} \
+send_assistant_message tool if a response is needed.]"
+        ),
+        Sender::Wisp => "[Wisp message from Wisp]".into(),
     }
 }
 
