@@ -84,6 +84,14 @@ impl Session {
         self.steer_running(ix, cx);
     }
 
+    /// Queues `message` to be sent once the session can start a turn; the
+    /// workspace sends it then (see `Workspace::refresh_assistants`).
+    pub fn enqueue(&mut self, message: QueuedMessage, cx: &mut Context<Self>) {
+        self.queue.push(message);
+        self.queue_ready = true;
+        self.changed(cx);
+    }
+
     /// Delivers a message from another session (or Wisp) right away: steered
     /// into the running turn, or starting a turn when idle. `spawn` is only
     /// needed to start a turn.
@@ -229,7 +237,7 @@ impl Session {
             self.changed(cx);
             return;
         }
-        if self.record.agent_id.is_none()
+        if self.record.assistant_id.is_none()
             && !self.record.project_master
             && self.record.ticket_stage.is_none()
             && self

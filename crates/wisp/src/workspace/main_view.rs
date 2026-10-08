@@ -54,16 +54,16 @@ impl Workspace {
                 .gap_3()
                 .text_color(theme.muted_foreground)
                 .child(app_logo(px(80.)))
-                .child("Create an agent or project to start chatting")
+                .child("Create an assistant or project to start chatting")
                 .child(
                     h_flex()
                         .gap_2()
                         .child(
-                            crate::design::button("empty-agent")
-                                .label("New agent")
+                            crate::design::button("empty-assistant")
+                                .label("New assistant")
                                 .secondary()
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_agent_picker(window, cx)
+                                    this.open_assistant_picker(window, cx)
                                 })),
                         )
                         .child(
@@ -94,10 +94,10 @@ impl Workspace {
         let busy = s.is_busy();
         let queue = s.queue.clone();
         let status = s.status();
-        let agent_id = s.record.agent_id.clone();
-        let title = agent_id
+        let assistant_id = s.record.assistant_id.clone();
+        let title = assistant_id
             .as_ref()
-            .and_then(|id| self.agents.read(cx).entry_for(id))
+            .and_then(|id| self.assistants.read(cx).entry_for(id))
             .and_then(|e| e.snapshot.as_ref())
             .map(|s| s.config.name.clone())
             .unwrap_or_else(|| s.record.title.clone());
@@ -161,15 +161,15 @@ impl Workspace {
                         .child(status_text),
                 )
             })
-            .when_some(agent_id, |d, id| {
+            .when_some(assistant_id, |d, id| {
                 d.child(
-                    crate::design::button("agent-config")
+                    crate::design::button("assistant-config")
                         .icon(IconName::Settings)
                         .small()
                         .ghost()
-                        .tooltip("Agent settings")
+                        .tooltip("Assistant settings")
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_agent_settings(id.clone(), window, cx)
+                            this.open_assistant_settings(id.clone(), window, cx)
                         })),
                 )
             })

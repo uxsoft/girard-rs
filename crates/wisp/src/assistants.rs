@@ -1,4 +1,4 @@
-//! Portable agent files, local registration, and serialized background Git sync.
+//! Portable assistant files, local registration, and serialized background Git sync.
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
@@ -23,7 +23,7 @@ const DEFAULT_INSTRUCTIONS: &str = "You are a persistent assistant. Maintain you
 const DEFAULT_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect x="8" y="12" width="48" height="40" rx="14" fill="#9a5800"/><path d="M24 30v4m16-4v4M25 42h14M32 6v6" stroke="#fff2db" stroke-width="4" stroke-linecap="round"/></svg>"##;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct AgentConfig {
+pub struct AssistantConfig {
     pub name: String,
     #[serde(default)]
     pub harness: HarnessKind,
@@ -36,7 +36,7 @@ pub struct AgentConfig {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct AgentRecord {
+pub struct AssistantRecord {
     pub id: String,
     pub path: PathBuf,
     pub session_id: String,
@@ -46,7 +46,7 @@ pub struct AgentRecord {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
-    pub config: AgentConfig,
+    pub config: AssistantConfig,
     pub instructions: String,
     pub mcp: McpFile,
     pub files: Vec<String>,
@@ -57,8 +57,8 @@ pub struct Snapshot {
     pub icon_error: Option<String>,
 }
 
-pub struct AgentEntry {
-    pub record: AgentRecord,
+pub struct AssistantEntry {
+    pub record: AssistantRecord,
     pub snapshot: Option<Snapshot>,
     pub error: Option<String>,
     pub sync_status: String,
@@ -71,8 +71,13 @@ pub struct AgentEntry {
     _mcp_subscription: Subscription,
 }
 
-pub struct AgentHub {
-    pub entries: Vec<AgentEntry>,
+/// Where new assistant checkouts go by default.
+pub fn checkouts_dir() -> PathBuf {
+    store::data_dir().join("assistants")
+}
+
+pub struct AssistantHub {
+    pub entries: Vec<AssistantEntry>,
     _monitor: Task<()>,
 }
 
@@ -88,7 +93,7 @@ struct Scan {
     status: String,
 }
 
-impl AgentHub {
+impl AssistantHub {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let entries = load_registry()
             .into_iter()
@@ -109,13 +114,15 @@ impl AgentHub {
         }
     }
 
-    fn entry(record: AgentRecord, cx: &mut Context<Self>) -> AgentEntry {
+    fn entry(record: AssistantRecord, cx: &mut Context<Self>) -> AssistantEntry {
         let path = record.path.join("mcp.json");
-        let namespace = format!("agent.{}", record.id);
-        let mcp = cx.new(|cx| McpHub::scoped(path, namespace, cx));
+        let namespace = format!("assistant.{}", record.id);
+        // Secrets were kept under `agent.<id>` before agents became assistants.
+        let legacy = format!("agent.{}", record.id);
+        let mcp = cx.new(|cx| McpHub::scoped(path, namespace, Some(legacy), cx));
         let id = record.id.clone();
         let subscription = cx.observe(&mcp, move |this, _, cx| this.request_sync(&id, false, cx));
-        AgentEntry {
+        AssistantEntry {
             snapshot: None,
             error: None,
             sync_status: "Fetching…".into(),
@@ -130,11 +137,11 @@ impl AgentHub {
         }
     }
 
-    pub fn entry_for(&self, id: &str) -> Option<&AgentEntry> {
+    pub fn entry_for(&self, id: &str) -> Option<&AssistantEntry> {
         self.entries.iter().find(|e| e.record.id == id)
     }
 
-    pub fn add(&mut self, record: AgentRecord, cx: &mut Context<Self>) -> Result<()> {
+    pub fn add(&mut self, record: AssistantRecord, cx: &mut Context<Self>) -> Result<()> {
         let mut registry = read_registry()?;
         registry.retain(|r| r.id != record.id);
         registry.push(record.clone());
@@ -209,7 +216,7 @@ impl AgentHub {
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
         let Some(entry) = self.entries.iter_mut().find(|e| e.record.id == id) else {
-            return Task::ready(Err(anyhow::anyhow!("Agent no longer exists")));
+            return Task::ready(Err(anyhow::anyhow!("Assistant no longer exists")));
         };
         let path = entry.record.path.clone();
         let worker = entry.worker.clone();
@@ -221,14 +228,14 @@ impl AgentHub {
         cx.spawn(async move |this, cx| {
             ensure!(
                 !busy,
-                "Wait for the agent and repository sync to finish before saving."
+                "Wait for the assistant and repository sync to finish before saving."
             );
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     let _guard = worker
                         .lock()
-                        .map_err(|_| anyhow::anyhow!("Agent sync lock poisoned"))?;
+                        .map_err(|_| anyhow::anyhow!("Assistant sync lock poisoned"))?;
                     if let Some(text) = &text {
                         validate_edit(&path, &relative, text)?;
                     } else {
@@ -311,12 +318,15 @@ impl AgentHub {
     }
 }
 
+mod migration;
+pub use migration::migrate_legacy;
 mod registry;
 pub use registry::load_registry;
 use registry::read_registry;
 use registry::save_registry;
 mod files;
 pub use files::initialize;
+use files::migrate_repository;
 pub use files::read_snapshot;
 #[cfg(test)]
 use files::read_snapshot_in;
@@ -328,7 +338,7 @@ pub use icons::render_icon;
 
 /// A cached PNG preview of an SVG icon; errors if the SVG is invalid.
 pub fn preview_icon(svg: &[u8]) -> Result<PathBuf> {
-    cache_icon(svg, &store::data_dir().join("agent-icons"))
+    cache_icon(svg, &store::data_dir().join("assistant-icons"))
 }
 mod sync;
 use sync::scan;

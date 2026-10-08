@@ -1,4 +1,4 @@
-//! Agent configuration editor; files are the source of truth.
+//! Assistant configuration editor; files are the source of truth.
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
@@ -15,7 +15,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::{
-    agents::{self, AgentConfig, AgentHub},
+    assistants::{self, AssistantConfig, AssistantHub},
     mcp::{McpHub, McpServerConfig},
     mcp_settings::McpSettings,
 };
@@ -29,18 +29,18 @@ const TABS: [&str; 6] = [
     "Repository",
 ];
 
-pub enum AgentSettingsEvent {
-    /// Ask the agent for icon options (see [`icon_request`]).
+pub enum AssistantSettingsEvent {
+    /// Ask the assistant for icon options (see [`icon_request`]).
     GenerateIcon(String),
     Remove,
 }
 
-/// Where the agent writes icon options, inside its repository. Kept out of
+/// Where the assistant writes icon options, inside its repository. Kept out of
 /// Git through `.git/info/exclude`, so sync never commits them.
 pub const ICON_OPTIONS_DIR: &str = ".icon-options";
 const ICON_OPTIONS: usize = 4;
 
-/// The request that makes the agent draw icon options without touching
+/// The request that makes the assistant draw icon options without touching
 /// its current icon.
 pub fn icon_request(prompt: &str) -> String {
     format!(
@@ -56,15 +56,17 @@ pub fn icon_request(prompt: &str) -> String {
 /// Generating icon options and picking one.
 enum IconGen {
     Idle,
-    /// Waiting for the agent's turn; `started` once it went busy.
-    Generating { started: bool },
+    /// Waiting for the assistant's turn; `started` once it went busy.
+    Generating {
+        started: bool,
+    },
     /// SVG files and their PNG previews.
     Options(Vec<(PathBuf, PathBuf)>),
     Failed(String),
 }
 
-pub struct AgentSettings {
-    hub: Entity<AgentHub>,
+pub struct AssistantSettings {
+    hub: Entity<AssistantHub>,
     global_mcp: Entity<McpHub>,
     id: String,
     tab: usize,
@@ -83,9 +85,9 @@ pub struct AgentSettings {
     _subscriptions: Vec<Subscription>,
 }
 
-impl EventEmitter<AgentSettingsEvent> for AgentSettings {}
+impl EventEmitter<AssistantSettingsEvent> for AssistantSettings {}
 
-impl Drop for AgentSettings {
+impl Drop for AssistantSettings {
     /// Closing the dialog with options on show discards them. Options still
     /// being generated stay, to be picked when the dialog opens again.
     fn drop(&mut self) {
@@ -97,7 +99,7 @@ impl Drop for AgentSettings {
     }
 }
 
-fn agent_busy(hub: &Entity<AgentHub>, id: &str, cx: &App) -> bool {
+fn assistant_busy(hub: &Entity<AssistantHub>, id: &str, cx: &App) -> bool {
     hub.read(cx).entry_for(id).is_some_and(|a| a.busy)
 }
 
@@ -106,7 +108,7 @@ fn prepare_options_dir(dir: &Path) -> anyhow::Result<()> {
     if dir.exists() {
         std::fs::remove_dir_all(dir)?;
     }
-    let repo = dir.parent().context("agent repository")?;
+    let repo = dir.parent().context("assistant repository")?;
     let exclude = repo.join(".git/info/exclude");
     if repo.join(".git").is_dir() {
         let current = std::fs::read_to_string(&exclude).unwrap_or_default();
@@ -125,24 +127,24 @@ fn prepare_options_dir(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-impl AgentSettings {
+impl AssistantSettings {
     pub fn new(
-        hub: Entity<AgentHub>,
+        hub: Entity<AssistantHub>,
         global_mcp: Entity<McpHub>,
         id: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        // Callers check the agent is registered (see Workspace::open_agent_settings).
-        let agent = hub.read(cx).entry_for(&id).expect("registered agent");
-        let name = agent
+        // Callers check the assistant is registered (see Workspace::open_assistant_settings).
+        let assistant = hub.read(cx).entry_for(&id).expect("registered assistant");
+        let name = assistant
             .snapshot
             .as_ref()
             .map(|s| s.config.name.clone())
             .unwrap_or_default();
-        let original =
-            std::fs::read_to_string(agent.record.path.join("agent.json")).unwrap_or_default();
-        let mcp_hub = agent.mcp.clone();
+        let original = std::fs::read_to_string(assistant.record.path.join("assistant.json"))
+            .unwrap_or_default();
+        let mcp_hub = assistant.mcp.clone();
         let mcp = cx.new(|cx| McpSettings::new(mcp_hub.clone(), cx));
         let subscriptions = vec![
             cx.observe(&hub, |this, _, cx| {
@@ -156,8 +158,9 @@ impl AgentSettings {
             name: cx.new(|cx| InputState::new(window, cx).default_value(name)),
             filename: cx
                 .new(|cx| InputState::new(window, cx).placeholder("skills/my-skill/SKILL.md")),
-            icon_prompt: cx
-                .new(|cx| InputState::new(window, cx).placeholder("Describe your agent’s icon")),
+            icon_prompt: cx.new(|cx| {
+                InputState::new(window, cx).placeholder("Describe your assistant’s icon")
+            }),
             icon_gen: IconGen::Idle,
             chosen_icon: None,
             editor: cx.new(|cx| {
@@ -165,7 +168,7 @@ impl AgentSettings {
                     .auto_grow(12, 20)
                     .default_value(original.clone())
             }),
-            file: "agent.json".into(),
+            file: "assistant.json".into(),
             original,
             error: None,
             saving: false,
@@ -181,7 +184,7 @@ impl AgentSettings {
         if this
             .options_dir(cx)
             .is_some_and(|dir| std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some()))
-            && !agent_busy(&this.hub, &this.id, cx)
+            && !assistant_busy(&this.hub, &this.id, cx)
         {
             this.load_icon_options(cx);
         }
@@ -189,8 +192,8 @@ impl AgentSettings {
     }
 
     fn options_dir(&self, cx: &App) -> Option<PathBuf> {
-        let agent = self.hub.read(cx).entry_for(&self.id)?;
-        Some(agent.record.path.join(ICON_OPTIONS_DIR))
+        let assistant = self.hub.read(cx).entry_for(&self.id)?;
+        Some(assistant.record.path.join(ICON_OPTIONS_DIR))
     }
 
     fn generate_icon(&mut self, cx: &mut Context<Self>) {
@@ -210,8 +213,8 @@ impl AgentSettings {
         }
         self.icon_gen = IconGen::Generating { started: false };
         self.chosen_icon = None;
-        cx.emit(AgentSettingsEvent::GenerateIcon(prompt));
-        // The workspace marks the agent busy as it sends.
+        cx.emit(AssistantSettingsEvent::GenerateIcon(prompt));
+        // The workspace marks the assistant busy as it sends.
         self.watch_icon_turn(cx);
         cx.notify();
     }
@@ -222,12 +225,12 @@ impl AgentSettings {
         cx.notify();
     }
 
-    /// Picks up the options once the agent's turn is over.
+    /// Picks up the options once the assistant's turn is over.
     fn watch_icon_turn(&mut self, cx: &mut Context<Self>) {
         let IconGen::Generating { started } = self.icon_gen else {
             return;
         };
-        if agent_busy(&self.hub, &self.id, cx) {
+        if assistant_busy(&self.hub, &self.id, cx) {
             self.icon_gen = IconGen::Generating { started: true };
         } else if started {
             self.load_icon_options(cx);
@@ -249,7 +252,7 @@ impl AgentSettings {
         let options: Vec<(PathBuf, PathBuf)> = files
             .into_iter()
             .filter_map(|svg| {
-                let png = agents::preview_icon(&std::fs::read(&svg).ok()?).ok()?;
+                let png = assistants::preview_icon(&std::fs::read(&svg).ok()?).ok()?;
                 Some((svg, png))
             })
             .take(ICON_OPTIONS)
@@ -257,7 +260,7 @@ impl AgentSettings {
         self.chosen_icon = None;
         self.icon_gen = if options.is_empty() {
             let _ = std::fs::remove_dir_all(&dir);
-            IconGen::Failed("The agent didn't produce any valid icons. Try again.".into())
+            IconGen::Failed("The assistant didn't produce any valid icons. Try again.".into())
         } else {
             IconGen::Options(options)
         };
@@ -281,7 +284,7 @@ impl AgentSettings {
         let Some((svg, _)) = options.get(ix) else {
             return;
         };
-        let Some(agent) = self.hub.read(cx).entry_for(&self.id) else {
+        let Some(assistant) = self.hub.read(cx).entry_for(&self.id) else {
             return;
         };
         let text = match std::fs::read_to_string(svg) {
@@ -293,7 +296,7 @@ impl AgentSettings {
             }
         };
         let original =
-            std::fs::read_to_string(agent.record.path.join("icon.svg")).unwrap_or_default();
+            std::fs::read_to_string(assistant.record.path.join("icon.svg")).unwrap_or_default();
         self.saving = true;
         self.error = None;
         let task = self.hub.update(cx, |h, cx| {
@@ -411,10 +414,10 @@ impl AgentSettings {
             cx.notify();
             return;
         }
-        let Some(agent) = self.hub.read(cx).entry_for(&self.id) else {
+        let Some(assistant) = self.hub.read(cx).entry_for(&self.id) else {
             return;
         };
-        let result = agents::safe_file(&agent.record.path, &file).and_then(|path| {
+        let result = assistants::safe_file(&assistant.record.path, &file).and_then(|path| {
             match std::fs::read_to_string(path) {
                 Ok(text) => Ok(text),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
@@ -425,8 +428,8 @@ impl AgentSettings {
             Ok(text) => {
                 self.file = file;
                 self.original = text.clone();
-                if self.file == "agent.json"
-                    && let Ok(config) = serde_json::from_str::<AgentConfig>(&text)
+                if self.file == "assistant.json"
+                    && let Ok(config) = serde_json::from_str::<AssistantConfig>(&text)
                 {
                     self.name
                         .update(cx, |n, cx| n.set_value(config.name, window, cx));
@@ -444,8 +447,8 @@ impl AgentSettings {
         if self.editor.read(cx).value().as_ref() != self.original {
             return true;
         }
-        if self.file == "agent.json"
-            && let Ok(config) = serde_json::from_str::<AgentConfig>(&self.original)
+        if self.file == "assistant.json"
+            && let Ok(config) = serde_json::from_str::<AssistantConfig>(&self.original)
         {
             return self.name.read(cx).value().trim() != config.name;
         }
@@ -466,7 +469,7 @@ impl AgentSettings {
         self.tab = tab;
         self.show_source = tab != 0;
         match tab {
-            0 => self.load("agent.json".into(), window, cx),
+            0 => self.load("assistant.json".into(), window, cx),
             1 => self.load("instructions.md".into(), window, cx),
             2 => {
                 self.filename.update(cx, |f, cx| {
@@ -490,10 +493,10 @@ impl AgentSettings {
         enabled: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(agent) = self.hub.read(cx).entry_for(&self.id) else {
+        let Some(assistant) = self.hub.read(cx).entry_for(&self.id) else {
             return;
         };
-        let Some(snapshot) = &agent.snapshot else {
+        let Some(snapshot) = &assistant.snapshot else {
             return;
         };
         let mut file = snapshot.mcp.clone();
@@ -501,7 +504,7 @@ impl AgentSettings {
         file.servers.retain(|s| s.id != server.id);
         file.servers.push(server);
         let original =
-            std::fs::read_to_string(agent.record.path.join("mcp.json")).unwrap_or_default();
+            std::fs::read_to_string(assistant.record.path.join("mcp.json")).unwrap_or_default();
         let text = serde_json::to_string_pretty(&file).expect("MCP serialization");
         self.saving = true;
         let task = self.hub.update(cx, |h, cx| {
@@ -555,10 +558,10 @@ impl AgentSettings {
             return;
         }
         let mut text = self.editor.read(cx).value().to_string();
-        if self.file == "agent.json" {
-            let parsed = serde_json::from_str::<AgentConfig>(&text).and_then(|mut config| {
+        if self.file == "assistant.json" {
+            let parsed = serde_json::from_str::<AssistantConfig>(&text).and_then(|mut config| {
                 let name = self.name.read(cx).value().trim().to_string();
-                let original_name = serde_json::from_str::<AgentConfig>(&self.original)
+                let original_name = serde_json::from_str::<AssistantConfig>(&self.original)
                     .map(|c| c.name)
                     .unwrap_or_default();
                 if name != original_name {
@@ -592,15 +595,15 @@ impl AgentSettings {
                 this.saving = false;
                 match result {
                     Ok(()) => {
-                        if let Some(agent) = this.hub.read(cx).entry_for(&this.id) {
+                        if let Some(assistant) = this.hub.read(cx).entry_for(&this.id) {
                             this.original =
-                                std::fs::read_to_string(agent.record.path.join(&this.file))
+                                std::fs::read_to_string(assistant.record.path.join(&this.file))
                                     .unwrap_or_default();
                             this.editor
                                 .update(cx, |e, cx| e.set_value(this.original.clone(), window, cx));
-                            if this.file == "agent.json"
+                            if this.file == "assistant.json"
                                 && let Ok(config) =
-                                    serde_json::from_str::<AgentConfig>(&this.original)
+                                    serde_json::from_str::<AssistantConfig>(&this.original)
                             {
                                 this.name
                                     .update(cx, |n, cx| n.set_value(config.name, window, cx));
@@ -618,21 +621,21 @@ impl AgentSettings {
     }
 }
 
-impl Render for AgentSettings {
+impl Render for AssistantSettings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let content_height = (window.viewport_size().height - px(264.))
             .min(crate::design::layout_px(490.))
             .max(px(120.));
-        let Some(agent) = self.hub.read(cx).entry_for(&self.id) else {
-            return div().child("Agent removed").into_any_element();
+        let Some(assistant) = self.hub.read(cx).entry_for(&self.id) else {
+            return div().child("Assistant removed").into_any_element();
         };
-        let path = agent.record.path.clone();
-        let busy = agent.busy || agent.syncing || self.saving;
-        let editing_busy = agent.busy || self.saving;
-        let snapshot = agent.snapshot.clone();
-        let status = agent.sync_status.clone();
-        let problem = agent
+        let path = assistant.record.path.clone();
+        let busy = assistant.busy || assistant.syncing || self.saving;
+        let editing_busy = assistant.busy || self.saving;
+        let snapshot = assistant.snapshot.clone();
+        let status = assistant.sync_status.clone();
+        let problem = assistant
             .error
             .clone()
             .or_else(|| snapshot.as_ref().and_then(|s| s.icon_error.clone()));
@@ -647,7 +650,7 @@ impl Render for AgentSettings {
                 .as_ref()
                 .map(|s| s.mcp.servers.iter().map(|s| s.id.clone()).collect())
                 .unwrap_or_default();
-            content = content.child(div().text_xs().text_color(theme.muted_foreground).child("Global servers are inherited. An agent server with the same ID replaces the global definition, including when disabled. Secret values are stored separately for this agent."));
+            content = content.child(div().text_xs().text_color(theme.muted_foreground).child("Global servers are inherited. An assistant server with the same ID replaces the global definition, including when disabled. Secret values are stored separately for this assistant."));
             for server in self.global_mcp.read(cx).servers().to_vec() {
                 let override_server = server.clone();
                 let disable_server = server.clone();
@@ -686,7 +689,7 @@ impl Render for AgentSettings {
                                         "disable-{}",
                                         server.id
                                     )))
-                                    .label("Disable for agent")
+                                    .label("Disable for assistant")
                                     .xsmall()
                                     .ghost()
                                     .disabled(busy)
@@ -717,16 +720,16 @@ impl Render for AgentSettings {
                     .child(crate::design::button("retry-sync").label("Retry sync").small().secondary().disabled(busy)
                         .on_click(cx.listener(|this, _, _, cx| this.hub.update(cx, |h, cx| h.request_sync(&this.id, true, cx)))))
                     .child(crate::design::button("open-repo").label("Open repository").small().ghost().on_click(move |_, _, _| { crate::launch::open_url(&path); })))
-                .child(crate::design::button("remove-agent").label("Remove from Wisp").small().ghost().disabled(busy)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(AgentSettingsEvent::Remove))));
+                .child(crate::design::button("remove-assistant").label("Remove from Wisp").small().ghost().disabled(busy)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(AssistantSettingsEvent::Remove))));
         } else {
             if self.tab == 0 {
                 content = content.child(div().text_sm().font_semibold().child("Name"))
-                    .child(Input::new(&self.name).disabled(editing_busy || self.file != "agent.json"))
+                    .child(Input::new(&self.name).disabled(editing_busy || self.file != "assistant.json"))
                     .when_some(snapshot.and_then(|s| s.icon), |d, path| d.child(img(path).size(px(52.))))
                     .child(h_flex().gap_2()
                         .child(crate::design::button("identity-config").label("Edit defaults").small().secondary().disabled(busy)
-                            .on_click(cx.listener(|this, _, window, cx| { if this.file != "agent.json" { this.load("agent.json".into(), window, cx); } this.show_source = true; })))
+                            .on_click(cx.listener(|this, _, window, cx| { if this.file != "assistant.json" { this.load("assistant.json".into(), window, cx); } this.show_source = true; })))
                         .child(crate::design::button("identity-icon").label("SVG source").small().secondary().disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| { this.load("icon.svg".into(), window, cx); this.show_source = true; }))))
                     .child(div().text_xs().text_color(theme.muted_foreground).child("Defaults apply between turns. Changing the harness starts a new harness conversation while preserving the full transcript and repository memory."))
@@ -734,7 +737,7 @@ impl Render for AgentSettings {
             }
             if self.tab == 2 || self.tab == 4 {
                 let prefix = if self.tab == 2 { "skills/" } else { "memory/" };
-                content = content.child(div().text_xs().text_color(theme.muted_foreground).child(if self.tab == 2 { "Create skills/<name>/SKILL.md with name and description in YAML front matter. Agents discover and read these skills through repository context." } else { "Keep durable knowledge in Markdown files. memory/index.md is included in each turn’s repository context." }));
+                content = content.child(div().text_xs().text_color(theme.muted_foreground).child(if self.tab == 2 { "Create skills/<name>/SKILL.md with name and description in YAML front matter. Assistants discover and read these skills through repository context." } else { "Keep durable knowledge in Markdown files. memory/index.md is included in each turn’s repository context." }));
                 for file in files.into_iter().filter(|f| f.starts_with(prefix)) {
                     let name = file.clone();
                     content = content.child(
@@ -783,7 +786,7 @@ impl Render for AgentSettings {
         let editor_actions = h_flex()
             .gap_2()
             .child(
-                crate::design::button("save-agent-file")
+                crate::design::button("save-assistant-file")
                     .label(if self.saving { "Saving…" } else { "Save" })
                     .small()
                     .primary()
@@ -791,7 +794,7 @@ impl Render for AgentSettings {
                     .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
             )
             .child(
-                crate::design::button("reload-agent-file")
+                crate::design::button("reload-assistant-file")
                     .label("Reload file")
                     .small()
                     .ghost()
@@ -809,7 +812,7 @@ impl Render for AgentSettings {
                         .is_some_and(|e| e.record.path.join(&self.file).is_file()),
                 |d| {
                     d.child(
-                        crate::design::button("delete-agent-file")
+                        crate::design::button("delete-assistant-file")
                             .label("Delete file")
                             .small()
                             .ghost()
@@ -821,7 +824,7 @@ impl Render for AgentSettings {
         v_flex()
             .gap_3()
             .child(
-                TabBar::new("agent-settings-tabs")
+                TabBar::new("assistant-settings-tabs")
                     .underline()
                     .selected_index(self.tab)
                     .children(TABS.iter().map(|label| Tab::new().label(*label)))
@@ -837,7 +840,7 @@ impl Render for AgentSettings {
             })
             .child(
                 div()
-                    .id("agent-settings-content")
+                    .id("assistant-settings-content")
                     .h(content_height)
                     .overflow_y_scroll()
                     .pr_1()
@@ -852,8 +855,8 @@ impl Render for AgentSettings {
 
 #[cfg(test)]
 mod tests {
-    use super::{AgentSettings, ICON_OPTIONS_DIR, IconGen, icon_request};
-    use crate::{agents, mcp::McpHub, store};
+    use super::{AssistantSettings, ICON_OPTIONS_DIR, IconGen, icon_request};
+    use crate::{assistants, mcp::McpHub, store};
     use gpui_kit::{AppContext as _, TestAppContext};
 
     #[test]
@@ -878,7 +881,7 @@ mod tests {
         });
         let temp = tempfile::tempdir().unwrap();
         let _data = store::TestDataDir::new(temp.path().join("data"));
-        let repo = temp.path().join("agent");
+        let repo = temp.path().join("assistant");
         std::fs::create_dir_all(&repo).unwrap();
         let git = |args: &[&str]| {
             assert!(
@@ -896,13 +899,13 @@ mod tests {
             "name": "Fox", "harness": "claude-code"
         }))
         .unwrap();
-        agents::initialize(&repo, &config).unwrap();
+        assistants::initialize(&repo, &config).unwrap();
         let original = std::fs::read_to_string(repo.join("icon.svg")).unwrap();
-        let hub = cx.new(agents::AgentHub::new);
+        let hub = cx.new(assistants::AssistantHub::new);
         let mcp = cx.new(McpHub::new);
         hub.update(cx, |h, cx| {
             h.add(
-                agents::AgentRecord {
+                assistants::AssistantRecord {
                     id: "fox".into(),
                     path: repo.clone(),
                     session_id: "s".into(),
@@ -916,22 +919,32 @@ mod tests {
 
         let mut settings = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
-            let view = cx.new(|cx| AgentSettings::new(hub.clone(), mcp.clone(), "fox".into(), window, cx));
+            let view = cx.new(|cx| {
+                AssistantSettings::new(hub.clone(), mcp.clone(), "fox".into(), window, cx)
+            });
             settings = Some(view.clone());
             gpui_kit::base::Root::new(view, window, cx)
         });
         let settings = settings.unwrap();
         cx.update(|window, cx| {
             settings.update(cx, |s, cx| {
-                s.icon_prompt.update(cx, |i, cx| i.set_value("a blue fox", window, cx));
+                s.icon_prompt
+                    .update(cx, |i, cx| i.set_value("a blue fox", window, cx));
                 s.generate_icon(cx);
             })
         });
-        assert_eq!(settings.read_with(cx, |s, _| s.icon_gen_state()), "generating");
+        assert_eq!(
+            settings.read_with(cx, |s, _| s.icon_gen_state()),
+            "generating"
+        );
         let exclude = std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap();
-        assert!(exclude.lines().any(|l| l == format!("/{ICON_OPTIONS_DIR}/")));
+        assert!(
+            exclude
+                .lines()
+                .any(|l| l == format!("/{ICON_OPTIONS_DIR}/"))
+        );
 
-        // The agent's turn: it writes three good options and a broken one.
+        // The assistant's turn: it writes three good options and a broken one.
         hub.update(cx, |h, cx| h.set_busy("fox", true, cx));
         let dir = repo.join(ICON_OPTIONS_DIR);
         std::fs::create_dir_all(&dir).unwrap();
@@ -941,20 +954,29 @@ mod tests {
         std::fs::write(dir.join("4.svg"), "not an svg").unwrap();
         hub.update(cx, |h, cx| h.set_busy("fox", false, cx));
         cx.run_until_parked();
-        assert_eq!(settings.read_with(cx, |s, _| s.icon_gen_state()), "options:3");
-        assert_eq!(std::fs::read_to_string(repo.join("icon.svg")).unwrap(), original);
+        assert_eq!(
+            settings.read_with(cx, |s, _| s.icon_gen_state()),
+            "options:3"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.join("icon.svg")).unwrap(),
+            original
+        );
 
         settings.update(cx, |s, cx| {
             s.chosen_icon = Some(1);
             s.confirm_icon(cx);
         });
         cx.run_until_parked();
-        assert_eq!(std::fs::read_to_string(repo.join("icon.svg")).unwrap(), svg("green"));
+        assert_eq!(
+            std::fs::read_to_string(repo.join("icon.svg")).unwrap(),
+            svg("green")
+        );
         assert!(!dir.exists());
         assert_eq!(settings.read_with(cx, |s, _| s.icon_gen_state()), "idle");
     }
 
-    impl AgentSettings {
+    impl AssistantSettings {
         fn icon_gen_state(&self) -> String {
             match &self.icon_gen {
                 IconGen::Idle => "idle".into(),

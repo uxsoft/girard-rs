@@ -1,7 +1,7 @@
 use super::*;
 
-/// What the sidebar shows for an agent, in the full list and on the rail.
-struct AgentRow {
+/// What the sidebar shows for an assistant, in the full list and on the rail.
+struct AssistantRow {
     id: String,
     session: Option<Entity<Session>>,
     name: String,
@@ -33,7 +33,7 @@ fn dragged_sidebar_width(pointer: f32) -> Option<f32> {
         .then(|| pointer.clamp(design::SIDEBAR_MIN_WIDTH, design::SIDEBAR_MAX_WIDTH))
 }
 
-fn agent_icon(icon: Option<PathBuf>) -> AnyElement {
+fn assistant_icon(icon: Option<PathBuf>) -> AnyElement {
     match icon {
         Some(path) => img(path).size(px(24.)).flex_shrink_0().into_any_element(),
         None => Icon::new(Lucide::Bot).size(px(24.)).into_any_element(),
@@ -113,8 +113,8 @@ impl Workspace {
         )
     }
 
-    fn agent_rows(&self, cx: &App) -> Vec<AgentRow> {
-        self.agents
+    fn assistant_rows(&self, cx: &App) -> Vec<AssistantRow> {
+        self.assistants
             .read(cx)
             .entries
             .iter()
@@ -125,11 +125,11 @@ impl Workspace {
                     .find(|s| s.read(cx).id() == e.record.session_id)
                     .cloned();
                 let snapshot = e.snapshot.as_ref();
-                AgentRow {
+                AssistantRow {
                     id: e.record.id.clone(),
                     name: snapshot
                         .map(|s| s.config.name.clone())
-                        .unwrap_or_else(|| "Loading agent…".into()),
+                        .unwrap_or_else(|| "Loading assistant…".into()),
                     icon: snapshot.and_then(|s| s.icon.clone()),
                     active: session
                         .as_ref()
@@ -226,22 +226,22 @@ impl Workspace {
         };
 
         let mut list = v_flex().gap_0p5().p_2().child(
-            section("Agents").child(
-                crate::design::compact_button("add-agent")
+            section("Assistants").child(
+                crate::design::compact_button("add-assistant")
                     .icon(IconName::Plus)
                     .xsmall()
                     .ghost()
-                    .tooltip("New agent")
+                    .tooltip("New assistant")
                     .on_click(
-                        cx.listener(|this, _, window, cx| this.open_agent_picker(window, cx)),
+                        cx.listener(|this, _, window, cx| this.open_assistant_picker(window, cx)),
                     ),
             ),
         );
-        let entries = self.agent_rows(cx);
+        let entries = self.assistant_rows(cx);
         if entries.is_empty() {
-            list = list.child(hint("Pick a repository to create an agent"));
+            list = list.child(hint("Pick a repository to create an assistant"));
         }
-        for AgentRow {
+        for AssistantRow {
             id,
             session,
             name,
@@ -253,13 +253,13 @@ impl Workspace {
         } in entries
         {
             let settings_id = id.clone();
-            let agent_tooltip = format!("{name} · {detail}");
+            let assistant_tooltip = format!("{name} · {detail}");
             list = list.child(
                 h_flex()
-                    .id(SharedString::from(format!("agent-{id}")))
+                    .id(SharedString::from(format!("assistant-{id}")))
                     .h(px(design::CONTROL))
                     .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(agent_tooltip.clone())
+                        gpui_kit::component::tooltip::Tooltip::new(assistant_tooltip.clone())
                             .build(window, cx)
                     })
                     .gap_2()
@@ -271,7 +271,7 @@ impl Workspace {
                     .when(!active, |d| {
                         d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
                     })
-                    .child(agent_icon(icon))
+                    .child(assistant_icon(icon))
                     .child(div().flex_1().min_w_0().text_sm().truncate().child(name))
                     .child(
                         div()
@@ -294,10 +294,10 @@ impl Workspace {
                             .icon(IconName::Settings)
                             .xsmall()
                             .ghost()
-                            .tooltip("Agent settings")
+                            .tooltip("Assistant settings")
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.open_agent_settings(settings_id.clone(), window, cx);
+                                this.open_assistant_settings(settings_id.clone(), window, cx);
                             })),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -391,7 +391,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The collapsed sidebar: agents and projects as icons, names in tooltips.
+    /// The collapsed sidebar: assistants and projects as icons, names in tooltips.
     fn render_sidebar_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let brand = design::brand(cx);
@@ -416,7 +416,7 @@ impl Workspace {
         };
 
         let mut list = v_flex().items_center().gap_1().py_2();
-        for row in self.agent_rows(cx) {
+        for row in self.assistant_rows(cx) {
             let dot = if row.status == Status::Error || row.has_error {
                 Some(theme.danger)
             } else if matches!(row.status, Status::Working | Status::NeedsInput) {
@@ -427,11 +427,11 @@ impl Workspace {
             let session = row.session;
             list = list.child(
                 tile(
-                    SharedString::from(format!("rail-agent-{}", row.id)),
+                    SharedString::from(format!("rail-assistant-{}", row.id)),
                     format!("{} · {}", row.name, row.detail),
                     row.active,
                 )
-                .child(agent_icon(row.icon))
+                .child(assistant_icon(row.icon))
                 .when_some(dot, |d, color| {
                     d.child(
                         div()

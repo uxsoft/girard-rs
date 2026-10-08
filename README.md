@@ -41,28 +41,32 @@ Planning requires an installed harness and connected model. Wisp forces plan mod
 
 On upgrade, existing metadata is backed up under `backups/pre-kanban.json` in the app data directory. The most recently used project chat becomes Master; other chats become In Progress tickets. Their transcripts and settings are preserved, but harness conversations restart in fresh worktrees based on the old committed checkout. Uncommitted files stay in Master. Converted worktrees are prepared in the background; failures show **Prepare session** for retry. After an interrupted initial planning request, use **Resume planning** rather than automatically repeating a model request.
 
-## Persistent agents
+## Assistants
 
-The **Agents** section contains long-lived assistants, each with one persistent chat and a dedicated Git repository. Click **+** to select a repository from your signed-in GitHub CLI account or clone a repository URL. Agent checkouts default to `~/.wisp/agents` (or `<WISP_DATA_DIR>/agents` when overridden); you can choose another location.
+The **Assistants** section contains long-lived assistants, each with one persistent chat and a dedicated Git repository. Click **+** to select a repository from your signed-in GitHub CLI account or clone a repository URL. Assistant checkouts default to `~/.wisp/assistants` (or `<WISP_DATA_DIR>/assistants` when overridden); you can choose another location.
 
-The repository holds the agent's portable identity and knowledge:
+The repository holds the assistant's portable identity and knowledge:
 
 | File | Purpose |
 |---|---|
-| `agent.json` | Name and default harness, provider, model, and permission mode. |
+| `assistant.json` | Name and default harness, provider, model, and permission mode. |
 | `icon.svg` | Self-contained SVG icon, rendered with external resources disabled. |
-| `instructions.md` | Instructions supplied to the agent on each normal turn. |
-| `skills/<name>/SKILL.md` | Agent-owned skills, discovered through repository context. |
-| `mcp.json` | Agent-specific MCP definitions and secret names. |
+| `instructions.md` | Instructions supplied to the assistant on each normal turn. |
+| `skills/<name>/SKILL.md` | Assistant-owned skills, discovered through repository context. |
+| `mcp.json` | Assistant-specific MCP definitions and secret names. |
 | `memory/*.md` | Durable memory; `memory/index.md` is included in each normal turn. |
 
-Agents can edit all of these files through chat, including their own name and icon. The settings button opens editors for identity, instructions, skills, MCP servers, and memory. **Generate icon** sends your description to the selected agent, asking it to write `icon.svg`. Model and mode changes in the composer also become repository defaults.
+Assistants can edit all of these files through chat, including their own name and icon. The settings button opens editors for identity, instructions, skills, MCP servers, and memory. **Generate icon** asks the selected assistant for four icon options based on your description; the one you pick becomes `icon.svg`. Model and mode changes in the composer also become repository defaults.
 
-Global MCP servers are inherited. An agent definition with the same server ID overrides the global definition; a disabled override excludes that server. MCP forms store secret values in an agent-specific system keychain namespace, never in the repository. After cloning on another machine, enter agent-specific secrets there.
+Global MCP servers are inherited. An assistant definition with the same server ID overrides the global definition; a disabled override excludes that server. MCP forms store secret values in an assistant-specific system keychain namespace, never in the repository. After cloning on another machine, enter assistant-specific secrets there.
+
+With **Assistant Intercom** on (Settings → Wisp tools), assistants see each other through the `list_assistants` tool and message one another with `send_assistant_message`. A message reaches the assistant right away: it is steered into a running turn, starts a turn when the assistant is idle, or waits for a repository sync to finish. Assistants and project sessions don't message each other.
 
 On startup, Wisp fetches `origin` and applies clean fast-forward updates on the current branch. After turns and settings saves, it commits all non-ignored changes and pushes; idle external edits are debounced. Failed pushes preserve local commits. Use **Repository → Retry sync** after correcting credentials, connectivity, or branch divergence. Wisp uses your Git identity and credentials and does not merge diverged branches or force-push.
 
-The full transcript stays local and survives restarts and harness context clearing. Harness resume and compaction keep the conversation going; Markdown memory carries durable knowledge. Changing harness starts a new CLI conversation while retaining the app transcript. **Remove from Wisp** preserves the checkout and chat history; selecting the same checkout again restores the agent.
+The full transcript stays local and survives restarts and harness context clearing. Harness resume and compaction keep the conversation going; Markdown memory carries durable knowledge. Changing harness starts a new CLI conversation while retaining the app transcript. **Remove from Wisp** preserves the checkout and chat history; selecting the same checkout again restores the assistant.
+
+Assistants used to be called agents. On the first start after the rename, Wisp moves `agents.json` to `assistants.json` and checkouts in `~/.wisp/agents` to `~/.wisp/assistants`. Moved assistants start a new CLI conversation, keeping their transcript and memory. Each repository's `agent.json` is renamed to `assistant.json` and pushed with the next sync, and keychain secrets move to the assistant namespace when they are first read. Older Wisp versions don't recognize renamed repositories.
 
 ## Providers and harnesses
 
@@ -130,7 +134,7 @@ Through the gateway, Claude Code is configured with a private `--settings` file 
 
 When stdin isn't a terminal (started from the Dock, Finder or an app launcher), Wisp first runs `$SHELL -l -i` once and takes its environment, with a 5-second limit. Started from a terminal, it keeps the terminal's environment.
 
-Wisp stores settings, providers, MCP configuration, agents, sessions, tickets, worktrees, images, caches, runtime files, and logs under `~/.wisp`. If the home directory cannot be resolved, it uses `<temp_dir>/.wisp`. Existing data in the previous OS data directory (`zedpilot`) is not migrated or read automatically; the new default starts with fresh state. Set `WISP_DATA_DIR` to the old directory to continue using it.
+Wisp stores settings, providers, MCP configuration, assistants, sessions, tickets, worktrees, images, caches, runtime files, and logs under `~/.wisp`. If the home directory cannot be resolved, it uses `<temp_dir>/.wisp`. Existing data in the previous OS data directory (`zedpilot`) is not migrated or read automatically; the new default starts with fresh state. Set `WISP_DATA_DIR` to the old directory to continue using it.
 
 ## Development
 
@@ -145,10 +149,10 @@ cargo run -p claude_harness --example smoke -- --model claude-sonnet-4.5       #
 
 Dev-only hooks (active only with `WISP_DEV_UPSTREAM`, which adds a *Dev upstream* provider): `WISP_DEV_PROMPT` auto-sends a prompt on startup, `WISP_DEV_AUTO_ALLOW` auto-approves permission prompts. `WISP_DEV_SETTINGS=<tab index>` opens Settings on that tab at launch.
 
-For native agent UI screenshots on Linux with Vulkan available, run the opt-in headless rendering check. It creates local Git fixtures and PNGs under the isolated data directory:
+For native assistant UI screenshots on Linux with Vulkan available, run the opt-in headless rendering check. It creates local Git fixtures and PNGs under the isolated data directory:
 
 ```sh
-WISP_DATA_DIR="$PWD/target/agent-ui-test" cargo test -p wisp agent_ui_preview -- --ignored
+WISP_DATA_DIR="$PWD/target/assistant-ui-test" cargo test -p wisp assistant_ui_preview -- --ignored
 ```
 
 `cargo test -p wisp canvas_ui_preview -- --ignored` drives the canvas (toggle, add and close tabs, board view) and writes screenshots to `target/canvas-ui-test/`.

@@ -8,7 +8,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
-use crate::peers::{DisabledTools, TOOL_GROUPS, enabled_tools};
+use crate::peers::{DisabledTools, Scope, TOOL_GROUPS, enabled_tools};
 
 const FILE: &str = "wisp_tools.json";
 
@@ -66,8 +66,9 @@ pub fn enabled(id: &str, cx: &App) -> bool {
     !disabled(cx).contains(id)
 }
 
-pub fn any_enabled(cx: &App) -> bool {
-    !enabled_tools(&disabled(cx)).is_empty()
+/// Whether any tool of `scope` is on, so its sessions get the server.
+pub fn any_enabled(scope: Scope, cx: &App) -> bool {
+    !enabled_tools(&disabled(cx), scope).is_empty()
 }
 
 pub fn set_enabled(id: &str, on: bool, window: &mut Window, cx: &mut App) {
