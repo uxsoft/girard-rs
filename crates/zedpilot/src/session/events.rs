@@ -345,6 +345,7 @@ impl Session {
         }
         self.turn_start = None;
         self.busy = false;
+        self._stop_timer = None;
         // A stopped or failed turn keeps the queue for the user to
         // decide on; steering stopped it on purpose.
         let steering = std::mem::take(&mut self.steering);
@@ -397,6 +398,7 @@ impl Session {
         self.turn_start = None;
         self._events = None;
         let was_busy = std::mem::take(&mut self.busy);
+        self._stop_timer = None;
         self.steering = false;
         self.cancel_pending();
         if !self.killing && (was_busy || code.is_some_and(|c| c != 0)) {

@@ -118,8 +118,10 @@ impl ActivityPresentation {
         let brand = design::brand(cx);
         let (foreground, background) = match self.activity {
             TicketActivity::Idle => (theme.muted_foreground, theme.secondary),
-            TicketActivity::Waiting | TicketActivity::Working => {
-                (brand.accent_text, brand.accent_soft)
+            TicketActivity::Waiting => (brand.accent_text, brand.accent_soft),
+            TicketActivity::Working => {
+                let progress = design::progress(cx);
+                (progress.text, progress.soft)
             }
             TicketActivity::Ready | TicketActivity::Done => {
                 (theme.success, theme.success.opacity(0.08))
@@ -232,7 +234,7 @@ impl Workspace {
                 "Ready for {}",
                 match ticket.stage {
                     Stage::Planning => "In Progress",
-                    Stage::InProgress => "Merge",
+                    Stage::InProgress => "Merging",
                     Stage::Merge => "final integration and Done",
                     _ => unreachable!(),
                 }

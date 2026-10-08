@@ -51,7 +51,7 @@ impl Stage {
             Self::Todo => "To Do",
             Self::Planning => "Planning",
             Self::InProgress => "In Progress",
-            Self::Merge => "Merge",
+            Self::Merge => "Merging",
             Self::Done => "Done",
         }
     }
