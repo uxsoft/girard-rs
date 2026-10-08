@@ -64,7 +64,18 @@ impl Session {
                 self.commands = commands;
                 cx.emit(SessionEvent::CommandsChanged);
             }
+            Event::ContextUsage(usage) => {
+                self.context = ContextState::Ready(usage);
+                cx.notify();
+                return;
+            }
+            Event::ContextUsageFailed { error } => {
+                self.context = ContextState::Failed(error);
+                cx.notify();
+                return;
+            }
             Event::ConversationReset => {
+                self.context = ContextState::Unavailable;
                 return self.conversation_reset(cx);
             }
             Event::Result(info) => {
@@ -396,6 +407,10 @@ impl Session {
         self.process = None;
         self.turn_start = None;
         self._events = None;
+        // Its reply will never come.
+        if self.context == ContextState::Loading {
+            self.context = ContextState::Unavailable;
+        }
         let was_busy = std::mem::take(&mut self.busy);
         self.steering = false;
         self.cancel_pending();
