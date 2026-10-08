@@ -31,6 +31,7 @@ mod shortcuts;
 mod store;
 mod ticket_dialog;
 mod usage_panel;
+mod wisp_tools;
 mod workspace;
 
 use gpui_kit::*;
@@ -84,6 +85,7 @@ fn main() {
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
             design::init(cx);
+            wisp_tools::init(cx);
 
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.bind_keys([
