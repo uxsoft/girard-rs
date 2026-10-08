@@ -39,7 +39,21 @@ pub enum Incoming {
     },
 }
 
-type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>;
+#[derive(Default)]
+struct PendingRequests {
+    closed: bool,
+    requests: HashMap<u64, oneshot::Sender<Result<Value>>>,
+}
+
+type Pending = Arc<Mutex<PendingRequests>>;
+
+fn close_pending(pending: &Pending) {
+    let mut pending = pending.lock().unwrap();
+    pending.closed = true;
+    for (_, tx) in pending.requests.drain() {
+        let _ = tx.send(Err(anyhow!("the agent process exited")));
+    }
+}
 
 pub struct RpcClient {
     out: mpsc::UnboundedSender<String>,
@@ -65,13 +79,15 @@ impl RpcClient {
         let (in_tx, in_rx) = mpsc::unbounded_channel();
         let pending: Pending = Arc::default();
 
+        let writer_pending = pending.clone();
         tokio::spawn(async move {
             while let Some(line) = out_rx.recv().await {
-                tracing::trace!(target: "rpc", "→ {line}");
+                tracing::trace!(target: "rpc", bytes = line.len(), "sending RPC message");
                 if stdin.write_all(line.as_bytes()).await.is_err()
                     || stdin.write_all(b"\n").await.is_err()
                     || stdin.flush().await.is_err()
                 {
+                    close_pending(&writer_pending);
                     break;
                 }
             }
@@ -100,7 +116,7 @@ impl RpcClient {
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                tracing::trace!(target: "rpc", "← {line}");
+                tracing::trace!(target: "rpc", bytes = line.len(), "received RPC message");
                 let Ok(msg) = serde_json::from_str::<Value>(&line) else {
                     continue;
                 };
@@ -117,7 +133,7 @@ impl RpcClient {
                     }
                     (None, Some(id)) => {
                         let Some(id) = id.as_u64() else { continue };
-                        let Some(tx) = reader_pending.lock().unwrap().remove(&id) else {
+                        let Some(tx) = reader_pending.lock().unwrap().requests.remove(&id) else {
                             continue;
                         };
                         let result = match msg.get("error").filter(|e| !e.is_null()) {
@@ -136,9 +152,7 @@ impl RpcClient {
                 }
             }
             // Fail anything still waiting.
-            for (_, tx) in reader_pending.lock().unwrap().drain() {
-                let _ = tx.send(Err(anyhow!("the agent process exited")));
-            }
+            close_pending(&reader_pending);
             let child = reader_child.lock().unwrap().take();
             let code = match child {
                 Some(mut child) => {
@@ -179,8 +193,19 @@ impl RpcClient {
     pub async fn request(&self, method: &str, params: Value) -> Result<Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().unwrap().insert(id, tx);
-        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        {
+            // Registration and closure share one lock: no request can be inserted
+            // after the reader has drained pending requests on shutdown.
+            let mut pending = self.pending.lock().unwrap();
+            if pending.closed {
+                return Err(anyhow!("the agent process exited"));
+            }
+            pending.requests.insert(id, tx);
+        }
+        let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        if self.out.send(msg.to_string()).is_err() {
+            close_pending(&self.pending);
+        }
         rx.await
             .map_err(|_| anyhow!("the agent process exited"))?
             .with_context(|| format!("{method} failed"))
@@ -256,5 +281,22 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+    #[tokio::test]
+    async fn requests_after_exit_fail_instead_of_hanging() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "exit 0"]);
+        let (client, mut incoming) = RpcClient::spawn(cmd).unwrap();
+        assert!(matches!(
+            incoming.recv().await,
+            Some(Incoming::Closed { .. })
+        ));
+        let result = tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            client.request("late", json!({})),
+        )
+        .await
+        .expect("request after exit must not hang");
+        assert!(result.is_err());
     }
 }

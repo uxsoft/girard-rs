@@ -1,0 +1,86 @@
+use super::*;
+
+/// Isolated local fixture for opt-in native rendering checks.
+#[cfg(test)]
+pub(crate) fn seed_preview(data: &Path) -> Result<()> {
+    std::fs::create_dir_all(data)?;
+    let remote = data.join("remote.git");
+    let checkout = data.join("checkout");
+    if !remote.exists() {
+        git(
+            data,
+            &[
+                "init",
+                "--bare",
+                "--initial-branch=main",
+                remote.to_str().context("UTF-8 fixture path")?,
+            ],
+        )?;
+    }
+    if !checkout.exists() {
+        git(
+            data,
+            &[
+                "clone",
+                remote.to_str().context("UTF-8 fixture path")?,
+                checkout.to_str().context("UTF-8 fixture path")?,
+            ],
+        )?;
+    }
+    git(&checkout, &["config", "user.name", "Wisp UI Test"])?;
+    git(&checkout, &["config", "user.email", "ui@example.invalid"])?;
+    let config = AgentConfig {
+        name: "Archivist".into(),
+        harness: HarnessKind::ClaudeCode,
+        provider: None,
+        model: None,
+        mode: None,
+    };
+    initialize_files(&checkout, &config)?;
+    store::write_atomic(
+        &checkout.join("agent.json"),
+        &serde_json::to_vec_pretty(&config)?,
+    )?;
+    store::write_atomic(&checkout.join("skills/research/SKILL.md"), b"---\nname: research\ndescription: Check primary sources and dates\n---\nRecord useful findings in memory.\n")?;
+    store::write_atomic(
+        &checkout.join("memory/index.md"),
+        b"# Memory index\n\nKeep preferences in preferences.md.\n",
+    )?;
+    synchronize(&checkout, true)?;
+    let project = store::ProjectRecord::new(config.name.clone(), checkout.clone());
+    let mut session = store::SessionRecord::new(
+        &project,
+        store::SessionDefaults {
+            effort: None,
+            harness: config.harness,
+            provider: providers::COPILOT_ID.into(),
+            model: None,
+            mode: crate::harnesses::get(config.harness).default_mode(),
+        },
+    );
+    session.id = "preview-session".into();
+    session.title = config.name;
+    session.project_id = None;
+    session.agent_id = Some("preview-agent".into());
+    session.items = vec![
+        store::ChatItem::User {
+            presentation: None,
+            text: "Remember that I prefer Rust and concise answers.".into(),
+        },
+        store::ChatItem::Assistant {
+            presentation: None,
+            text: "I’ll keep those preferences in my repository memory.".into(),
+        },
+    ];
+    store::save_session(&session)?;
+    save_registry(&[AgentRecord {
+        id: "preview-agent".into(),
+        path: checkout,
+        session_id: session.id.clone(),
+        removed: false,
+    }])?;
+    let mut settings = store::Settings::default();
+    settings.active_session = Some(session.id);
+    store::save_settings(&settings)?;
+    Ok(())
+}

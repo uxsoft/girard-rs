@@ -1,0 +1,348 @@
+use super::*;
+
+impl Workspace {
+    pub(in crate::workspace) fn transition_ticket(
+        &mut self,
+        id: &str,
+        destination: Stage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(error) = &self.workflow.workflow_error {
+            window.push_notification(error.clone(), cx);
+            return;
+        }
+        let Some(ticket) = self.workflow.tickets.iter().find(|t| t.id == id).cloned() else {
+            return;
+        };
+        if ticket.deletion_pending || self.deletion_running(&ticket.project_id) {
+            return;
+        }
+        if self.workflow.ticket_operations.contains(id) || ticket.stage.next() != Some(destination)
+        {
+            return;
+        }
+        let session = self.ticket_session(&ticket, cx);
+        if let Some(reason) = self.move_block_reason(
+            &ticket,
+            session.as_ref().map(|s| s.read(cx)),
+            self.project_merge_busy(&ticket.project_id, Some(id), cx),
+            self.deletion_running(&ticket.project_id),
+            cx,
+        ) {
+            window.push_notification(reason, cx);
+            return;
+        }
+        let Some(project) = self.project(&ticket.project_id).cloned() else {
+            return;
+        };
+        match destination {
+            Stage::Planning => {
+                if !self.hub.read(cx).harness_usable(ticket.harness)
+                    || ticket.model.is_none()
+                    || harnesses::binary(ticket.harness).is_none()
+                {
+                    window.push_notification("Choose an installed harness and a connected provider/model before planning.",cx);
+                    return;
+                }
+                if let Err(error) = self.hub.read(cx).spawn_context(
+                    ticket.harness,
+                    &ticket.provider,
+                    ticket.model.as_deref(),
+                ) {
+                    window.push_notification(error, cx);
+                    return;
+                }
+                self.run_ticket_operation(id, false, window, cx);
+            }
+            Stage::InProgress => {
+                let Some(session) = self.ticket_session(&ticket, cx) else {
+                    return;
+                };
+                if !session.read(cx).plan_ready() {
+                    window.push_notification("Wait for a final plan and answer all questions before starting implementation.",cx);
+                    return;
+                }
+                let ctx = match self.spawn_context(&session, cx) {
+                    Ok(mut ctx) => {
+                        ctx.agent_context = None;
+                        ctx
+                    }
+                    Err(error) => {
+                        window.push_notification(error, cx);
+                        return;
+                    }
+                };
+                let mut changed = ticket;
+                changed.stage = Stage::InProgress;
+                if let Err(error) = changed.save() {
+                    window.push_notification(format!("Cannot save transition: {error:#}"), cx);
+                    return;
+                }
+                *self
+                    .workflow
+                    .tickets
+                    .iter_mut()
+                    .find(|t| t.id == id)
+                    .unwrap() = changed.clone();
+                session.update(cx, |s, cx| {
+                    s.implement_ticket(changed.execution_mode, &ctx, cx)
+                });
+                self.activate_workflow_session(session, window, cx);
+            }
+            Stage::Merge => {
+                let Some(session) = self.ticket_session(&ticket, cx) else {
+                    return;
+                };
+                if session.read(cx).is_busy()
+                    || session.read(cx).status() == Status::NeedsInput
+                    || !session.read(cx).queue.is_empty()
+                {
+                    window.push_notification(
+                        "Finish the ticket turn and pending questions before merging.",
+                        cx,
+                    );
+                    return;
+                }
+                if self.project_merge_busy(&project.id, Some(id), cx) {
+                    window.push_notification("Wait for Master and other merges to finish.", cx);
+                    return;
+                }
+                let mut changed = ticket;
+                changed.stage = Stage::Merge;
+                if let Err(error) = changed.save() {
+                    window.push_notification(format!("Cannot save transition: {error:#}"), cx);
+                    return;
+                }
+                *self
+                    .workflow
+                    .tickets
+                    .iter_mut()
+                    .find(|t| t.id == id)
+                    .unwrap() = changed;
+                self.start_merge_chat(id, window, cx);
+            }
+            _ => {}
+        }
+        if !self.workflow.ticket_operations.contains(id) {
+            self.finish_board_move(id, window, cx);
+        }
+        cx.notify();
+    }
+    pub(in crate::workspace) fn resume_ticket(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ticket) = self.workflow.tickets.iter().find(|t| t.id == id).cloned() else {
+            return;
+        };
+        if ticket.deletion_pending || self.deletion_running(&ticket.project_id) {
+            return;
+        }
+        let Some(session) = self.ticket_session(&ticket, cx) else {
+            return;
+        };
+        if session.read(cx).is_busy() || session.read(cx).read_only() {
+            return;
+        }
+        let mut ctx = match self.spawn_context(&session, cx) {
+            Ok(ctx) => ctx,
+            Err(error) => {
+                window.push_notification(error, cx);
+                return;
+            }
+        };
+        if ticket.stage == Stage::Planning {
+            let text = if session
+                .read(cx)
+                .record
+                .items
+                .iter()
+                .any(|i| matches!(i, store::ChatItem::User { .. }))
+            {
+                "Continue planning. Resolve remaining questions and produce the complete final plan.".into()
+            } else {
+                ticket.prompt.clone()
+            };
+            let t = self
+                .workflow
+                .tickets
+                .iter_mut()
+                .find(|t| t.id == id)
+                .unwrap();
+            t.initial_sent = true;
+            if let Err(error) = t.save() {
+                window.push_notification(format!("Cannot save ticket: {error:#}"), cx);
+                return;
+            }
+            session.update(cx, |s, cx| s.send(text, &ctx, cx));
+        } else if ticket.stage == Stage::InProgress && session.read(cx).record.final_plan.is_some()
+        {
+            ctx.agent_context = None;
+            session.update(cx, |s, cx| {
+                s.implement_ticket(ticket.execution_mode, &ctx, cx)
+            });
+        }
+        self.activate(session, window, cx);
+    }
+    pub(in crate::workspace) fn start_merge_chat(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workflow.workflow_error.is_some() || self.workflow.ticket_operations.contains(id) {
+            return;
+        }
+        let Some(ticket) = self.workflow.tickets.iter().find(|t| t.id == id).cloned() else {
+            return;
+        };
+        if ticket.deletion_pending || self.deletion_running(&ticket.project_id) {
+            return;
+        }
+        let Some(project) = self.project(&ticket.project_id).cloned() else {
+            return;
+        };
+        let Some(session) = self.ticket_session(&ticket, cx) else {
+            return;
+        };
+        if session.read(cx).is_busy()
+            || session.read(cx).status() == Status::NeedsInput
+            || !session.read(cx).queue.is_empty()
+            || self.project_merge_busy(&project.id, Some(id), cx)
+        {
+            window.push_notification(
+                "Finish the active turns and pending questions before merging.",
+                cx,
+            );
+            return;
+        }
+        // Once integration has been pushed, retry only the remaining app-owned
+        // synchronization/cleanup steps, without asking the agent to edit it.
+        if !matches!(ticket.step, MergeStep::Commit | MergeStep::Integrate) {
+            self.run_ticket_operation(id, true, window, cx);
+            return;
+        }
+        let prompt = match kanban::merge_prompt(&project, &ticket) {
+            Ok(prompt) => prompt,
+            Err(error) => {
+                window.push_notification(format!("Cannot start merge: {error:#}"), cx);
+                return;
+            }
+        };
+        session.update(cx, |s, cx| {
+            s.record.ticket_stage = Some(Stage::Merge);
+            s.record.workflow_blocked = false;
+            s.save();
+            cx.notify();
+        });
+        match self.spawn_context(&session, cx) {
+            Ok(ctx) => {
+                self.workflow.merge_assisting.insert(ticket.id);
+                session.update(cx, |s, cx| s.send_merge_instructions(prompt, &ctx, cx));
+                self.activate_workflow_session(session, window, cx);
+            }
+            Err(error) => window.push_notification(error, cx),
+        }
+    }
+
+    pub(in crate::workspace) fn project_merge_busy(
+        &self,
+        project: &str,
+        own: Option<&str>,
+        cx: &App,
+    ) -> bool {
+        self.project_sessions(project, cx).iter().any(|s| {
+            s.read(cx).record.project_master
+                && (s.read(cx).is_busy()
+                    || s.read(cx).status() == Status::NeedsInput
+                    || !s.read(cx).queue.is_empty())
+        }) || self.workflow.tickets.iter().any(|t| {
+            t.project_id == project && Some(t.id.as_str()) != own && t.stage == Stage::Merge
+        })
+    }
+    pub(in crate::workspace) fn ticket_turn_finished(
+        &mut self,
+        session: &Entity<Session>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ticket) = self
+            .workflow
+            .tickets
+            .iter()
+            .find(|t| t.session_id == session.read(cx).id())
+            .cloned()
+        else {
+            return;
+        };
+        if ticket.deletion_pending || ticket.stage != Stage::Merge {
+            return;
+        }
+        // TurnFinished is emitted before Session clears busy; defer to the next UI update.
+        let id = ticket.id;
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(50))
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                let session = this
+                    .workflow
+                    .tickets
+                    .iter()
+                    .find(|t| t.id == id)
+                    .and_then(|t| this.ticket_session(t, cx));
+                if session.is_some_and(|s| s.read(cx).merge_ready()) {
+                    this.workflow.merge_assisting.remove(&id);
+                    this.run_ticket_operation(&id, true, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+    pub(in crate::workspace) fn move_block_reason(
+        &self,
+        ticket: &Ticket,
+        session: Option<&Session>,
+        merge_busy: bool,
+        deleting: bool,
+        cx: &App,
+    ) -> Option<String> {
+        let reason = if self.workflow.workflow_error.is_some() {
+            "Repair the workflow metadata before moving tickets"
+        } else if ticket.deletion_pending || deleting {
+            "Finish ticket deletion before moving tickets"
+        } else if self.workflow.ticket_operations.contains(&ticket.id) {
+            "Wait for the ticket operation to finish"
+        } else {
+            match ticket.stage {
+                Stage::Todo
+                    if ticket.model.is_none()
+                        || !self.hub.read(cx).harness_usable(ticket.harness) =>
+                {
+                    "Choose an installed harness and a connected provider/model before planning"
+                }
+                Stage::Planning if !session.is_some_and(|s| s.plan_ready()) => {
+                    "A final plan and answers to all questions are required"
+                }
+                Stage::InProgress if session.is_none() => {
+                    "Prepare the ticket session before merging"
+                }
+                Stage::InProgress
+                    if session.is_some_and(|s| {
+                        s.is_busy() || s.status() == Status::NeedsInput || !s.queue.is_empty()
+                    }) =>
+                {
+                    "Finish the ticket turn and pending questions before merging"
+                }
+                Stage::InProgress if merge_busy => "Wait for Master and other merges to finish",
+                Stage::Merge | Stage::Done => "This stage advances automatically",
+                _ => return None,
+            }
+        };
+        Some(reason.into())
+    }
+}

@@ -279,7 +279,7 @@ impl ClaudeProcess {
                 if line.trim().is_empty() {
                     continue;
                 }
-                tracing::trace!("claude> {line}");
+                tracing::trace!(bytes = line.len(), "received Claude message");
                 match parse_line(&line) {
                     Some(Parsed::Event(ev)) => {
                         let _ = out_tx.unbounded_send(ev);
@@ -291,7 +291,7 @@ impl ClaudeProcess {
                         }
                     }
                     Some(Parsed::Ignore) => {}
-                    None => tracing::debug!("unparsed claude output: {line}"),
+                    None => tracing::debug!(bytes = line.len(), "unparsed Claude output"),
                 }
             }
         });
@@ -310,7 +310,7 @@ impl ClaudeProcess {
                 tokio::select! {
                     msg = rx.recv() => match msg {
                         Some(Outgoing::Line(line)) => {
-                            tracing::trace!("claude< {line}");
+                            tracing::trace!(bytes = line.len(), "sending Claude message");
                             let ok = stdin.write_all(line.as_bytes()).await.is_ok()
                                 && stdin.write_all(b"\n").await.is_ok()
                                 && stdin.flush().await.is_ok();

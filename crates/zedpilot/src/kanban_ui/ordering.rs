@@ -1,0 +1,134 @@
+use super::*;
+
+impl Workspace {
+    pub(super) fn drop_ticket(
+        &mut self,
+        drag: &DragTicket,
+        destination: Stage,
+        before: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ticket) = self
+            .workflow
+            .tickets
+            .iter()
+            .find(|ticket| ticket.id == drag.card.id)
+            .cloned()
+        else {
+            return;
+        };
+        if ticket.deletion_pending
+            || self.deletion_running(&ticket.project_id)
+            || ticket.project_id != drag.project
+            || ticket.stage != drag.card.stage
+            || self.workflow.workflow_error.is_some()
+            || self.workflow.ticket_operations.contains(&ticket.id)
+        {
+            return;
+        }
+        if ticket.stage == destination {
+            self.save_board_order(
+                &ticket.project_id,
+                Some((&ticket.id, destination, before.as_deref())),
+                window,
+                cx,
+            );
+            return;
+        }
+        if ticket.stage.next() != Some(destination) {
+            return;
+        }
+        self.workflow.pending_board_moves.insert(
+            ticket.id.clone(),
+            PendingBoardMove {
+                destination,
+                before,
+            },
+        );
+        self.workflow.background_tickets.insert(ticket.id.clone());
+        self.transition_ticket(&ticket.id, destination, window, cx);
+        if !self.workflow.ticket_operations.contains(&ticket.id) {
+            self.finish_board_move(&ticket.id, window, cx);
+            if self
+                .workflow
+                .tickets
+                .iter()
+                .any(|t| t.id == ticket.id && t.stage == ticket.stage)
+            {
+                self.workflow.background_tickets.remove(&ticket.id);
+            }
+        }
+    }
+
+    pub(in crate::workspace) fn save_board_order(
+        &mut self,
+        project: &str,
+        placement: Option<(&str, Stage, Option<&str>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self
+            .workflow
+            .board_orders
+            .get(project)
+            .cloned()
+            .unwrap_or_default();
+        let mut order = previous.clone();
+        order.reconcile(project, &self.workflow.tickets);
+        if let Some((id, stage, before)) = placement {
+            order.place(id, stage, before);
+        }
+        if order == previous {
+            return;
+        }
+        match order.save(project) {
+            Ok(()) => {
+                self.workflow.board_orders.insert(project.to_owned(), order);
+            }
+            Err(error) => {
+                // Reconcile successful workflow changes, but do not claim a failed
+                // manual reorder was saved. Ticket metadata always owns its stage.
+                let mut fallback = previous;
+                fallback.reconcile(project, &self.workflow.tickets);
+                self.workflow
+                    .board_orders
+                    .insert(project.to_owned(), fallback);
+                window.push_notification(format!("Cannot save board order: {error:#}"), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(in crate::workspace) fn finish_board_move(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pending = self.workflow.pending_board_moves.remove(id);
+        let Some(ticket) = self.workflow.tickets.iter().find(|t| t.id == id).cloned() else {
+            return;
+        };
+        let placement = pending
+            .as_ref()
+            .filter(|p| p.destination == ticket.stage)
+            .map(|p| (id, ticket.stage, p.before.as_deref()));
+        self.save_board_order(&ticket.project_id, placement, window, cx);
+    }
+
+    pub(in crate::workspace) fn activate_workflow_session(
+        &mut self,
+        session: Entity<Session>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let background = self.workflow.tickets.iter().any(|ticket| {
+            ticket.session_id == session.read(cx).id()
+                && self.workflow.background_tickets.contains(&ticket.id)
+        });
+        if !background {
+            self.activate(session, window, cx);
+        }
+    }
+}

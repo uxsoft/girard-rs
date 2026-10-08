@@ -1,0 +1,829 @@
+use super::*;
+use gpui_kit::{
+    HeadlessAppContext, InputEvent as _,
+    component::{Theme, ThemeMode},
+    test::TestWindowExt as _,
+};
+use std::{sync::Arc, time::Duration};
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/kanban-ui-test"]
+fn kanban_ui_preview() {
+    let output = std::env::current_dir()
+        .unwrap()
+        .join("../../target/kanban-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let mut project = ProjectRecord::new("Wisp".into(), temp.path().into());
+    project.target_branch = Some("main".into());
+    let mut master = SessionRecord::new(&project, SessionDefaults::default());
+    master.project_master = true;
+    master.title = "Master".into();
+    project.master_session_id = Some(master.id.clone());
+    store::save_session(&master).unwrap();
+    store::save_projects(&[project.clone()]).unwrap();
+    for (stage, title) in [
+        (Stage::Todo, "Keyboard shortcuts for the board"),
+        (Stage::Todo, "Improve repository error messages"),
+        (Stage::Planning, "Search conversations across projects"),
+        (Stage::InProgress, "Stream tool output in the transcript"),
+        (Stage::Merge, "Persist window layout"),
+        (Stage::Done, "Support light and dark themes"),
+    ] {
+        let mut ticket = Ticket::new(
+            &project,
+            title.into(),
+            "Explore the current behavior and prepare a plan for this change.".into(),
+            SessionDefaults {
+                effort: None,
+                harness: HarnessKind::Codex,
+                provider: "chatgpt".into(),
+                model: Some("gpt-5.4".into()),
+                mode: "auto".into(),
+            },
+        );
+        ticket.stage = stage;
+        if stage != Stage::Todo {
+            ticket.prepared = true;
+            ticket.initial_sent = true;
+            let mut r = SessionRecord::new(&project, ticket.defaults());
+            r.id = ticket.session_id.clone();
+            r.title = ticket.title.clone();
+            r.ticket_stage = Some(stage);
+            r.items.push(store::ChatItem::Assistant {
+                presentation: None,
+                text: "Ready for review.".into(),
+            });
+            if stage == Stage::Planning {
+                r.final_plan = Some("Add project search with keyboard navigation.".into());
+            }
+            if stage == Stage::Merge {
+                ticket.error =
+                    Some("Master has uncommitted files. Commit or move them, then retry.".into());
+            }
+            store::save_session(&r).unwrap();
+        }
+        ticket.save().unwrap();
+    }
+    if std::env::var_os("WISP_KANBAN_BENCH").is_some() {
+        for index in 0..94 {
+            let mut ticket = Ticket::new(
+                &project,
+                format!("Benchmark ticket {index}: a longer title to exercise wrapping"),
+                "Plan this task".into(),
+                SessionDefaults::default(),
+            );
+            if std::env::var("WISP_KANBAN_BENCH").as_deref() == Ok("distributed") {
+                ticket.stage = Stage::ALL[index % Stage::ALL.len()];
+                if ticket.stage != Stage::Todo {
+                    ticket.prepared = true;
+                    ticket.initial_sent = true;
+                    let mut record = SessionRecord::new(&project, ticket.defaults());
+                    record.id = ticket.session_id.clone();
+                    record.title = ticket.title.clone();
+                    record.ticket_stage = Some(ticket.stage);
+                    if ticket.stage == Stage::Planning {
+                        record.final_plan = Some("Benchmark plan".into());
+                    }
+                    record.items.push(store::ChatItem::Assistant {
+                        presentation: None,
+                        text: "Ready".into(),
+                    });
+                    store::save_session(&record).unwrap();
+                }
+            }
+            ticket.save().unwrap();
+        }
+    }
+    let mut settings = Settings::default();
+    settings.active_board = Some(project.id.clone());
+    store::save_settings(&settings).unwrap();
+    // Invalid presentation metadata must warn after Root is installed, never
+    // prevent the workspace from opening or lock the ticket workflow.
+    store::write_atomic(
+        &store::data_dir()
+            .join("board-order")
+            .join(format!("{}.json", project.id)),
+        b"{invalid}",
+    )
+    .unwrap();
+    for (width, height) in [(1540., 820.), (760., 600.)] {
+        for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+            let mut cx = HeadlessAppContext::with_platform(
+                Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+                Arc::new(crate::assets::Assets),
+                gpui_kit::platform::current_headless_renderer,
+            );
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                crate::design::init(cx);
+                Theme::change(mode, None, cx);
+            });
+            let mut workspace = None;
+            let handle = cx
+                .open_window(size(px(width), px(height)), |window, cx| {
+                    let view = cx.new(|cx| Workspace::new(window, cx));
+                    workspace = Some(view.clone());
+                    cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+                })
+                .unwrap();
+            cx.run_until_parked();
+            cx.advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| {
+                // Startup recovery is exercised above; its toast shadow must
+                // not overlap a card during the pixel-equivalence assertion.
+                window.clear_notifications(cx);
+                workspace.as_ref().unwrap().update(cx, |w, cx| {
+                    let verify = |w: &mut Workspace, cx: &mut Context<Workspace>| {
+                        w.refresh_ticket_delete_reasons(cx);
+                        for ticket in &w.workflow.tickets {
+                            assert_eq!(w.render_ticket_delete_reason(ticket), w.ticket_delete_reason(ticket, cx),
+                                "rendered deletion availability must match live authorization for {}", ticket.id);
+                        }
+                    };
+                    verify(w, cx);
+                    let id = w.workflow.tickets[0].id.clone();
+                    w.workflow.ticket_operations.insert(id.clone());
+                    verify(w, cx);
+                    w.workflow.ticket_operations.remove(&id);
+                    let previous_error = w.workflow.workflow_error.replace("Test metadata error".into());
+                    verify(w, cx);
+                    w.workflow.workflow_error = previous_error;
+                    // Also protect a ticket whose session links to Master.
+                    let original_session = w.workflow.tickets[0].session_id.clone();
+                    w.workflow.tickets[0].session_id = w.projects[0].master_session_id.clone().unwrap();
+                    verify(w, cx);
+                    w.workflow.tickets[0].session_id = original_session;
+                    verify(w, cx);
+                });
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("kanban-{appearance}-{width}.png")))
+                .unwrap();
+            let preview_stages = if width == 1540. {
+                vec![
+                    Stage::Todo,
+                    Stage::Planning,
+                    Stage::InProgress,
+                    Stage::Merge,
+                ]
+            } else {
+                vec![Stage::Todo]
+            };
+            for preview_stage in preview_stages {
+                // Compare the actual dragged view with its stationary source,
+                // including focus styling and all action controls.
+                let (source_bounds, preview_bounds) = cx
+                    .update_window(handle.into(), |_, window, cx| {
+                        let workspace = workspace.as_ref().unwrap();
+                        let id = workspace.read(cx).workflow.board_orders[&project.id]
+                            .column(preview_stage)[0]
+                            .clone();
+                        let source = window
+                            .find(SharedString::from(format!("ticket-{id}")))
+                            .bounds();
+                        let start = source.origin + point(px(18.), px(18.));
+                        window.dispatch_event(
+                            MouseDownEvent {
+                                position: start,
+                                button: MouseButton::Left,
+                                click_count: 1,
+                                modifiers: Default::default(),
+                                first_mouse: false,
+                            }
+                            .to_platform_input(),
+                            cx,
+                        );
+                        window.render_frame(cx);
+                        // Keep the entire preview visible and separate from its
+                        // source. On narrow windows the sidebar has enough room;
+                        // below the source there may be less than one card height.
+                        // Integral travel also preserves the text rasterization phase.
+                        let destination = if width == 760. {
+                            point(px(20.) - source.size.width - px(12.), px(20.))
+                        } else {
+                            point(px(20.), px(260.))
+                        };
+                        for offset in [point(px(20.), px(20.)), destination] {
+                            window.dispatch_event(
+                                MouseMoveEvent {
+                                    position: start + offset,
+                                    pressed_button: Some(MouseButton::Left),
+                                    modifiers: Default::default(),
+                                }
+                                .to_platform_input(),
+                                cx,
+                            );
+                            window.render_frame(cx);
+                        }
+                        assert!(cx.has_active_drag());
+                        let preview = window.find("ticket-preview").bounds();
+                        assert_eq!(
+                            source.size, preview.size,
+                            "Preview must retain source dimensions"
+                        );
+                        (source, preview)
+                    })
+                    .unwrap();
+                let screenshot = cx.capture_screenshot(handle.into()).unwrap();
+                screenshot
+                    .save(output.join(format!("drag-{appearance}-{width}-{preview_stage:?}.png")))
+                    .unwrap();
+                let scale = screenshot.width() as f32 / width;
+                let crop = |bounds: Bounds<Pixels>| {
+                    image::imageops::crop_imm(
+                        &screenshot,
+                        (f32::from(bounds.origin.x) * scale).round() as u32,
+                        (f32::from(bounds.origin.y) * scale).round() as u32,
+                        (f32::from(bounds.size.width) * scale).round() as u32,
+                        (f32::from(bounds.size.height) * scale).round() as u32,
+                    )
+                    .to_image()
+                };
+                let source = crop(source_bounds);
+                let preview = crop(preview_bounds);
+                source
+                    .save(output.join(format!("source-{appearance}-{width}-{preview_stage:?}.png")))
+                    .unwrap();
+                preview
+                    .save(output.join(format!(
+                        "preview-{appearance}-{width}-{preview_stage:?}.png"
+                    )))
+                    .unwrap();
+                // Rounded corners expose whatever is behind the floating card.
+                // Compare the complete card body/border, excluding only those four
+                // corner squares whose pixels include the destination background.
+                let radius = (12. * scale) as u32;
+                assert!(
+                    source.enumerate_pixels().all(|(x, y, pixel)| {
+                        let corner = (x < radius || x >= source.width() - radius)
+                            && (y < radius || y >= source.height() - radius);
+                        corner || pixel == preview.get_pixel(x, y)
+                    }),
+                    "Drag preview pixels differ from the source card"
+                );
+                cx.update_window(handle.into(), |_, window, cx| {
+                    window.press("escape", cx);
+                    assert!(!cx.has_active_drag());
+                    window.render_frame(cx);
+                })
+                .unwrap();
+            }
+            cx.update_window(handle.into(), |_, window, cx| {
+                workspace.as_ref().unwrap().update(cx, |w, cx| {
+                    let ticket = w
+                        .workflow
+                        .tickets
+                        .iter()
+                        .find(|t| t.stage == Stage::Planning)
+                        .unwrap()
+                        .clone();
+                    assert!(w.ticket_delete_reason(&ticket, cx).is_none());
+                    let master = w
+                        .sessions
+                        .iter()
+                        .find(|s| s.read(cx).record.project_master)
+                        .unwrap()
+                        .clone();
+                    let mut linked_master = ticket.clone();
+                    linked_master.session_id = master.read(cx).id().into();
+                    assert_eq!(
+                        w.ticket_delete_reason(&linked_master, cx),
+                        Some("Master cannot be deleted")
+                    );
+                    w.workflow.ticket_operations.insert(ticket.id.clone());
+                    assert!(w.ticket_delete_reason(&ticket, cx).is_some());
+                    w.workflow.ticket_operations.remove(&ticket.id);
+                    let session = w.ticket_session(&ticket, cx).unwrap();
+                    session.update(cx, |s, _| s.queue.push("queued".into()));
+                    assert!(w.ticket_delete_reason(&ticket, cx).is_some());
+                    session.update(cx, |s, _| s.queue.clear());
+                    // Both entry points resolve to the same confirmation; closing cancels.
+                    w.delete_session(session, window, cx);
+                });
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.advance_clock(Duration::from_millis(250));
+            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("delete-{appearance}-{width}.png")))
+                .unwrap();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.close_dialog(cx);
+                workspace.as_ref().unwrap().update(cx, |w, cx| {
+                    let ticket = w
+                        .workflow
+                        .tickets
+                        .iter()
+                        .find(|t| t.stage == Stage::Planning)
+                        .unwrap()
+                        .clone();
+                    assert!(!ticket.deletion_pending);
+                    assert!(w.ticket_session(&ticket, cx).is_some());
+                    w.delete_ticket(&ticket.id, window, cx);
+                });
+                window.close_dialog(cx);
+            })
+            .unwrap();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.press("escape", cx);
+                assert!(!cx.has_active_drag());
+                window.render_frame(cx);
+                let workspace = workspace.as_ref().unwrap();
+                let ids = workspace.read(cx).workflow.board_orders[&project.id]
+                    .column(Stage::Todo)
+                    .to_vec();
+                let first = window
+                    .find(SharedString::from(format!("ticket-{}", ids[0])))
+                    .bounds();
+                let second = window
+                    .find(SharedString::from(format!("ticket-{}", ids[1])))
+                    .bounds();
+                window.drag(
+                    second.origin + point(px(18.), px(18.)),
+                    first.origin + point(px(18.), px(4.)),
+                    cx,
+                );
+                assert_eq!(
+                    workspace.read(cx).workflow.board_orders[&project.id].column(Stage::Todo)[0],
+                    ids[1]
+                );
+                assert_eq!(
+                    kanban::order::BoardOrder::load(&project.id).unwrap(),
+                    workspace.read(cx).workflow.board_orders[&project.id]
+                );
+                assert_eq!(
+                    workspace.read(cx).settings.active_board.as_deref(),
+                    Some(project.id.as_str())
+                );
+                assert!(workspace.read(cx).active.is_none());
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| {
+                // Reordering changes retained list geometry. Measure the next
+                // gesture only after its notification has reached the board.
+                window.render_frame(cx);
+                let workspace = workspace.as_ref().unwrap();
+                let before = workspace.read(cx).workflow.board_orders[&project.id].clone();
+                let id = before.column(Stage::Todo)[0].clone();
+                let card = window
+                    .find(SharedString::from(format!("ticket-{id}")))
+                    .bounds();
+                let start = card.origin + point(px(18.), card.size.height * 0.4);
+                // Dropping into the current position does not change order.
+                window.drag(start, start + point(px(32.), px(12.)), cx);
+                assert_eq!(
+                    workspace.read(cx).workflow.board_orders[&project.id],
+                    before
+                );
+                assert!(
+                    !window.has_active_dialog(cx),
+                    "Reordering must not activate a toolbar button"
+                );
+                // A rejected write leaves the prior manual order visible.
+                let path = store::data_dir()
+                    .join("board-order")
+                    .join(format!("{}.json", project.id));
+                std::fs::remove_file(&path).unwrap();
+                std::fs::create_dir(&path).unwrap();
+                workspace.update(cx, |w, cx| {
+                    w.save_board_order(&project.id, Some((&id, Stage::Todo, None)), window, cx)
+                });
+                assert_eq!(
+                    workspace.read(cx).workflow.board_orders[&project.id],
+                    before
+                );
+                std::fs::remove_dir(&path).unwrap();
+                before.save(&project.id).unwrap();
+            })
+            .unwrap();
+            if width == 1540. {
+                cx.update_window(handle.into(), |_, window, cx| {
+                    let workspace = workspace.as_ref().unwrap();
+                    let originals = workspace.read(cx).workflow.tickets.clone();
+                    let progress_id = &workspace.read(cx).workflow.board_orders[&project.id]
+                        .column(Stage::InProgress)[0];
+                    let progress = originals
+                        .iter()
+                        .find(|t| &t.id == progress_id)
+                        .unwrap()
+                        .clone();
+
+                    window.render_frame(cx);
+                    let from = window
+                        .find(SharedString::from(format!("ticket-{}", progress.id)))
+                        .bounds()
+                        .origin
+                        + point(px(18.), px(18.));
+                    let to =
+                        window.find("column-Merge").bounds().origin + point(px(100.), px(300.));
+                    window.drag(from, to, cx);
+                    assert_eq!(
+                        workspace
+                            .read(cx)
+                            .workflow
+                            .tickets
+                            .iter()
+                            .find(|t| t.id == progress.id)
+                            .unwrap()
+                            .stage,
+                        Stage::InProgress
+                    );
+                    workspace.update(cx, |w, cx| {
+                        for ticket in &mut w.workflow.tickets {
+                            if ticket.stage == Stage::Merge {
+                                ticket.stage = Stage::Done;
+                            }
+                        }
+                        // Fixed merge target prevents Git discovery; missing test credentials
+                        // prevent an agent from starting after the actual transition.
+                        w.workflow
+                            .tickets
+                            .iter_mut()
+                            .find(|t| t.id == progress.id)
+                            .unwrap()
+                            .target = Some("main".into());
+                        cx.notify();
+                    });
+                    window.render_frame(cx);
+                    window.drag(from, to, cx);
+                    assert_eq!(
+                        workspace
+                            .read(cx)
+                            .workflow
+                            .tickets
+                            .iter()
+                            .find(|t| t.id == progress.id)
+                            .unwrap()
+                            .stage,
+                        Stage::Merge
+                    );
+                    assert_eq!(
+                        workspace.read(cx).settings.active_board.as_deref(),
+                        Some(project.id.as_str())
+                    );
+                    assert!(workspace.read(cx).active.is_none());
+                    assert!(
+                        workspace
+                            .read(cx)
+                            .workflow
+                            .background_tickets
+                            .contains(&progress.id)
+                    );
+                    workspace.update(cx, |w, cx| {
+                        // Late workflow callbacks must respect navigation intent too.
+                        let session = w.ticket_session(&progress, cx).unwrap();
+                        w.activate_workflow_session(session.clone(), window, cx);
+                        assert!(w.active.is_none());
+                        w.workflow.background_tickets.remove(&progress.id);
+                        w.activate_workflow_session(session.clone(), window, cx);
+                        assert_eq!(w.active.as_ref(), Some(&session));
+                        w.open_board(&project.id, cx);
+                        session.update(cx, |s, cx| {
+                            s.record.ticket_stage = Some(Stage::InProgress);
+                            s.save();
+                            cx.notify();
+                        });
+                        w.workflow.tickets = originals.clone();
+                        for ticket in &originals {
+                            ticket.save().unwrap();
+                        }
+                        w.save_board_order(&project.id, None, window, cx);
+                        cx.notify();
+                    });
+                })
+                .unwrap();
+            }
+            if width == 760. && appearance == "dark" {
+                cx.update_window(handle.into(), |_, window, cx| {
+                    workspace.as_ref().unwrap().update(cx, |w, cx| {
+                        let anchor = w
+                            .workflow
+                            .tickets
+                            .iter()
+                            .find(|t| t.stage == Stage::Planning)
+                            .unwrap()
+                            .id
+                            .clone();
+                        let mut prepared = w
+                            .workflow
+                            .tickets
+                            .iter()
+                            .find(|t| t.stage == Stage::Todo)
+                            .unwrap()
+                            .clone();
+                        let id = prepared.id.clone();
+                        w.workflow.pending_board_moves.insert(
+                            id.clone(),
+                            PendingBoardMove {
+                                destination: Stage::Planning,
+                                before: Some(anchor.clone()),
+                            },
+                        );
+                        w.workflow.background_tickets.insert(id.clone());
+                        w.workflow.ticket_operations.insert(id.clone());
+                        prepared.prepared = true;
+                        prepared.initial_sent = true;
+                        prepared.stage = Stage::Planning;
+                        prepared.save().unwrap();
+                        w.ticket_operation_finished(prepared, false, false, window, cx);
+                        assert_eq!(
+                            w.workflow.board_orders[&project.id].column(Stage::Planning)[0],
+                            id
+                        );
+                        assert!(!w.workflow.pending_board_moves.contains_key(&id));
+                        assert!(!w.workflow.ticket_operations.contains(&id));
+                        let session = w
+                            .ticket_session(
+                                w.workflow.tickets.iter().find(|t| t.id == id).unwrap(),
+                                cx,
+                            )
+                            .unwrap();
+                        w.activate_workflow_session(session, window, cx);
+                        assert!(w.active.is_none());
+                        assert_eq!(
+                            w.settings.active_board.as_deref(),
+                            Some(project.id.as_str())
+                        );
+                    });
+                })
+                .unwrap();
+            }
+            if std::env::var_os("WISP_KANBAN_BENCH").is_some() {
+                cx.update_window(handle.into(), |_, window, cx| {
+                    window.clear_notifications(cx);
+                    for streaming in [false, true] {
+                    let start = point(px(330.), px(180.));
+                    window.dispatch_event(
+                        MouseDownEvent {
+                            position: start,
+                            button: MouseButton::Left,
+                            click_count: 1,
+                            modifiers: Default::default(),
+                            first_mouse: false,
+                        }
+                        .to_platform_input(),
+                        cx,
+                    );
+                    let session = workspace.as_ref().unwrap().read(cx).sessions.iter()
+                        .find(|session| session.read(cx).record.ticket_stage == Some(Stage::Planning)).unwrap().clone();
+                    let mut times = Vec::new();
+                    for frame in 0..120 {
+                        let time = std::time::Instant::now();
+                        if streaming {
+                            session.update(cx, |session, cx| {
+                                if let Some(store::ChatItem::Assistant { text, .. }) = session.record.items.last_mut() {
+                                    text.push_str(" token");
+                                }
+                                cx.notify();
+                            });
+                        }
+                        window.dispatch_event(
+                            MouseMoveEvent {
+                                position: start
+                                    + point(px(10. + (frame % 50) as f32 * 5.), px(15.)),
+                                pressed_button: Some(MouseButton::Left),
+                                modifiers: Default::default(),
+                            }
+                            .to_platform_input(),
+                            cx,
+                        );
+                        window.render_frame(cx);
+                        times.push(time.elapsed().as_secs_f64() * 1000.);
+                    }
+                    cx.stop_active_drag(window);
+                    times.sort_by(f64::total_cmp);
+                    eprintln!(
+                        "KANBAN_BENCH {appearance} {width} streaming={streaming}: median={:.2}ms p95={:.2}ms",
+                        times[60], times[114]
+                    );
+                    }
+                })
+                .unwrap();
+            }
+            if std::env::var_os("WISP_KANBAN_BENCH").is_some() {
+                cx.update_window(handle.into(), |_, window, cx| {
+                    window.render_frame(cx);
+                    let workspace = workspace.as_ref().unwrap();
+                    let board = workspace.read(cx).workflow.board_views[&project.id].clone();
+                    board.update(cx, |board, cx| board.test_reset_scroll(cx));
+                    window.render_frame(cx);
+                    let ids = workspace.read(cx).workflow.board_orders[&project.id]
+                        .column(Stage::Todo)
+                        .to_vec();
+                    assert!(
+                        window
+                            .try_find(SharedString::from(format!(
+                                "ticket-{}",
+                                ids.last().unwrap()
+                            )))
+                            .is_none(),
+                        "Offscreen tickets should not be rendered"
+                    );
+                    let source = window
+                        .find(SharedString::from(format!("ticket-{}", ids[0])))
+                        .bounds();
+                    let column = window.find("column-To Do").bounds();
+                    let start = source.origin + point(px(18.), px(18.));
+                    window.dispatch_event(
+                        MouseDownEvent {
+                            position: start,
+                            button: MouseButton::Left,
+                            click_count: 1,
+                            modifiers: Default::default(),
+                            first_mouse: false,
+                        }
+                        .to_platform_input(),
+                        cx,
+                    );
+                    // Start the drag, then hold at the lower list edge.
+                    for position in [
+                        start + point(px(20.), px(20.)),
+                        point(column.left() + px(80.), column.bottom() - px(5.)),
+                    ] {
+                        window.dispatch_event(
+                            MouseMoveEvent {
+                                position,
+                                pressed_button: Some(MouseButton::Left),
+                                modifiers: Default::default(),
+                            }
+                            .to_platform_input(),
+                            cx,
+                        );
+                        window.render_frame(cx);
+                    }
+                    let before = board.read(cx).test_scroll_position();
+                    for _ in 0..4 {
+                        assert!(board.update(cx, |board, cx| board.scroll_step(window, cx)));
+                        window.render_frame(cx);
+                    }
+                    assert!(board.read(cx).test_scroll_position().1[0] > before.1[0]);
+                    window.dispatch_event(
+                        MouseMoveEvent {
+                            position: point(px(width - 3.), px(240.)),
+                            pressed_button: Some(MouseButton::Left),
+                            modifiers: Default::default(),
+                        }
+                        .to_platform_input(),
+                        cx,
+                    );
+                    window.render_frame(cx);
+                    for _ in 0..4 {
+                        assert!(board.update(cx, |board, cx| board.scroll_step(window, cx)));
+                        window.render_frame(cx);
+                    }
+                    assert!(board.read(cx).test_scroll_position().0.x < before.0.x);
+                    window.press("escape", cx);
+                    let cancelled = board.read(cx).test_scroll_position();
+                    assert!(!board.update(cx, |board, cx| board.scroll_step(window, cx)));
+                    assert_eq!(board.read(cx).test_scroll_position(), cancelled);
+                    board.update(cx, |board, cx| board.test_reset_scroll(cx));
+                })
+                .unwrap();
+            }
+            // Commit the retained list's scroll reset before measuring a click.
+            cx.update_window(handle.into(), |_, _, cx| {
+                let board =
+                    workspace.as_ref().unwrap().read(cx).workflow.board_views[&project.id].clone();
+                board.update(cx, |board, cx| board.test_reset_scroll(cx));
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                let id = workspace.as_ref().unwrap().read(cx).workflow.board_orders[&project.id]
+                    .column(Stage::Todo)[0]
+                    .clone();
+                assert!(
+                    !window.has_active_dialog(cx),
+                    "Unexpected dialog before card click at {width} {appearance}"
+                );
+                let card = window
+                    .find(SharedString::from(format!("ticket-{id}")))
+                    .bounds();
+                window.click_at(
+                    SharedString::from(format!("ticket-{id}")),
+                    point(px(18.), card.size.height * 0.4),
+                    cx,
+                );
+                assert!(
+                    window.has_active_dialog(cx),
+                    "Clicking a To Do card must open editing"
+                );
+                assert_eq!(
+                    window.find("save-ticket").label(),
+                    Some("Save"),
+                    "Click must edit an existing ticket at {width} {appearance}"
+                );
+                window.close_dialog(cx);
+                // Refresh the dispatch tree after removing the modal layer.
+                window.render_frame(cx);
+                assert_eq!(
+                    window
+                        .find(SharedString::from(format!("ticket-{id}")))
+                        .focused(),
+                    Some(true),
+                    "Card focus must survive closing its dialog at {width} {appearance}"
+                );
+                window.press("enter", cx);
+                assert!(
+                    window.has_active_dialog(cx),
+                    "Enter must open the focused ticket"
+                );
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.advance_clock(Duration::from_millis(250));
+            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("dialog-{appearance}-{width}.png")))
+                .unwrap();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.close_dialog(cx);
+                workspace.as_ref().unwrap().update(cx, |w, cx| {
+                    for (title, waiting, working) in [
+                        ("Badge ready preview", false, false),
+                        ("Clarify keyboard behavior for very long ticket titles", true, false),
+                        ("Prepare the ticket worktree", false, true),
+                    ] {
+                        let mut ticket = Ticket::new(&project, title.into(), "Preview".into(), SessionDefaults::default());
+                        ticket.stage = Stage::Planning;
+                        ticket.prepared = true;
+                        ticket.initial_sent = true;
+                        let mut record = SessionRecord::new(&project, ticket.defaults());
+                        record.id = ticket.session_id.clone();
+                        record.title = title.into();
+                        record.ticket_stage = Some(Stage::Planning);
+                        record.final_plan = Some("Add project search with keyboard navigation".into());
+                        if waiting {
+                            record.items.push(store::ChatItem::Question {
+                                request_id: "preview-question".into(),
+                                input: serde_json::json!({"questions": [{"header": "Keyboard", "question": "Which shortcut should open a ticket?", "options": [{"label": "Enter", "description": "Use the existing shortcut"}]}]}),
+                                answers: vec![None],
+                                decision: store::Decision::Pending,
+                            });
+                        }
+                        let session = cx.new(|cx| Session::new(record, cx));
+                        w._subscriptions.extend(Workspace::watch_session(&session, window, cx));
+                        w.sessions.push(session);
+                        if working { w.workflow.ticket_operations.insert(ticket.id.clone()); }
+                        w.workflow.tickets.push(ticket);
+                    }
+                    w.workflow.board_orders.get_mut(&project.id).unwrap().reconcile(&project.id, &w.workflow.tickets);
+                    w.open_board(&project.id, cx);
+                });
+                window.render_frame(cx);
+            }).unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("badges-{appearance}-{width}.png")))
+                .unwrap();
+            let ids = cx.update(|cx| {
+                workspace
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .workflow
+                    .tickets
+                    .iter()
+                    .filter(|t| t.stage != Stage::Todo)
+                    .map(|t| t.id.clone())
+                    .collect::<Vec<_>>()
+            });
+            for (index, id) in ids.iter().enumerate() {
+                cx.update_window(handle.into(), |_, window, cx| {
+                    workspace
+                        .as_ref()
+                        .unwrap()
+                        .update(cx, |w, cx| w.open_ticket(id, window, cx));
+                    window.render_frame(cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.capture_screenshot(handle.into())
+                    .unwrap()
+                    .save(output.join(format!("ticket-header-{appearance}-{width}-{index}.png")))
+                    .unwrap();
+            }
+            store::save_settings(&settings).unwrap();
+        }
+    }
+}

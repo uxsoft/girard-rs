@@ -191,9 +191,9 @@ fn card_surface(
                     .update(cx, |workspace, cx| {
                         // Stage moves stay on the board; other actions open the chat.
                         if matches!(action, CardAction::Move(_) | CardAction::Prepare) {
-                            workspace.background_tickets.insert(id.clone());
+                            workspace.workflow.background_tickets.insert(id.clone());
                         } else {
-                            workspace.background_tickets.remove(&id);
+                            workspace.workflow.background_tickets.remove(&id);
                         }
                         match action {
                             CardAction::Delete | CardAction::RetryDeletion => {

@@ -165,7 +165,10 @@ pub(crate) fn parse_line(line: &str) -> Option<Parsed> {
                     permission_suggestions: req["permission_suggestions"].clone(),
                 }))
             } else {
-                tracing::debug!("unhandled control_request: {req}");
+                tracing::debug!(
+                    subtype = req["subtype"].as_str(),
+                    "unhandled control_request"
+                );
                 Parsed::Ignore
             }
         }

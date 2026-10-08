@@ -1,0 +1,269 @@
+use super::*;
+
+impl Workspace {
+    pub(super) fn render_main(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(id) = self
+            .settings
+            .active_board
+            .clone()
+            .filter(|id| self.project(id).is_some())
+        {
+            return self.render_board(&id, cx);
+        }
+        let theme = cx.theme().clone();
+        let Some(session) = self.active.clone() else {
+            return v_flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .text_color(theme.muted_foreground)
+                .child(app_logo(px(80.)))
+                .child("Create an agent or project to start chatting")
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            crate::design::button("empty-agent")
+                                .label("New agent")
+                                .secondary()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_agent_picker(window, cx)
+                                })),
+                        )
+                        .child(
+                            crate::design::button("empty-folder")
+                                .primary()
+                                .icon(IconName::FolderOpen)
+                                .label("New project from folder")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.new_project_from_folder(window, cx)
+                                })),
+                        )
+                        .child(
+                            crate::design::button("empty-clone")
+                                .icon(IconName::Github)
+                                .label("Clone from GitHub")
+                                .secondary()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_clone_dialog(window, cx)
+                                })),
+                        ),
+                )
+                .into_any_element();
+        };
+
+        let s = session.read(cx);
+        let busy = s.is_busy();
+        let queue = s.queue.clone();
+        let status = s.status();
+        let agent_id = s.record.agent_id.clone();
+        let title = agent_id
+            .as_ref()
+            .and_then(|id| self.agents.read(cx).entry_for(id))
+            .and_then(|e| e.snapshot.as_ref())
+            .map(|s| s.config.name.clone())
+            .unwrap_or_else(|| s.record.title.clone());
+        let cwd = s.record.cwd.clone();
+        let location = match s
+            .record
+            .project_id
+            .as_deref()
+            .and_then(|id| self.project(id))
+        {
+            Some(p) => format!("{} · {}", p.name, cwd.display()),
+            None => cwd.display().to_string(),
+        };
+        let ticket = self
+            .workflow
+            .tickets
+            .iter()
+            .find(|ticket| ticket.session_id == s.id());
+        let status_text = match status {
+            Status::Idle => "Idle",
+            Status::Working => "Working",
+            Status::NeedsInput => "Needs input",
+            Status::Error => "Error",
+        };
+
+        let header = h_flex()
+            .flex_wrap()
+            .px_4()
+            .py_2()
+            .gap_3()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .font_semibold()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .overflow_hidden()
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .overflow_hidden()
+                            .child(location),
+                    ),
+            )
+            .when(ticket.is_none(), |header| {
+                header.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(status_text),
+                )
+            })
+            .when_some(agent_id, |d, id| {
+                d.child(
+                    crate::design::button("agent-config")
+                        .icon(IconName::Settings)
+                        .small()
+                        .ghost()
+                        .tooltip("Agent settings")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_agent_settings(id.clone(), window, cx)
+                        })),
+                )
+            })
+            .child(
+                crate::design::button("reveal")
+                    .icon(IconName::FolderOpen)
+                    .small()
+                    .ghost()
+                    .tooltip("Open folder")
+                    .on_click(move |_, _, _| {
+                        let _ = open::that(&cwd);
+                    }),
+            )
+            .when_some(ticket, |header, ticket| {
+                header.child(self.ticket_activity_badge(ticket, cx))
+            });
+
+        let transcript = chat::transcript(&session);
+
+        let completion = self
+            .completion(cx)
+            .map(|c| self.render_completion(c, &theme, cx));
+        let queued = self.render_queue(&queue, &theme, cx);
+        let has_draft = !self.composer.read(cx).value().trim().is_empty();
+        let composer = div()
+            .w_full()
+            .flex()
+            .justify_center()
+            .px_4()
+            .pb_3()
+            .pt_2()
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_w(px(crate::design::CONTENT_WIDTH))
+                    .gap_2()
+                    .children(queued)
+                    .child(
+                        v_flex()
+                            .relative()
+                            .w_full()
+                            .gap_2()
+                            .p_2()
+                            .rounded(theme.radius_lg)
+                            .border_1()
+                            .border_color(theme.border)
+                            .bg(theme.background)
+                            // While the slash-command popup is open it owns these keys.
+                            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                                if this.move_completion(-1, cx) {
+                                    cx.stop_propagation();
+                                }
+                            }))
+                            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                                if this.move_completion(1, cx) {
+                                    cx.stop_propagation();
+                                }
+                            }))
+                            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                                if this.accept_completion(false, window, cx) {
+                                    cx.stop_propagation();
+                                }
+                            }))
+                            .capture_action(cx.listener(|this, action: &Enter, window, cx| {
+                                if !action.shift && this.accept_completion(true, window, cx) {
+                                    cx.stop_propagation();
+                                }
+                            }))
+                            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
+                                if this.completion(cx).is_some() {
+                                    this.completion_dismissed = true;
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }
+                            }))
+                            .when_some(completion, |d, popup| d.child(popup))
+                            .child(Textarea::new(&self.composer).appearance(false).token(
+                                |token, _, cx| {
+                                    let brand = design::brand(cx);
+                                    InputToken::new(token)
+                                        .font_family(cx.theme().mono_font_family.clone())
+                                        .when(!token.is_selected(), |t| {
+                                            t.text_color(brand.accent_text)
+                                                .bg(brand.accent_soft)
+                                                .border_color(brand.accent_soft)
+                                        })
+                                },
+                            ))
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .items_end()
+                                    .child(
+                                        h_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex_wrap()
+                                            .gap_1()
+                                            .children(self.render_pickers(cx)),
+                                    )
+                                    .child(
+                                        SendButton::new("send", busy)
+                                            .queue(busy && has_draft)
+                                            .on_send(cx.listener(|this, _, window, cx| {
+                                                this.send(window, cx)
+                                            }))
+                                            .on_stop(cx.listener(|this, _, _, cx| {
+                                                if let Some(s) = &this.active {
+                                                    s.update(cx, |s, _| s.interrupt());
+                                                }
+                                            })),
+                                    ),
+                            ),
+                    ),
+            );
+
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(header)
+            .child(transcript)
+            .child(if session.read(cx).read_only() {
+                div()
+                    .p_3()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("Session is read-only. Open Kanban for workflow status and recovery.")
+                    .into_any_element()
+            } else {
+                composer.into_any_element()
+            })
+            .into_any_element()
+    }
+}

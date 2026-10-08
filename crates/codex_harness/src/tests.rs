@@ -1,0 +1,261 @@
+#[tokio::test]
+async fn effort_is_sent_in_plan_and_execution_and_default_clears_override() {
+    let script = r#"
+        for id in 1 2 3; do
+            read -r line
+            printf '{"method":"captured","params":%s}\n' "$line"
+            printf '{"id":%s,"result":{}}\n' "$id"
+        done
+    "#;
+    let (mut driver, _events, mut incoming) = test_driver(script);
+    driver
+        .command(Command::Effort(Some("high".into()), Some("medium".into())))
+        .await;
+    for mode in ["plan", "auto"] {
+        driver.mode = mode.into();
+        driver.send("Continue".into()).await;
+        let req = captured_request(&mut incoming).await;
+        assert_eq!(req["params"]["effort"], "high");
+        assert_eq!(
+            req["params"]["collaborationMode"]["settings"]["reasoning_effort"],
+            "high"
+        );
+    }
+    driver
+        .command(Command::Effort(None, Some("medium".into())))
+        .await;
+    driver.send("Use default".into()).await;
+    let req = captured_request(&mut incoming).await;
+    assert_eq!(req["params"]["effort"], "medium");
+    assert_eq!(
+        req["params"]["collaborationMode"]["settings"]["reasoning_effort"],
+        "medium"
+    );
+    driver.rpc.kill();
+}
+
+use futures::{FutureExt, StreamExt};
+
+fn test_driver(script: &str) -> (Driver, EventStream, mpsc::UnboundedReceiver<Incoming>) {
+    let mut command = tokio::process::Command::new("sh");
+    command.arg("-c").arg(script);
+    let (rpc, incoming) = RpcClient::spawn(command).unwrap();
+    let (events, stream) = fmpsc::unbounded();
+    let driver = Driver {
+        rpc,
+        events,
+        thread_id: "old-thread".into(),
+        cwd: PathBuf::from("/workspace/project"),
+        model_provider: Some("custom-provider".into()),
+        turn_id: None,
+        mode: "plan".into(),
+        model: Some("selected-model".into()),
+        effort: None,
+        default_effort: Some("medium".into()),
+        pending: HashMap::new(),
+        next_request: 0,
+        files: HashMap::new(),
+        usage: Usage::default(),
+        last_text: None,
+        last_error: None,
+        proposed_plan: None,
+        implement_plan: false,
+    };
+    (driver, stream, incoming)
+}
+
+async fn captured_request(incoming: &mut mpsc::UnboundedReceiver<Incoming>) -> Value {
+    match incoming.recv().await.unwrap() {
+        Incoming::Notification { method, params } => {
+            assert_eq!(method, "captured");
+            params
+        }
+        other => panic!("expected captured request, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn plan_approval_exposes_the_exact_generated_prompt_once() {
+    let script = r#"
+        read -r line
+        printf '{"method":"captured","params":%s}\n' "$line"
+        echo '{"id":1,"result":{}}'
+    "#;
+    let (mut driver, mut events, mut incoming) = test_driver(script);
+    driver.pending.insert("plan".into(), Pending::Plan);
+    driver.respond(
+        "plan",
+        PermissionDecision::Allow {
+            updated_input: json!({}),
+        },
+    );
+    driver.command(Command::Mode("auto".into())).await;
+    let request = captured_request(&mut incoming).await;
+    let Event::ImplementationRequest { text } = events.next().await.unwrap() else {
+        panic!("missing implementation prompt event");
+    };
+    assert_eq!(text, IMPLEMENT_PLAN);
+    assert_eq!(request["method"], "turn/start");
+    assert_eq!(request["params"]["input"][0]["text"], text);
+    assert_eq!(request["params"]["collaborationMode"]["mode"], "default");
+    driver.command(Command::Mode("auto".into())).await;
+    assert!(!driver.implement_plan);
+    assert!(events.next().now_or_never().is_none());
+    driver.rpc.kill();
+}
+
+#[tokio::test]
+async fn clear_starts_a_fresh_thread_and_followups_use_it() {
+    // Capture the actual wire requests, without a model or Codex install.
+    let script = r#"
+        read -r line
+        printf '{"method":"captured","params":%s}\n' "$line"
+        echo '{"id":1,"result":{"thread":{"id":"fresh-thread"},"model":"selected-model"}}'
+        read -r line
+        printf '{"method":"captured","params":%s}\n' "$line"
+        echo '{"id":2,"result":{}}'
+    "#;
+    let (mut driver, mut events, mut incoming) = test_driver(script);
+    driver.pending.insert("plan-approval".into(), Pending::Plan);
+    driver.proposed_plan = Some("old plan".into());
+    driver.implement_plan = true;
+    driver
+        .files
+        .insert("old-file".into(), json!({"diff": "old"}));
+    driver.last_text = Some("old response".into());
+    driver.usage.input_tokens = 123;
+
+    driver.send(" /clear\n".into()).await;
+    let request = captured_request(&mut incoming).await;
+    assert_eq!(request["method"], "thread/start");
+    assert_eq!(request["params"]["cwd"], "/workspace/project");
+    assert_eq!(request["params"]["modelProvider"], "custom-provider");
+    assert_eq!(request["params"]["model"], "selected-model");
+    assert_eq!(request["params"]["sandbox"], "read-only");
+    assert!(request["params"].get("threadId").is_none());
+    assert!(matches!(
+        events.next().await,
+        Some(Event::ConversationReset)
+    ));
+    match events.next().await.unwrap() {
+        Event::Init {
+            session_id,
+            permission_mode,
+            ..
+        } => {
+            assert_eq!(session_id, "fresh-thread");
+            assert_eq!(permission_mode, "plan");
+        }
+        other => panic!("expected init, got {other:?}"),
+    }
+    match events.next().await.unwrap() {
+        Event::Result(info) => {
+            assert!(!info.is_error);
+            assert_eq!(info.num_turns, 0);
+        }
+        other => panic!("expected result, got {other:?}"),
+    }
+    assert!(driver.pending.is_empty());
+    assert!(driver.files.is_empty());
+    assert!(driver.proposed_plan.is_none());
+    assert!(!driver.implement_plan);
+    assert!(driver.last_text.is_none());
+    assert_eq!(driver.usage.input_tokens, 0);
+
+    driver.notification(
+        "turn/started",
+        &json!({"threadId": "old-thread", "turn": {"id": "old-turn"}}),
+    );
+    assert!(driver.turn_id.is_none());
+    driver.send("new question".into()).await;
+    let followup = captured_request(&mut incoming).await;
+    assert_eq!(followup["method"], "turn/start");
+    assert_eq!(followup["params"]["threadId"], "fresh-thread");
+    assert_eq!(followup["params"]["input"][0]["text"], "new question");
+    driver.rpc.kill();
+}
+
+#[tokio::test]
+async fn failed_clear_preserves_the_existing_thread() {
+    let script =
+        r#"read -r line; echo '{"id":1,"error":{"code":-1,"message":"cannot start thread"}}'"#;
+    let (mut driver, mut events, _) = test_driver(script);
+    driver.last_text = Some("keep this response".into());
+    driver.send("/clear".into()).await;
+    assert_eq!(driver.thread_id, "old-thread");
+    assert_eq!(driver.last_text.as_deref(), Some("keep this response"));
+    match events.next().await.unwrap() {
+        Event::Result(info) => {
+            assert!(info.is_error);
+            assert!(info.result.unwrap().contains("cannot start thread"));
+        }
+        other => panic!("expected error without resetting the transcript, got {other:?}"),
+    }
+    driver.rpc.kill();
+}
+
+#[test]
+fn mcp_overrides_keep_secrets_off_the_command_line() {
+    use agent_core::{McpServer, McpTransport};
+    let servers = [
+        McpServer {
+            name: "GitHub".into(),
+            transport: McpTransport::Stdio {
+                command: "npx".into(),
+                args: vec!["-y".into(), "@x/github".into()],
+                env: vec![("GITHUB_TOKEN".into(), "ghp_secret".into())],
+            },
+        },
+        McpServer {
+            name: "docs".into(),
+            transport: McpTransport::Http {
+                url: "https://mcp.example.com".into(),
+                headers: vec![("Authorization".into(), "Bearer tok_secret".into())],
+            },
+        },
+    ];
+    let (config, env) = super::mcp_overrides(&servers);
+    assert_eq!(
+        config,
+        [
+            r#"mcp_servers.github.command="npx""#,
+            r#"mcp_servers.github.args=["-y","@x/github"]"#,
+            r#"mcp_servers.github.env_vars=["GITHUB_TOKEN"]"#,
+            r#"mcp_servers.docs.url="https://mcp.example.com""#,
+            r#"mcp_servers.docs.env_http_headers={ "Authorization" = "ZP_MCP_1_AUTHORIZATION" }"#,
+        ]
+    );
+    assert!(config.iter().all(|c| !c.contains("secret")));
+    assert_eq!(
+        env,
+        [
+            ("GITHUB_TOKEN".to_string(), "ghp_secret".to_string()),
+            (
+                "ZP_MCP_1_AUTHORIZATION".to_string(),
+                "Bearer tok_secret".to_string()
+            ),
+        ]
+    );
+}
+
+use super::*;
+
+#[test]
+fn normalizes_modes() {
+    let h = CodexHarness;
+    assert_eq!(h.normalize_mode("full-access"), "full-access");
+    assert_eq!(h.normalize_mode("plan"), "plan");
+    assert_eq!(h.normalize_mode("manual"), "auto");
+    assert_eq!(h.default_mode(), "auto");
+}
+
+#[test]
+fn summarizes_file_changes() {
+    let item = json!({"changes": [
+        {"path": "a.rs", "kind": {"type": "update"}, "diff": "-a\n+b"},
+        {"path": "b.rs", "kind": {"type": "add"}, "diff": "+c"}
+    ]});
+    let input = file_change_input(&item);
+    assert_eq!(input["file_path"], "a.rs, b.rs");
+    assert_eq!(input["diff"], "-a\n+b\n+c");
+}
