@@ -300,6 +300,16 @@ pub struct Settings {
     /// Dragged sidebar width; `None` is the default.
     #[serde(default)]
     pub sidebar_width: Option<f32>,
+    /// The canvas (right-hand panel) is shown.
+    #[serde(default)]
+    pub canvas_open: bool,
+    /// Dragged canvas width; `None` is the default.
+    #[serde(default)]
+    pub canvas_width: Option<f32>,
+    /// Open canvas tabs by scope: a project id, or `agent:`/`session:` ids
+    /// outside a project.
+    #[serde(default)]
+    pub canvas_tabs: HashMap<String, crate::canvas::CanvasTabs>,
     /// The most recent slash-command list per harness, shown until the
     /// active session's own process reports one.
     #[serde(default)]
@@ -615,6 +625,29 @@ mod tests {
         let loaded = load_settings();
         assert!(loaded.sidebar_collapsed);
         assert_eq!(loaded.sidebar_width, Some(320.));
+    }
+
+    #[test]
+    fn canvas_persists_and_defaults_to_hidden() {
+        let legacy: Settings = serde_json::from_str(r#"{"last_model":null}"#).unwrap();
+        assert!(!legacy.canvas_open);
+        assert_eq!(legacy.canvas_width, None);
+        assert!(legacy.canvas_tabs.is_empty());
+        let temp = tempfile::tempdir().unwrap();
+        let _data = TestDataDir::new(temp.path().to_path_buf());
+        let mut tabs = crate::canvas::CanvasTabs::default();
+        tabs.add(crate::canvas::CanvasTool::Browser);
+        save_settings(&Settings {
+            canvas_open: true,
+            canvas_width: Some(500.),
+            canvas_tabs: HashMap::from([("project".to_string(), tabs.clone())]),
+            ..Settings::default()
+        })
+        .unwrap();
+        let loaded = load_settings();
+        assert!(loaded.canvas_open);
+        assert_eq!(loaded.canvas_width, Some(500.));
+        assert_eq!(loaded.canvas_tabs.get("project"), Some(&tabs));
     }
 
     fn session(cwd: &str, project_id: Option<&str>) -> SessionRecord {

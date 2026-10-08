@@ -1,5 +1,6 @@
 //! Retained, virtualized board presentation. Workflow mutations live in Workspace.
 use super::*;
+use crate::workspace::canvas_panel::canvas_toggle_button;
 use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +50,8 @@ pub(super) struct BoardModel {
     pub repository: String,
     pub error: Option<String>,
     pub columns: [Vec<Arc<CardPresentation>>; 5],
+    /// The canvas is shown, for the header's toggle.
+    pub canvas_open: bool,
 }
 
 impl BoardModel {
@@ -605,6 +608,7 @@ impl Render for Board {
         let settings_workspace = self.workspace.clone();
         let project = self.model.project.clone();
         let header = h_flex()
+            .min_h(px(crate::design::HEADER_HEIGHT))
             .px_4()
             .py_2()
             .gap_2()
@@ -640,7 +644,13 @@ impl Render for Board {
                             })
                             .ok();
                     }),
-            );
+            )
+            .child({
+                let workspace = self.workspace.clone();
+                canvas_toggle_button(self.model.canvas_open).on_click(move |_, _, cx| {
+                    workspace.update(cx, |w, cx| w.toggle_canvas(cx)).ok();
+                })
+            });
         let mut columns = h_flex().h_full().items_start().gap_3().p_4();
         for stage in Stage::ALL {
             let index = stage.index();
@@ -859,6 +869,7 @@ mod tests {
             repository: "main".into(),
             error: None,
             columns: Default::default(),
+            canvas_open: false,
         };
         model.columns[stage.index()].push(card.clone());
         (

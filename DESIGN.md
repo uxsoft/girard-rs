@@ -152,7 +152,18 @@ Rules:
       in place of the age
     - error: danger dot
     - idle: nothing
-- **Header.** Session title (600) and path (muted), with hairline separation only.
+- **Canvas.**
+  - A right-hand panel of tool tabs (Diff, Files, Markdown, Browser), hidden by default. The
+    toggle (panel-right icon) is the last button in the session and Kanban headers;
+    Cmd/Ctrl+Shift+B also toggles it.
+  - 420px wide; drag the left edge to resize it between 320px and 760px. Dragging below half the
+    minimum hides it completely, and double-clicking the edge restores 420px. Open state and width
+    persist.
+  - Tabs belong to the project (or to the agent outside one) and persist. Underlined tabs show the
+    tool icon, label and an × to close; **+** at the right opens a menu of tools, and the same tool
+    can be open more than once. With no tabs, the body offers a button per tool.
+- **Header.** Session title (600) and path (muted), with hairline separation only. Session,
+  board and canvas headers are at least 60px tall so their hairlines line up.
 - **User message.** Right-aligned `muted.background` bubble with 11px corners and no border.
 - **Assistant message.** Plain prose with no container.
 - **Tool rows.** Borderless 7px-radius rows: status icon, tool name (600), and a mono

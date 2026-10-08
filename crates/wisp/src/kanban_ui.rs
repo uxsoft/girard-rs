@@ -287,6 +287,7 @@ impl Workspace {
             ),
             error: self.workflow.workflow_error.clone(),
             columns: Default::default(),
+            canvas_open: self.settings.canvas_open,
         };
         let sessions: HashMap<_, _> = self
             .sessions
