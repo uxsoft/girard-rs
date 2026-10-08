@@ -23,10 +23,6 @@ impl Render for SidebarResize {
     }
 }
 
-/// Width of the grab band at the sidebar's trailing edge: the handle's 1px
-/// line plus its 4px inner padding.
-const RESIZE_BAND: f32 = 5.;
-
 /// Where a sidebar drag to `pointer` px lands; `None` snaps to the rail.
 fn dragged_sidebar_width(pointer: f32) -> Option<f32> {
     (pointer >= (design::SIDEBAR_RAIL + design::SIDEBAR_MIN_WIDTH) / 2.)
@@ -79,37 +75,15 @@ impl Workspace {
     /// The draggable trailing edge; a double-click restores the default width.
     fn sidebar_resize_handle(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let workspace = cx.entity().downgrade();
-        // The handle occludes, so its ancestors never see the double-click;
-        // listen at the window instead, within the handle's band.
-        let reset = canvas(
-            |_, _, _| {},
-            move |bounds, _, window, _| {
-                window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
-                    if phase.bubble()
-                        && event.button == MouseButton::Left
-                        && event.click_count == 2
-                        && bounds.contains(&event.position)
-                    {
-                        workspace
-                            .update(cx, |this, cx| this.reset_sidebar_width(cx))
-                            .ok();
-                    }
-                });
+        resize_band::resize_band(
+            "sidebar-resize",
+            base::HandleEdge::Trailing,
+            SidebarResize,
+            move |cx| {
+                workspace
+                    .update(cx, |this, cx| this.reset_sidebar_width(cx))
+                    .ok();
             },
-        )
-        .absolute()
-        .top_0()
-        .right_0()
-        .h_full()
-        .w(px(RESIZE_BAND));
-        div().child(reset).child(
-            base::resize_handle("sidebar-resize", Axis::Horizontal)
-                .with_appearance(gpui_kit::component::resize_handle_appearance())
-                .inside(base::HandleEdge::Trailing)
-                .on_drag(SidebarResize, |_, _, _, cx| {
-                    cx.stop_propagation();
-                    cx.new(|_| SidebarResize)
-                }),
         )
     }
 
