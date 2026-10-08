@@ -438,6 +438,15 @@ impl Render for Workspace {
                 h_flex()
                     .flex_1()
                     .min_h_0()
+                    .on_drag_move(cx.listener(
+                        |this, event: &DragMoveEvent<sidebar::SidebarResize>, window, cx| {
+                            let pointer = event.event.position.x - event.bounds.left();
+                            this.resize_sidebar(f32::from(pointer), window, cx)
+                        },
+                    ))
+                    .on_drop(
+                        cx.listener(|this, _: &sidebar::SidebarResize, _, _| this.save_settings()),
+                    )
                     .child(self.render_sidebar(cx))
                     .child(self.render_main(cx)),
             ),
