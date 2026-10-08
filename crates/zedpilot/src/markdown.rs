@@ -122,11 +122,7 @@ fn local_link_path(link: &str, cwd: &Path) -> Option<PathBuf> {
 
 fn open_link(link: &str, cwd: &Path, cx: &mut App) {
     match local_link_path(link, cwd) {
-        Some(path) => {
-            if let Err(err) = open::that(&path) {
-                tracing::warn!("Couldn't open {}: {err}", path.display());
-            }
-        }
+        Some(path) => crate::launch::open_url(path),
         None => cx.open_url(link),
     }
 }

@@ -98,9 +98,7 @@ fn thumbnail(id: SharedString, image: &SavedImage, cx: &App) -> impl IntoElement
         .hover(|s| s.border_color(theme.ring))
         .child(img(image.path.clone()).w(px(w * scale)).h(px(h * scale)))
         .on_click(move |_, _, _| {
-            if let Err(err) = open::that(&path) {
-                tracing::warn!("Couldn't open {}: {err}", path.display());
-            }
+            crate::launch::open_url(&path);
         })
 }
 

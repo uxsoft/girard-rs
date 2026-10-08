@@ -66,7 +66,10 @@ pub fn prepare(project: &ProjectRecord, ticket: &mut Ticket) -> Result<()> {
                     "-b",
                     &ticket.branch,
                     path,
-                    ticket.base.as_deref().unwrap(),
+                    ticket
+                        .base
+                        .as_deref()
+                        .context("Ticket has no base commit")?,
                 ],
             )?;
         }
@@ -97,7 +100,10 @@ pub fn merge(project: &ProjectRecord, ticket: &mut Ticket) -> Result<()> {
         ticket.target = Some(target(project)?);
         ticket.save()?;
     }
-    let branch = ticket.target.clone().unwrap();
+    let branch = ticket
+        .target
+        .clone()
+        .context("Ticket has no target branch")?;
     master_ready(project, &branch)?;
     let path = &ticket.worktree.clone();
     if ticket.step == MergeStep::Commit {
@@ -209,7 +215,10 @@ fn integrate(
         &[
             "update-ref",
             &format!("refs/wisp/merges/{}", ticket.id),
-            ticket.integration.as_deref().unwrap(),
+            ticket
+                .integration
+                .as_deref()
+                .context("Ticket has no integration commit")?,
         ],
     )?;
     checkpoint(ticket, MergeStep::Push)?;

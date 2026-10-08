@@ -169,12 +169,7 @@ impl Workspace {
         if let Some(session) = self.ticket_session(&ticket, cx) {
             session.update(cx, |s, cx| s.detach_for_deletion(cx));
         }
-        *self
-            .workflow
-            .tickets
-            .iter_mut()
-            .find(|t| t.id == id)
-            .unwrap() = ticket.clone();
+        self.replace_ticket(ticket.clone());
         self.workflow.ticket_operations.insert(id.to_string());
         let task = cx.background_executor().spawn(async move {
             let result = kanban::delete_ticket(&project, &ticket);

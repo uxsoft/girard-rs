@@ -270,7 +270,7 @@ impl Workspace {
                 PopupMenuItem::new("Reveal in Finder")
                     .icon(IconName::FolderOpen)
                     .on_click(move |_, _, _| {
-                        let _ = open::that(&path);
+                        crate::launch::open_url(&path);
                     }),
             )
             .separator()

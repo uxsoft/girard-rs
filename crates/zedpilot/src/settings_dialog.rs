@@ -124,9 +124,7 @@ fn open_button(id: &str, url: String) -> Button {
         .xsmall()
         .secondary()
         .on_click(move |_, _, _| {
-            if let Err(err) = open::that(&url) {
-                tracing::warn!("open browser: {err}");
-            }
+            crate::launch::open_url(&url);
         })
 }
 

@@ -8,7 +8,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::{BufRead as _, BufReader},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
     time::{Duration, SystemTime},
 };
 
@@ -100,7 +100,10 @@ impl Prices {
 /// The price list, from memory, the cache file, or the web.
 pub async fn prices() -> Result<Arc<Prices>> {
     static MEMORY: Mutex<Option<(SystemTime, Arc<Prices>)>> = Mutex::new(None);
-    if let Some((at, prices)) = MEMORY.lock().unwrap().clone()
+    if let Some((at, prices)) = MEMORY
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
         && at.elapsed().unwrap_or_default() < PRICES_MAX_AGE
     {
         return Ok(prices);
@@ -134,7 +137,8 @@ pub async fn prices() -> Result<Arc<Prices>> {
         },
     };
     let prices = Arc::new(Prices::parse(&bytes)?);
-    *MEMORY.lock().unwrap() = Some((SystemTime::now(), prices.clone()));
+    *MEMORY.lock().unwrap_or_else(PoisonError::into_inner) =
+        Some((SystemTime::now(), prices.clone()));
     Ok(prices)
 }
 

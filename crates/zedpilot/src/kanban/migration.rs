@@ -93,7 +93,10 @@ pub fn migrate(
                     ticket.save()?;
                     tickets.push(ticket);
                 }
-                let ticket = tickets.iter().find(|t| t.session_id == record.id).unwrap();
+                let ticket = tickets
+                    .iter()
+                    .find(|t| t.session_id == record.id)
+                    .context("Migrated ticket is missing")?;
                 record.cwd = ticket.worktree.clone();
                 record.ticket_stage = Some(Stage::InProgress);
                 record.workflow_blocked = true;

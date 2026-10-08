@@ -253,6 +253,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // AgentSettings::new requires a registered agent.
+        if self.agents.read(cx).entry_for(&id).is_none() {
+            window.push_notification("This agent no longer exists.", cx);
+            return;
+        }
         let view = cx.new(|cx| {
             AgentSettings::new(
                 self.agents.clone(),

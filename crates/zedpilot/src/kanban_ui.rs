@@ -176,6 +176,21 @@ fn deletion_reason(
 }
 
 impl Workspace {
+    /// The board's copy of ticket `id`; it may be gone after an await.
+    pub(in crate::workspace) fn ticket_mut(&mut self, id: &str) -> Option<&mut Ticket> {
+        let ticket = self.workflow.tickets.iter_mut().find(|t| t.id == id);
+        if ticket.is_none() {
+            tracing::warn!("ticket {id} is no longer on the board");
+        }
+        ticket
+    }
+
+    pub(in crate::workspace) fn replace_ticket(&mut self, ticket: Ticket) {
+        if let Some(t) = self.ticket_mut(&ticket.id) {
+            *t = ticket;
+        }
+    }
+
     pub(super) fn ticket_activity_badge(&self, ticket: &Ticket, cx: &App) -> AnyElement {
         let session = self.ticket_session(ticket, cx);
         let merge_blocked = matches!(ticket.stage, Stage::InProgress | Stage::Merge)
@@ -317,10 +332,12 @@ impl Workspace {
             }
             if !working
                 && ticket.prepared
-                && session.is_some_and(|s| !s.has_process() && !s.is_busy())
-                && ((ticket.stage == Stage::Planning && !session.unwrap().plan_ready())
+                && let Some(session) = session
+                && !session.has_process()
+                && !session.is_busy()
+                && ((ticket.stage == Stage::Planning && !session.plan_ready())
                     || (ticket.stage == Stage::InProgress
-                        && Some(session.unwrap().record.mode.clone())
+                        && Some(session.record.mode.clone())
                             == harnesses::get(ticket.harness).plan_mode()))
             {
                 actions.push((

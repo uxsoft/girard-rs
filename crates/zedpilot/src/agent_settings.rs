@@ -58,6 +58,7 @@ impl AgentSettings {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // Callers check the agent is registered (see Workspace::open_agent_settings).
         let agent = hub.read(cx).entry_for(&id).expect("registered agent");
         let name = agent
             .snapshot
@@ -409,7 +410,7 @@ impl Render for AgentSettings {
                 .child(h_flex().gap_2()
                     .child(crate::design::button("retry-sync").label("Retry sync").small().secondary().disabled(busy)
                         .on_click(cx.listener(|this, _, _, cx| this.hub.update(cx, |h, cx| h.request_sync(&this.id, true, cx)))))
-                    .child(crate::design::button("open-repo").label("Open repository").small().ghost().on_click(move |_, _, _| { let _ = open::that(&path); })))
+                    .child(crate::design::button("open-repo").label("Open repository").small().ghost().on_click(move |_, _, _| { crate::launch::open_url(&path); })))
                 .child(crate::design::button("remove-agent").label("Remove from Wisp").small().ghost().disabled(busy)
                     .on_click(cx.listener(|_, _, window, cx| { cx.emit(AgentSettingsEvent::Remove); window.close_dialog(cx); })));
         } else {

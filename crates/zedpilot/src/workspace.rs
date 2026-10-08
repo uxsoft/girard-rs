@@ -213,6 +213,17 @@ impl Workspace {
         })
         .detach();
 
+        if crate::crash::take_pending() {
+            let message = format!(
+                "Wisp closed unexpectedly last time. Details: {}",
+                crate::crash::log_path().display()
+            );
+            // Workspace is constructed before the window's Root exists.
+            cx.defer_in(window, move |_, window, cx| {
+                window.push_notification(message, cx)
+            });
+        }
+
         let board_orders = projects
             .iter()
             .map(|project| {

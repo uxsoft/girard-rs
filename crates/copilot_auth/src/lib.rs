@@ -17,9 +17,14 @@ pub use session::{
     CopilotSession, CopilotToken, GithubUser, exchange_token, fetch_quota, fetch_user,
 };
 
+/// No overall timeout: the proxy streams long responses through this client.
 pub fn http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .user_agent(consts::USER_AGENT)
+        .connect_timeout(std::time::Duration::from_secs(10))
         .build()
-        .expect("reqwest client")
+        .unwrap_or_else(|err| {
+            tracing::warn!("http client: {err}; using defaults");
+            reqwest::Client::new()
+        })
 }

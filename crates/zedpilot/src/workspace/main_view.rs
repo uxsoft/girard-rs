@@ -142,7 +142,7 @@ impl Workspace {
                     .ghost()
                     .tooltip("Open folder")
                     .on_click(move |_, _, _| {
-                        let _ = open::that(&cwd);
+                        crate::launch::open_url(&cwd);
                     }),
             )
             .when_some(ticket, |header, ticket| {

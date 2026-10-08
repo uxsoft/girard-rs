@@ -35,7 +35,12 @@ pub(super) async fn prepare(
             "bad gateway secret",
         ));
     }
-    let registration = st.upstreams.read().unwrap().get(provider).cloned();
+    let registration = st
+        .upstreams
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(provider)
+        .cloned();
     let Some(registration) = registration else {
         return Err(api_error(
             api,

@@ -6,7 +6,7 @@
 use std::{
     collections::HashMap,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -48,7 +48,7 @@ struct PendingRequests {
 type Pending = Arc<Mutex<PendingRequests>>;
 
 fn close_pending(pending: &Pending) {
-    let mut pending = pending.lock().unwrap();
+    let mut pending = pending.lock().unwrap_or_else(PoisonError::into_inner);
     pending.closed = true;
     for (_, tx) in pending.requests.drain() {
         let _ = tx.send(Err(anyhow!("the agent process exited")));
@@ -99,7 +99,7 @@ impl RpcClient {
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 tracing::debug!(target: "rpc", "stderr: {line}");
-                let mut t = tail.lock().unwrap();
+                let mut t = tail.lock().unwrap_or_else(PoisonError::into_inner);
                 t.push_str(&line);
                 t.push('\n');
                 if t.len() > 4000 {
@@ -133,7 +133,12 @@ impl RpcClient {
                     }
                     (None, Some(id)) => {
                         let Some(id) = id.as_u64() else { continue };
-                        let Some(tx) = reader_pending.lock().unwrap().requests.remove(&id) else {
+                        let Some(tx) = reader_pending
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .requests
+                            .remove(&id)
+                        else {
                             continue;
                         };
                         let result = match msg.get("error").filter(|e| !e.is_null()) {
@@ -153,7 +158,10 @@ impl RpcClient {
             }
             // Fail anything still waiting.
             close_pending(&reader_pending);
-            let child = reader_child.lock().unwrap().take();
+            let child = reader_child
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
             let code = match child {
                 Some(mut child) => {
                     match tokio::time::timeout(std::time::Duration::from_secs(3), child.wait())
@@ -170,7 +178,10 @@ impl RpcClient {
             };
             // Give the stderr reader a moment to drain.
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            let stderr = stderr_tail.lock().unwrap().clone();
+            let stderr = stderr_tail
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
             let _ = in_tx.send(Incoming::Closed { code, stderr });
         });
 
@@ -196,7 +207,7 @@ impl RpcClient {
         {
             // Registration and closure share one lock: no request can be inserted
             // after the reader has drained pending requests on shutdown.
-            let mut pending = self.pending.lock().unwrap();
+            let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
             if pending.closed {
                 return Err(anyhow!("the agent process exited"));
             }
@@ -235,7 +246,12 @@ impl RpcClient {
     }
 
     pub fn kill(&self) {
-        if let Some(child) = self.child.lock().unwrap().as_mut() {
+        if let Some(child) = self
+            .child
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
             let _ = child.start_kill();
         }
     }

@@ -85,13 +85,32 @@ pub(super) async fn forward_openai(
 pub(super) fn sse_response(
     events: impl futures::Stream<Item = Bytes> + Send + 'static,
 ) -> Response {
-    Response::builder()
-        .header(header::CONTENT_TYPE, "text/event-stream")
-        .header(header::CACHE_CONTROL, "no-cache")
-        .body(Body::from_stream(
-            events.map(Ok::<_, std::convert::Infallible>),
-        ))
-        .unwrap()
+    stream_response(
+        StatusCode::OK,
+        HeaderValue::from_static("text/event-stream"),
+        Body::from_stream(events.map(Ok::<_, std::convert::Infallible>)),
+    )
+}
+
+/// An uncached streaming response; built directly so it cannot fail.
+pub(super) fn stream_response(
+    status: StatusCode,
+    content_type: HeaderValue,
+    body: Body,
+) -> Response {
+    let mut response = Response::new(body);
+    *response.status_mut() = status;
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, content_type);
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    response
+}
+
+/// Upstream's content type if it is a valid header value, else JSON.
+pub(super) fn relay_content_type(upstream: Option<&[u8]>) -> HeaderValue {
+    upstream
+        .and_then(|v| HeaderValue::from_bytes(v).ok())
+        .unwrap_or_else(|| HeaderValue::from_static("application/json"))
 }
 
 pub(super) async fn relay(resp: reqwest::Response, model: &str, api: Api) -> Response {
@@ -105,19 +124,13 @@ pub(super) async fn relay(resp: reqwest::Response, model: &str, api: Api) -> Res
             _ => api_error(api, status, "api_error", format!("upstream error: {text}")),
         };
     }
-    let content_type = resp
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/json")
-        .to_string();
-    let stream = resp.bytes_stream();
-    Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, content_type)
-        .header(header::CACHE_CONTROL, "no-cache")
-        .body(Body::from_stream(stream))
-        .unwrap()
+    // reqwest and axum may link different `http` versions; go through bytes.
+    let content_type = relay_content_type(
+        resp.headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .map(|v| v.as_bytes()),
+    );
+    stream_response(status, content_type, Body::from_stream(resp.bytes_stream()))
 }
 
 pub(super) async fn chat_completions_fallback(

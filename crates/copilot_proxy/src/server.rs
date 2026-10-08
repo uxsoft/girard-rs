@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, RwLock},
+    sync::{Arc, Mutex, PoisonError, RwLock},
 };
 
 use anyhow::Result;
@@ -33,21 +33,33 @@ pub struct ProxyHandle {
 impl ProxyHandle {
     /// Serves `upstream` under `/p/<id>/`, replacing any previous one.
     pub fn set_upstream(&self, id: &str, upstream: Arc<dyn Upstream>) {
-        self.state.upstreams.write().unwrap().insert(
-            id.to_string(),
-            Arc::new(UpstreamRegistration {
-                upstream,
-                learned_fixes: Default::default(),
-            }),
-        );
+        self.state
+            .upstreams
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                id.to_string(),
+                Arc::new(UpstreamRegistration {
+                    upstream,
+                    learned_fixes: Default::default(),
+                }),
+            );
     }
 
     pub fn remove_upstream(&self, id: &str) {
-        self.state.upstreams.write().unwrap().remove(id);
+        self.state
+            .upstreams
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(id);
     }
 
     pub fn has_upstream(&self, id: &str) -> bool {
-        self.state.upstreams.read().unwrap().contains_key(id)
+        self.state
+            .upstreams
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(id)
     }
 
     /// Anthropic-style base URL for provider `id` (clients append `/v1/messages`).
@@ -185,7 +197,7 @@ async fn messages(
     let known = registration
         .learned_fixes
         .lock()
-        .unwrap()
+        .unwrap_or_else(PoisonError::into_inner)
         .get(&model)
         .cloned();
     for msg in known.iter().flatten() {
@@ -218,7 +230,10 @@ async fn messages(
             };
         }
         tracing::info!("retrying {model} after upstream rejected request: {message}");
-        let mut learned = registration.learned_fixes.lock().unwrap();
+        let mut learned = registration
+            .learned_fixes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let fixes = learned.entry(model.clone()).or_default();
         if !fixes.contains(&message) {
             fixes.push(message);
@@ -354,7 +369,12 @@ async fn models(
             "bad gateway secret",
         );
     }
-    let upstream = st.upstreams.read().unwrap().get(&provider).cloned();
+    let upstream = st
+        .upstreams
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&provider)
+        .cloned();
     let models = match upstream {
         Some(u) => u.upstream.models().await.unwrap_or_default(),
         None => Vec::new(),
@@ -409,6 +429,8 @@ use forward::forward_openai;
 use forward::relay;
 use forward::sse_response;
 use forward::upstream_request;
+#[cfg(test)]
+use forward::{relay_content_type, stream_response};
 mod repair;
 #[cfg(test)]
 pub(crate) use repair::repair_messages_request;

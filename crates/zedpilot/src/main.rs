@@ -7,12 +7,14 @@ mod assets;
 mod chat;
 mod clone_dialog;
 mod commands;
+mod crash;
 mod design;
 mod git;
 mod github;
 mod harnesses;
 mod http;
 mod kanban;
+mod launch;
 mod markdown;
 mod mcp;
 mod mcp_settings;
@@ -55,6 +57,7 @@ fn main() {
                 .unwrap_or_else(|_| "info,zedpilot=debug".into()),
         )
         .init();
+    crash::install();
     // Start the IO runtime before any window exists.
     runtime::rt();
     providers::api_cost::set_cache_dir(store::data_dir());

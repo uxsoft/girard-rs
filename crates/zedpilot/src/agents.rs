@@ -208,11 +208,9 @@ impl AgentHub {
         expected: Option<String>,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
-        let entry = self
-            .entries
-            .iter_mut()
-            .find(|e| e.record.id == id)
-            .expect("registered agent");
+        let Some(entry) = self.entries.iter_mut().find(|e| e.record.id == id) else {
+            return Task::ready(Err(anyhow::anyhow!("Agent no longer exists")));
+        };
         let path = entry.record.path.clone();
         let worker = entry.worker.clone();
         let id = id.to_string();

@@ -64,12 +64,7 @@ impl Workspace {
             }
         }
         self.workflow.ticket_operations.insert(id.to_string());
-        *self
-            .workflow
-            .tickets
-            .iter_mut()
-            .find(|t| t.id == id)
-            .unwrap() = ticket.clone();
+        self.replace_ticket(ticket.clone());
         let task = cx.background_executor().spawn(async move {
             let result = if merging {
                 kanban::merge(&project, &mut ticket)
@@ -186,12 +181,9 @@ impl Workspace {
             {
                 match self.spawn_context(&session, cx) {
                     Ok(ctx) => {
-                        let t = self
-                            .workflow
-                            .tickets
-                            .iter_mut()
-                            .find(|t| t.id == ticket.id)
-                            .unwrap();
+                        let Some(t) = self.ticket_mut(&ticket.id) else {
+                            return;
+                        };
                         // At most one automatic resolution request. Further failures need user feedback.
                         t.conflict_prompt_sent = true;
                         if let Err(error) = t.save() {
@@ -224,12 +216,9 @@ impl Workspace {
             match self.spawn_context(&session, cx) {
                 Ok(ctx) => {
                     // Persist intent first; explicit resume avoids duplicating a request after a crash.
-                    let t = self
-                        .workflow
-                        .tickets
-                        .iter_mut()
-                        .find(|t| t.id == ticket.id)
-                        .unwrap();
+                    let Some(t) = self.ticket_mut(&ticket.id) else {
+                        return;
+                    };
                     t.initial_sent = true;
                     if let Err(error) = t.save() {
                         window.push_notification(format!("Cannot save send intent: {error:#}"), cx);

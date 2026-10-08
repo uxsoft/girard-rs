@@ -1,4 +1,21 @@
 #[test]
+fn relay_tolerates_bad_or_missing_content_type() {
+    assert_eq!(relay_content_type(None), "application/json");
+    assert_eq!(relay_content_type(Some(b"bad\nvalue")), "application/json");
+    assert_eq!(
+        relay_content_type(Some(b"text/event-stream")),
+        "text/event-stream"
+    );
+    let response = stream_response(
+        StatusCode::OK,
+        relay_content_type(Some(b"\x7f")),
+        Body::empty(),
+    );
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-cache");
+}
+
+#[test]
 fn explicit_effort_survives_learned_and_new_repairs() {
     for message in [
         "output_config: Extra inputs are not permitted",

@@ -79,12 +79,7 @@ impl Workspace {
                     window.push_notification(format!("Cannot save transition: {error:#}"), cx);
                     return;
                 }
-                *self
-                    .workflow
-                    .tickets
-                    .iter_mut()
-                    .find(|t| t.id == id)
-                    .unwrap() = changed.clone();
+                self.replace_ticket(changed.clone());
                 session.update(cx, |s, cx| {
                     s.implement_ticket(changed.execution_mode, &ctx, cx)
                 });
@@ -114,12 +109,7 @@ impl Workspace {
                     window.push_notification(format!("Cannot save transition: {error:#}"), cx);
                     return;
                 }
-                *self
-                    .workflow
-                    .tickets
-                    .iter_mut()
-                    .find(|t| t.id == id)
-                    .unwrap() = changed;
+                self.replace_ticket(changed);
                 self.start_merge_chat(id, window, cx);
             }
             _ => {}
@@ -166,12 +156,9 @@ impl Workspace {
             } else {
                 ticket.prompt.clone()
             };
-            let t = self
-                .workflow
-                .tickets
-                .iter_mut()
-                .find(|t| t.id == id)
-                .unwrap();
+            let Some(t) = self.ticket_mut(id) else {
+                return;
+            };
             t.initial_sent = true;
             if let Err(error) = t.save() {
                 window.push_notification(format!("Cannot save ticket: {error:#}"), cx);
