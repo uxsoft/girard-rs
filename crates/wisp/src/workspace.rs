@@ -87,7 +87,7 @@ fn model_title(model: &agent_core::ModelInfo) -> String {
 }
 
 /// Compact age of a timestamp for the sidebar: "now", "5m", "3h", "2d", "4w".
-fn ago(at: chrono::DateTime<chrono::Utc>) -> String {
+pub(crate) fn ago(at: chrono::DateTime<chrono::Utc>) -> String {
     let secs = (chrono::Utc::now() - at).num_seconds().max(0);
     match secs {
         0..60 => "now".into(),
