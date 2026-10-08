@@ -56,7 +56,7 @@ pub struct Repo {
 
 /// The signed-in `gh` user's repositories. Must run on the tokio runtime.
 pub async fn list_repos() -> Result<Vec<Repo>> {
-    let gh = claude_harness::find_tool("gh", "ZEDPILOT_GH_PATH")
+    let gh = claude_harness::find_tool("gh", "WISP_GH_PATH")
         .context("Install the GitHub CLI (gh) to browse your repositories")?;
     let out = tokio::process::Command::new(gh)
         .args([
@@ -87,7 +87,7 @@ pub async fn clone(
     dest: &Path,
     progress: mpsc::UnboundedSender<String>,
 ) -> Result<()> {
-    let git = claude_harness::find_tool("git", "ZEDPILOT_GIT_PATH").context("git not found")?;
+    let git = claude_harness::find_tool("git", "WISP_GIT_PATH").context("git not found")?;
     let mut child = tokio::process::Command::new(git)
         .arg("clone")
         .arg("--progress")
@@ -139,29 +139,29 @@ mod tests {
 
     #[test]
     fn parses_clone_targets() {
-        let gh = |s: &str| Some((s.to_string(), "zedpilot".to_string()));
+        let gh = |s: &str| Some((s.to_string(), "wisp".to_string()));
         assert_eq!(
-            target("uxsoft/zedpilot"),
-            gh("https://github.com/uxsoft/zedpilot.git")
+            target("uxsoft/wisp"),
+            gh("https://github.com/uxsoft/wisp.git")
         );
         assert_eq!(
-            target(" https://github.com/uxsoft/zedpilot/ "),
-            gh("https://github.com/uxsoft/zedpilot")
+            target(" https://github.com/uxsoft/wisp/ "),
+            gh("https://github.com/uxsoft/wisp")
         );
         assert_eq!(
-            target("https://github.com/uxsoft/zedpilot.git"),
-            gh("https://github.com/uxsoft/zedpilot.git")
+            target("https://github.com/uxsoft/wisp.git"),
+            gh("https://github.com/uxsoft/wisp.git")
         );
         assert_eq!(
-            target("git@github.com:uxsoft/zedpilot.git"),
-            gh("git@github.com:uxsoft/zedpilot.git")
+            target("git@github.com:uxsoft/wisp.git"),
+            gh("git@github.com:uxsoft/wisp.git")
         );
-        assert_eq!(target("zedpilot"), None);
+        assert_eq!(target("wisp"), None);
         assert_eq!(target("a/b/c"), None);
         assert_eq!(target("two words"), None);
     }
 
-    /// `cargo test -p zedpilot -- --ignored github`
+    /// `cargo test -p wisp -- --ignored github`
     #[test]
     #[ignore = "needs network, gh and git"]
     fn lists_repos_and_clones() {
@@ -170,7 +170,7 @@ mod tests {
             let repos = list_repos().await.unwrap();
             assert!(!repos.is_empty(), "gh listed no repositories");
             let dest = std::env::temp_dir()
-                .join(format!("zedpilot-clone-{}", uuid::Uuid::new_v4().simple()))
+                .join(format!("wisp-clone-{}", uuid::Uuid::new_v4().simple()))
                 .join("Hello-World");
             let (tx, rx) = mpsc::unbounded();
             let target = parse_clone_target("octocat/Hello-World").unwrap();
@@ -180,8 +180,8 @@ mod tests {
             assert!(!lines.is_empty(), "no progress reported");
             let _ = std::fs::remove_dir_all(dest.parent().unwrap());
             let err = clone(
-                "https://github.com/octocat/does-not-exist-zedpilot.git".into(),
-                &std::env::temp_dir().join("zedpilot-missing"),
+                "https://github.com/octocat/does-not-exist-wisp.git".into(),
+                &std::env::temp_dir().join("wisp-missing"),
                 mpsc::unbounded().0,
             )
             .await

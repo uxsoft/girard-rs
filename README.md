@@ -30,7 +30,7 @@ On upgrade, existing metadata is backed up under `backups/pre-kanban.json` in th
 
 ## Persistent agents
 
-The **Agents** section contains long-lived assistants, each with one persistent chat and a dedicated Git repository. Click **+** to select a repository from your signed-in GitHub CLI account or clone a repository URL. Agent checkouts default to `~/.wisp/agents` (or `<ZEDPILOT_DATA_DIR>/agents` when overridden); you can choose another location.
+The **Agents** section contains long-lived assistants, each with one persistent chat and a dedicated Git repository. Click **+** to select a repository from your signed-in GitHub CLI account or clone a repository URL. Agent checkouts default to `~/.wisp/agents` (or `<WISP_DATA_DIR>/agents` when overridden); you can choose another location.
 
 The repository holds the agent's portable identity and knowledge:
 
@@ -67,7 +67,7 @@ A **provider** is where models come from; a **harness** is the agent CLI that do
 - **Settings → MCP servers** lists the MCP servers every harness gets: a local command (stdio) with environment variables, or a remote URL (streamable HTTP) with headers. Each can be switched off; changes apply to new sessions. *General* is a placeholder for now.
 - The composer lists only harnesses that are installed and have a connected provider, and only models from those providers. The last harness and model used become the defaults for new sessions. The harness is fixed once a session has messages; the model can still change.
 
-Secrets live in the system keychain (macOS Keychain, Windows Credential Manager, the Secret Service on Linux): the GitHub token under `dev.zedpilot.github`, endpoint API keys under `dev.zedpilot.provider.<id>`, and MCP environment variable and header values under `dev.zedpilot.mcp.<id>` (`mcp.json` only holds their names). Subscription sign-ins are owned by the CLIs themselves.
+Secrets live in the system keychain (macOS Keychain, Windows Credential Manager, the Secret Service on Linux): the GitHub token under `dev.uxsoft.wisp.github`, endpoint API keys under `dev.uxsoft.wisp.provider.<id>`, and MCP environment variable and header values under `dev.uxsoft.wisp.mcp.<id>` (`mcp.json` only holds their names). Entries saved under the old `dev.zedpilot.*` names are moved to the new ones the first time they are read. Subscription sign-ins are owned by the CLIs themselves.
 
 Secrets reach the harnesses through the process environment or stdin, never the command line: Claude Code gets an `--mcp-config` file of `${ZP_MCP_…}` references it expands from its environment, Codex gets `-c` overrides naming variables (`env_vars`, `env_http_headers`), and Copilot CLI gets the servers over ACP.
 
@@ -101,7 +101,7 @@ flowchart LR
 | `claude_harness` | Drives `claude -p` in stream-json mode: permission prompts over the control protocol, interrupt / set-model / set-mode. |
 | `codex_harness` | Drives `codex app-server` (JSON-RPC). |
 | `copilot_harness` | Drives `copilot --acp` (Agent Client Protocol). |
-| `zedpilot` | The GPUI application, including `ProviderHub` (provider status and the gateway) and the settings dialog. |
+| `wisp` | The GPUI application, including `ProviderHub` (provider status and the gateway) and the settings dialog. |
 
 Through the gateway, Claude Code is configured with a private `--settings` file (so a user's own `~/.claude/settings.json`, e.g. Bedrock config, can't override it) and the `ANTHROPIC_DEFAULT_*_MODEL` variables. Codex gets a `model_provider` override. Each harness is spawned with a per-session gateway key.
 
@@ -109,12 +109,12 @@ Through the gateway, Claude Code is configured with a private `--settings` file 
 
 | Variable | Meaning |
 |---|---|
-| `ZEDPILOT_CLAUDE_PATH` / `ZEDPILOT_CODEX_PATH` / `ZEDPILOT_COPILOT_PATH` | Paths to the harness binaries (otherwise PATH and common mise/npm/native install locations are searched). |
-| `ZEDPILOT_GITHUB_TOKEN` | GitHub OAuth token to use instead of the keychain (must be a Copilot-enabled token from the device flow). |
-| `ZEDPILOT_DATA_DIR` | Overrides the directory for all Wisp config and app data (default: `~/.wisp`). |
-| `RUST_LOG` | Log filter, e.g. `zedpilot=debug,providers=debug,copilot_proxy=debug`. |
+| `WISP_CLAUDE_PATH` / `WISP_CODEX_PATH` / `WISP_COPILOT_PATH` | Paths to the harness binaries (otherwise PATH and common mise/npm/native install locations are searched). |
+| `WISP_GITHUB_TOKEN` | GitHub OAuth token to use instead of the keychain (must be a Copilot-enabled token from the device flow). |
+| `WISP_DATA_DIR` | Overrides the directory for all Wisp config and app data (default: `~/.wisp`). |
+| `RUST_LOG` | Log filter, e.g. `wisp=debug,providers=debug,copilot_proxy=debug`. |
 
-Wisp stores settings, providers, MCP configuration, agents, sessions, tickets, worktrees, images, caches, runtime files, and logs under `~/.wisp`. If the home directory cannot be resolved, it uses `<temp_dir>/.wisp`. Existing data in the previous OS data directory (`zedpilot`) is not migrated or read automatically; the new default starts with fresh state. Set `ZEDPILOT_DATA_DIR` to the old directory to continue using it.
+Wisp stores settings, providers, MCP configuration, agents, sessions, tickets, worktrees, images, caches, runtime files, and logs under `~/.wisp`. If the home directory cannot be resolved, it uses `<temp_dir>/.wisp`. Existing data in the previous OS data directory (`zedpilot`) is not migrated or read automatically; the new default starts with fresh state. Set `WISP_DATA_DIR` to the old directory to continue using it.
 
 ## Development
 
@@ -127,21 +127,21 @@ cargo run -p claude_harness --example smoke -- --fake http://127.0.0.1:8765   # 
 cargo run -p claude_harness --example smoke -- --model claude-sonnet-4.5       # same, live via Copilot
 ```
 
-Dev-only hooks (active only with `ZEDPILOT_DEV_UPSTREAM`, which adds a *Dev upstream* provider): `ZEDPILOT_DEV_PROMPT` auto-sends a prompt on startup, `ZEDPILOT_DEV_AUTO_ALLOW` auto-approves permission prompts. `ZEDPILOT_DEV_SETTINGS=<tab index>` opens Settings on that tab at launch.
+Dev-only hooks (active only with `WISP_DEV_UPSTREAM`, which adds a *Dev upstream* provider): `WISP_DEV_PROMPT` auto-sends a prompt on startup, `WISP_DEV_AUTO_ALLOW` auto-approves permission prompts. `WISP_DEV_SETTINGS=<tab index>` opens Settings on that tab at launch.
 
 For native agent UI screenshots on Linux with Vulkan available, run the opt-in headless rendering check. It creates local Git fixtures and PNGs under the isolated data directory:
 
 ```sh
-ZEDPILOT_DATA_DIR="$PWD/target/agent-ui-test" cargo test -p zedpilot agent_ui_preview -- --ignored
+WISP_DATA_DIR="$PWD/target/agent-ui-test" cargo test -p wisp agent_ui_preview -- --ignored
 ```
 
 ## App icon and packaging
 
-The icon's source is `crates/zedpilot/assets/app/icon.svg`. `mise run icons` (needs `rsvg-convert` and ImageMagick) renders it into the committed files in `crates/zedpilot/resources/`. Each platform picks the icon up differently:
+The icon's source is `crates/wisp/assets/app/icon.svg`. `mise run icons` (needs `rsvg-convert` and ImageMagick) renders it into the committed files in `crates/wisp/resources/`. Each platform picks the icon up differently:
 
 - **macOS**: `mise run bundle` builds `Wisp.app` with `AppIcon.icns`, made from `icon-macos-1024.png`. A plain `cargo run` shows the generic icon.
 - **Windows**: `build.rs` embeds `icon.ico` in the executable. That covers Explorer, the taskbar and the window.
-- **Linux**: the window's app id is `dev.zedpilot.Zedpilot`, and desktops look the icon up through the matching `.desktop` file. `mise run install-linux` installs the binary, desktop entry and icons under `~/.local`. After that, dev builds get the icon too. X11 also receives the icon directly from the window.
+- **Linux**: the window's app id is `dev.uxsoft.Wisp`, and desktops look the icon up through the matching `.desktop` file. `mise run install-linux` installs the binary, desktop entry and icons under `~/.local`. After that, dev builds get the icon too. X11 also receives the icon directly from the window.
 
 ## Notes
 

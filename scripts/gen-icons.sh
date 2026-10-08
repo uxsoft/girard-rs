@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Renders crates/zedpilot/assets/app/icon.svg into the per-platform app icons
-# in crates/zedpilot/resources/. Needs rsvg-convert and ImageMagick.
+# Renders crates/wisp/assets/app/icon.svg into the per-platform app icons
+# in crates/wisp/resources/. Needs rsvg-convert and ImageMagick.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-svg=crates/zedpilot/assets/app/icon.svg
-out=crates/zedpilot/resources
+svg=crates/wisp/assets/app/icon.svg
+out=crates/wisp/resources
 mkdir -p "$out"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

@@ -60,7 +60,7 @@ pub struct ClaudeProvider;
 
 fn claude(args: &[&str]) -> Result<tokio::process::Command> {
     let binary = claude_harness::find_claude_binary()
-        .context("Claude Code not found. Install it or set ZEDPILOT_CLAUDE_PATH.")?;
+        .context("Claude Code not found. Install it or set WISP_CLAUDE_PATH.")?;
     let mut cmd = tokio::process::Command::new(binary);
     cmd.arg("--settings")
         .arg(FIRST_PARTY)

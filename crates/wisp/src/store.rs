@@ -1,5 +1,5 @@
 //! On-disk persistence for sessions and app settings (JSON files under the
-//! user’s ~/.wisp directory, unless overridden by ZEDPILOT_DATA_DIR).
+//! user’s ~/.wisp directory, unless overridden by WISP_DATA_DIR).
 
 use std::{
     collections::HashMap,
@@ -338,7 +338,7 @@ pub fn data_dir() -> PathBuf {
     if let Some(path) = TEST_DATA_DIR.with(|current| current.borrow().clone()) {
         return path;
     }
-    resolve_data_dir(std::env::var_os("ZEDPILOT_DATA_DIR"), dirs::home_dir())
+    resolve_data_dir(std::env::var_os("WISP_DATA_DIR"), dirs::home_dir())
 }
 
 fn resolve_data_dir(override_dir: Option<std::ffi::OsString>, home: Option<PathBuf>) -> PathBuf {

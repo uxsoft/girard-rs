@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 pub fn find_copilot_binary() -> Option<PathBuf> {
-    agent_core::find_tool("copilot", "ZEDPILOT_COPILOT_PATH")
+    agent_core::find_tool("copilot", "WISP_COPILOT_PATH")
 }
 
 const MODE_URI: &str = "https://agentclientprotocol.com/protocol/session-modes#";
@@ -74,7 +74,7 @@ impl Harness for CopilotHarness {
 
     fn spawn(&self, req: SpawnRequest) -> Result<(Box<dyn AgentProcess>, EventStream)> {
         let binary = self.binary().ok_or_else(|| {
-            anyhow::anyhow!("Copilot CLI not found. Install it or set ZEDPILOT_COPILOT_PATH.")
+            anyhow::anyhow!("Copilot CLI not found. Install it or set WISP_COPILOT_PATH.")
         })?;
         let cmd = launch_command(binary, &req)?;
         let (rpc, incoming) = RpcClient::spawn(cmd)?;

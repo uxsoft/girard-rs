@@ -73,13 +73,13 @@ this measures navigation/responsibility reduction, **not code deleted**.
 
 | Original file | Before production | Before tests/fixtures | Before total | Final facade |
 | --- | ---: | ---: | ---: | ---: |
-| `zedpilot/workspace.rs` | 3,180 | 363 | 3,543 | 471 |
-| `zedpilot/kanban_ui.rs` | 1,449 | 903 | 2,352 | 430 |
-| `zedpilot/session.rs` | 1,545 | 689 | 2,234 | 490 |
-| `zedpilot/agents.rs` | 773 | 446 | 1,219 | 345 |
-| `zedpilot/kanban.rs` | 636 | 519 | 1,155 | 197 |
-| `zedpilot/chat.rs` | 823 | 377 | 1,200 | 591 |
-| `zedpilot/settings_dialog.rs` | 907 | 0 | 907 | 167 |
+| `wisp/workspace.rs` | 3,180 | 363 | 3,543 | 471 |
+| `wisp/kanban_ui.rs` | 1,449 | 903 | 2,352 | 430 |
+| `wisp/session.rs` | 1,545 | 689 | 2,234 | 490 |
+| `wisp/agents.rs` | 773 | 446 | 1,219 | 345 |
+| `wisp/kanban.rs` | 636 | 519 | 1,155 | 197 |
+| `wisp/chat.rs` | 823 | 377 | 1,200 | 591 |
+| `wisp/settings_dialog.rs` | 907 | 0 | 907 | 167 |
 | `codex_harness/lib.rs` | 944 | 265 | 1,209 | 226 |
 | `copilot_harness/lib.rs` | 733 | 130 | 863 | 156 |
 | `copilot_proxy/server.rs` | 887 | 178 | 1,065 | 423 |
@@ -110,8 +110,8 @@ no arbitrary line-count ceiling or generic utility framework was introduced.
 | `copilot_auth` | Device polling, token refresh mutex, model parsing, keychain adapter, and examples inspected. Small modules retained; no live sign-in performed. |
 | `providers` | Route binding, endpoint registry, provider connection/login/logout, usage parsers, capability mapping, and price/log tallying inspected. Provider-specific billing/capability rules remain separate. |
 | `secrets` | Platform entry creation, fallback selection, read/save/delete semantics inspected. Real keychain regression remains opt-in; platform fallback behavior was not exercised here. |
-| `zedpilot`: execution/workflow | Startup recovery, project ownership, agent sync/editing, session queue/decisions, plan gating, Kanban ordering/deletion/merge/retry, and persistence inspected; reorganized as described above. |
-| `zedpilot`: presentation/settings | Chat, board virtualization/dragging, questions, composer commands, provider/agent/MCP/ticket forms, usage panel, Markdown/assets/design, clone dialog, runtime/HTTP/main entry points inspected. Existing visual behavior and focused modules retained. |
+| `wisp`: execution/workflow | Startup recovery, project ownership, agent sync/editing, session queue/decisions, plan gating, Kanban ordering/deletion/merge/retry, and persistence inspected; reorganized as described above. |
+| `wisp`: presentation/settings | Chat, board virtualization/dragging, questions, composer commands, provider/agent/MCP/ticket forms, usage panel, Markdown/assets/design, clone dialog, runtime/HTTP/main entry points inspected. Existing visual behavior and focused modules retained. |
 | Tests and examples | Existing harness fixtures, Git repositories, UI previews, persistence tests, and examples compiled; external-service examples were not executed. |
 | Build/scripts/docs | Workspace/crate manifests, lockfile usage, `mise.toml`, Windows build script, shell packaging/icon/install scripts, fake upstream, README and Kanban validation procedure inspected. Shell/Python syntax checked; packaging/install actions not executed. |
 
@@ -122,9 +122,9 @@ claims of reproduced user failures.
 
 | Priority / status | Evidence and risk | Recommended follow-up |
 | --- | --- | --- |
-| P2 / **Unconfirmed runtime impact** | [ProviderHub endpoint mutations](../crates/zedpilot/src/provider_hub.rs) call [registry mutations](../crates/providers/src/registry.rs) synchronously, including keychain calls. The secrets API explicitly warns that unlocking can block. | Inject a slow/unlocking keychain backend, reproduce the UI stall, and move endpoint mutations to background tasks with saving/error state, following the existing MCP settings pattern. |
+| P2 / **Unconfirmed runtime impact** | [ProviderHub endpoint mutations](../crates/wisp/src/provider_hub.rs) call [registry mutations](../crates/providers/src/registry.rs) synchronously, including keychain calls. The secrets API explicitly warns that unlocking can block. | Inject a slow/unlocking keychain backend, reproduce the UI stall, and move endpoint mutations to background tasks with saving/error state, following the existing MCP settings pattern. |
 | P2 / **Deferred design work** | [Endpoint registry](../crates/providers/src/registry.rs) changes in-memory configuration and keychain state before the configuration file save completes. Partial failure can leave those stores inconsistent. | Add fault-injection tests for each persistence step; design rollback/retry across keychain and JSON storage together rather than treating this as a mechanical extraction. |
-| P2 / **Unconfirmed concurrent failure** | [Atomic application writes](../crates/zedpilot/src/store.rs) and endpoint registry writes use deterministic `.json.tmp` names. Atomic rename alone does not serialize two writers to the same destination. | Reproduce concurrent writes with a controlled test, then choose unique temporary files plus ownership/serialization guarantees. Preserve platform-specific replacement behavior. |
+| P2 / **Unconfirmed concurrent failure** | [Atomic application writes](../crates/wisp/src/store.rs) and endpoint registry writes use deterministic `.json.tmp` names. Atomic rename alone does not serialize two writers to the same destination. | Reproduce concurrent writes with a controlled test, then choose unique temporary files plus ownership/serialization guarantees. Preserve platform-specific replacement behavior. |
 | P2 / **Unconfirmed operational impact** | [RPC requests](../crates/agent_core/src/rpc.rs) now fail on closure, but cancellation of an individual waiting future does not immediately remove its pending entry. A live, silent child can retain it until response/exit. | Add a cancellable-request guard and a cancellation/late-response test before adding transport-wide deadlines; timeout policy belongs to callers. |
 | P2 / **Unconfirmed platform behavior** | [Tool discovery](../crates/agent_core/src/tools.rs) tests literal command filenames; Windows executable-extension/PATHEXT behavior has no local platform coverage. | Test `.exe` and CLI shim discovery on Windows and implement platform-aware lookup if required. |
 | P3 / **Deferred compatibility change** | Cargo warns that all three harnesses build an example named `smoke` into the same output location. | Give examples unique explicit target names and update documented commands in a separate compatibility cleanup; current CLI examples remain unchanged here. |
@@ -143,7 +143,7 @@ claims of reproduced user failures.
 - All five native `ui_preview` tests passed: Kanban, persistent agents, effort,
   plan cards, and merge disclosures. The agent preview initially rejected the
   missing isolated data-directory setting; rerunning with
-  `ZEDPILOT_DATA_DIR="$PWD/target/agent-ui-test-review"` passed. These checks include
+  `WISP_DATA_DIR="$PWD/target/agent-ui-test-review"` passed. These checks include
   existing pixel/interaction assertions; they do not constitute live-provider QA.
 - Shell scripts passed `bash -n`; the fake upstream passed Python AST parsing.
 - No real credentials, paid model calls, remote Git writes, or installation steps

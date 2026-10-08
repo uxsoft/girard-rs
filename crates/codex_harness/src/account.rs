@@ -41,7 +41,7 @@ pub(crate) async fn initialize(rpc: &RpcClient) -> Result<()> {
     rpc.request(
         "initialize",
         json!({
-            "clientInfo": {"name": "zedpilot", "title": "Wisp", "version": env!("CARGO_PKG_VERSION")},
+            "clientInfo": {"name": "wisp", "title": "Wisp", "version": env!("CARGO_PKG_VERSION")},
             // For `collaborationMode` (plan mode) on `turn/start`.
             "capabilities": {"experimentalApi": true},
         }),
@@ -55,7 +55,7 @@ impl AppServer {
     /// Must be called within a tokio runtime.
     pub async fn start() -> Result<Self> {
         let binary = find_codex_binary().context(
-            "Codex not found. Install it (npm i -g @openai/codex) or set ZEDPILOT_CODEX_PATH.",
+            "Codex not found. Install it (npm i -g @openai/codex) or set WISP_CODEX_PATH.",
         )?;
         let (rpc, incoming) = RpcClient::spawn(command(&binary, &[]))?;
         initialize(&rpc).await?;

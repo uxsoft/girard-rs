@@ -7,7 +7,7 @@ use std::{future::Future, sync::OnceLock};
 use anyhow::{Result, anyhow};
 
 /// Names the runtime's threads, so the crash hook can tell them apart.
-pub const THREAD_NAME: &str = "zedpilot-io";
+pub const THREAD_NAME: &str = "wisp-io";
 
 static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 

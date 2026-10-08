@@ -65,7 +65,7 @@ pub struct Registry {
 }
 
 impl Registry {
-    /// Loads user-added endpoints from `path`. With `ZEDPILOT_DEV_UPSTREAM`
+    /// Loads user-added endpoints from `path`. With `WISP_DEV_UPSTREAM`
     /// set, only the offline dev provider is available.
     pub fn load(path: &Path) -> Self {
         let config: Config = std::fs::read(path)
@@ -217,7 +217,7 @@ mod tests {
 
     #[test]
     fn loads_endpoints() {
-        let dir = std::env::temp_dir().join(format!("zedpilot-reg-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("wisp-reg-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("providers.json");
         std::fs::write(
@@ -226,7 +226,7 @@ mod tests {
         )
         .unwrap();
         let reg = Registry::load(&path);
-        if std::env::var("ZEDPILOT_DEV_UPSTREAM").is_err() {
+        if std::env::var("WISP_DEV_UPSTREAM").is_err() {
             assert_eq!(reg.providers().len(), 4);
             assert_eq!(reg.get("or").unwrap().name(), "OpenRouter");
             assert!(reg.get("or").unwrap().removable());

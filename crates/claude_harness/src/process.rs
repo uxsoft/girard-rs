@@ -129,7 +129,7 @@ pub struct ClaudeProcess {
 /// Locates the `claude` binary. GUI apps don't inherit the shell PATH, so
 /// common install locations (mise, npm, native installer) are probed too.
 pub fn find_claude_binary() -> Option<PathBuf> {
-    find_tool("claude", "ZEDPILOT_CLAUDE_PATH")
+    find_tool("claude", "WISP_CLAUDE_PATH")
 }
 
 pub use agent_core::find_tool;

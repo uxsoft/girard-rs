@@ -57,7 +57,7 @@ async fn main() -> anyhow::Result<()> {
         .next()
         .unwrap_or_else(|| "Run `echo hello` in the shell, then reply with exactly: done".into());
 
-    let cwd = std::env::temp_dir().join("zedpilot-copilot-smoke");
+    let cwd = std::env::temp_dir().join("wisp-copilot-smoke");
     std::fs::create_dir_all(&cwd)?;
     let req = |resume: Option<String>| SpawnRequest {
         effort: None,

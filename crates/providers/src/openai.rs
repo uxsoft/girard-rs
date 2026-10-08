@@ -15,7 +15,7 @@ use crate::{
 const KEY_ACCOUNT: &str = "api-key";
 
 fn key_service(id: &str) -> String {
-    format!("dev.zedpilot.provider.{id}")
+    format!("{}provider.{id}", secrets::SERVICE_PREFIX)
 }
 
 pub(crate) fn load_key(id: &str) -> Result<Option<String>> {
@@ -130,7 +130,7 @@ fn host(url: &str) -> String {
     rest.split('/').next().unwrap_or(rest).to_string()
 }
 
-/// `ZEDPILOT_DEV_UPSTREAM=<anthropic-compatible base url>`: an offline fake
+/// `WISP_DEV_UPSTREAM=<anthropic-compatible base url>`: an offline fake
 /// Messages API (see `scripts/fake_anthropic.py`) for UI development.
 pub struct DevProvider {
     base_url: String,
@@ -138,7 +138,7 @@ pub struct DevProvider {
 
 impl DevProvider {
     pub fn from_env() -> Option<Self> {
-        let base_url = std::env::var("ZEDPILOT_DEV_UPSTREAM").ok()?;
+        let base_url = std::env::var("WISP_DEV_UPSTREAM").ok()?;
         (!base_url.is_empty()).then(|| Self {
             base_url: base_url.trim_end_matches('/').to_string(),
         })

@@ -12,6 +12,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context as _, Result};
 
+/// Prefix of every keychain service name the app uses.
+pub const SERVICE_PREFIX: &str = "dev.uxsoft.wisp.";
+
+/// The prefix used before the app was renamed to Wisp; [`load`] moves
+/// entries found under it to [`SERVICE_PREFIX`].
+const LEGACY_PREFIX: &str = "dev.zedpilot.";
+
 /// Set once the Secret Service turned out to be unavailable.
 static FALLBACK: AtomicBool = AtomicBool::new(false);
 
@@ -23,7 +30,7 @@ pub fn is_persistent() -> bool {
 
 /// Touches the keychain so [`is_persistent`] is accurate.
 pub fn probe() {
-    if let Err(err) = load("dev.zedpilot.probe", "probe") {
+    if let Err(err) = load(&format!("{SERVICE_PREFIX}probe"), "probe") {
         tracing::warn!("{err:#}");
     }
 }
@@ -65,8 +72,42 @@ fn with_entry<T>(
     result
 }
 
-/// The secret stored for `service` / `account`, if any.
+/// The pre-rename service name for `service`, if it has one.
+fn legacy_service(service: &str) -> Option<String> {
+    service
+        .strip_prefix(SERVICE_PREFIX)
+        .map(|rest| format!("{LEGACY_PREFIX}{rest}"))
+}
+
+/// The secret stored for `service` / `account`, if any. A secret only found
+/// under the legacy name is moved to `service`.
 pub fn load(service: &str, account: &str) -> Result<Option<String>> {
+    if let Some(secret) = load_exact(service, account)? {
+        return Ok(Some(secret));
+    }
+    let Some(legacy) = legacy_service(service) else {
+        return Ok(None);
+    };
+    let secret = match load_exact(&legacy, account) {
+        Ok(Some(secret)) => secret,
+        Ok(None) => return Ok(None),
+        Err(err) => {
+            tracing::warn!("{err:#}");
+            return Ok(None);
+        }
+    };
+    match save(service, account, &secret) {
+        Ok(()) => {
+            if let Err(err) = clear_exact(&legacy, account) {
+                tracing::warn!("{err:#}");
+            }
+        }
+        Err(err) => tracing::warn!("{err:#}"),
+    }
+    Ok(Some(secret))
+}
+
+fn load_exact(service: &str, account: &str) -> Result<Option<String>> {
     match with_entry(service, account, |e| e.get_password()) {
         Ok(secret) => Ok(Some(secret)),
         Err(keyring::Error::NoEntry) => Ok(None),
@@ -83,8 +124,18 @@ pub fn save(service: &str, account: &str, secret: &str) -> Result<()> {
         .with_context(|| format!("Couldn't save {service} to the keychain"))
 }
 
-/// Removes the entry; a missing one is fine.
+/// Removes the entry, and any legacy one so [`load`] can't bring it back; a
+/// missing one is fine.
 pub fn clear(service: &str, account: &str) -> Result<()> {
+    if let Some(legacy) = legacy_service(service)
+        && let Err(err) = clear_exact(&legacy, account)
+    {
+        tracing::warn!("{err:#}");
+    }
+    clear_exact(service, account)
+}
+
+fn clear_exact(service: &str, account: &str) -> Result<()> {
     match with_entry(service, account, |e| e.delete_credential()) {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(e).with_context(|| format!("Couldn't remove {service} from the keychain")),
@@ -93,11 +144,22 @@ pub fn clear(service: &str, account: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::{SERVICE_PREFIX, legacy_service};
+
+    #[test]
+    fn maps_services_to_their_legacy_names() {
+        assert_eq!(
+            legacy_service(&format!("{SERVICE_PREFIX}provider.openai")).as_deref(),
+            Some("dev.zedpilot.provider.openai")
+        );
+        assert_eq!(legacy_service("other.service"), None);
+    }
+
     /// Touches the real keychain: `cargo test -p secrets -- --ignored`.
     #[test]
     #[ignore]
     fn round_trips_through_the_keychain() {
-        let (service, account) = ("dev.zedpilot.test", "round-trip");
+        let (service, account) = (&format!("{SERVICE_PREFIX}test"), "round-trip");
         if let Err(err) = super::save(service, account, "s3cret") {
             panic!("{err:#}");
         }
@@ -108,5 +170,24 @@ mod tests {
         super::clear(service, account).unwrap();
         assert_eq!(super::load(service, account).unwrap(), None);
         println!("persistent: {}", super::is_persistent());
+    }
+
+    /// Touches the real keychain: `cargo test -p secrets -- --ignored`.
+    #[test]
+    #[ignore]
+    fn moves_legacy_secrets_on_load() {
+        let (service, account) = (&format!("{SERVICE_PREFIX}test"), "migration");
+        let legacy = legacy_service(service).unwrap();
+        super::save(&legacy, account, "old").unwrap();
+        assert_eq!(
+            super::load(service, account).unwrap().as_deref(),
+            Some("old")
+        );
+        assert_eq!(super::load_exact(&legacy, account).unwrap(), None);
+        assert_eq!(
+            super::load_exact(service, account).unwrap().as_deref(),
+            Some("old")
+        );
+        super::clear(service, account).unwrap();
     }
 }

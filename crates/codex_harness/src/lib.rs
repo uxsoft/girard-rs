@@ -21,12 +21,12 @@ use tokio::sync::mpsc;
 pub use account::{Account, AppServer};
 
 pub fn find_codex_binary() -> Option<PathBuf> {
-    agent_core::find_tool("codex", "ZEDPILOT_CODEX_PATH")
+    agent_core::find_tool("codex", "WISP_CODEX_PATH")
 }
 
 /// Env var holding the gateway secret for the custom model provider.
-const GATEWAY_KEY_ENV: &str = "ZEDPILOT_GATEWAY_KEY";
-const PROVIDER_ID: &str = "zedpilot";
+const GATEWAY_KEY_ENV: &str = "WISP_GATEWAY_KEY";
+const PROVIDER_ID: &str = "wisp";
 
 struct Mode {
     id: &'static str,
@@ -129,7 +129,7 @@ impl Harness for CodexHarness {
 
     fn spawn(&self, req: SpawnRequest) -> Result<(Box<dyn AgentProcess>, EventStream)> {
         let binary = self.binary().ok_or_else(|| {
-            anyhow::anyhow!("Codex not found. Install it or set ZEDPILOT_CODEX_PATH.")
+            anyhow::anyhow!("Codex not found. Install it or set WISP_CODEX_PATH.")
         })?;
         let (cmd, model_provider) = launch::command(binary, &req)?;
         let (rpc, incoming) = RpcClient::spawn(cmd)?;
