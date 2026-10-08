@@ -9710,6 +9710,7 @@ version = "0.1.0"
 dependencies = [
  "agent_core",
  "anyhow",
+ "axum",
  "base64 0.22.1",
  "chrono",
  "claude_harness",

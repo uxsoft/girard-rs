@@ -19,6 +19,7 @@ mod launch;
 mod markdown;
 mod mcp;
 mod mcp_settings;
+mod peers;
 mod plan_text;
 mod provider_hub;
 mod question_card;

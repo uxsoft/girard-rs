@@ -849,3 +849,106 @@ fn context_usage_follows_harness_reports(cx: &mut TestAppContext) {
         assert_eq!(s.context, ContextState::Unavailable);
     });
 }
+
+#[gpui_kit::test]
+fn peer_messages_start_turns_steer_or_interrupt_and_respect_locks(cx: &mut TestAppContext) {
+    use crate::{
+        kanban::Stage,
+        session::{Delivery, QueuedMessage},
+        store::ChatPresentation,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let project = ProjectRecord::new("Project".into(), temp.path().into());
+    let mut record = SessionRecord::new(
+        &project,
+        SessionDefaults {
+            harness: HarnessKind::Codex,
+            ..Default::default()
+        },
+    );
+    record.ticket_stage = Some(Stage::InProgress);
+    let spawn = SpawnContext {
+        effort: None,
+        harness: Arc::new(FakeHarness(HarnessKind::Codex, observed.clone())),
+        binding: Binding::Native,
+        env: vec![],
+        mcp_servers: vec![],
+        mcp_skipped: vec![],
+        agent_context: None,
+    };
+    let message = |text: &str| QueuedMessage {
+        text: format!("[Wisp message from session \"A\" (id a)]\n{text}"),
+        presentation: Some(ChatPresentation::SessionMessage { from: "A".into() }),
+    };
+    let session = cx.new(|cx| Session::new(record, cx));
+    session.update(cx, |s, cx| {
+        // Idle: the message starts a turn.
+        assert_eq!(
+            s.deliver(message("one"), Some(&spawn), cx),
+            Ok(Delivery::StartedTurn)
+        );
+        assert!(s.is_busy());
+        assert!(
+            observed
+                .lock()
+                .unwrap()
+                .messages
+                .last()
+                .unwrap()
+                .ends_with("\none")
+        );
+        assert!(matches!(
+            s.record.items.last(),
+            Some(ChatItem::User {
+                presentation: Some(ChatPresentation::SessionMessage { .. }),
+                ..
+            })
+        ));
+
+        // Busy and the harness can't steer: interrupt and send it first.
+        s.queue.push("user draft".into());
+        assert_eq!(
+            s.deliver(message("two"), Some(&spawn), cx),
+            Ok(Delivery::Queued)
+        );
+        assert!(s.queue[0].text.ends_with("\ntwo"));
+        s.handle_event(result(false), cx);
+        s.send_queued(&spawn, cx);
+        assert!(
+            observed
+                .lock()
+                .unwrap()
+                .messages
+                .last()
+                .unwrap()
+                .ends_with("\ntwo")
+        );
+
+        // Busy and the harness steers: injected into the running turn.
+        observed.lock().unwrap().accepts_steering = true;
+        assert_eq!(
+            s.deliver(message("three"), None, cx),
+            Ok(Delivery::DeliveredNow)
+        );
+        assert!(
+            observed
+                .lock()
+                .unwrap()
+                .messages
+                .last()
+                .unwrap()
+                .ends_with("\nthree")
+        );
+        assert_eq!(s.queue.len(), 1);
+        s.handle_event(result(false), cx);
+
+        // Idle without a way to start a turn.
+        s.queue.clear();
+        assert!(s.deliver(message("four"), None, cx).is_err());
+
+        s.record.workflow_blocked = true;
+        assert!(s.deliver(message("five"), Some(&spawn), cx).is_err());
+    });
+}

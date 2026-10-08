@@ -158,7 +158,8 @@ pub fn gap_before(session: &Entity<Session>, ix: usize, cx: &App) -> Pixels {
     match items.get(ix) {
         _ if ix == 0 => px(0.),
         Some(ChatItem::User {
-            presentation: None, ..
+            presentation: None | Some(ChatPresentation::SessionMessage { .. }),
+            ..
         }) => crate::design::layout_px(32.),
         item if compact(item) && compact(items.get(ix - 1)) => px(4.4),
         _ => px(17.6),
@@ -198,13 +199,32 @@ pub fn render_item(
             text,
             presentation: Some(ChatPresentation::MergeReady),
         } => merge_message(session, ix, text, ChatPresentation::MergeReady, cx),
-        ChatItem::User { text, .. } => {
+        ChatItem::User { text, presentation } => {
             let group = SharedString::from(format!("user-{sid}-{ix}"));
+            let from = match presentation {
+                Some(ChatPresentation::SessionMessage { from }) => Some(from),
+                _ => None,
+            };
+            let body = if from.is_some() {
+                crate::peers::message_body(&text)
+            } else {
+                &text
+            };
             v_flex()
                 .group(group.clone())
                 .w_full()
                 .items_end()
                 .gap_1()
+                .when_some(from, |row, from| {
+                    row.child(
+                        h_flex()
+                            .gap_1()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(Icon::new(gpui_kit::assets::IconName::Inbox).xsmall())
+                            .child(format!("Message from {from}")),
+                    )
+                })
                 .child(
                     div()
                         .max_w(relative(0.85))
@@ -217,7 +237,7 @@ pub fn render_item(
                         .child(
                             TextView::markdown(
                                 SharedString::from(format!("user-text-{sid}-{ix}")),
-                                plain_text_markdown(&text),
+                                plain_text_markdown(body),
                             )
                             .selectable(true),
                         ),
