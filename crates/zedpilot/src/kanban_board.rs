@@ -161,11 +161,12 @@ fn card_surface(
     for (index, (action, disabled)) in card.actions.iter().enumerate() {
         let id = card.id.clone();
         let action = action.clone();
-        let mut button = Button::new(SharedString::from(format!("ticket-action-{id}-{index}")))
-            .secondary()
-            .small()
-            .disabled(*disabled)
-            .label(action.label());
+        let mut button =
+            crate::design::button(SharedString::from(format!("ticket-action-{id}-{index}")))
+                .secondary()
+                .small()
+                .disabled(*disabled)
+                .label(action.label());
         if matches!(action, CardAction::Delete | CardAction::RetryDeletion) {
             button = button
                 .ghost()
@@ -558,7 +559,7 @@ impl Board {
             target.blocked.is_none() && target.before.as_deref() == Some(&card.id)
         });
         #[cfg(test)]
-        let surface = surface.test_support();
+        let surface = surface.test_support().track_focus(&self.focus[&card.id]);
         div()
             .relative()
             .pb_2()
@@ -600,7 +601,7 @@ impl Render for Board {
         let project = self.model.project.clone();
         let header = h_flex()
             .px_4()
-            .py_3()
+            .py_2()
             .gap_2()
             .flex_wrap()
             .border_b_1()
@@ -618,11 +619,12 @@ impl Render for Board {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
+                            .truncate()
                             .child(self.model.repository.clone()),
                     ),
             )
             .child(
-                Button::new("board-settings")
+                crate::design::button("board-settings")
                     .ghost()
                     .small()
                     .label("Repository settings")
@@ -651,8 +653,8 @@ impl Render for Board {
             let mut column = v_flex()
                 .id(SharedString::from(format!("column-{}", stage.label())))
                 .relative()
-                .w(px(248.))
-                .min_w(px(248.))
+                .w(px(design::BOARD_COLUMN))
+                .min_w(px(design::BOARD_COLUMN))
                 .h_full()
                 .flex_shrink_0()
                 .gap_3()
@@ -668,6 +670,7 @@ impl Render for Board {
                 )
                 .child(
                     h_flex()
+                        .h(px(design::CONTROL))
                         .flex_shrink_0()
                         .gap_2()
                         .child(div().text_sm().font_semibold().child(stage.label()))
@@ -683,7 +686,7 @@ impl Render for Board {
                 let project = self.model.project.clone();
                 column = column.child(
                     h_flex().flex_shrink_0().child(
-                        Button::new("add-ticket")
+                        crate::design::button("add-ticket")
                             .primary()
                             .small()
                             .icon(IconName::Plus)
@@ -697,6 +700,8 @@ impl Render for Board {
                             }),
                     ),
                 );
+            } else {
+                column = column.child(div().h(px(design::CONTROL)).flex_shrink_0());
             }
             let content = div()
                 .id(SharedString::from(format!(

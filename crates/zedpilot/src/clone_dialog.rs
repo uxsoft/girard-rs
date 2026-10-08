@@ -7,7 +7,7 @@ use futures::{StreamExt as _, channel::mpsc};
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _,
-    button::{Button, ButtonVariants as _},
+    button::ButtonVariants as _,
     h_flex,
     input::{Input, InputEvent, InputState},
     spinner::Spinner,
@@ -285,7 +285,7 @@ impl Render for CloneDialog {
             .child(
                 div()
                     .id("repo-list")
-                    .h(px(240.))
+                    .h(crate::design::layout_px(240.))
                     .overflow_y_scroll()
                     .rounded(theme.radius)
                     .border_1()
@@ -309,7 +309,7 @@ impl Render for CloneDialog {
                             .child(self.parent.display().to_string()),
                     )
                     .child(
-                        Button::new("clone-parent")
+                        crate::design::compact_button("clone-parent")
                             .label("Change…")
                             .xsmall()
                             .secondary()
@@ -343,7 +343,7 @@ impl Render for CloneDialog {
                             }),
                     )
                     .child(
-                        Button::new("clone-cancel")
+                        crate::design::button("clone-cancel")
                             .label("Cancel")
                             .small()
                             .ghost()
@@ -351,7 +351,7 @@ impl Render for CloneDialog {
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
                     .child(
-                        Button::new("clone-go")
+                        crate::design::button("clone-go")
                             .label("Clone")
                             .small()
                             .primary()

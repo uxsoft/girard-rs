@@ -2,7 +2,7 @@ use crate::{harnesses, kanban::Ticket, provider_hub::ProviderHub};
 use agent_core::HarnessKind;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, WindowExt as _,
-    button::{Button, ButtonVariants as _},
+    button::ButtonVariants as _,
     h_flex,
     input::{Input, InputState, Textarea, TextareaState},
     menu::{DropdownMenu as _, PopupMenuItem},
@@ -97,21 +97,21 @@ impl Render for TicketDialog {
             .child("Title").child(Input::new(&self.title))
             .child("Prompt").child(Textarea::new(&self.prompt))
             .child(h_flex().gap_2().flex_wrap()
-                .child(Button::new("ticket-harness").secondary().small().label(harness.label()).dropdown_caret(true).dropdown_menu(move |mut menu,_,_| {
+                .child(crate::design::button("ticket-harness").secondary().small().label(harness.label()).dropdown_caret(true).dropdown_menu(move |mut menu,_,_| {
                     for (kind,enabled) in &harnesses { let weak = weak_h.clone(); let kind = *kind; menu = menu.item(PopupMenuItem::new(kind.label()).disabled(!enabled).checked(kind == harness).on_click(move |_,_,cx| { weak.update(cx,|this,cx|this.select_harness(kind,cx)).ok(); })); } menu
                 }))
-                .child(Button::new("ticket-model").secondary().small().label(model_label).dropdown_caret(true).dropdown_menu(move |mut menu,_,_| {
+                .child(crate::design::button("ticket-model").secondary().small().label(model_label).dropdown_caret(true).dropdown_menu(move |mut menu,_,_| {
                     for model in &models { let weak = weak_m.clone(); let provider = model.provider_id.clone(); let id = model.model.id.clone(); menu = menu.item(PopupMenuItem::new(format!("{} · {}",model.provider_name,model.model.display_name())).on_click(move |_,_,cx| { weak.update(cx,|this,cx| { this.ticket.provider=provider.clone(); this.ticket.model=Some(id.clone()); cx.notify(); }).ok(); })); } menu
                 }))
-                .child(Button::new("ticket-mode").secondary().small().label(format!("Execution: {mode_label}")).dropdown_caret(true).dropdown_menu(move |mut menu,_,_| {
+                .child(crate::design::button("ticket-mode").secondary().small().label(format!("Execution: {mode_label}")).dropdown_caret(true).dropdown_menu(move |mut menu,_,_| {
                     for mode in &modes { let weak=weak.clone(); let id=mode.id.clone(); menu=menu.item(PopupMenuItem::new(mode.label.clone()).on_click(move |_,_,cx|{ weak.update(cx,|this,cx|{this.ticket.execution_mode=id.clone();cx.notify();}).ok(); })); } menu
                 })))
             .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Planning always starts in plan mode. Execution settings apply when you move to In Progress."))
-            .child(h_flex().gap_2().child(Button::new("save-ticket").primary().label(if self.editing { "Save" } else { "Add" }).on_click(cx.listener(|this,_,window,cx| {
+            .child(h_flex().gap_2().child(crate::design::button("save-ticket").primary().label(if self.editing { "Save" } else { "Add" }).on_click(cx.listener(|this,_,window,cx| {
                 let title=this.title.read(cx).value().trim().to_string(); let prompt=this.prompt.read(cx).value().trim().to_string();
                 if title.is_empty() || prompt.is_empty() { window.push_notification("Enter a title and prompt.",cx); return; }
                 this.ticket.title=title;this.ticket.prompt=prompt;
                 cx.emit(Saved(this.ticket.clone()));
-            }))).child(Button::new("cancel-ticket").ghost().label("Cancel").on_click(|_,window,cx|window.close_dialog(cx))))
+            }))).child(crate::design::button("cancel-ticket").ghost().label("Cancel").on_click(|_,window,cx|window.close_dialog(cx))))
     }
 }

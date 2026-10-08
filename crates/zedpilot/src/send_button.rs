@@ -1,10 +1,10 @@
-//! The composer's round send / stop button.
+//! The composer's aligned send / queue / stop button.
 
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::{
-    ActiveTheme as _, IconName,
+    ActiveTheme as _, IconName, Sizable as _,
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -13,10 +13,9 @@ use gpui_kit::*;
 use crate::design;
 
 /// Side of the (square) button.
-const BUTTON: f32 = 28.;
-/// How far the ring ripples out while busy; the element always takes this
-/// much room so swapping send for stop doesn't shift the toolbar.
-const RING: f32 = 36.;
+const BUTTON: f32 = design::CONTROL;
+/// Maximum visual extent of the overlay. It never participates in layout.
+const RING: f32 = design::BUSY_RING;
 
 type Handler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -86,6 +85,7 @@ impl RenderOnce for SendButton {
         };
         let handler = if stop { self.on_stop } else { self.on_send };
         let button = Button::new(self.id.clone())
+            .small()
             .size(px(BUTTON))
             .rounded(radius)
             .custom(variant)
@@ -103,7 +103,7 @@ impl RenderOnce for SendButton {
         div()
             .relative()
             .flex_shrink_0()
-            .size(px(RING))
+            .size(px(BUTTON))
             .flex()
             .items_center()
             .justify_center()
@@ -121,7 +121,7 @@ impl RenderOnce for SendButton {
                                 .with_easing(ease_out_quint()),
                             |ring, t| {
                                 let d = BUTTON + (RING - BUTTON) * t;
-                                let inset = px((RING - d) / 2.);
+                                let inset = px((BUTTON - d) / 2.);
                                 ring.size(px(d))
                                     .top(inset)
                                     .left(inset)
@@ -131,5 +131,88 @@ impl RenderOnce for SendButton {
                 )
             })
             .child(button)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SendButton, design};
+    use gpui_kit::component::{button::ButtonVariants as _, h_flex};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Context, IntoElement, Modifiers, ParentElement as _, Render, Styled as _,
+        TestAppContext, Window, px, size,
+    };
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct Toolbar {
+        busy: bool,
+        queue: bool,
+        sends: Rc<Cell<usize>>,
+        stops: Rc<Cell<usize>>,
+    }
+
+    impl Render for Toolbar {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let sends = self.sends.clone();
+            let stops = self.stops.clone();
+            h_flex()
+                .p_4()
+                .gap_1()
+                .child(design::button("picker").ghost().label("Model"))
+                .child(
+                    SendButton::new("send", self.busy)
+                        .queue(self.queue)
+                        .on_send(move |_, _, _| sends.set(sends.get() + 1))
+                        .on_stop(move |_, _, _| stops.set(stops.get() + 1)),
+                )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn state_changes_preserve_alignment_and_click_target(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+        });
+        let sends = Rc::new(Cell::new(0));
+        let stops = Rc::new(Cell::new(0));
+        let mut toolbar = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| Toolbar {
+                busy: false,
+                queue: false,
+                sends: sends.clone(),
+                stops: stops.clone(),
+            });
+            toolbar = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let toolbar = toolbar.unwrap();
+        let mut original = None;
+        for (busy, queue) in [(false, false), (true, false), (true, true)] {
+            cx.update(|window, cx| {
+                toolbar.update(cx, |t, cx| {
+                    t.busy = busy;
+                    t.queue = queue;
+                    cx.notify();
+                });
+                window.render_frame(cx);
+            });
+            cx.update(|window, cx| window.render_frame(cx));
+            let bounds = cx.update(|window, _| window.find("send").bounds());
+            let picker = cx.update(|window, _| window.find("picker").bounds());
+            assert_eq!(bounds.size, size(px(32.), px(32.)));
+            assert_eq!(bounds.top(), picker.top());
+            assert_eq!(bounds.bottom(), picker.bottom());
+            if let Some(original) = original {
+                assert_eq!(bounds, original);
+            }
+            original = Some(bounds);
+            cx.simulate_click(bounds.center(), Modifiers::default());
+        }
+        assert_eq!(sends.get(), 2, "Send and Queue dispatch the send handler");
+        assert_eq!(stops.get(), 1, "Stop dispatches only the interrupt handler");
     }
 }

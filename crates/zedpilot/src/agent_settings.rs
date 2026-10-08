@@ -1,7 +1,7 @@
 //! Agent configuration editor; files are the source of truth.
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _,
-    button::{Button, ButtonVariants as _},
+    button::ButtonVariants as _,
     h_flex,
     input::{Input, InputState, Textarea, TextareaState},
     tab::{Tab, TabBar},
@@ -314,9 +314,9 @@ impl AgentSettings {
 impl Render for AgentSettings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let content_height = (window.viewport_size().height - px(240.))
-            .min(px(490.))
-            .max(px(180.));
+        let content_height = (window.viewport_size().height - px(264.))
+            .min(crate::design::layout_px(490.))
+            .max(px(120.));
         let Some(agent) = self.hub.read(cx).entry_for(&self.id) else {
             return div().child("Agent removed").into_any_element();
         };
@@ -345,23 +345,27 @@ impl Render for AgentSettings {
                 let override_server = server.clone();
                 let disable_server = server.clone();
                 let overridden = own.contains(&server.id);
-                content = content.child(
-                    h_flex()
-                        .gap_2()
-                        .text_sm()
-                        .child(div().flex_1().child(server.name.clone()))
-                        .child(div().text_xs().text_color(theme.muted_foreground).child(
-                            if own.contains(&server.id) {
-                                "Overridden"
-                            } else if server.enabled {
-                                "Inherited"
-                            } else {
-                                "Global disabled"
-                            },
-                        ))
-                        .when(!overridden, |d| {
-                            d.child(
-                                Button::new(SharedString::from(format!("override-{}", server.id)))
+                content =
+                    content.child(
+                        h_flex()
+                            .gap_2()
+                            .text_sm()
+                            .child(div().flex_1().child(server.name.clone()))
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                                if own.contains(&server.id) {
+                                    "Overridden"
+                                } else if server.enabled {
+                                    "Inherited"
+                                } else {
+                                    "Global disabled"
+                                },
+                            ))
+                            .when(!overridden, |d| {
+                                d.child(
+                                    crate::design::compact_button(SharedString::from(format!(
+                                        "override-{}",
+                                        server.id
+                                    )))
                                     .label("Override")
                                     .xsmall()
                                     .secondary()
@@ -369,9 +373,12 @@ impl Render for AgentSettings {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.override_global(override_server.clone(), true, cx)
                                     })),
-                            )
-                            .child(
-                                Button::new(SharedString::from(format!("disable-{}", server.id)))
+                                )
+                                .child(
+                                    crate::design::compact_button(SharedString::from(format!(
+                                        "disable-{}",
+                                        server.id
+                                    )))
                                     .label("Disable for agent")
                                     .xsmall()
                                     .ghost()
@@ -379,12 +386,12 @@ impl Render for AgentSettings {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.override_global(disable_server.clone(), false, cx)
                                     })),
-                            )
-                        }),
-                );
+                                )
+                            }),
+                    );
             }
             content = content.child(
-                Button::new("edit-mcp-json")
+                crate::design::button("edit-mcp-json")
                     .label("Edit definitions as JSON")
                     .small()
                     .secondary()
@@ -400,24 +407,24 @@ impl Render for AgentSettings {
                 .child(div().text_sm().child(status))
                 .child(div().text_xs().text_color(theme.muted_foreground).child("All non-ignored repository changes are committed and pushed automatically. Chat history stays on this machine. Sync uses the current branch and origin, and only applies fast-forward updates."))
                 .child(h_flex().gap_2()
-                    .child(Button::new("retry-sync").label("Retry sync").small().secondary().disabled(busy)
+                    .child(crate::design::button("retry-sync").label("Retry sync").small().secondary().disabled(busy)
                         .on_click(cx.listener(|this, _, _, cx| this.hub.update(cx, |h, cx| h.request_sync(&this.id, true, cx)))))
-                    .child(Button::new("open-repo").label("Open repository").small().ghost().on_click(move |_, _, _| { let _ = open::that(&path); })))
-                .child(Button::new("remove-agent").label("Remove from Wisp").small().ghost().disabled(busy)
+                    .child(crate::design::button("open-repo").label("Open repository").small().ghost().on_click(move |_, _, _| { let _ = open::that(&path); })))
+                .child(crate::design::button("remove-agent").label("Remove from Wisp").small().ghost().disabled(busy)
                     .on_click(cx.listener(|_, _, window, cx| { cx.emit(AgentSettingsEvent::Remove); window.close_dialog(cx); })));
         } else {
             if self.tab == 0 {
                 content = content.child(div().text_sm().font_semibold().child("Name"))
                     .child(Input::new(&self.name).disabled(editing_busy || self.file != "agent.json"))
-                    .when_some(snapshot.and_then(|s| s.icon), |d, path| d.child(img(path).size(px(48.))))
+                    .when_some(snapshot.and_then(|s| s.icon), |d, path| d.child(img(path).size(px(52.))))
                     .child(h_flex().gap_2()
-                        .child(Button::new("identity-config").label("Edit defaults").small().secondary().disabled(busy)
+                        .child(crate::design::button("identity-config").label("Edit defaults").small().secondary().disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| { if this.file != "agent.json" { this.load("agent.json".into(), window, cx); } this.show_source = true; })))
-                        .child(Button::new("identity-icon").label("SVG source").small().secondary().disabled(busy)
+                        .child(crate::design::button("identity-icon").label("SVG source").small().secondary().disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| { this.load("icon.svg".into(), window, cx); this.show_source = true; }))))
                     .child(div().text_xs().text_color(theme.muted_foreground).child("Defaults apply between turns. Changing the harness starts a new harness conversation while preserving the full transcript and repository memory."))
                     .child(h_flex().gap_2().child(Input::new(&self.icon_prompt).disabled(editing_busy))
-                        .child(Button::new("generate-icon").label("Generate icon").small().secondary().disabled(busy)
+                        .child(crate::design::button("generate-icon").label("Generate icon").small().secondary().disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let prompt = this.icon_prompt.read(cx).value().trim().to_string();
                                 if !prompt.is_empty() { cx.emit(AgentSettingsEvent::GenerateIcon(prompt)); window.close_dialog(cx); }
@@ -430,7 +437,7 @@ impl Render for AgentSettings {
                     let name = file.clone();
                     content = content.child(
                         h_flex().child(
-                            Button::new(SharedString::from(format!("file-{file}")))
+                            crate::design::button(SharedString::from(format!("file-{file}")))
                                 .label(file)
                                 .small()
                                 .ghost()
@@ -446,7 +453,7 @@ impl Render for AgentSettings {
                         .gap_2()
                         .child(Input::new(&self.filename).disabled(editing_busy))
                         .child(
-                            Button::new("new-file")
+                            crate::design::button("new-file")
                                 .label("Open or create")
                                 .small()
                                 .secondary()
@@ -474,7 +481,7 @@ impl Render for AgentSettings {
         let editor_actions = h_flex()
             .gap_2()
             .child(
-                Button::new("save-agent-file")
+                crate::design::button("save-agent-file")
                     .label(if self.saving { "Saving…" } else { "Save" })
                     .small()
                     .primary()
@@ -482,7 +489,7 @@ impl Render for AgentSettings {
                     .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
             )
             .child(
-                Button::new("reload-agent-file")
+                crate::design::button("reload-agent-file")
                     .label("Reload file")
                     .small()
                     .ghost()
@@ -500,7 +507,7 @@ impl Render for AgentSettings {
                         .is_some_and(|e| e.record.path.join(&self.file).is_file()),
                 |d| {
                     d.child(
-                        Button::new("delete-agent-file")
+                        crate::design::button("delete-agent-file")
                             .label("Delete file")
                             .small()
                             .ghost()

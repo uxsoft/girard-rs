@@ -4,7 +4,7 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, Theme,
-    button::{Button, ButtonVariants as _},
+    button::ButtonVariants as _,
     h_flex,
     input::{Input, InputEvent, InputState},
     switch::Switch,
@@ -397,7 +397,7 @@ impl McpSettings {
                             })),
                     )
                     .child(
-                        Button::new(btn("edit"))
+                        crate::design::compact_button(btn("edit"))
                             .label("Edit")
                             .xsmall()
                             .ghost()
@@ -407,7 +407,7 @@ impl McpSettings {
                             })),
                     )
                     .child(
-                        Button::new(btn("remove"))
+                        crate::design::compact_button(btn("remove"))
                             .icon(IconName::Delete)
                             .xsmall()
                             .ghost()
@@ -424,14 +424,14 @@ impl McpSettings {
     fn render_form(&self, form: &McpForm, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let label = |text: &'static str| {
             div()
-                .w(px(88.))
+                .w(crate::design::layout_px(88.))
                 .flex_shrink_0()
                 .text_sm()
                 .text_color(theme.muted_foreground)
                 .child(text)
         };
         let kind_button = |kind: McpKind, text: &'static str| {
-            Button::new(SharedString::from(format!("mcp-kind-{text}")))
+            crate::design::compact_button(SharedString::from(format!("mcp-kind-{text}")))
                 .label(text)
                 .xsmall()
                 .map(|b| {
@@ -457,14 +457,21 @@ impl McpSettings {
             let row_id = form.row_ids[ix];
             h_flex()
                 .gap_1()
-                .child(div().w(px(160.)).child(Input::new(&row.name).small()))
                 .child(
                     div()
-                        .flex_1()
-                        .child(Input::new(&row.value).small().mask_toggle()),
+                        .w(crate::design::layout_px(160.))
+                        .child(Input::new(&row.name).small().h(px(crate::design::CONTROL))),
                 )
                 .child(
-                    Button::new(("mcp-row-remove", row_id))
+                    div().flex_1().child(
+                        Input::new(&row.value)
+                            .small()
+                            .h(px(crate::design::CONTROL))
+                            .mask_toggle(),
+                    ),
+                )
+                .child(
+                    crate::design::compact_button(("mcp-row-remove", row_id))
                         .icon(IconName::Minus)
                         .xsmall()
                         .ghost()
@@ -502,17 +509,18 @@ impl McpSettings {
                 h_flex()
                     .gap_1()
                     .child(label("Name"))
-                    .child(Input::new(&form.name).small()),
+                    .child(Input::new(&form.name).small().h(px(crate::design::CONTROL))),
             )
             .child(match form.kind {
-                McpKind::Stdio => h_flex()
-                    .gap_1()
-                    .child(label("Command"))
-                    .child(Input::new(&form.command).small()),
+                McpKind::Stdio => h_flex().gap_1().child(label("Command")).child(
+                    Input::new(&form.command)
+                        .small()
+                        .h(px(crate::design::CONTROL)),
+                ),
                 McpKind::Http => h_flex()
                     .gap_1()
                     .child(label("URL"))
-                    .child(Input::new(&form.url).small()),
+                    .child(Input::new(&form.url).small().h(px(crate::design::CONTROL))),
             })
             .child(
                 h_flex()
@@ -522,7 +530,7 @@ impl McpSettings {
                     .child(
                         v_flex().flex_1().gap_1().children(rows).child(
                             h_flex().child(
-                                Button::new("mcp-row-add")
+                                crate::design::compact_button("mcp-row-add")
                                     .icon(IconName::Plus)
                                     .label(add_label)
                                     .xsmall()
@@ -542,7 +550,7 @@ impl McpSettings {
                     .gap_2()
                     .justify_end()
                     .child(
-                        Button::new("mcp-cancel")
+                        crate::design::button("mcp-cancel")
                             .label("Cancel")
                             .small()
                             .ghost()
@@ -552,7 +560,7 @@ impl McpSettings {
                             })),
                     )
                     .child(
-                        Button::new("mcp-save")
+                        crate::design::button("mcp-save")
                             .label(if form.id.is_some() {
                                 "Save"
                             } else {
@@ -599,7 +607,7 @@ impl Render for McpSettings {
             None => {
                 list = list.child(
                     h_flex().child(
-                        Button::new("mcp-add")
+                        crate::design::button("mcp-add")
                             .icon(IconName::Plus)
                             .label("Add MCP server")
                             .disabled(self.read_only)
