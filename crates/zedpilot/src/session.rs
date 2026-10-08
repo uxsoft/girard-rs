@@ -51,6 +51,17 @@ pub enum PermissionChoice {
     Deny,
 }
 
+/// The context window popover's data.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum ContextState {
+    /// No harness process to ask, or nothing reported yet.
+    #[default]
+    Unavailable,
+    Loading,
+    Ready(agent_core::ContextUsage),
+    Failed(String),
+}
+
 pub enum SessionEvent {
     /// Request the workspace-owned, persisted ticket transition.
     ApprovePlan {
@@ -88,6 +99,8 @@ pub struct Session {
     pub record: SessionRecord,
     /// Slash commands reported by this session's harness process.
     pub commands: Vec<SlashCommand>,
+    /// The context window, as the harness last reported it.
+    pub context: ContextState,
     process: Option<Box<dyn AgentProcess>>,
     /// The provider the running process was started with.
     process_provider: String,
@@ -144,6 +157,7 @@ impl Session {
         let mut session = Self {
             record,
             commands: Vec::new(),
+            context: ContextState::Unavailable,
             process: None,
             process_provider: String::new(),
             process_effort: (None, None),
@@ -187,6 +201,20 @@ impl Session {
         } else {
             Status::Idle
         }
+    }
+
+    /// Asks the harness for its context breakdown. Harnesses that report
+    /// usage on their own keep their latest report.
+    pub fn request_context(&mut self, cx: &mut Context<Self>) {
+        match &self.process {
+            Some(p) if p.request_context_usage() => self.context = ContextState::Loading,
+            Some(_) => {}
+            None if self.record.harness == agent_core::HarnessKind::ClaudeCode => {
+                self.context = ContextState::Unavailable
+            }
+            None => {}
+        }
+        cx.notify();
     }
 
     pub fn error(&self) -> Option<&str> {

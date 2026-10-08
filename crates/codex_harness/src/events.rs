@@ -78,6 +78,9 @@ impl Driver {
                     cache_read_input_tokens: cached,
                     cache_creation_input_tokens: 0,
                 };
+                if let Some(usage) = context_usage(&params["tokenUsage"]) {
+                    self.emit(Event::ContextUsage(usage));
+                }
             }
             "error" => {
                 let message = params["error"]["message"].as_str().unwrap_or("error");
@@ -244,4 +247,20 @@ impl Driver {
             _ => {}
         }
     }
+}
+
+/// The context window from `thread/tokenUsage/updated`: the latest request's
+/// size against the model's window.
+pub(super) fn context_usage(token_usage: &Value) -> Option<agent_core::ContextUsage> {
+    let last = &token_usage["last"];
+    let used = last["totalTokens"].as_u64().or_else(|| {
+        Some(last["inputTokens"].as_u64()? + last["outputTokens"].as_u64().unwrap_or(0))
+    })?;
+    Some(agent_core::ContextUsage {
+        used,
+        limit: token_usage["modelContextWindow"]
+            .as_u64()
+            .filter(|&w| w > 0),
+        ..Default::default()
+    })
 }

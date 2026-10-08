@@ -125,3 +125,13 @@ fn collects_tool_images() {
         }]
     );
 }
+
+#[test]
+fn reads_acp_usage_update() {
+    let usage = events::context_usage(&serde_json::json!({
+        "sessionUpdate": "usage_update", "used": 53_000, "size": 128_000
+    }))
+    .unwrap();
+    assert_eq!((usage.used, usage.limit), (53_000, Some(128_000)));
+    assert!(events::context_usage(&serde_json::json!({"sessionUpdate": "usage_update"})).is_none());
+}
