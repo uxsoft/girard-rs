@@ -1,0 +1,171 @@
+//! Plan protocol markers are retained on disk, but never used as display chrome.
+
+const TAGS: [&str; 4] = [
+    "<wisp_plan>",
+    "</wisp_plan>",
+    "<proposed_plan>",
+    "</proposed_plan>",
+];
+
+pub struct PlanText {
+    pub display: String,
+    pub plan: Option<String>,
+    pub incomplete: bool,
+    pub wrapped: bool,
+}
+
+/// Recognize structural markers outside fenced, indented, and inline code.
+/// An opening marker starts at the beginning of a line (or inside a wrapper).
+/// Streaming callers may withhold a trailing partial marker until it resolves.
+pub fn parse(text: &str, streaming: bool) -> PlanText {
+    let mut display = String::with_capacity(text.len());
+    let mut stack = Vec::new();
+    let mut plan = None;
+    let mut start = 0;
+    let mut fence: Option<(u8, usize)> = None;
+    let mut inline = 0;
+    let mut wrapped = false;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_start_matches(' ');
+        let indent = line.len() - trimmed.len();
+        let marker = trimmed.as_bytes().first().copied().unwrap_or_default();
+        let run = trimmed.bytes().take_while(|c| *c == marker).count();
+        if let Some((kind, length)) = fence {
+            if indent <= 3 && marker == kind && run >= length && trimmed[run..].trim().is_empty() {
+                fence = None;
+            }
+            display.push_str(line);
+            continue;
+        }
+        if indent >= 4 || line.starts_with('\t') {
+            display.push_str(line);
+            continue;
+        }
+        if inline == 0 && matches!(marker, b'`' | b'~') && run >= 3 {
+            fence = Some((marker, run));
+            display.push_str(line);
+            continue;
+        }
+        let line_start = display.len();
+        let mut stripped = false;
+        let mut offset = 0;
+        while offset < line.len() {
+            let tail = &line[offset..];
+            if tail.starts_with('`') {
+                let count = tail.bytes().take_while(|c| *c == b'`').count();
+                if inline == 0 {
+                    inline = count;
+                } else if inline == count {
+                    inline = 0;
+                }
+                display.push_str(&tail[..count]);
+                offset += count;
+                continue;
+            }
+            let structural = inline == 0 && (!stack.is_empty() || line[..offset].trim().is_empty());
+            if structural {
+                if let Some(tag) = TAGS.iter().position(|tag| tail.starts_with(tag)) {
+                    wrapped = true;
+                    stripped = true;
+                    let kind = tag / 2;
+                    if tag % 2 == 0 {
+                        if stack.is_empty() {
+                            start = display.len();
+                            plan = None;
+                        }
+                        stack.push(kind);
+                    } else if stack.last() == Some(&kind) {
+                        stack.pop();
+                        if stack.is_empty() {
+                            let body = display[start..].trim();
+                            plan = (!body.is_empty()).then(|| body.to_string());
+                        }
+                    } else {
+                        // Mismatched wrappers cannot authorize implementation.
+                        plan = None;
+                        stack.push(usize::MAX);
+                    }
+                    offset += TAGS[tag].len();
+                    continue;
+                }
+                if streaming && !tail.is_empty() && TAGS.iter().any(|tag| tag.starts_with(tail)) {
+                    plan = None;
+                    break;
+                }
+            }
+            let ch = tail.chars().next().unwrap();
+            display.push(ch);
+            offset += ch.len_utf8();
+        }
+        if stripped && display[line_start..].trim().is_empty() {
+            display.truncate(line_start);
+            start = start.min(display.len());
+        }
+    }
+    if !stack.is_empty() {
+        plan = None;
+    }
+    PlanText {
+        display: display.trim_matches('\n').to_string(),
+        plan,
+        incomplete: !stack.is_empty(),
+        wrapped,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrappers_preserve_prose_and_markdown() {
+        let text = "Intro\n<proposed_plan>\n<wisp_plan>\n# Plan\n\n- Work\n</wisp_plan>\n</proposed_plan>\nAfter";
+        let parsed = parse(text, false);
+        assert_eq!(parsed.plan.as_deref(), Some("# Plan\n\n- Work"));
+        assert!(parsed.display.starts_with("Intro\n"));
+        assert!(parsed.display.ends_with("\nAfter"));
+        assert!(!parsed.display.contains("<wisp_plan>"));
+        assert_eq!(
+            parse("<wisp_plan>Do it</wisp_plan>", false).plan.as_deref(),
+            Some("Do it")
+        );
+    }
+
+    #[test]
+    fn examples_are_not_plans() {
+        for text in [
+            "```xml\n<wisp_plan>example</wisp_plan>\n```",
+            "~~~\n<proposed_plan>example</proposed_plan>\n~~~",
+            "    <wisp_plan>example</wisp_plan>",
+            "`<wisp_plan>example</wisp_plan>`",
+            "Use <wisp_plan>example</wisp_plan> in the protocol.",
+        ] {
+            let parsed = parse(text, false);
+            assert!(parsed.plan.is_none(), "{text}");
+            assert_eq!(parsed.display, text);
+        }
+    }
+
+    #[test]
+    fn incomplete_and_streamed_wrappers() {
+        let text = "<proposed_plan>\n<wisp_plan>Do it</wisp_plan>\n</proposed_plan>";
+        for end in 1..text.len() {
+            let parsed = parse(&text[..end], true);
+            assert!(parsed.plan.is_none(), "{}", &text[..end]);
+            assert!(!parsed.display.contains('<'), "{}", parsed.display);
+        }
+        assert!(parse(text, false).plan.is_some());
+        for text in [
+            "<wisp_plan> </wisp_plan>",
+            "<wisp_plan>unfinished",
+            "<wisp_plan>bad</proposed_plan>",
+        ] {
+            assert!(parse(text, false).plan.is_none());
+        }
+        assert!(
+            parse("<wisp_plan>old</wisp_plan>\n<wisp_plan>new", false)
+                .plan
+                .is_none()
+        );
+    }
+}

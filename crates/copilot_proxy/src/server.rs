@@ -420,7 +420,6 @@ async fn responses_route(
                 .is_some_and(|v| v == "true"),
             p.req,
             initiator,
-            &model,
         )
         .await;
     }
@@ -471,7 +470,6 @@ async fn chat(
         Ok(p) => p,
         Err(r) => return r,
     };
-    let model = p.req["model"].as_str().unwrap_or_default().to_string();
     let initiator = initiator(&p.req);
     forward_openai(
         &st,
@@ -483,7 +481,6 @@ async fn chat(
             .is_some_and(|v| v == "true"),
         p.req,
         initiator,
-        &model,
     )
     .await
 }
@@ -498,8 +495,8 @@ async fn forward_openai(
     explicit_effort: bool,
     mut req: Value,
     initiator: &str,
-    model: &str,
 ) -> Response {
+    let model = req["model"].as_str().unwrap_or_default().to_string();
     for attempt in 0..5 {
         let resp = match upstream_request(st, flavor, creds, path, initiator)
             .json(&req)
@@ -517,7 +514,7 @@ async fn forward_openai(
             }
         };
         if resp.status() != reqwest::StatusCode::BAD_REQUEST || attempt == 4 {
-            return relay(resp, model, Api::OpenAi).await;
+            return relay(resp, &model, Api::OpenAi).await;
         }
         let text = resp.text().await.unwrap_or_default();
         let message = error_message(&text);

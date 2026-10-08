@@ -36,6 +36,10 @@ pub enum ChatPresentation {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ChatItem {
+    /// An automatically generated prompt, distinct from user-authored messages.
+    ImplementationRequest {
+        text: String,
+    },
     User {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -104,6 +108,9 @@ pub struct SessionRecord {
     pub ticket_stage: Option<crate::kanban::Stage>,
     #[serde(default)]
     pub final_plan: Option<String>,
+    /// Transcript row approved by the ticket transition, retained across restarts.
+    #[serde(default)]
+    pub approved_plan_item: Option<usize>,
     #[serde(default)]
     pub project_master: bool,
     #[serde(default)]
@@ -161,6 +168,7 @@ impl SessionRecord {
             title: "New session".into(),
             ticket_stage: None,
             final_plan: None,
+            approved_plan_item: None,
             project_master: false,
             workflow_blocked: false,
             cwd: project.path.clone(),

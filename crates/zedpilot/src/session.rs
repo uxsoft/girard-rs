@@ -52,6 +52,10 @@ pub enum PermissionChoice {
 }
 
 pub enum SessionEvent {
+    /// Request the workspace-owned, persisted ticket transition.
+    ApprovePlan {
+        item: usize,
+    },
     ModeChanged,
     CommandsChanged,
     /// The turn ended and the next queued message should be sent.
@@ -92,6 +96,7 @@ pub struct Session {
     /// (resuming the conversation) once the current turn ends.
     restart_after_turn: bool,
     busy: bool,
+    deletion_detached: bool,
     /// Messages written while the agent was working, sent one per turn.
     pub queue: Vec<QueuedMessage>,
     queue_ready: bool,
@@ -111,6 +116,7 @@ pub struct Session {
     pub expanded: HashSet<usize>,
     pub scroller: Entity<MessageScrollerState>,
     touched: Option<usize>,
+    plan_ui: Option<(usize, bool, bool)>,
     _events: Option<Task<()>>,
     _scroller_subscription: Subscription,
     /// Accept chat messages while Wisp finishes Git synchronization, but do not
@@ -135,7 +141,7 @@ impl Session {
         let scroller = cx.new(|cx| MessageScrollerState::new(count, cx));
         // Scroll/jump state also invalidates the cached transcript view.
         let scroller_subscription = cx.observe(&scroller, |_, _, cx| cx.notify());
-        Self {
+        let mut session = Self {
             record,
             commands: Vec::new(),
             process: None,
@@ -143,6 +149,7 @@ impl Session {
             process_effort: (None, None),
             restart_after_turn: false,
             busy: false,
+            deletion_detached: false,
             queue: Vec::new(),
             queue_ready: false,
             steering: false,
@@ -157,10 +164,13 @@ impl Session {
             expanded: HashSet::new(),
             scroller,
             touched: None,
+            plan_ui: None,
             _events: None,
             _scroller_subscription: scroller_subscription,
             workflow_running: false,
-        }
+        };
+        session.plan_ui = session.plan_ui_state();
+        session
     }
 
     pub fn id(&self) -> &str {
@@ -179,8 +189,14 @@ impl Session {
         }
     }
 
+    pub fn error(&self) -> Option<&str> {
+        self.last_error.as_deref()
+    }
+
     pub fn read_only(&self) -> bool {
-        self.record.workflow_blocked || self.record.ticket_stage == Some(crate::kanban::Stage::Done)
+        self.deletion_detached
+            || self.record.workflow_blocked
+            || self.record.ticket_stage == Some(crate::kanban::Stage::Done)
     }
 
     pub fn merge_ready(&self) -> bool {
@@ -190,15 +206,17 @@ impl Session {
             && !self.workflow_running
             && self.queue.is_empty()
             && matches!(self.record.items.iter().rev().find(|item| matches!(item,
-                ChatItem::Assistant { .. } | ChatItem::User { .. })),
+                ChatItem::Assistant { .. } | ChatItem::User { .. } | ChatItem::ImplementationRequest { .. })),
                 Some(ChatItem::Assistant { text, .. }) if text.trim_end().ends_with("<wisp_merge_ready/>"))
     }
 
     pub fn plan_ready(&self) -> bool {
-        self.record
-            .final_plan
-            .as_ref()
-            .is_some_and(|p| !p.trim().is_empty())
+        !self.read_only()
+            && !self.workflow_running
+            && self.record.final_plan.as_ref().is_some_and(|p| {
+                let parsed = crate::plan_text::parse(p, false);
+                !parsed.incomplete && !parsed.display.trim().is_empty()
+            })
             && self.queue.is_empty()
             && !self.record.items.iter().any(|i| {
                 matches!(
@@ -217,7 +235,12 @@ impl Session {
                 .items
                 .iter()
                 .rev()
-                .take_while(|i| !matches!(i, ChatItem::User { .. }))
+                .take_while(|i| {
+                    !matches!(
+                        i,
+                        ChatItem::User { .. } | ChatItem::ImplementationRequest { .. }
+                    )
+                })
                 .any(|i| {
                     matches!(
                         i,
@@ -244,6 +267,61 @@ impl Session {
 
     pub fn is_busy(&self) -> bool {
         self.busy
+    }
+
+    /// One approval affordance for the current proposal, preferring a native card.
+    pub fn plan_approval_item(&self) -> Option<usize> {
+        if self.record.ticket_stage != Some(crate::kanban::Stage::Planning) {
+            return None;
+        }
+        self.current_plan_item()
+    }
+
+    fn current_plan_item(&self) -> Option<usize> {
+        let plan = crate::plan_text::parse(self.record.final_plan.as_deref()?, false).display;
+        let recent = self
+            .record
+            .items
+            .iter()
+            .enumerate()
+            .rev()
+            .take_while(|(_, item)| {
+                !matches!(
+                    item,
+                    ChatItem::User { .. }
+                        | ChatItem::ImplementationRequest { .. }
+                        | ChatItem::Question { .. }
+                )
+            });
+        let mut assistant = None;
+        for (ix, item) in recent {
+            match item {
+                ChatItem::Plan {
+                    input, decision, ..
+                } if *decision != Decision::Denied => {
+                    let text = input["plan"].as_str().unwrap_or_default();
+                    if text.trim().is_empty()
+                        || crate::plan_text::parse(text, false).display.trim() == plan.trim()
+                    {
+                        return Some(ix);
+                    }
+                }
+                ChatItem::Assistant { text, .. }
+                    if assistant.is_none()
+                        && crate::kanban::extract_plan(text).as_deref() == Some(plan.trim()) =>
+                {
+                    assistant = Some(ix);
+                }
+                _ => {}
+            }
+        }
+        assistant
+    }
+
+    pub fn request_plan_approval(&mut self, item: usize, cx: &mut Context<Self>) {
+        if self.plan_approval_item() == Some(item) && self.plan_ready() {
+            cx.emit(SessionEvent::ApprovePlan { item });
+        }
     }
 
     fn has_pending(&self) -> bool {
@@ -312,7 +390,7 @@ impl Session {
                 }
             }
             self.queue.push(text);
-            cx.notify();
+            self.changed(cx);
             return;
         }
         self.dispatch(text, spawn, cx);
@@ -367,11 +445,21 @@ impl Session {
     /// Takes queued message `ix` out of the queue.
     pub fn unqueue(&mut self, ix: usize, cx: &mut Context<Self>) -> Option<String> {
         let text = (ix < self.queue.len()).then(|| self.queue.remove(ix));
-        cx.notify();
+        self.changed(cx);
         text.map(|message| message.text)
     }
 
-    fn dispatch(&mut self, message: QueuedMessage, spawn: &SpawnContext, cx: &mut Context<Self>) {
+    fn dispatch(&mut self, text: QueuedMessage, spawn: &SpawnContext, cx: &mut Context<Self>) {
+        self.dispatch_message(text, false, spawn, cx);
+    }
+
+    fn dispatch_message(
+        &mut self,
+        message: QueuedMessage,
+        implementation: bool,
+        spawn: &SpawnContext,
+        cx: &mut Context<Self>,
+    ) {
         let QueuedMessage { text, presentation } = message;
         if self.read_only() {
             return;
@@ -434,7 +522,11 @@ impl Session {
             p.send_user_message(&message);
         }
         self.turn_start = Some(self.record.items.len());
-        self.push(ChatItem::User { text, presentation });
+        self.push(if implementation {
+            ChatItem::ImplementationRequest { text }
+        } else {
+            ChatItem::User { text, presentation }
+        });
         self.busy = true;
         self.queue_ready = false;
         self.last_error = None;
@@ -583,6 +675,25 @@ impl Session {
         self.queue_ready = false;
         self.cancel_pending();
         self.changed(cx);
+    }
+
+    pub fn deletion_idle(&self) -> bool {
+        !self.busy && !self.has_pending() && self.queue.is_empty() && !self.workflow_running
+    }
+
+    /// Detach callbacks before deleting persistence so late events cannot recreate it.
+    pub fn detach_for_deletion(&mut self, cx: &mut Context<Self>) {
+        self.deletion_detached = true;
+        self._events = None;
+        self.stop(cx);
+        self.record.workflow_blocked = true;
+        cx.notify();
+    }
+
+    pub fn restore_after_delete_failure(&mut self, cx: &mut Context<Self>) {
+        self.deletion_detached = false;
+        self.record.workflow_blocked = false;
+        cx.notify();
     }
 
     /// Uses `provider`'s `model` from now on. When the running process can't
@@ -835,7 +946,13 @@ impl Session {
             .skip(start)
             .rev()
             .find_map(|(ix, item)| {
-                matches!(item, ChatItem::User { .. } | ChatItem::Assistant { .. }).then_some(ix)
+                matches!(
+                    item,
+                    ChatItem::User { .. }
+                        | ChatItem::ImplementationRequest { .. }
+                        | ChatItem::Assistant { .. }
+                )
+                .then_some(ix)
             })
         else {
             return;
@@ -852,24 +969,29 @@ impl Session {
         if self.record.ticket_stage != Some(crate::kanban::Stage::Planning) {
             return;
         }
-        for item in self
-            .record
-            .items
-            .iter()
-            .rev()
-            .take_while(|i| !matches!(i, ChatItem::User { .. } | ChatItem::Question { .. }))
-        {
-            if let ChatItem::Assistant { text, .. } = item
-                && let Some(plan) = crate::kanban::extract_plan(text)
-            {
-                self.record.final_plan = Some(plan);
-                break;
+        for item in self.record.items.iter().rev().take_while(|i| {
+            !matches!(
+                i,
+                ChatItem::User { .. }
+                    | ChatItem::ImplementationRequest { .. }
+                    | ChatItem::Question { .. }
+            )
+        }) {
+            if let ChatItem::Assistant { text, .. } = item {
+                let parsed = crate::plan_text::parse(text, false);
+                if parsed.wrapped {
+                    self.record.final_plan = parsed.plan;
+                    break;
+                }
             }
         }
     }
 
-    /// The board is the sole caller that can approve ticket implementation.
+    /// Only the workspace ticket transition may approve ticket implementation.
     pub fn implement_ticket(&mut self, mode: String, spawn: &SpawnContext, cx: &mut Context<Self>) {
+        if self.record.approved_plan_item.is_none() {
+            self.record.approved_plan_item = self.current_plan_item();
+        }
         self.record.ticket_stage = Some(crate::kanban::Stage::InProgress);
         if self.has_process()
             && let Some(ix) = self.record.items.iter().rposition(|i| {
@@ -887,13 +1009,23 @@ impl Session {
         }
         self.set_mode(mode, cx);
         let plan = self.record.final_plan.clone().unwrap_or_default();
-        self.send(format!("Implement the approved plan:\n{plan}"), spawn, cx);
+        self.dispatch_message(
+            format!("Implement the approved plan:\n{plan}").into(),
+            true,
+            spawn,
+            cx,
+        );
+        self.save();
     }
 
     // MARK: Events
 
     fn handle_event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
+            Event::ImplementationRequest { text } => {
+                self.push(ChatItem::ImplementationRequest { text });
+                self.save();
+            }
             Event::Init {
                 session_id,
                 model,
@@ -1317,8 +1449,24 @@ impl Session {
         self.touched = Some(self.touched.map_or(ix, |t| t.min(ix)));
     }
 
+    fn plan_ui_state(&self) -> Option<(usize, bool, bool)> {
+        self.plan_approval_item()
+            .map(|ix| (ix, self.plan_ready(), false))
+            .or_else(|| self.record.approved_plan_item.map(|ix| (ix, false, true)))
+    }
+
     /// Syncs the virtual list with the transcript and re-renders.
     fn changed(&mut self, cx: &mut Context<Self>) {
+        let plan_ui = self.plan_ui_state();
+        if plan_ui != self.plan_ui {
+            if let Some((ix, _, _)) = self.plan_ui {
+                self.touch(ix);
+            }
+            if let Some((ix, _, _)) = plan_ui {
+                self.touch(ix);
+            }
+            self.plan_ui = plan_ui;
+        }
         let count = self.record.items.len();
         let touched = self.touched.take();
         self.scroller.update(cx, |s, cx| {
@@ -1340,6 +1488,9 @@ impl Session {
     }
 
     pub fn save(&self) {
+        if self.deletion_detached {
+            return;
+        }
         if let Err(err) = store::save_session(&self.record) {
             tracing::warn!("{err:#}");
         }
@@ -1503,7 +1654,7 @@ mod agent_tests {
         }
     }
 
-    use super::{Session, SpawnContext};
+    use super::{Session, SessionEvent, SpawnContext};
     use crate::store::{
         self, ChatItem, ProjectRecord, SessionDefaults, SessionRecord, TestDataDir,
     };
@@ -1580,6 +1731,156 @@ mod agent_tests {
             num_turns: 1,
             usage: Usage::default(),
         })
+    }
+
+    #[gpui_kit::test]
+    fn ticket_approval_tracks_latest_plan_and_restores_generated_messages(cx: &mut TestAppContext) {
+        use crate::{kanban::Stage, store::Decision};
+        let temp = tempfile::tempdir().unwrap();
+        let _data = TestDataDir::new(temp.path().join("data"));
+        let project = ProjectRecord::new("Test".into(), temp.path().into());
+        let observed = Arc::new(Mutex::new(Observed::default()));
+        let spawn = SpawnContext {
+            effort: None,
+            harness: Arc::new(FakeHarness(HarnessKind::Codex, observed.clone())),
+            binding: Binding::Native,
+            env: vec![],
+            mcp_servers: vec![],
+            mcp_skipped: vec![],
+            agent_context: None,
+        };
+        let mut record = SessionRecord::new(&project, SessionDefaults::default());
+        record.harness = HarnessKind::Codex;
+        record.ticket_stage = Some(Stage::Planning);
+        record.final_plan = Some("# Plan\nDo it".into());
+        record.items.push(ChatItem::Assistant {
+            text: "<proposed_plan>\n<wisp_plan>\n# Plan\nDo it\n</wisp_plan>\n</proposed_plan>"
+                .into(),
+            presentation: None,
+        });
+        let session = cx.new(|cx| Session::new(record, cx));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let received = requests.clone();
+        let _sub = cx.update(|cx| {
+            cx.subscribe(&session, move |_, event, _| {
+                if let SessionEvent::ApprovePlan { item } = event {
+                    received.lock().unwrap().push(*item);
+                }
+            })
+        });
+        session.update(cx, |s, cx| {
+            assert_eq!(s.plan_approval_item(), Some(0));
+            s.busy = true;
+            s.request_plan_approval(0, cx);
+            s.busy = false;
+            s.queue.push("feedback".into());
+            s.request_plan_approval(0, cx);
+            s.queue.clear();
+            s.record.workflow_blocked = true;
+            s.request_plan_approval(0, cx);
+            s.record.workflow_blocked = false;
+            let native = s.push(ChatItem::Plan {
+                request_id: "native".into(),
+                input: serde_json::json!({"plan":"# Plan\nDo it"}),
+                decision: Decision::Cancelled, // A native proposal reopened from disk.
+            });
+            assert_eq!(s.plan_approval_item(), Some(native));
+            s.request_plan_approval(0, cx); // The duplicate assistant proposal is not actionable.
+            s.request_plan_approval(native, cx);
+            assert_eq!(s.record.ticket_stage, Some(Stage::Planning)); // Requests alone do not transition.
+        });
+        cx.run_until_parked();
+        assert_eq!(*requests.lock().unwrap(), vec![1]);
+        session.update(cx, |s, cx| {
+            s.send("Revise it".into(), &spawn, cx);
+            assert_eq!(s.plan_approval_item(), None);
+            s.push(ChatItem::Assistant { text: "<wisp_plan>incomplete".into(), presentation: None });
+            s.handle_event(result(false), cx);
+            assert!(!s.plan_ready());
+            let revised = s.push(ChatItem::Assistant { text: "<wisp_plan>Revised</wisp_plan>".into(), presentation: None });
+            s.handle_event(result(false), cx);
+            assert_eq!(s.plan_approval_item(), Some(revised));
+            s.implement_ticket("auto".into(), &spawn, cx);
+            assert_eq!(s.record.ticket_stage, Some(Stage::InProgress));
+            assert_eq!(s.record.approved_plan_item, Some(revised));
+            assert_eq!(s.plan_approval_item(), None);
+            s.request_plan_approval(revised, cx); // A repeated chat click cannot restart implementation.
+            assert!(matches!(s.record.items.last(), Some(ChatItem::ImplementationRequest { text }) if text == "Implement the approved plan:\nRevised"));
+            assert_eq!(observed.lock().unwrap().messages.last().unwrap(), "Implement the approved plan:\nRevised");
+            let ix = s.record.items.len() - 1;
+            assert!(!s.expanded.contains(&ix));
+            s.toggle_expanded(ix, cx);
+            assert!(s.expanded.contains(&ix));
+            s.handle_event(result(false), cx);
+            s.stop(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(*requests.lock().unwrap(), vec![1]);
+        let restored = store::load_sessions().pop().unwrap();
+        assert!(restored.approved_plan_item.is_some());
+        assert_eq!(
+            restored
+                .items
+                .iter()
+                .filter(|i| matches!(i, ChatItem::ImplementationRequest { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(
+            restored
+                .items
+                .iter()
+                .filter(|i| matches!(i, ChatItem::User { .. }))
+                .count(),
+            1
+        );
+        let reopened = cx.new(|cx| Session::new(restored, cx));
+        reopened.update(cx, |s, cx| {
+            assert!(s.expanded.is_empty());
+            s.handle_event(Event::ImplementationRequest { text: "Implement the plan.".into() }, cx);
+            assert!(matches!(s.record.items.last(), Some(ChatItem::ImplementationRequest { text }) if text == "Implement the plan."));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn deletion_requires_idle_and_detached_sessions_cannot_recreate_records(
+        cx: &mut TestAppContext,
+    ) {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = TestDataDir::new(temp.path().join("data"));
+        let project = ProjectRecord::new("Project".into(), temp.path().into());
+        let record = SessionRecord::new(&project, SessionDefaults::default());
+        let session = cx.new(|cx| Session::new(record, cx));
+        session.update(cx, |s, cx| {
+            assert!(s.deletion_idle());
+            s.busy = true;
+            assert!(!s.deletion_idle());
+            s.busy = false;
+            s.workflow_running = true;
+            assert!(!s.deletion_idle());
+            s.workflow_running = false;
+            s.queue.push("next".into());
+            assert!(!s.deletion_idle());
+            s.queue.clear();
+            s.record.items.push(ChatItem::Question {
+                request_id: "pending".into(),
+                input: serde_json::json!({}),
+                answers: vec![],
+                decision: crate::store::Decision::Pending,
+            });
+            assert!(!s.deletion_idle());
+            s.record.items.clear();
+            s.last_error = Some("Agent failed".into());
+            assert!(s.deletion_idle());
+            s.save();
+            assert_eq!(crate::store::load_sessions().len(), 1);
+            s.detach_for_deletion(cx);
+            crate::store::delete_session(s.id()).unwrap();
+            s.save();
+            s.info("late notification".into(), cx);
+            assert!(crate::store::load_sessions().is_empty());
+            assert!(s.read_only());
+        });
     }
 
     #[gpui_kit::test]

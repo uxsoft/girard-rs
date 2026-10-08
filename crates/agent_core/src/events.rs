@@ -74,6 +74,10 @@ pub struct PermissionRequest {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    /// The harness is dispatching an automatically generated implementation prompt.
+    ImplementationRequest {
+        text: String,
+    },
     Init {
         session_id: String,
         model: String,
