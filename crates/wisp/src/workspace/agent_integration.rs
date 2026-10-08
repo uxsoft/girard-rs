@@ -267,21 +267,24 @@ impl Workspace {
                 cx,
             )
         });
-        self._subscriptions.push(cx.subscribe_in(&view, window, move |this, _, event: &AgentSettingsEvent, window, cx| {
+        self._subscriptions.push(cx.subscribe_in(&view, window, move |this, view, event: &AgentSettingsEvent, window, cx| {
             let session_id = this.agents.read(cx).entry_for(&id).map(|a| a.record.session_id.clone());
             let session = session_id.and_then(|sid| this.sessions.iter().find(|s| s.read(cx).id() == sid).cloned());
             match event {
                 AgentSettingsEvent::GenerateIcon(prompt) => {
-                    if let Some(s) = session {
-                        this.activate(s.clone(), window, cx);
-                        let request = format!("Generate or replace my icon.svg with a self-contained SVG icon based on this description: {prompt}. Use a square viewBox and vector paths/shapes. Do not use external resources or embedded images. Write icon.svg in this repository.");
-                        this.send_text(request, &s, window, cx);
+                    let sent = match session {
+                        Some(s) => this.send_on_behalf(crate::agent_settings::icon_request(prompt), &s, cx),
+                        None => Err("This agent's chat isn't loaded.".into()),
+                    };
+                    if let Err(message) = sent {
+                        view.update(cx, |v, cx| v.icon_failed(message, cx));
                     }
                 }
                 AgentSettingsEvent::Remove => {
                     if let Some(s) = session {
                         s.update(cx, |s, cx| s.stop(cx));
                         if let Err(e) = this.agents.update(cx, |h, cx| h.remove(&id, cx)) { window.push_notification(format!("Cannot remove agent: {e:#}"), cx); return; }
+                        window.close_dialog(cx);
                         this.sessions.retain(|candidate| candidate != &s);
                         this.forget_canvas_tabs(&format!("agent:{id}"));
                         if this.active.as_ref() == Some(&s) {

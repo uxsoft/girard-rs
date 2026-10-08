@@ -325,6 +325,11 @@ pub use files::validate_edit;
 mod icons;
 use icons::cache_icon;
 pub use icons::render_icon;
+
+/// A cached PNG preview of an SVG icon; errors if the SVG is invalid.
+pub fn preview_icon(svg: &[u8]) -> Result<PathBuf> {
+    cache_icon(svg, &store::data_dir().join("agent-icons"))
+}
 mod sync;
 use sync::scan;
 #[cfg(test)]
