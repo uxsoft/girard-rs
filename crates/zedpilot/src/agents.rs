@@ -833,9 +833,11 @@ pub(crate) fn seed_preview(data: &Path) -> Result<()> {
     session.agent_id = Some("preview-agent".into());
     session.items = vec![
         store::ChatItem::User {
+            presentation: None,
             text: "Remember that I prefer Rust and concise answers.".into(),
         },
         store::ChatItem::Assistant {
+            presentation: None,
             text: "I’ll keep those preferences in my repository memory.".into(),
         },
     ];

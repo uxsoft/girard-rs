@@ -20,7 +20,7 @@ use crate::{
     markdown::{markdown, plain_text_markdown},
     question_card::QuestionCard,
     session::{PermissionChoice, Session, pretty_json, tool_summary},
-    store::{ChatItem, Decision, NoticeKind, SavedImage},
+    store::{ChatItem, ChatPresentation, Decision, NoticeKind, SavedImage},
 };
 
 /// A bounded viewport allows GPUI to cache the transcript's layout and paint.
@@ -151,6 +151,97 @@ fn mono_block(text: String, cx: &App) -> Div {
         .child(text)
 }
 
+/// Only hide the terminal protocol marker, never the response's prose.
+fn merge_message_body(text: &str, presentation: ChatPresentation) -> &str {
+    if presentation == ChatPresentation::MergeReady {
+        text.trim_end()
+            .strip_suffix("<wisp_merge_ready/>")
+            .unwrap_or(text)
+            .trim_end()
+    } else {
+        text
+    }
+}
+
+fn merge_message(
+    session: &Entity<Session>,
+    ix: usize,
+    text: String,
+    presentation: ChatPresentation,
+    cx: &App,
+) -> AnyElement {
+    let s = session.read(cx);
+    let sid = &s.record.id;
+    let cwd = &s.record.cwd;
+    let expanded = s.expanded.contains(&ix);
+    let label = match presentation {
+        ChatPresentation::MergeInstructions => "Merge instructions",
+        ChatPresentation::MergeReady => "Ready to Merge",
+    };
+    let session = session.clone();
+    let body = merge_message_body(&text, presentation);
+    v_flex()
+        .w_full()
+        .items_start()
+        .gap_1()
+        .child(
+            Button::new(SharedString::from(format!("merge-message-{sid}-{ix}")))
+                .ghost()
+                .xsmall()
+                .icon(
+                    Icon::new(if expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .xsmall(),
+                )
+                .label(label)
+                .toggled(expanded)
+                .text_color(cx.theme().muted_foreground)
+                .tooltip(if expanded {
+                    "Collapse message"
+                } else {
+                    "Expand message"
+                })
+                .on_click(move |_, _, cx| {
+                    session.update(cx, |s, cx| s.toggle_expanded(ix, cx));
+                }),
+        )
+        .when(expanded, |row| {
+            row.child(
+                v_flex()
+                    .w_full()
+                    .pl_4()
+                    .gap_1()
+                    .text_sm()
+                    .when(!body.is_empty(), |details| {
+                        details.child(if presentation == ChatPresentation::MergeInstructions {
+                            TextView::markdown(
+                                SharedString::from(format!("merge-text-{sid}-{ix}")),
+                                plain_text_markdown(body),
+                            )
+                            .selectable(true)
+                            .into_any_element()
+                        } else {
+                            markdown(
+                                SharedString::from(format!("merge-text-{sid}-{ix}")),
+                                body.to_owned(),
+                                cwd,
+                            )
+                            .into_any_element()
+                        })
+                    })
+                    .child(
+                        Clipboard::new(SharedString::from(format!("merge-copy-{sid}-{ix}")))
+                            .tooltip("Copy message")
+                            .value(text.clone()),
+                    ),
+            )
+        })
+        .into_any_element()
+}
+
 /// Space above transcript row `ix`: tight between consecutive tool calls and
 /// thinking, roomier around prose and cards, most before the user's messages.
 pub fn gap_before(session: &Entity<Session>, ix: usize, cx: &App) -> Pixels {
@@ -163,7 +254,9 @@ pub fn gap_before(session: &Entity<Session>, ix: usize, cx: &App) -> Pixels {
     };
     match items.get(ix) {
         _ if ix == 0 => px(0.),
-        Some(ChatItem::User { .. }) => px(32.),
+        Some(ChatItem::User {
+            presentation: None, ..
+        }) => px(32.),
         item if compact(item) && compact(items.get(ix - 1)) => px(4.),
         _ => px(16.),
     }
@@ -195,7 +288,15 @@ pub fn render_item(
     };
 
     match item {
-        ChatItem::User { text } => {
+        ChatItem::User {
+            text,
+            presentation: Some(ChatPresentation::MergeInstructions),
+        } => merge_message(session, ix, text, ChatPresentation::MergeInstructions, cx),
+        ChatItem::Assistant {
+            text,
+            presentation: Some(ChatPresentation::MergeReady),
+        } => merge_message(session, ix, text, ChatPresentation::MergeReady, cx),
+        ChatItem::User { text, .. } => {
             let group = SharedString::from(format!("user-{sid}-{ix}"));
             v_flex()
                 .group(group.clone())
@@ -233,7 +334,7 @@ pub fn render_item(
                 .into_any_element()
         }
 
-        ChatItem::Assistant { text } => div()
+        ChatItem::Assistant { text, .. } => div()
             .w_full()
             .text_sm()
             .child(markdown(
@@ -640,6 +741,61 @@ mod tests {
         pub(super) static TRACKED: Cell<Option<EntityId>> = const { Cell::new(None) };
     }
 
+    #[test]
+    fn merge_details_preserve_full_content_and_hide_only_terminal_marker() {
+        let text = format!("{}\n<wisp_merge_ready/> \n", "Long response ".repeat(1000));
+        assert_eq!(
+            merge_message_body(&text, ChatPresentation::MergeInstructions),
+            text
+        );
+        assert_eq!(
+            merge_message_body(&text, ChatPresentation::MergeReady),
+            "Long response ".repeat(1000).trim_end()
+        );
+        assert_eq!(
+            merge_message_body("<wisp_merge_ready/>", ChatPresentation::MergeReady),
+            ""
+        );
+        let quoted = "Mention <wisp_merge_ready/> in your explanation.";
+        assert_eq!(
+            merge_message_body(quoted, ChatPresentation::MergeReady),
+            quoted
+        );
+    }
+
+    #[gpui_kit::test]
+    fn merge_disclosure_supports_keyboard_and_read_only_history(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let project = ProjectRecord::new("Test".into(), "/tmp".into());
+        let mut record = SessionRecord::new(&project, SessionDefaults::default());
+        record.ticket_stage = Some(crate::kanban::Stage::Done);
+        record.items.push(ChatItem::Assistant {
+            text: "Ready. <wisp_merge_ready/>".into(),
+            presentation: Some(ChatPresentation::MergeReady),
+        });
+        let (session, cx) = cx.add_window_view(|_, cx| Session::new(record, cx));
+        cx.update(|window, cx| {
+            assert!(session.read(cx).read_only());
+            assert!(session.read(cx).expanded.is_empty());
+            window.draw(cx).clear(cx);
+            window.focus_next(cx);
+            window.draw(cx).clear(cx);
+        });
+        for (key, expanded) in [("enter", true), ("space", false)] {
+            let keystroke = Keystroke::parse(key).unwrap();
+            cx.simulate_event(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(KeyUpEvent { keystroke });
+            cx.update(|window, cx| {
+                assert_eq!(session.read(cx).expanded.contains(&0), expanded);
+                window.draw(cx).clear(cx);
+            });
+        }
+    }
+
     struct TypingFixture {
         session: Entity<Session>,
         composer: Entity<TextareaState>,
@@ -682,6 +838,7 @@ mod tests {
                             let mut record =
                                 SessionRecord::new(&project, SessionDefaults::default());
                             record.items.push(ChatItem::Assistant {
+                                presentation: None,
                                 text: "# Conversation\n\nA response with **markdown**.".repeat(50),
                             });
                             TypingFixture {
@@ -748,6 +905,79 @@ mod tests {
             cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
                 .unwrap();
             assert!(RENDERS.get() > before, "viewport changes must redraw");
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod merge_preview {
+    use super::*;
+    use crate::store::{ProjectRecord, SessionDefaults, SessionRecord, TestDataDir};
+    use gpui_kit::{
+        HeadlessAppContext,
+        component::{Theme, ThemeMode},
+        test::TestWindowExt as _,
+    };
+    use std::{sync::Arc, time::Duration};
+
+    #[::core::prelude::v1::test]
+    #[ignore = "requires Vulkan; writes screenshots under target/merge-ui-test"]
+    fn merge_message_ui_preview() {
+        let output = std::env::current_dir()
+            .unwrap()
+            .join("../../target/merge-ui-test");
+        std::fs::create_dir_all(&output).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let _data = TestDataDir::new(temp.path().join("data"));
+        for width in [860., 420.] {
+            for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+                let mut cx = HeadlessAppContext::with_platform(
+                    Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+                    Arc::new(crate::assets::Assets),
+                    gpui_kit::platform::current_headless_renderer,
+                );
+                cx.update(|cx| {
+                    gpui_kit::init(cx);
+                    design::init(cx);
+                    Theme::change(mode, None, cx);
+                });
+                let project = ProjectRecord::new("Preview".into(), temp.path().into());
+                let mut record = SessionRecord::new(&project, SessionDefaults::default());
+                record.ticket_stage = Some(crate::kanban::Stage::Done);
+                record.items = vec![
+                    ChatItem::User { text: "Please merge this ticket.".into(), presentation: None },
+                    ChatItem::User { text: format!("Merge this ticket using this chat. The target is branch main on remote origin.\n\n{}", crate::kanban::MERGE_INSTRUCTIONS), presentation: Some(ChatPresentation::MergeInstructions) },
+                    ChatItem::Assistant { text: "Committed the changes and merged **main** into the worktree.\n\n- Conflicts resolved.\n- Relevant checks passed.\n- Worktree is clean.\n\n<wisp_merge_ready/>".into(), presentation: Some(ChatPresentation::MergeReady) },
+                ];
+                let mut session = None;
+                let handle = cx
+                    .open_window(size(px(width), px(900.)), |window, cx| {
+                        let view = cx.new(|cx| Session::new(record, cx));
+                        session = Some(view.clone());
+                        cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+                    })
+                    .unwrap();
+                for expanded in [false, true] {
+                    if expanded {
+                        cx.update(|cx| {
+                            session.as_ref().unwrap().update(cx, |s, cx| {
+                                s.toggle_expanded(1, cx);
+                                s.toggle_expanded(2, cx);
+                            })
+                        });
+                    }
+                    cx.run_until_parked();
+                    cx.advance_clock(Duration::from_secs(1));
+                    cx.run_until_parked();
+                    cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                        .unwrap();
+                    cx.run_until_parked();
+                    cx.capture_screenshot(handle.into())
+                        .unwrap()
+                        .save(output.join(format!("merge-{appearance}-{width}-{expanded}.png")))
+                        .unwrap();
+                }
+            }
         }
     }
 }

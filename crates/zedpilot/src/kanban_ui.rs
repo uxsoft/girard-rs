@@ -105,28 +105,78 @@ fn resolve_activity(stage: Stage, prepared: bool, s: &ActivitySignals) -> Ticket
     }
 }
 
-#[derive(Clone)]
-struct DragTicket {
-    id: String,
-    title: String,
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ActivityPresentation {
+    activity: TicketActivity,
+    tooltip: String,
 }
-impl Render for DragTicket {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+
+impl ActivityPresentation {
+    fn render(&self, id: &str, cx: &App) -> AnyElement {
+        let self_tooltip = self.tooltip.clone();
+        let theme = cx.theme();
+        let brand = design::brand(cx);
+        let (foreground, background) = match self.activity {
+            TicketActivity::Idle => (theme.muted_foreground, theme.secondary),
+            TicketActivity::Waiting | TicketActivity::Working => {
+                (brand.accent_text, brand.accent_soft)
+            }
+            TicketActivity::Ready | TicketActivity::Done => {
+                (theme.success, theme.success.opacity(0.08))
+            }
+            TicketActivity::Error => (theme.danger, theme.danger.opacity(0.08)),
+        };
         div()
-            .p_3()
-            .rounded_lg()
-            .bg(cx.theme().background)
-            .border_1()
-            .border_color(cx.theme().border)
-            .child(self.title.clone())
+            .id(SharedString::from(format!("ticket-activity-{}", id)))
+            .flex_shrink_0()
+            .px_2()
+            .py_1()
+            .rounded(px(6.))
+            .text_xs()
+            .font_semibold()
+            .whitespace_nowrap()
+            .text_color(foreground)
+            .bg(background)
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(self_tooltip.clone()).build(window, cx)
+            })
+            .child(self.activity.label())
+            .test_support()
+            .into_any_element()
     }
 }
+
+#[path = "kanban_board.rs"]
+mod board;
+pub(super) use board::Board;
+use board::{BoardModel, CardAction, CardPresentation, DragTicket};
+
+pub(super) struct PendingBoardMove {
+    destination: Stage,
+    before: Option<String>,
+}
+
 impl Workspace {
     pub(super) fn ticket_activity_badge(&self, ticket: &Ticket, cx: &App) -> AnyElement {
         let session = self.ticket_session(ticket, cx);
-        let session = session.as_ref().map(|s| s.read(cx));
         let merge_blocked = matches!(ticket.stage, Stage::InProgress | Stage::Merge)
             && self.project_merge_busy(&ticket.project_id, Some(&ticket.id), cx);
+        self.ticket_activity(
+            ticket,
+            session.as_ref().map(|s| s.read(cx)),
+            merge_blocked,
+            self.deletion_running(&ticket.project_id),
+        )
+        .render(&ticket.id, cx)
+    }
+
+    fn ticket_activity(
+        &self,
+        ticket: &Ticket,
+        session: Option<&Session>,
+        merge_blocked: bool,
+        deletion_blocked: bool,
+    ) -> ActivityPresentation {
         let session_blocked = session.is_some_and(|s| s.record.workflow_blocked);
         let signals = ActivitySignals {
             operation: self.ticket_operations.contains(&ticket.id)
@@ -134,7 +184,11 @@ impl Workspace {
             error: self.workflow_error.is_some()
                 || ticket.error.is_some()
                 || session.is_some_and(|s| s.error().is_some()),
-            blocked: merge_blocked || session_blocked || self.workflow_error.is_some(),
+            blocked: merge_blocked
+                || deletion_blocked
+                || ticket.deletion_pending
+                || session_blocked
+                || self.workflow_error.is_some(),
             ..ActivitySignals::from_session(session)
         };
         let activity = resolve_activity(ticket.stage, ticket.prepared, &signals);
@@ -153,6 +207,8 @@ impl Workspace {
                 "Work has not started"
             } else if session.is_none() {
                 "Ticket session is unavailable"
+            } else if ticket.deletion_pending || deletion_blocked {
+                "Finish ticket deletion before advancing"
             } else if signals.queued {
                 "Queued messages must finish before advancing"
             } else if merge_blocked {
@@ -177,35 +233,155 @@ impl Workspace {
             TicketActivity::Working => "Work is in progress".into(),
             TicketActivity::Done => "Ticket is complete".into(),
         };
-        let theme = cx.theme();
-        let brand = design::brand(cx);
-        let (foreground, background) = match activity {
-            TicketActivity::Idle => (theme.muted_foreground, theme.secondary),
-            TicketActivity::Waiting | TicketActivity::Working => {
-                (brand.accent_text, brand.accent_soft)
-            }
-            TicketActivity::Ready | TicketActivity::Done => {
-                (theme.success, theme.success.opacity(0.08))
-            }
-            TicketActivity::Error => (theme.danger, theme.danger.opacity(0.08)),
+        ActivityPresentation { activity, tooltip }
+    }
+
+    pub(super) fn session_is_master(&self, session: &Session) -> bool {
+        session.record.project_master
+            || self
+                .projects
+                .iter()
+                .any(|p| p.master_session_id.as_deref() == Some(session.id()))
+    }
+
+    fn deletion_running(&self, project: &str) -> bool {
+        self.tickets.iter().any(|t| {
+            t.project_id == project && t.deletion_pending && self.ticket_operations.contains(&t.id)
+        })
+    }
+
+    pub(super) fn ticket_delete_reason(&self, ticket: &Ticket, cx: &App) -> Option<&'static str> {
+        if self.workflow_error.is_some() {
+            return Some("Repair the workflow metadata before deleting tickets");
+        }
+        if self
+            .projects
+            .iter()
+            .any(|p| p.master_session_id.as_deref() == Some(&ticket.session_id))
+            || self
+                .ticket_session(ticket, cx)
+                .is_some_and(|s| self.session_is_master(s.read(cx)))
+        {
+            return Some("Master cannot be deleted");
+        }
+        if self.tickets.iter().any(|t| {
+            t.project_id == ticket.project_id
+                && (self.ticket_operations.contains(&t.id)
+                    || (self.merge_assisting.contains(&t.id)
+                        && self
+                            .ticket_session(t, cx)
+                            .is_some_and(|s| !s.read(cx).deletion_idle())))
+        }) {
+            return Some("Wait for project Git operations to finish");
+        }
+        if self
+            .ticket_session(ticket, cx)
+            .is_some_and(|s| !s.read(cx).deletion_idle())
+        {
+            return Some(
+                "Stop the agent and resolve pending input or queued messages before deleting",
+            );
+        }
+        None
+    }
+
+    pub(super) fn delete_ticket(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ticket) = self.tickets.iter().find(|t| t.id == id).cloned() else {
+            return;
         };
-        div()
-            .id(SharedString::from(format!("ticket-activity-{}", ticket.id)))
-            .flex_shrink_0()
-            .px_2()
-            .py_1()
-            .rounded(px(6.))
-            .text_xs()
-            .font_semibold()
-            .whitespace_nowrap()
-            .text_color(foreground)
-            .bg(background)
-            .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+        if let Some(reason) = self.ticket_delete_reason(&ticket, cx) {
+            window.push_notification(reason, cx);
+            return;
+        }
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let this = this.clone();
+            let id = ticket.id.clone();
+            dialog.title(format!("Delete “{}”?", ticket.title))
+                .description(format!("Permanently deletes this ticket, its session and chat history, and all worktree files, including uncommitted, untracked, and ignored files. Deletes local branch {}. This cannot be undone.\n\nWorktree: {}", ticket.branch, ticket.worktree.display()))
+                .ok_text(if ticket.deletion_pending { "Retry deletion" } else { "Delete" })
+                .ok_variant(ButtonVariant::Danger).show_cancel(true)
+                .on_ok(move |_, window, cx| {
+                    this.update(cx, |this, cx| this.delete_ticket_now(&id, window, cx)).ok();
+                    true
+                })
+        });
+    }
+
+    fn delete_ticket_now(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut ticket) = self.tickets.iter().find(|t| t.id == id).cloned() else {
+            return;
+        };
+        if let Some(reason) = self.ticket_delete_reason(&ticket, cx) {
+            window.push_notification(reason, cx);
+            return;
+        }
+        let Some(project) = self.project(&ticket.project_id).cloned() else {
+            return;
+        };
+        ticket.deletion_pending = true;
+        ticket.error = None;
+        if let Err(error) = ticket.save() {
+            window.push_notification(format!("Cannot start deletion: {error:#}"), cx);
+            return;
+        }
+        if let Some(session) = self.ticket_session(&ticket, cx) {
+            session.update(cx, |s, cx| s.detach_for_deletion(cx));
+        }
+        *self.tickets.iter_mut().find(|t| t.id == id).unwrap() = ticket.clone();
+        self.ticket_operations.insert(id.to_string());
+        let task = cx.background_executor().spawn(async move {
+            let result = kanban::delete_ticket(&project, &ticket);
+            (ticket, result)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (mut ticket, result) = task.await;
+            this.update_in(cx, |this, window, cx| {
+                this.ticket_operations.remove(&ticket.id);
+                match result {
+                    Ok(()) => {
+                        let active = this
+                            .active
+                            .as_ref()
+                            .is_some_and(|s| s.read(cx).id() == ticket.session_id);
+                        this.sessions
+                            .retain(|s| s.read(cx).id() != ticket.session_id);
+                        this.tickets.retain(|t| t.id != ticket.id);
+                        this.pending_board_moves.remove(&ticket.id);
+                        this.background_tickets.remove(&ticket.id);
+                        this.save_board_order(&ticket.project_id, None, window, cx);
+                        this.merge_assisting.remove(&ticket.id);
+                        if this.settings.active_session.as_deref() == Some(&ticket.session_id) {
+                            this.settings.active_session = None;
+                        }
+                        if active {
+                            this.open_board(&ticket.project_id, cx);
+                        }
+                        this.save_settings();
+                    }
+                    Err(error) => {
+                        let message = format!(
+                            "Deletion failed: {error:#}. Retry deletion to finish cleanup."
+                        );
+                        ticket.error = Some(message.clone());
+                        if let Err(save_error) = ticket.save() {
+                            window.push_notification(
+                                format!("Cannot save deletion error: {save_error:#}"),
+                                cx,
+                            );
+                        }
+                        if let Some(saved) = this.tickets.iter_mut().find(|t| t.id == ticket.id) {
+                            *saved = ticket;
+                        }
+                        window.push_notification(message, cx);
+                    }
+                }
+                cx.notify();
             })
-            .child(activity.label())
-            .test_support()
-            .into_any_element()
+            .ok();
+        })
+        .detach();
+        cx.notify();
     }
 
     pub(super) fn prepare_migrated_tickets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -216,7 +392,11 @@ impl Workspace {
             .tickets
             .iter()
             .filter(|t| {
-                t.stage == Stage::InProgress && !t.prepared && t.base.is_some() && t.error.is_none()
+                !t.deletion_pending
+                    && t.stage == Stage::InProgress
+                    && !t.prepared
+                    && t.base.is_some()
+                    && t.error.is_none()
             })
             .map(|t| t.id.clone())
             .collect::<Vec<_>>();
@@ -290,14 +470,25 @@ impl Workspace {
                 }
                 Ticket::new(project, String::new(), String::new(), defaults)
             });
-        if ticket.stage != Stage::Todo || self.ticket_operations.contains(&ticket.id) {
+        if ticket.deletion_pending
+            || ticket.stage != Stage::Todo
+            || self.ticket_operations.contains(&ticket.id)
+        {
             return;
         }
         let view = cx.new(|cx| TicketDialog::new(ticket, editing, self.hub.clone(), window, cx));
         self._subscriptions.push(cx.subscribe_in(
             &view,
             window,
-            |this, _, saved: &Saved, window, cx| {
+            move |this, _, saved: &Saved, window, cx| {
+                if editing
+                    && !this.tickets.iter().any(|t| {
+                        t.id == saved.0.id && !t.deletion_pending && t.stage == Stage::Todo
+                    })
+                {
+                    window.push_notification("Ticket changed; reopen it before editing.", cx);
+                    return;
+                }
                 if let Err(error) = saved.0.save() {
                     window.push_notification(format!("Could not save ticket: {error:#}"), cx);
                     return;
@@ -307,6 +498,7 @@ impl Workspace {
                 } else {
                     this.tickets.push(saved.0.clone());
                 }
+                this.save_board_order(&saved.0.project_id, None, window, cx);
                 window.close_dialog(cx);
                 cx.notify();
             },
@@ -389,6 +581,9 @@ impl Workspace {
         let Some(ticket) = self.tickets.iter().find(|t| t.id == id).cloned() else {
             return;
         };
+        if ticket.deletion_pending || self.deletion_running(&ticket.project_id) {
+            return;
+        }
         if ticket.stage == Stage::Todo {
             self.edit_ticket(&ticket.project_id, Some(ticket.id), window, cx);
         } else if let Some(session) = self.ticket_session(&ticket, cx) {
@@ -409,7 +604,20 @@ impl Workspace {
         let Some(ticket) = self.tickets.iter().find(|t| t.id == id).cloned() else {
             return;
         };
+        if ticket.deletion_pending || self.deletion_running(&ticket.project_id) {
+            return;
+        }
         if self.ticket_operations.contains(id) || ticket.stage.next() != Some(destination) {
+            return;
+        }
+        let session = self.ticket_session(&ticket, cx);
+        if let Some(reason) = self.move_block_reason(
+            &ticket,
+            session.as_ref().map(|s| s.read(cx)),
+            self.project_merge_busy(&ticket.project_id, Some(id), cx),
+            cx,
+        ) {
+            window.push_notification(reason, cx);
             return;
         }
         let Some(project) = self.project(&ticket.project_id).cloned() else {
@@ -462,7 +670,7 @@ impl Workspace {
                 session.update(cx, |s, cx| {
                     s.implement_ticket(changed.execution_mode, &ctx, cx)
                 });
-                self.activate(session, window, cx);
+                self.activate_workflow_session(session, window, cx);
             }
             Stage::Merge => {
                 let Some(session) = self.ticket_session(&ticket, cx) else {
@@ -493,11 +701,18 @@ impl Workspace {
             }
             _ => {}
         }
+        if !self.ticket_operations.contains(id) {
+            self.finish_board_move(id, window, cx);
+        }
+        cx.notify();
     }
     fn resume_ticket(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ticket) = self.tickets.iter().find(|t| t.id == id).cloned() else {
             return;
         };
+        if ticket.deletion_pending || self.deletion_running(&ticket.project_id) {
+            return;
+        }
         let Some(session) = self.ticket_session(&ticket, cx) else {
             return;
         };
@@ -546,6 +761,9 @@ impl Workspace {
         let Some(ticket) = self.tickets.iter().find(|t| t.id == id).cloned() else {
             return;
         };
+        if ticket.deletion_pending || self.deletion_running(&ticket.project_id) {
+            return;
+        }
         let Some(project) = self.project(&ticket.project_id).cloned() else {
             return;
         };
@@ -585,8 +803,8 @@ impl Workspace {
         match self.spawn_context(&session, cx) {
             Ok(ctx) => {
                 self.merge_assisting.insert(ticket.id);
-                session.update(cx, |s, cx| s.send(prompt, &ctx, cx));
-                self.activate(session, window, cx);
+                session.update(cx, |s, cx| s.send_merge_instructions(prompt, &ctx, cx));
+                self.activate_workflow_session(session, window, cx);
             }
             Err(error) => window.push_notification(error, cx),
         }
@@ -616,7 +834,10 @@ impl Workspace {
         let Some(mut ticket) = self.tickets.iter().find(|t| t.id == id).cloned() else {
             return;
         };
-        if self.ticket_operations.contains(id) {
+        if ticket.deletion_pending
+            || self.deletion_running(&ticket.project_id)
+            || self.ticket_operations.contains(id)
+        {
             return;
         }
         let Some(project) = self.project(&ticket.project_id).cloned() else {
@@ -709,6 +930,7 @@ impl Workspace {
             return;
         };
         *saved = ticket.clone();
+        self.finish_board_move(&ticket.id, window, cx);
         if merging {
             let masters = self
                 .project_sessions(&ticket.project_id, cx)
@@ -779,7 +1001,7 @@ impl Workspace {
                         }
                         self.merge_assisting.insert(ticket.id.clone());
                         session.update(cx, |s, cx| {
-                            s.send(
+                            s.send_merge_instructions(
                                 format!(
                                     "Resolve this pending merge in this chat. {}",
                                     kanban::MERGE_INSTRUCTIONS
@@ -788,7 +1010,7 @@ impl Workspace {
                                 cx,
                             )
                         });
-                        self.activate(session, window, cx);
+                        self.activate_workflow_session(session, window, cx);
                     }
                     Err(error) => window.push_notification(error, cx),
                 }
@@ -807,7 +1029,7 @@ impl Workspace {
                         return;
                     }
                     session.update(cx, |s, cx| s.send(ticket.prompt.clone(), &ctx, cx));
-                    self.activate(session, window, cx);
+                    self.activate_workflow_session(session, window, cx);
                 }
                 Err(error) => window.push_notification(error, cx),
             }
@@ -829,7 +1051,7 @@ impl Workspace {
         else {
             return;
         };
-        if ticket.stage != Stage::Merge {
+        if ticket.deletion_pending || ticket.stage != Stage::Merge {
             return;
         }
         // TurnFinished is emitted before Session clears busy; defer to the next UI update.
@@ -853,279 +1075,296 @@ impl Workspace {
         })
         .detach();
     }
-    pub(super) fn render_board(&mut self, project_id: &str, cx: &mut Context<Self>) -> AnyElement {
-        let Some(project) = self.project(project_id).cloned() else {
-            return div().into_any_element();
+    fn move_block_reason(
+        &self,
+        ticket: &Ticket,
+        session: Option<&Session>,
+        merge_busy: bool,
+        cx: &App,
+    ) -> Option<String> {
+        let reason = if self.workflow_error.is_some() {
+            "Repair the workflow metadata before moving tickets"
+        } else if ticket.deletion_pending || self.deletion_running(&ticket.project_id) {
+            "Finish ticket deletion before moving tickets"
+        } else if self.ticket_operations.contains(&ticket.id) {
+            "Wait for the ticket operation to finish"
+        } else {
+            match ticket.stage {
+                Stage::Todo
+                    if ticket.model.is_none()
+                        || !self.hub.read(cx).harness_usable(ticket.harness) =>
+                {
+                    "Choose an installed harness and a connected provider/model before planning"
+                }
+                Stage::Planning if !session.is_some_and(|s| s.plan_ready()) => {
+                    "A final plan and answers to all questions are required"
+                }
+                Stage::InProgress if session.is_none() => {
+                    "Prepare the ticket session before merging"
+                }
+                Stage::InProgress
+                    if session.is_some_and(|s| {
+                        s.is_busy() || s.status() == Status::NeedsInput || !s.queue.is_empty()
+                    }) =>
+                {
+                    "Finish the ticket turn and pending questions before merging"
+                }
+                Stage::InProgress if merge_busy => "Wait for Master and other merges to finish",
+                Stage::Merge | Stage::Done => "This stage advances automatically",
+                _ => return None,
+            }
         };
-        let theme = cx.theme().clone();
-        let settings_id = project.id.clone();
-        let header = h_flex()
-            .px_4()
-            .py_3()
-            .gap_2()
-            .flex_wrap()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(120.))
-                    .child(
-                        div()
-                            .font_semibold()
-                            .child(format!("{} · Kanban", project.name)),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(format!(
-                                "{} · {}",
-                                project.remote,
-                                project.target_branch.as_deref().unwrap_or("default branch")
-                            )),
-                    ),
-            )
-            .child(
-                Button::new("board-settings")
-                    .ghost()
-                    .small()
-                    .label("Repository settings")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.repository_settings(settings_id.clone(), window, cx)
-                    })),
+        Some(reason.into())
+    }
+
+    fn drop_ticket(
+        &mut self,
+        drag: &DragTicket,
+        destination: Stage,
+        before: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ticket) = self
+            .tickets
+            .iter()
+            .find(|ticket| ticket.id == drag.card.id)
+            .cloned()
+        else {
+            return;
+        };
+        if ticket.deletion_pending
+            || self.deletion_running(&ticket.project_id)
+            || ticket.project_id != drag.project
+            || ticket.stage != drag.card.stage
+            || self.workflow_error.is_some()
+            || self.ticket_operations.contains(&ticket.id)
+        {
+            return;
+        }
+        if ticket.stage == destination {
+            self.save_board_order(
+                &ticket.project_id,
+                Some((&ticket.id, destination, before.as_deref())),
+                window,
+                cx,
             );
-        let mut columns = h_flex().h_full().items_start().gap_3().p_4();
-        for stage in Stage::ALL {
-            let tickets = self
+            return;
+        }
+        if ticket.stage.next() != Some(destination) {
+            return;
+        }
+        self.pending_board_moves.insert(
+            ticket.id.clone(),
+            PendingBoardMove {
+                destination,
+                before,
+            },
+        );
+        self.background_tickets.insert(ticket.id.clone());
+        self.transition_ticket(&ticket.id, destination, window, cx);
+        if !self.ticket_operations.contains(&ticket.id) {
+            self.finish_board_move(&ticket.id, window, cx);
+            if self
                 .tickets
                 .iter()
-                .filter(|t| t.project_id == project.id && t.stage == stage)
-                .cloned()
-                .collect::<Vec<_>>();
-            let count = tickets.len();
-            let pid = project.id.clone();
-            let mut list = v_flex().gap_2();
-            if tickets.is_empty() {
-                list = list.child(
-                    div()
-                        .p_3()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(if stage == Stage::Todo {
-                            "Add a ticket to prepare work"
-                        } else {
-                            "No tickets"
-                        }),
-                );
+                .any(|t| t.id == ticket.id && t.stage == ticket.stage)
+            {
+                self.background_tickets.remove(&ticket.id);
             }
-            for ticket in tickets {
-                let session = self.ticket_session(&ticket, cx);
-                let working = self.ticket_operations.contains(&ticket.id);
-                let id = ticket.id.clone();
-                let key_id = id.clone();
-                let focus_color = design::brand(cx).accent;
-                let focus = self
-                    .ticket_focus
-                    .entry(id.clone())
-                    .or_insert_with(|| cx.focus_handle())
-                    .clone();
-                let drag = DragTicket {
-                    id: id.clone(),
-                    title: ticket.title.clone(),
-                };
-                let mut card = v_flex()
-                    .id(SharedString::from(format!("ticket-{}", ticket.id)))
-                    .track_focus(&focus)
-                    .tab_stop(true)
-                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                        if focus.is_focused(window) && event.keystroke.key == "enter" {
-                            cx.stop_propagation();
-                            this.open_ticket(&key_id, window, cx);
-                        }
-                    }))
-                    .gap_2()
-                    .p_3()
-                    .rounded_lg()
-                    .bg(theme.background)
-                    .border_1()
-                    .border_color(theme.border)
-                    .focus(move |d| d.border_color(focus_color))
-                    .cursor_pointer()
-                    .child(
-                        h_flex()
-                            .justify_end()
-                            .child(self.ticket_activity_badge(&ticket, cx)),
-                    )
-                    .child(div().text_sm().font_semibold().child(ticket.title.clone()))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(format!(
-                                "{} · {}",
-                                ticket.harness.label(),
-                                ticket.model.as_deref().unwrap_or("Choose model")
-                            )),
-                    )
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.open_ticket(&id, window, cx)),
-                    )
-                    .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()));
-                if let Some(error) = &ticket.error {
-                    card = card.child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.danger)
-                            .child(error.clone()),
-                    );
-                }
-                if stage == Stage::Todo {
-                    let id = ticket.id.clone();
-                    let project_id = ticket.project_id.clone();
-                    card = card.child(
-                        Button::new(SharedString::from(format!("edit-{id}")))
-                            .ghost()
-                            .small()
-                            .disabled(working)
-                            .label("Edit")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.edit_ticket(&project_id, Some(id.clone()), window, cx);
-                            })),
-                    );
-                }
-                let retry = (!ticket.prepared && stage != Stage::Todo)
-                    || stage == Stage::Merge
-                    || (stage == Stage::Planning && !ticket.initial_sent);
-                if retry {
-                    let id = ticket.id.clone();
-                    card = card.child(
-                        Button::new(SharedString::from(format!("retry-{id}")))
-                            .secondary()
-                            .small()
-                            .disabled(working)
-                            .label(if stage == Stage::Merge {
-                                "Retry merge"
-                            } else {
-                                "Prepare session"
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                if stage == Stage::Merge {
-                                    this.start_merge_chat(&id, window, cx);
-                                } else {
-                                    this.run_ticket_operation(&id, false, window, cx);
-                                }
-                            })),
-                    );
-                } else if let Some(next) = stage.next() {
-                    let ready = stage != Stage::Planning
-                        || session.as_ref().is_some_and(|s| s.read(cx).plan_ready());
-                    let id = ticket.id.clone();
-                    card = card.child(
-                        Button::new(SharedString::from(format!("move-{id}")))
-                            .secondary()
-                            .small()
-                            .disabled(working || !ready)
-                            .tooltip(if ready {
-                                "Move ticket to the next stage"
-                            } else {
-                                "A final plan and answers to all questions are required"
-                            })
-                            .label(format!("Move to {}", next.label()))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.transition_ticket(&id, next, window, cx);
-                            })),
-                    );
-                }
-                if !working
-                    && ticket.prepared
-                    && session
-                        .as_ref()
-                        .is_some_and(|s| !s.read(cx).has_process() && !s.read(cx).is_busy())
-                    && ((stage == Stage::Planning
-                        && !session.as_ref().unwrap().read(cx).plan_ready())
-                        || (stage == Stage::InProgress
-                            && Some(session.as_ref().unwrap().read(cx).record.mode.clone())
-                                == harnesses::get(ticket.harness).plan_mode()))
-                {
-                    let id = ticket.id.clone();
-                    card = card.child(
-                        Button::new(SharedString::from(format!("resume-{id}")))
-                            .secondary()
-                            .small()
-                            .label(if stage == Stage::Planning {
-                                "Resume planning"
-                            } else {
-                                "Resume implementation"
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.resume_ticket(&id, window, cx);
-                            })),
-                    );
-                }
-                list = list.child(card);
-            }
-            let column = v_flex()
-                .id(SharedString::from(format!("column-{}", stage.label())))
-                .w(px(248.))
-                .min_w(px(248.))
-                .h_full()
-                .flex_shrink_0()
-                .gap_3()
-                .child(
-                    h_flex()
-                        .flex_shrink_0()
-                        .gap_2()
-                        .child(div().text_sm().font_semibold().child(stage.label()))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(count.to_string()),
-                        ),
-                )
-                .when(stage == Stage::Todo, |column| {
-                    let id = project.id.clone();
-                    column.child(
-                        h_flex().flex_shrink_0().child(
-                            Button::new("add-ticket")
-                                .primary()
-                                .small()
-                                .icon(IconName::Plus)
-                                .label("New ticket")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.edit_ticket(&id, None, window, cx)
-                                })),
-                        ),
-                    )
-                })
-                .child(
-                    div()
-                        .id(SharedString::from(format!(
-                            "column-scroll-{}",
-                            stage.label()
-                        )))
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scrollbar()
-                        .child(list),
-                )
-                .on_drop(cx.listener(move |this, drag: &DragTicket, window, cx| {
-                    if this
-                        .tickets
-                        .iter()
-                        .any(|t| t.id == drag.id && t.project_id == pid)
-                    {
-                        this.transition_ticket(&drag.id, stage, window, cx);
-                    }
-                }));
-            columns = columns.child(column);
         }
-        v_flex().flex_1().min_w_0().h_full().child(header).when_some(self.workflow_error.clone(), |d,error|d.child(div().p_3().text_sm().text_color(theme.danger).child(format!("{error}. Project sessions are locked to preserve existing data. Repair the metadata and restart Wisp.")))).child(div().id("kanban-scroll").flex_1().min_h_0().overflow_x_scrollbar().child(columns)).into_any_element()
+    }
+
+    fn save_board_order(
+        &mut self,
+        project: &str,
+        placement: Option<(&str, Stage, Option<&str>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.board_orders.get(project).cloned().unwrap_or_default();
+        let mut order = previous.clone();
+        order.reconcile(project, &self.tickets);
+        if let Some((id, stage, before)) = placement {
+            order.place(id, stage, before);
+        }
+        if order == previous {
+            return;
+        }
+        match order.save(project) {
+            Ok(()) => {
+                self.board_orders.insert(project.to_owned(), order);
+            }
+            Err(error) => {
+                // Reconcile successful workflow changes, but do not claim a failed
+                // manual reorder was saved. Ticket metadata always owns its stage.
+                let mut fallback = previous;
+                fallback.reconcile(project, &self.tickets);
+                self.board_orders.insert(project.to_owned(), fallback);
+                window.push_notification(format!("Cannot save board order: {error:#}"), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn finish_board_move(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let pending = self.pending_board_moves.remove(id);
+        let Some(ticket) = self.tickets.iter().find(|t| t.id == id).cloned() else {
+            return;
+        };
+        let placement = pending
+            .as_ref()
+            .filter(|p| p.destination == ticket.stage)
+            .map(|p| (id, ticket.stage, p.before.as_deref()));
+        self.save_board_order(&ticket.project_id, placement, window, cx);
+    }
+
+    fn activate_workflow_session(
+        &mut self,
+        session: Entity<Session>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let background = self.tickets.iter().any(|ticket| {
+            ticket.session_id == session.read(cx).id()
+                && self.background_tickets.contains(&ticket.id)
+        });
+        if !background {
+            self.activate(session, window, cx);
+        }
+    }
+
+    pub(super) fn render_board(&mut self, project_id: &str, cx: &mut Context<Self>) -> AnyElement {
+        let Some(project) = self.project(project_id) else {
+            return div().into_any_element();
+        };
+        let mut model = BoardModel {
+            project: project.id.clone(),
+            name: project.name.clone(),
+            repository: format!(
+                "{} · {}",
+                project.remote,
+                project.target_branch.as_deref().unwrap_or("default branch")
+            ),
+            error: self.workflow_error.clone(),
+            columns: Default::default(),
+        };
+        let sessions: HashMap<_, _> = self
+            .sessions
+            .iter()
+            .map(|s| (s.read(cx).id(), s.read(cx)))
+            .collect();
+        let merge_busy = self.project_merge_busy(project_id, None, cx);
+        let deletion_blocked = self.deletion_running(project_id);
+        let mut cards = HashMap::new();
+        for ticket in self.tickets.iter().filter(|t| t.project_id == project_id) {
+            let session = sessions.get(ticket.session_id.as_str()).copied();
+            let working = self.ticket_operations.contains(&ticket.id);
+            let state = if ticket.deletion_pending {
+                "Deletion pending"
+            } else {
+                ""
+            };
+            let merge_blocked = match ticket.stage {
+                Stage::InProgress => merge_busy,
+                Stage::Merge => self.project_merge_busy(project_id, Some(&ticket.id), cx),
+                _ => false,
+            };
+            let activity = self.ticket_activity(ticket, session, merge_blocked, deletion_blocked);
+            let move_blocked = self.move_block_reason(ticket, session, merge_busy, cx);
+            let mut actions = Vec::new();
+            let retry = (!ticket.prepared && ticket.stage != Stage::Todo)
+                || ticket.stage == Stage::Merge
+                || (ticket.stage == Stage::Planning && !ticket.initial_sent);
+            if retry {
+                actions.push((
+                    if ticket.stage == Stage::Merge {
+                        CardAction::RetryMerge
+                    } else {
+                        CardAction::Prepare
+                    },
+                    working,
+                ));
+            } else if let Some(next) = ticket.stage.next() {
+                actions.push((CardAction::Move(next), move_blocked.is_some()));
+            }
+            if !working
+                && ticket.prepared
+                && session.is_some_and(|s| !s.has_process() && !s.is_busy())
+                && ((ticket.stage == Stage::Planning && !session.unwrap().plan_ready())
+                    || (ticket.stage == Stage::InProgress
+                        && Some(session.unwrap().record.mode.clone())
+                            == harnesses::get(ticket.harness).plan_mode()))
+            {
+                actions.push((
+                    if ticket.stage == Stage::Planning {
+                        CardAction::ResumePlanning
+                    } else {
+                        CardAction::ResumeImplementation
+                    },
+                    false,
+                ));
+            }
+            if ticket.deletion_pending {
+                actions.clear();
+            }
+            let delete_blocked = self.ticket_delete_reason(ticket, cx).map(str::to_owned);
+            actions.insert(
+                0,
+                (
+                    if ticket.deletion_pending {
+                        CardAction::RetryDeletion
+                    } else {
+                        CardAction::Delete
+                    },
+                    delete_blocked.is_some(),
+                ),
+            );
+            cards.insert(
+                ticket.id.clone(),
+                Arc::new(CardPresentation {
+                    id: ticket.id.clone(),
+                    title: ticket.title.clone(),
+                    metadata: format!(
+                        "{} · {}",
+                        ticket.harness.label(),
+                        ticket.model.as_deref().unwrap_or("Choose model")
+                    ),
+                    stage: ticket.stage,
+                    state,
+                    activity,
+                    error: ticket.error.clone(),
+                    working: working
+                        || ticket.deletion_pending
+                        || self.deletion_running(project_id),
+                    delete_blocked,
+                    move_blocked,
+                    actions,
+                }),
+            );
+        }
+        let order = self.board_orders.entry(project_id.to_owned()).or_default();
+        order.reconcile(project_id, &self.tickets);
+        for stage in Stage::ALL {
+            model.columns[stage.index()] = order
+                .column(stage)
+                .iter()
+                .filter_map(|id| cards.remove(id))
+                .collect();
+        }
+        let board = if let Some(board) = self.board_views.get(project_id) {
+            board.update(cx, |board, cx| board.set_model(model, cx));
+            board.clone()
+        } else {
+            let workspace = cx.weak_entity();
+            let board = cx.new(|cx| Board::new(model, workspace, cx));
+            self.board_views
+                .insert(project_id.to_owned(), board.clone());
+            board
+        };
+        board
+            .cached(StyleRefinement::default().size_full())
+            .into_any_element()
     }
 }
 
@@ -1265,7 +1504,7 @@ mod activity_tests {
 mod tests {
     use super::*;
     use gpui_kit::{
-        HeadlessAppContext,
+        HeadlessAppContext, InputEvent as _,
         component::{Theme, ThemeMode},
         test::TestWindowExt as _,
     };
@@ -1291,11 +1530,6 @@ mod tests {
             (Stage::Todo, "Keyboard shortcuts for the board"),
             (Stage::Todo, "Improve repository error messages"),
             (Stage::Planning, "Search conversations across projects"),
-            (
-                Stage::Planning,
-                "Clarify keyboard behavior for very long ticket titles",
-            ),
-            (Stage::Planning, "Prepare the ticket worktree"),
             (Stage::InProgress, "Stream tool output in the transcript"),
             (Stage::Merge, "Persist window layout"),
             (Stage::Done, "Support light and dark themes"),
@@ -1320,6 +1554,7 @@ mod tests {
                 r.title = ticket.title.clone();
                 r.ticket_stage = Some(stage);
                 r.items.push(store::ChatItem::Assistant {
+                    presentation: None,
                     text: "Ready for review.".into(),
                 });
                 if stage == Stage::Planning {
@@ -1334,12 +1569,50 @@ mod tests {
             }
             ticket.save().unwrap();
         }
+        if std::env::var_os("WISP_KANBAN_BENCH").is_some() {
+            for index in 0..94 {
+                let mut ticket = Ticket::new(
+                    &project,
+                    format!("Benchmark ticket {index}: a longer title to exercise wrapping"),
+                    "Plan this task".into(),
+                    SessionDefaults::default(),
+                );
+                if std::env::var("WISP_KANBAN_BENCH").as_deref() == Ok("distributed") {
+                    ticket.stage = Stage::ALL[index % Stage::ALL.len()];
+                    if ticket.stage != Stage::Todo {
+                        ticket.prepared = true;
+                        ticket.initial_sent = true;
+                        let mut record = SessionRecord::new(&project, ticket.defaults());
+                        record.id = ticket.session_id.clone();
+                        record.title = ticket.title.clone();
+                        record.ticket_stage = Some(ticket.stage);
+                        if ticket.stage == Stage::Planning {
+                            record.final_plan = Some("Benchmark plan".into());
+                        }
+                        record.items.push(store::ChatItem::Assistant {
+                            presentation: None,
+                            text: "Ready".into(),
+                        });
+                        store::save_session(&record).unwrap();
+                    }
+                }
+                ticket.save().unwrap();
+            }
+        }
         let mut settings = Settings::default();
         settings.active_board = Some(project.id.clone());
         store::save_settings(&settings).unwrap();
+        // Invalid presentation metadata must warn after Root is installed, never
+        // prevent the workspace from opening or lock the ticket workflow.
+        store::write_atomic(
+            &store::data_dir()
+                .join("board-order")
+                .join(format!("{}.json", project.id)),
+            b"{invalid}",
+        )
+        .unwrap();
         for (width, height) in [(1540., 820.), (760., 600.)] {
             for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
-                store::save_settings(&settings).unwrap();
                 let mut cx = HeadlessAppContext::with_platform(
                     Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
                     Arc::new(crate::assets::Assets),
@@ -1354,24 +1627,6 @@ mod tests {
                 let handle = cx
                     .open_window(size(px(width), px(height)), |window, cx| {
                         let view = cx.new(|cx| Workspace::new(window, cx));
-                        view.update(cx, |w, cx| {
-                            for ticket in w.tickets.clone() {
-                                if ticket.title == "Prepare the ticket worktree" {
-                                    w.ticket_operations.insert(ticket.id.clone());
-                                }
-                                if ticket.title.starts_with("Clarify keyboard") {
-                                    w.ticket_session(&ticket, cx).unwrap().update(cx, |s, cx| {
-                                        s.record.items.push(store::ChatItem::Question {
-                                            request_id: "preview-question".into(),
-                                            input: serde_json::json!({"questions": [{"header": "Keyboard", "question": "Which shortcut should open a ticket?", "options": [{"label": "Enter", "description": "Use the existing shortcut"}]}]}),
-                                            answers: vec![None],
-                                            decision: store::Decision::Pending,
-                                        });
-                                        cx.notify();
-                                    });
-                                }
-                            }
-                        });
                         workspace = Some(view.clone());
                         cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
                     })
@@ -1379,60 +1634,584 @@ mod tests {
                 cx.run_until_parked();
                 cx.advance_clock(Duration::from_secs(1));
                 cx.run_until_parked();
-                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                    .unwrap();
+                cx.update_window(handle.into(), |_, window, cx| {
+                    // Startup recovery is exercised above; its toast shadow must
+                    // not overlap a card during the pixel-equivalence assertion.
+                    window.clear_notifications(cx);
+                    window.render_frame(cx);
+                })
+                .unwrap();
                 cx.run_until_parked();
                 cx.capture_screenshot(handle.into())
                     .unwrap()
                     .save(output.join(format!("kanban-{appearance}-{width}.png")))
                     .unwrap();
-                if width > 1000. {
+                let preview_stages = if width == 1540. {
+                    vec![
+                        Stage::Todo,
+                        Stage::Planning,
+                        Stage::InProgress,
+                        Stage::Merge,
+                    ]
+                } else {
+                    vec![Stage::Todo]
+                };
+                for preview_stage in preview_stages {
+                    // Compare the actual dragged view with its stationary source,
+                    // including focus styling and all action controls.
+                    let (source_bounds, preview_bounds) = cx
+                        .update_window(handle.into(), |_, window, cx| {
+                            let workspace = workspace.as_ref().unwrap();
+                            let id = workspace.read(cx).board_orders[&project.id]
+                                .column(preview_stage)[0]
+                                .clone();
+                            let source = window
+                                .find(SharedString::from(format!("ticket-{id}")))
+                                .bounds();
+                            let start = source.origin + point(px(18.), px(18.));
+                            window.dispatch_event(
+                                MouseDownEvent {
+                                    position: start,
+                                    button: MouseButton::Left,
+                                    click_count: 1,
+                                    modifiers: Default::default(),
+                                    first_mouse: false,
+                                }
+                                .to_platform_input(),
+                                cx,
+                            );
+                            window.render_frame(cx);
+                            for offset in [point(px(20.), px(20.)), point(px(20.), px(260.))] {
+                                window.dispatch_event(
+                                    MouseMoveEvent {
+                                        position: start + offset,
+                                        pressed_button: Some(MouseButton::Left),
+                                        modifiers: Default::default(),
+                                    }
+                                    .to_platform_input(),
+                                    cx,
+                                );
+                                window.render_frame(cx);
+                            }
+                            assert!(cx.has_active_drag());
+                            let preview = window.find("ticket-preview").bounds();
+                            assert_eq!(
+                                source.size, preview.size,
+                                "Preview must retain source dimensions"
+                            );
+                            (source, preview)
+                        })
+                        .unwrap();
+                    let screenshot = cx.capture_screenshot(handle.into()).unwrap();
+                    screenshot
+                        .save(
+                            output.join(format!("drag-{appearance}-{width}-{preview_stage:?}.png")),
+                        )
+                        .unwrap();
+                    let scale = screenshot.width() as f32 / width;
+                    let crop = |bounds: Bounds<Pixels>| {
+                        image::imageops::crop_imm(
+                            &screenshot,
+                            (f32::from(bounds.origin.x) * scale).round() as u32,
+                            (f32::from(bounds.origin.y) * scale).round() as u32,
+                            (f32::from(bounds.size.width) * scale).round() as u32,
+                            (f32::from(bounds.size.height) * scale).round() as u32,
+                        )
+                        .to_image()
+                    };
+                    let source = crop(source_bounds);
+                    let preview = crop(preview_bounds);
+                    source
+                        .save(
+                            output
+                                .join(format!("source-{appearance}-{width}-{preview_stage:?}.png")),
+                        )
+                        .unwrap();
+                    preview
+                        .save(output.join(format!(
+                            "preview-{appearance}-{width}-{preview_stage:?}.png"
+                        )))
+                        .unwrap();
+                    // Rounded corners expose whatever is behind the floating card.
+                    // Compare the complete card body/border, excluding only those four
+                    // corner squares whose pixels include the destination background.
+                    let radius = (12. * scale) as u32;
+                    assert!(
+                        source.enumerate_pixels().all(|(x, y, pixel)| {
+                            let corner = (x < radius || x >= source.width() - radius)
+                                && (y < radius || y >= source.height() - radius);
+                            corner || pixel == preview.get_pixel(x, y)
+                        }),
+                        "Drag preview pixels differ from the source card"
+                    );
                     cx.update_window(handle.into(), |_, window, cx| {
-                        let view = workspace.as_ref().unwrap();
-                        let ticket = view
-                            .read(cx)
-                            .tickets
-                            .iter()
-                            .find(|t| t.title == "Search conversations across projects")
-                            .unwrap()
-                            .clone();
-                        let badge_id = SharedString::from(format!("ticket-activity-{}", ticket.id));
-                        // The noninteractive badge must bubble clicks to its card.
-                        window.click(badge_id.clone(), cx);
-                        assert_eq!(
-                            view.read(cx).active.as_ref().unwrap().read(cx).id(),
-                            ticket.session_id
-                        );
-                        view.update(cx, |w, cx| w.open_board(&project.id, cx));
+                        window.press("escape", cx);
+                        assert!(!cx.has_active_drag());
                         window.render_frame(cx);
-                        // Dragging from the badge still reaches the card's drag handler.
-                        // Drop on its own column to avoid starting any agent work.
-                        let from = window.find(badge_id).bounds().center();
-                        window.drag(from, from + point(px(-20.), px(40.)), cx);
-                        assert_eq!(
-                            view.read(cx)
-                                .tickets
-                                .iter()
-                                .find(|t| t.id == ticket.id)
-                                .unwrap()
-                                .stage,
-                            Stage::Planning
-                        );
-                        view.update(cx, |w, cx| w.open_board(&project.id, cx));
-                        window.render_frame(cx);
-                        view.read(cx).ticket_focus[&ticket.id]
-                            .clone()
-                            .focus(window, cx);
-                        window.press("enter", cx);
-                        assert_eq!(
-                            view.read(cx).active.as_ref().unwrap().read(cx).id(),
-                            ticket.session_id
-                        );
                     })
                     .unwrap();
                 }
-                // Capture the same live resolver in the conversation header for
-                // every session-backed card, including the long waiting label.
+                cx.update_window(handle.into(), |_, window, cx| {
+                    workspace.as_ref().unwrap().update(cx, |w, cx| {
+                        let ticket = w
+                            .tickets
+                            .iter()
+                            .find(|t| t.stage == Stage::Planning)
+                            .unwrap()
+                            .clone();
+                        assert!(w.ticket_delete_reason(&ticket, cx).is_none());
+                        let master = w
+                            .sessions
+                            .iter()
+                            .find(|s| s.read(cx).record.project_master)
+                            .unwrap()
+                            .clone();
+                        let mut linked_master = ticket.clone();
+                        linked_master.session_id = master.read(cx).id().into();
+                        assert_eq!(
+                            w.ticket_delete_reason(&linked_master, cx),
+                            Some("Master cannot be deleted")
+                        );
+                        w.ticket_operations.insert(ticket.id.clone());
+                        assert!(w.ticket_delete_reason(&ticket, cx).is_some());
+                        w.ticket_operations.remove(&ticket.id);
+                        let session = w.ticket_session(&ticket, cx).unwrap();
+                        session.update(cx, |s, _| s.queue.push("queued".into()));
+                        assert!(w.ticket_delete_reason(&ticket, cx).is_some());
+                        session.update(cx, |s, _| s.queue.clear());
+                        // Both entry points resolve to the same confirmation; closing cancels.
+                        w.delete_session(session, window, cx);
+                    });
+                    window.render_frame(cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.advance_clock(Duration::from_millis(250));
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.capture_screenshot(handle.into())
+                    .unwrap()
+                    .save(output.join(format!("delete-{appearance}-{width}.png")))
+                    .unwrap();
+                cx.update_window(handle.into(), |_, window, cx| {
+                    window.close_dialog(cx);
+                    workspace.as_ref().unwrap().update(cx, |w, cx| {
+                        let ticket = w
+                            .tickets
+                            .iter()
+                            .find(|t| t.stage == Stage::Planning)
+                            .unwrap()
+                            .clone();
+                        assert!(!ticket.deletion_pending);
+                        assert!(w.ticket_session(&ticket, cx).is_some());
+                        w.delete_ticket(&ticket.id, window, cx);
+                    });
+                    window.close_dialog(cx);
+                })
+                .unwrap();
+                cx.update_window(handle.into(), |_, window, cx| {
+                    window.press("escape", cx);
+                    assert!(!cx.has_active_drag());
+                    window.render_frame(cx);
+                    let workspace = workspace.as_ref().unwrap();
+                    let ids = workspace.read(cx).board_orders[&project.id]
+                        .column(Stage::Todo)
+                        .to_vec();
+                    let first = window
+                        .find(SharedString::from(format!("ticket-{}", ids[0])))
+                        .bounds();
+                    let second = window
+                        .find(SharedString::from(format!("ticket-{}", ids[1])))
+                        .bounds();
+                    window.drag(
+                        second.origin + point(px(18.), px(18.)),
+                        first.origin + point(px(18.), px(4.)),
+                        cx,
+                    );
+                    assert_eq!(
+                        workspace.read(cx).board_orders[&project.id].column(Stage::Todo)[0],
+                        ids[1]
+                    );
+                    assert_eq!(
+                        kanban::order::BoardOrder::load(&project.id).unwrap(),
+                        workspace.read(cx).board_orders[&project.id]
+                    );
+                    assert_eq!(
+                        workspace.read(cx).settings.active_board.as_deref(),
+                        Some(project.id.as_str())
+                    );
+                    assert!(workspace.read(cx).active.is_none());
+                    // Dropping into the current position does not change order.
+                    let before = workspace.read(cx).board_orders[&project.id].clone();
+                    let card = window
+                        .find(SharedString::from(format!("ticket-{}", ids[1])))
+                        .bounds();
+                    window.drag(
+                        card.origin + point(px(18.), px(18.)),
+                        card.origin + point(px(50.), px(30.)),
+                        cx,
+                    );
+                    assert_eq!(workspace.read(cx).board_orders[&project.id], before);
+                    // A rejected write leaves the prior manual order visible.
+                    let path = store::data_dir()
+                        .join("board-order")
+                        .join(format!("{}.json", project.id));
+                    std::fs::remove_file(&path).unwrap();
+                    std::fs::create_dir(&path).unwrap();
+                    workspace.update(cx, |w, cx| {
+                        w.save_board_order(
+                            &project.id,
+                            Some((&ids[1], Stage::Todo, None)),
+                            window,
+                            cx,
+                        )
+                    });
+                    assert_eq!(workspace.read(cx).board_orders[&project.id], before);
+                    std::fs::remove_dir(&path).unwrap();
+                    before.save(&project.id).unwrap();
+                })
+                .unwrap();
+                if width == 1540. {
+                    cx.update_window(handle.into(), |_, window, cx| {
+                        let workspace = workspace.as_ref().unwrap();
+                        let originals = workspace.read(cx).tickets.clone();
+                        let progress_id = &workspace.read(cx).board_orders[&project.id]
+                            .column(Stage::InProgress)[0];
+                        let progress = originals
+                            .iter()
+                            .find(|t| &t.id == progress_id)
+                            .unwrap()
+                            .clone();
+
+                        window.render_frame(cx);
+                        let from = window
+                            .find(SharedString::from(format!("ticket-{}", progress.id)))
+                            .bounds()
+                            .origin
+                            + point(px(18.), px(18.));
+                        let to =
+                            window.find("column-Merge").bounds().origin + point(px(100.), px(300.));
+                        window.drag(from, to, cx);
+                        assert_eq!(
+                            workspace
+                                .read(cx)
+                                .tickets
+                                .iter()
+                                .find(|t| t.id == progress.id)
+                                .unwrap()
+                                .stage,
+                            Stage::InProgress
+                        );
+                        workspace.update(cx, |w, cx| {
+                            for ticket in &mut w.tickets {
+                                if ticket.stage == Stage::Merge {
+                                    ticket.stage = Stage::Done;
+                                }
+                            }
+                            // Fixed merge target prevents Git discovery; missing test credentials
+                            // prevent an agent from starting after the actual transition.
+                            w.tickets
+                                .iter_mut()
+                                .find(|t| t.id == progress.id)
+                                .unwrap()
+                                .target = Some("main".into());
+                            cx.notify();
+                        });
+                        window.render_frame(cx);
+                        window.drag(from, to, cx);
+                        assert_eq!(
+                            workspace
+                                .read(cx)
+                                .tickets
+                                .iter()
+                                .find(|t| t.id == progress.id)
+                                .unwrap()
+                                .stage,
+                            Stage::Merge
+                        );
+                        assert_eq!(
+                            workspace.read(cx).settings.active_board.as_deref(),
+                            Some(project.id.as_str())
+                        );
+                        assert!(workspace.read(cx).active.is_none());
+                        assert!(workspace.read(cx).background_tickets.contains(&progress.id));
+                        workspace.update(cx, |w, cx| {
+                            // Late workflow callbacks must respect navigation intent too.
+                            let session = w.ticket_session(&progress, cx).unwrap();
+                            w.activate_workflow_session(session.clone(), window, cx);
+                            assert!(w.active.is_none());
+                            w.background_tickets.remove(&progress.id);
+                            w.activate_workflow_session(session.clone(), window, cx);
+                            assert_eq!(w.active.as_ref(), Some(&session));
+                            w.open_board(&project.id, cx);
+                            session.update(cx, |s, cx| {
+                                s.record.ticket_stage = Some(Stage::InProgress);
+                                s.save();
+                                cx.notify();
+                            });
+                            w.tickets = originals.clone();
+                            for ticket in &originals {
+                                ticket.save().unwrap();
+                            }
+                            w.save_board_order(&project.id, None, window, cx);
+                            cx.notify();
+                        });
+                    })
+                    .unwrap();
+                }
+                if width == 760. && appearance == "dark" {
+                    cx.update_window(handle.into(), |_, window, cx| {
+                        workspace.as_ref().unwrap().update(cx, |w, cx| {
+                            let anchor = w
+                                .tickets
+                                .iter()
+                                .find(|t| t.stage == Stage::Planning)
+                                .unwrap()
+                                .id
+                                .clone();
+                            let mut prepared = w
+                                .tickets
+                                .iter()
+                                .find(|t| t.stage == Stage::Todo)
+                                .unwrap()
+                                .clone();
+                            let id = prepared.id.clone();
+                            w.pending_board_moves.insert(
+                                id.clone(),
+                                PendingBoardMove {
+                                    destination: Stage::Planning,
+                                    before: Some(anchor.clone()),
+                                },
+                            );
+                            w.background_tickets.insert(id.clone());
+                            w.ticket_operations.insert(id.clone());
+                            prepared.prepared = true;
+                            prepared.initial_sent = true;
+                            prepared.stage = Stage::Planning;
+                            prepared.save().unwrap();
+                            w.ticket_operation_finished(prepared, false, false, window, cx);
+                            assert_eq!(w.board_orders[&project.id].column(Stage::Planning)[0], id);
+                            assert!(!w.pending_board_moves.contains_key(&id));
+                            assert!(!w.ticket_operations.contains(&id));
+                            let session = w
+                                .ticket_session(w.tickets.iter().find(|t| t.id == id).unwrap(), cx)
+                                .unwrap();
+                            w.activate_workflow_session(session, window, cx);
+                            assert!(w.active.is_none());
+                            assert_eq!(
+                                w.settings.active_board.as_deref(),
+                                Some(project.id.as_str())
+                            );
+                        });
+                    })
+                    .unwrap();
+                }
+                if std::env::var_os("WISP_KANBAN_BENCH").is_some() {
+                    cx.update_window(handle.into(), |_, window, cx| {
+                        window.clear_notifications(cx);
+                        for streaming in [false, true] {
+                        let start = point(px(330.), px(180.));
+                        window.dispatch_event(
+                            MouseDownEvent {
+                                position: start,
+                                button: MouseButton::Left,
+                                click_count: 1,
+                                modifiers: Default::default(),
+                                first_mouse: false,
+                            }
+                            .to_platform_input(),
+                            cx,
+                        );
+                        let session = workspace.as_ref().unwrap().read(cx).sessions.iter()
+                            .find(|session| session.read(cx).record.ticket_stage == Some(Stage::Planning)).unwrap().clone();
+                        let mut times = Vec::new();
+                        for frame in 0..120 {
+                            let time = std::time::Instant::now();
+                            if streaming {
+                                session.update(cx, |session, cx| {
+                                    if let Some(store::ChatItem::Assistant { text, .. }) = session.record.items.last_mut() {
+                                        text.push_str(" token");
+                                    }
+                                    cx.notify();
+                                });
+                            }
+                            window.dispatch_event(
+                                MouseMoveEvent {
+                                    position: start
+                                        + point(px(10. + (frame % 50) as f32 * 5.), px(15.)),
+                                    pressed_button: Some(MouseButton::Left),
+                                    modifiers: Default::default(),
+                                }
+                                .to_platform_input(),
+                                cx,
+                            );
+                            window.render_frame(cx);
+                            times.push(time.elapsed().as_secs_f64() * 1000.);
+                        }
+                        cx.stop_active_drag(window);
+                        times.sort_by(f64::total_cmp);
+                        eprintln!(
+                            "KANBAN_BENCH {appearance} {width} streaming={streaming}: median={:.2}ms p95={:.2}ms",
+                            times[60], times[114]
+                        );
+                        }
+                    })
+                    .unwrap();
+                }
+                if std::env::var_os("WISP_KANBAN_BENCH").is_some() {
+                    cx.update_window(handle.into(), |_, window, cx| {
+                        window.render_frame(cx);
+                        let workspace = workspace.as_ref().unwrap();
+                        let board = workspace.read(cx).board_views[&project.id].clone();
+                        board.update(cx, |board, cx| board.test_reset_scroll(cx));
+                        window.render_frame(cx);
+                        let ids = workspace.read(cx).board_orders[&project.id]
+                            .column(Stage::Todo)
+                            .to_vec();
+                        assert!(
+                            window
+                                .try_find(SharedString::from(format!(
+                                    "ticket-{}",
+                                    ids.last().unwrap()
+                                )))
+                                .is_none(),
+                            "Offscreen tickets should not be rendered"
+                        );
+                        let source = window
+                            .find(SharedString::from(format!("ticket-{}", ids[0])))
+                            .bounds();
+                        let column = window.find("column-To Do").bounds();
+                        let start = source.origin + point(px(18.), px(18.));
+                        window.dispatch_event(
+                            MouseDownEvent {
+                                position: start,
+                                button: MouseButton::Left,
+                                click_count: 1,
+                                modifiers: Default::default(),
+                                first_mouse: false,
+                            }
+                            .to_platform_input(),
+                            cx,
+                        );
+                        // Start the drag, then hold at the lower list edge.
+                        for position in [
+                            start + point(px(20.), px(20.)),
+                            point(column.left() + px(80.), column.bottom() - px(5.)),
+                        ] {
+                            window.dispatch_event(
+                                MouseMoveEvent {
+                                    position,
+                                    pressed_button: Some(MouseButton::Left),
+                                    modifiers: Default::default(),
+                                }
+                                .to_platform_input(),
+                                cx,
+                            );
+                            window.render_frame(cx);
+                        }
+                        let before = board.read(cx).test_scroll_position();
+                        for _ in 0..4 {
+                            assert!(board.update(cx, |board, cx| board.scroll_step(window, cx)));
+                            window.render_frame(cx);
+                        }
+                        assert!(board.read(cx).test_scroll_position().1[0] > before.1[0]);
+                        window.dispatch_event(
+                            MouseMoveEvent {
+                                position: point(px(width - 3.), px(240.)),
+                                pressed_button: Some(MouseButton::Left),
+                                modifiers: Default::default(),
+                            }
+                            .to_platform_input(),
+                            cx,
+                        );
+                        window.render_frame(cx);
+                        for _ in 0..4 {
+                            assert!(board.update(cx, |board, cx| board.scroll_step(window, cx)));
+                            window.render_frame(cx);
+                        }
+                        assert!(board.read(cx).test_scroll_position().0.x < before.0.x);
+                        window.press("escape", cx);
+                        let cancelled = board.read(cx).test_scroll_position();
+                        assert!(!board.update(cx, |board, cx| board.scroll_step(window, cx)));
+                        assert_eq!(board.read(cx).test_scroll_position(), cancelled);
+                        board.update(cx, |board, cx| board.test_reset_scroll(cx));
+                    })
+                    .unwrap();
+                }
+                cx.update_window(handle.into(), |_, window, cx| {
+                    window.render_frame(cx);
+                    let id = workspace.as_ref().unwrap().read(cx).board_orders[&project.id]
+                        .column(Stage::Todo)[0]
+                        .clone();
+                    window.click_at(
+                        SharedString::from(format!("ticket-{id}")),
+                        point(px(18.), px(18.)),
+                        cx,
+                    );
+                    assert!(
+                        window.has_active_dialog(cx),
+                        "Clicking a To Do card must open editing"
+                    );
+                    window.close_dialog(cx);
+                    window.press("enter", cx);
+                    assert!(
+                        window.has_active_dialog(cx),
+                        "Enter must open the focused ticket"
+                    );
+                    window.render_frame(cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.advance_clock(Duration::from_millis(250));
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.capture_screenshot(handle.into())
+                    .unwrap()
+                    .save(output.join(format!("dialog-{appearance}-{width}.png")))
+                    .unwrap();
+                cx.update_window(handle.into(), |_, window, cx| {
+                    window.close_dialog(cx);
+                    workspace.as_ref().unwrap().update(cx, |w, cx| {
+                        for (title, waiting, working) in [
+                            ("Badge ready preview", false, false),
+                            ("Clarify keyboard behavior for very long ticket titles", true, false),
+                            ("Prepare the ticket worktree", false, true),
+                        ] {
+                            let mut ticket = Ticket::new(&project, title.into(), "Preview".into(), SessionDefaults::default());
+                            ticket.stage = Stage::Planning;
+                            ticket.prepared = true;
+                            ticket.initial_sent = true;
+                            let mut record = SessionRecord::new(&project, ticket.defaults());
+                            record.id = ticket.session_id.clone();
+                            record.title = title.into();
+                            record.ticket_stage = Some(Stage::Planning);
+                            record.final_plan = Some("Add project search with keyboard navigation".into());
+                            if waiting {
+                                record.items.push(store::ChatItem::Question {
+                                    request_id: "preview-question".into(),
+                                    input: serde_json::json!({"questions": [{"header": "Keyboard", "question": "Which shortcut should open a ticket?", "options": [{"label": "Enter", "description": "Use the existing shortcut"}]}]}),
+                                    answers: vec![None],
+                                    decision: store::Decision::Pending,
+                                });
+                            }
+                            let session = cx.new(|cx| Session::new(record, cx));
+                            w._subscriptions.extend(Workspace::watch_session(&session, window, cx));
+                            w.sessions.push(session);
+                            if working { w.ticket_operations.insert(ticket.id.clone()); }
+                            w.tickets.push(ticket);
+                        }
+                        w.board_orders.get_mut(&project.id).unwrap().reconcile(&project.id, &w.tickets);
+                        w.open_board(&project.id, cx);
+                    });
+                    window.render_frame(cx);
+                }).unwrap();
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.capture_screenshot(handle.into())
+                    .unwrap()
+                    .save(output.join(format!("badges-{appearance}-{width}.png")))
+                    .unwrap();
                 let ids = cx.update(|cx| {
                     workspace
                         .as_ref()
@@ -1463,29 +2242,7 @@ mod tests {
                         )
                         .unwrap();
                 }
-                cx.update_window(handle.into(), |_, window, cx| {
-                    workspace.as_ref().unwrap().update(cx, |w, cx| {
-                        let ticket = w
-                            .tickets
-                            .iter()
-                            .find(|t| t.stage == Stage::Todo)
-                            .unwrap()
-                            .id
-                            .clone();
-                        w.open_board(&project.id, cx);
-                        w.edit_ticket(&project.id, Some(ticket), window, cx);
-                    });
-                    window.render_frame(cx);
-                })
-                .unwrap();
-                cx.run_until_parked();
-                cx.advance_clock(Duration::from_millis(250));
-                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                    .unwrap();
-                cx.capture_screenshot(handle.into())
-                    .unwrap()
-                    .save(output.join(format!("dialog-{appearance}-{width}.png")))
-                    .unwrap();
+                store::save_settings(&settings).unwrap();
             }
         }
     }
