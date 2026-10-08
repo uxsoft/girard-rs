@@ -47,7 +47,7 @@ pub(super) fn canvas_toggle_button(open: bool) -> Button {
 
 impl Workspace {
     /// Whose tabs the canvas shows: the visible board's or session's project,
-    /// else the agent or session itself.
+    /// else the assistant or session itself.
     fn canvas_scope(&self, cx: &App) -> Option<String> {
         if let Some(id) = self
             .settings
@@ -59,9 +59,9 @@ impl Workspace {
         }
         let session = self.active.as_ref()?.read(cx);
         let record = &session.record;
-        Some(match (&record.project_id, &record.agent_id) {
+        Some(match (&record.project_id, &record.assistant_id) {
             (Some(project), _) => project.clone(),
-            (None, Some(agent)) => format!("agent:{agent}"),
+            (None, Some(assistant)) => format!("assistant:{assistant}"),
             (None, None) => format!("session:{}", session.id()),
         })
     }
@@ -121,7 +121,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Forgets the canvas tabs of a removed project, agent or session.
+    /// Forgets the canvas tabs of a removed project, assistant or session.
     pub(super) fn forget_canvas_tabs(&mut self, scope: &str) {
         if self.settings.canvas_tabs.remove(scope).is_some() {
             self.save_settings();

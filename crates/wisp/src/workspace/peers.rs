@@ -126,7 +126,7 @@ impl Workspace {
             "ticket"
         } else if r.project_master {
             "master"
-        } else if r.agent_id.is_some() {
+        } else if r.assistant_id.is_some() {
             "agent"
         } else {
             "chat"

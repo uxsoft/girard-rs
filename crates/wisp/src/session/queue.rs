@@ -229,7 +229,7 @@ impl Session {
             self.changed(cx);
             return;
         }
-        if self.record.agent_id.is_none()
+        if self.record.assistant_id.is_none()
             && !self.record.project_master
             && self.record.ticket_stage.is_none()
             && self

@@ -1,6 +1,6 @@
 use super::{
-    AgentConfig, Snapshot, dirty_fingerprint, git, initialize_files, read_snapshot_in, render_icon,
-    safe_file, synchronize, validate_edit,
+    AssistantConfig, Snapshot, Worker, dirty_fingerprint, git, initialize_files,
+    migrate_repository, read_snapshot_in, render_icon, safe_file, scan, synchronize, validate_edit,
 };
 use crate::store;
 use agent_core::HarnessKind;
@@ -27,7 +27,7 @@ impl Repos {
             ],
         )
         .unwrap();
-        let checkout = root.join("agent");
+        let checkout = root.join("assistant");
         git(
             &root,
             &[
@@ -65,11 +65,11 @@ impl Repos {
     }
 }
 fn identity(path: &Path) {
-    git(path, &["config", "user.name", "Agent Test"]).unwrap();
-    git(path, &["config", "user.email", "agent@example.invalid"]).unwrap();
+    git(path, &["config", "user.name", "Assistant Test"]).unwrap();
+    git(path, &["config", "user.email", "assistant@example.invalid"]).unwrap();
 }
-fn config() -> AgentConfig {
-    AgentConfig {
+fn config() -> AssistantConfig {
+    AssistantConfig {
         name: "Researcher".into(),
         harness: HarnessKind::ClaudeCode,
         provider: None,
@@ -92,22 +92,22 @@ async fn editor_save_conflict_busy_guard_and_removal_preserve_local_work(
     let project = store::ProjectRecord::new("Researcher".into(), repos.checkout.clone());
     let mut session = store::SessionRecord::new(&project, store::SessionDefaults::default());
     session.project_id = None;
-    session.agent_id = Some("test-agent".into());
+    session.assistant_id = Some("test-assistant".into());
     store::save_session(&session).unwrap();
-    let record = super::AgentRecord {
-        id: "test-agent".into(),
+    let record = super::AssistantRecord {
+        id: "test-assistant".into(),
         path: repos.checkout.clone(),
         session_id: session.id.clone(),
         removed: false,
     };
     super::save_registry(&[record]).unwrap();
-    let hub = cx.new(super::AgentHub::new);
+    let hub = cx.new(super::AssistantHub::new);
     cx.run_until_parked();
     let original = std::fs::read_to_string(repos.checkout.join("instructions.md")).unwrap();
-    hub.update(cx, |h, cx| h.set_busy("test-agent", true, cx));
+    hub.update(cx, |h, cx| h.set_busy("test-assistant", true, cx));
     let task = hub.update(cx, |h, cx| {
         h.save_file(
-            "test-agent",
+            "test-assistant",
             "instructions.md".into(),
             "Busy edit".into(),
             Some(original.clone()),
@@ -119,11 +119,11 @@ async fn editor_save_conflict_busy_guard_and_removal_preserve_local_work(
         std::fs::read_to_string(repos.checkout.join("instructions.md")).unwrap(),
         original
     );
-    hub.update(cx, |h, cx| h.set_busy("test-agent", false, cx));
+    hub.update(cx, |h, cx| h.set_busy("test-assistant", false, cx));
     write(&repos.checkout, "instructions.md", "External edit");
     let task = hub.update(cx, |h, cx| {
         h.save_file(
-            "test-agent",
+            "test-assistant",
             "instructions.md".into(),
             "Stale edit".into(),
             Some(original),
@@ -137,7 +137,7 @@ async fn editor_save_conflict_busy_guard_and_removal_preserve_local_work(
     );
     let task = hub.update(cx, |h, cx| {
         h.save_file(
-            "test-agent",
+            "test-assistant",
             "instructions.md".into(),
             "Saved edit".into(),
             Some("External edit".into()),
@@ -147,12 +147,13 @@ async fn editor_save_conflict_busy_guard_and_removal_preserve_local_work(
     task.await.unwrap();
     cx.run_until_parked();
     cx.update(|cx| {
-        let entry = hub.read(cx).entry_for("test-agent").unwrap();
+        let entry = hub.read(cx).entry_for("test-assistant").unwrap();
         assert_eq!(entry.snapshot.as_ref().unwrap().instructions, "Saved edit");
         assert_eq!(entry.sync_status, "Synced");
     });
     assert!(dirty_fingerprint(&repos.checkout).unwrap().is_none());
-    hub.update(cx, |h, cx| h.remove("test-agent", cx)).unwrap();
+    hub.update(cx, |h, cx| h.remove("test-assistant", cx))
+        .unwrap();
     assert!(super::load_registry()[0].removed);
     assert!(repos.checkout.join("instructions.md").exists());
     assert!(store::load_sessions().iter().any(|r| r.id == session.id));
@@ -202,7 +203,7 @@ fn clean_startup_fast_forwards_remote_configuration() {
     renamed.name = "Archivist".into();
     write(
         &other,
-        "agent.json",
+        "assistant.json",
         &serde_json::to_string(&renamed).unwrap(),
     );
     synchronize(&other, false).unwrap();
@@ -212,6 +213,52 @@ fn clean_startup_fast_forwards_remote_configuration() {
         git(&other, &["rev-parse", "HEAD"]).unwrap(),
         git(&r.checkout, &["rev-parse", "HEAD"]).unwrap()
     );
+}
+
+#[test]
+fn repositories_from_before_the_rename_get_assistant_json() {
+    let r = Repos::new();
+    let _data = store::TestDataDir::new(r.root.join("app-data"));
+    synchronize(&r.checkout, true).unwrap();
+    // A machine still running the old version pushes `agent.json`.
+    let other = r.other();
+    git(&other, &["mv", "assistant.json", "agent.json"]).unwrap();
+    synchronize(&other, false).unwrap();
+
+    // Cloning such a repository renames the file instead of adding a second one.
+    let clone = r.root.join("clone");
+    git(
+        &r.root,
+        &["clone", r.remote.to_str().unwrap(), clone.to_str().unwrap()],
+    )
+    .unwrap();
+    let mut fresh = config();
+    fresh.name = "Fresh".into();
+    initialize_files(&clone, &fresh).unwrap();
+    assert!(!clone.join("agent.json").exists());
+    assert!(
+        std::fs::read_to_string(clone.join("assistant.json"))
+            .unwrap()
+            .contains("Researcher")
+    );
+
+    // The startup scan fast-forwards, renames, then commits and pushes the rename.
+    let scanned = scan(&r.checkout, &mut Worker::default(), false, true);
+    assert_eq!(scanned.snapshot.unwrap().config.name, "Researcher");
+    assert_eq!(scanned.status, "Synced");
+    assert!(!r.checkout.join("agent.json").exists());
+    git(&other, &["pull", "--ff-only"]).unwrap();
+    assert!(other.join("assistant.json").is_file());
+    assert!(!other.join("agent.json").exists());
+
+    // Where both exist, `assistant.json` stays the configuration.
+    write(&r.checkout, "agent.json", "stale");
+    migrate_repository(&r.checkout).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(r.checkout.join("agent.json")).unwrap(),
+        "stale"
+    );
+    assert_eq!(r.snapshot().config.name, "Researcher");
 }
 
 #[test]
@@ -300,7 +347,7 @@ fn idle_scan_retains_actionable_sync_failure_until_retry() {
 #[test]
 fn rejects_invalid_config_and_paths_and_falls_back_for_bad_svg() {
     let r = Repos::new();
-    assert!(validate_edit(&r.checkout, "agent.json", "{}").is_err());
+    assert!(validate_edit(&r.checkout, "assistant.json", "{}").is_err());
     assert!(
         validate_edit(
             &r.checkout,
@@ -315,7 +362,7 @@ fn rejects_invalid_config_and_paths_and_falls_back_for_bad_svg() {
     let s = r.snapshot();
     assert!(s.icon.is_none());
     assert!(s.icon_error.is_some());
-    write(&r.checkout, "agent.json", "broken");
+    write(&r.checkout, "assistant.json", "broken");
     assert!(read_snapshot_in(&r.checkout, &r.root.join("icons")).is_err());
 }
 

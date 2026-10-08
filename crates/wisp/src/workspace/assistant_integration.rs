@@ -1,22 +1,23 @@
 use super::*;
 
 impl Workspace {
-    pub(super) fn mark_agent_busy(
+    pub(super) fn mark_assistant_busy(
         &mut self,
         session: &Entity<Session>,
         busy: bool,
         cx: &mut Context<Self>,
     ) {
-        if let Some(id) = session.read(cx).record.agent_id.clone() {
-            self.agents.update(cx, |h, cx| h.set_busy(&id, busy, cx));
+        if let Some(id) = session.read(cx).record.assistant_id.clone() {
+            self.assistants
+                .update(cx, |h, cx| h.set_busy(&id, busy, cx));
         }
     }
 
-    pub(super) fn remember_agent_defaults(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn remember_assistant_defaults(&mut self, cx: &mut Context<Self>) {
         if let Some(session) = &self.active {
             let r = &session.read(cx).record;
-            if let Some(id) = &r.agent_id {
-                self.pending_agent_defaults.insert(
+            if let Some(id) = &r.assistant_id {
+                self.pending_assistant_defaults.insert(
                     id.clone(),
                     SessionDefaults {
                         effort: None,
@@ -30,46 +31,46 @@ impl Workspace {
         }
     }
 
-    pub(super) fn flush_agent_defaults(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn flush_assistant_defaults(&mut self, cx: &mut Context<Self>) {
         let updates = self
-            .pending_agent_defaults
+            .pending_assistant_defaults
             .iter()
             .filter_map(|(id, defaults)| {
-                let agent = self.agents.read(cx).entry_for(id)?;
-                if agent.busy || agent.syncing {
+                let assistant = self.assistants.read(cx).entry_for(id)?;
+                if assistant.busy || assistant.syncing {
                     return None;
                 }
-                let mut config = agent.snapshot.as_ref()?.config.clone();
+                let mut config = assistant.snapshot.as_ref()?.config.clone();
                 config.harness = defaults.harness;
                 config.provider = Some(defaults.provider.clone());
                 config.model = defaults.model.clone();
                 config.mode = Some(defaults.mode.clone());
                 let original =
-                    std::fs::read_to_string(agent.record.path.join("agent.json")).ok()?;
+                    std::fs::read_to_string(assistant.record.path.join("assistant.json")).ok()?;
                 Some((id.clone(), config, original))
             })
             .collect::<Vec<_>>();
         for (id, config, original) in updates {
-            self.pending_agent_defaults.remove(&id);
+            self.pending_assistant_defaults.remove(&id);
             let Ok(text) = serde_json::to_string_pretty(&config) else {
                 continue;
             };
-            let task = self.agents.update(cx, |h, cx| {
-                h.save_file(&id, "agent.json".into(), text, Some(original), cx)
+            let task = self.assistants.update(cx, |h, cx| {
+                h.save_file(&id, "assistant.json".into(), text, Some(original), cx)
             });
             cx.spawn(async move |_, _| {
                 if let Err(e) = task.await {
-                    tracing::error!("Cannot save agent defaults: {e:#}");
+                    tracing::error!("Cannot save assistant defaults: {e:#}");
                 }
             })
             .detach();
         }
     }
 
-    pub(super) fn refresh_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.flush_agent_defaults(cx);
+    pub(super) fn refresh_assistants(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_assistant_defaults(cx);
         let updates: Vec<_> = self
-            .agents
+            .assistants
             .read(cx)
             .entries
             .iter()
@@ -85,7 +86,7 @@ impl Workspace {
                 })
             })
             .collect();
-        for (agent, snapshot, syncing, busy, mcp_revision) in updates {
+        for (assistant, snapshot, syncing, busy, mcp_revision) in updates {
             let revision = (
                 snapshot.revision,
                 mcp_revision,
@@ -94,13 +95,14 @@ impl Workspace {
             let Some(session) = self
                 .sessions
                 .iter()
-                .find(|s| s.read(cx).id() == agent.session_id)
+                .find(|s| s.read(cx).id() == assistant.session_id)
                 .cloned()
             else {
                 continue;
             };
-            if !syncing && !busy && self.agent_revisions.get(&agent.id) != Some(&revision) {
-                self.agent_revisions.insert(agent.id.clone(), revision);
+            if !syncing && !busy && self.assistant_revisions.get(&assistant.id) != Some(&revision) {
+                self.assistant_revisions
+                    .insert(assistant.id.clone(), revision);
                 session.update(cx, |s, cx| {
                     let config = &snapshot.config;
                     if s.record.harness != config.harness {
@@ -129,32 +131,32 @@ impl Workspace {
                 && session.read(cx).can_continue_queue()
                 && let Ok(ctx) = self.spawn_context(&session, cx)
             {
-                self.mark_agent_busy(&session, true, cx);
+                self.mark_assistant_busy(&session, true, cx);
                 session.update(cx, |s, cx| s.send_queued(&ctx, cx));
-                self.mark_agent_busy(&session, session.read(cx).is_busy(), cx);
+                self.mark_assistant_busy(&session, session.read(cx).is_busy(), cx);
             }
         }
         let _ = window;
     }
 
-    pub(super) fn open_agent_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let parent = store::data_dir().join("agents");
-        let view = cx.new(|cx| CloneDialog::for_agent(parent, window, cx));
+    pub(super) fn open_assistant_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let parent = assistants::checkouts_dir();
+        let view = cx.new(|cx| CloneDialog::for_assistant(parent, window, cx));
         self._subscriptions.push(
             cx.subscribe_in(&view, window, |this, _, event, window, cx| {
                 let CloneDialogEvent::Done { name, path, .. } = event;
                 window.close_dialog(cx);
-                this.add_agent(name.clone(), path.clone(), window, cx);
+                this.add_assistant(name.clone(), path.clone(), window, cx);
             }),
         );
         window.open_dialog(cx, move |d, _, _| {
-            d.title("New agent · choose a repository")
+            d.title("New assistant · choose a repository")
                 .w(crate::design::layout_px(600.))
                 .child(view.clone())
         });
     }
 
-    pub(super) fn add_agent(
+    pub(super) fn add_assistant(
         &mut self,
         name: String,
         path: PathBuf,
@@ -162,7 +164,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(id) = self
-            .agents
+            .assistants
             .read(cx)
             .entries
             .iter()
@@ -180,7 +182,7 @@ impl Workspace {
             return;
         }
         let defaults = self.defaults(cx);
-        let config = AgentConfig {
+        let config = AssistantConfig {
             name,
             harness: defaults.harness,
             provider: Some(defaults.provider.clone()),
@@ -191,17 +193,19 @@ impl Workspace {
             let folder = path.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { agents::initialize(&folder, &config) })
+                .spawn(async move { assistants::initialize(&folder, &config) })
                 .await;
             this.update_in(cx, |this, window, cx| {
                 let snapshot = match result {
                     Ok(s) => s,
                     Err(e) => {
-                        window.push_notification(format!("Cannot create agent: {e:#}"), cx);
+                        window.push_notification(format!("Cannot create assistant: {e:#}"), cx);
                         return;
                     }
                 };
-                let existing = agents::load_registry().into_iter().find(|a| a.path == path);
+                let existing = assistants::load_registry()
+                    .into_iter()
+                    .find(|a| a.path == path);
                 let id = existing
                     .as_ref()
                     .map(|a| a.id.clone())
@@ -218,22 +222,22 @@ impl Workspace {
                             ProjectRecord::new(snapshot.config.name.clone(), path.clone());
                         let mut r = SessionRecord::new(&project, defaults);
                         r.project_id = None;
-                        r.agent_id = Some(id.clone());
+                        r.assistant_id = Some(id.clone());
                         r.title = snapshot.config.name.clone();
                         r
                     });
-                let agent = AgentRecord {
+                let assistant = AssistantRecord {
                     id,
                     path,
                     session_id: record.id.clone(),
                     removed: false,
                 };
                 if let Err(e) = store::save_session(&record) {
-                    window.push_notification(format!("Cannot save agent chat: {e:#}"), cx);
+                    window.push_notification(format!("Cannot save assistant chat: {e:#}"), cx);
                     return;
                 }
-                if let Err(e) = this.agents.update(cx, |h, cx| h.add(agent, cx)) {
-                    window.push_notification(format!("Cannot register agent: {e:#}"), cx);
+                if let Err(e) = this.assistants.update(cx, |h, cx| h.add(assistant, cx)) {
+                    window.push_notification(format!("Cannot register assistant: {e:#}"), cx);
                     return;
                 }
                 let session = cx.new(|cx| Session::new(record, cx));
@@ -247,43 +251,43 @@ impl Workspace {
         .detach();
     }
 
-    pub(super) fn open_agent_settings(
+    pub(super) fn open_assistant_settings(
         &mut self,
         id: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // AgentSettings::new requires a registered agent.
-        if self.agents.read(cx).entry_for(&id).is_none() {
-            window.push_notification("This agent no longer exists.", cx);
+        // AssistantSettings::new requires a registered assistant.
+        if self.assistants.read(cx).entry_for(&id).is_none() {
+            window.push_notification("This assistant no longer exists.", cx);
             return;
         }
         let view = cx.new(|cx| {
-            AgentSettings::new(
-                self.agents.clone(),
+            AssistantSettings::new(
+                self.assistants.clone(),
                 self.mcp.clone(),
                 id.clone(),
                 window,
                 cx,
             )
         });
-        self._subscriptions.push(cx.subscribe_in(&view, window, move |this, _, event: &AgentSettingsEvent, window, cx| {
-            let session_id = this.agents.read(cx).entry_for(&id).map(|a| a.record.session_id.clone());
+        self._subscriptions.push(cx.subscribe_in(&view, window, move |this, _, event: &AssistantSettingsEvent, window, cx| {
+            let session_id = this.assistants.read(cx).entry_for(&id).map(|a| a.record.session_id.clone());
             let session = session_id.and_then(|sid| this.sessions.iter().find(|s| s.read(cx).id() == sid).cloned());
             match event {
-                AgentSettingsEvent::GenerateIcon(prompt) => {
+                AssistantSettingsEvent::GenerateIcon(prompt) => {
                     if let Some(s) = session {
                         this.activate(s.clone(), window, cx);
                         let request = format!("Generate or replace my icon.svg with a self-contained SVG icon based on this description: {prompt}. Use a square viewBox and vector paths/shapes. Do not use external resources or embedded images. Write icon.svg in this repository.");
                         this.send_text(request, &s, window, cx);
                     }
                 }
-                AgentSettingsEvent::Remove => {
+                AssistantSettingsEvent::Remove => {
                     if let Some(s) = session {
                         s.update(cx, |s, cx| s.stop(cx));
-                        if let Err(e) = this.agents.update(cx, |h, cx| h.remove(&id, cx)) { window.push_notification(format!("Cannot remove agent: {e:#}"), cx); return; }
+                        if let Err(e) = this.assistants.update(cx, |h, cx| h.remove(&id, cx)) { window.push_notification(format!("Cannot remove assistant: {e:#}"), cx); return; }
                         this.sessions.retain(|candidate| candidate != &s);
-                        this.forget_canvas_tabs(&format!("agent:{id}"));
+                        this.forget_canvas_tabs(&format!("assistant:{id}"));
                         if this.active.as_ref() == Some(&s) {
                             this.active = None;
                             this.settings.active_session = None;
@@ -296,7 +300,7 @@ impl Workspace {
             cx.notify();
         }));
         window.open_dialog(cx, move |d, _, _| {
-            d.title("Agent settings")
+            d.title("Assistant settings")
                 .w(crate::design::layout_px(760.))
                 .child(view.clone())
         });

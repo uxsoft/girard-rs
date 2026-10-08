@@ -568,7 +568,7 @@ fn kanban_plan_gate_and_read_only_sessions(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn persistent_agent_context_resume_and_history_work_for_every_harness(cx: &mut TestAppContext) {
+fn persistent_assistant_context_resume_and_history_work_for_every_harness(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let _data = TestDataDir::new(temp.path().join("data"));
     for kind in HarnessKind::ALL {
@@ -585,7 +585,7 @@ fn persistent_agent_context_resume_and_history_work_for_every_harness(cx: &mut T
             },
         );
         record.project_id = None;
-        record.agent_id = Some("agent".into());
+        record.assistant_id = Some("assistant".into());
         record.title = "Archivist".into();
         record.harness_session_id = Some("existing-conversation".into());
         let session = cx.new(|cx| Session::new(record, cx));
@@ -639,7 +639,7 @@ fn persistent_agent_context_resume_and_history_work_for_every_harness(cx: &mut T
             .into_iter()
             .find(|r| r.harness == kind)
             .unwrap();
-        assert_eq!(restored.agent_id.as_deref(), Some("agent"));
+        assert_eq!(restored.assistant_id.as_deref(), Some("assistant"));
         assert_eq!(
             restored.harness_session_id.as_deref(),
             Some("existing-conversation")
@@ -649,12 +649,12 @@ fn persistent_agent_context_resume_and_history_work_for_every_harness(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn failed_or_stopped_turn_does_not_automatically_resume_agent_queue(cx: &mut TestAppContext) {
+fn failed_or_stopped_turn_does_not_automatically_resume_assistant_queue(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let _data = TestDataDir::new(temp.path().into());
     let project = ProjectRecord::new("Agent".into(), temp.path().into());
     let mut record = SessionRecord::new(&project, SessionDefaults::default());
-    record.agent_id = Some("agent".into());
+    record.assistant_id = Some("assistant".into());
     let session = cx.new(|cx| Session::new(record, cx));
     session.update(cx, |s, cx| {
         s.busy = true;

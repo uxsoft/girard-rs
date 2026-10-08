@@ -1,5 +1,5 @@
 use super::Workspace;
-use crate::{agent_settings::AgentSettings, assets::Assets, design};
+use crate::{assets::Assets, assistant_settings::AssistantSettings, design};
 use gpui_kit::component::{Theme, ThemeMode, WindowExt as _};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, HeadlessAppContext, ParentElement as _, px, size};
@@ -201,11 +201,11 @@ fn effort_ui_preview() {
 
 /// Run against an isolated, seeded data directory; never touch real app data.
 #[test]
-#[ignore = "requires Vulkan and WISP_DATA_DIR with an isolated agent fixture"]
-fn agent_ui_preview() {
+#[ignore = "requires Vulkan and WISP_DATA_DIR with an isolated assistant fixture"]
+fn assistant_ui_preview() {
     let data = PathBuf::from(std::env::var("WISP_DATA_DIR").expect("Set isolated WISP_DATA_DIR"));
-    assert!(data.to_string_lossy().contains("target/agent-ui-test"));
-    crate::agents::seed_preview(&data).unwrap();
+    assert!(data.to_string_lossy().contains("target/assistant-ui-test"));
+    crate::assistants::seed_preview(&data).unwrap();
     let mut project = crate::store::ProjectRecord::new("Wisp".into(), data.join("checkout"));
     project.id = "preview-project".into();
     crate::store::save_projects(std::slice::from_ref(&project)).unwrap();
@@ -283,7 +283,7 @@ fn agent_ui_preview() {
                 .unwrap();
             cx.capture_screenshot(handle.into())
                 .unwrap()
-                .save(output.join(format!("agents-{appearance}-{width}.png")))
+                .save(output.join(format!("assistants-{appearance}-{width}.png")))
                 .unwrap();
             cx.update_window(handle.into(), |_, window, cx| {
                 workspace.update(cx, |w, cx| {
@@ -357,16 +357,22 @@ fn agent_ui_preview() {
                 .update_window(handle.into(), |_, window, cx| {
                     workspace.update(cx, |w, cx| {
                         let id = w
-                            .agents
+                            .assistants
                             .read(cx)
                             .entries
                             .first()
-                            .expect("Seed an agent fixture")
+                            .expect("Seed an assistant fixture")
                             .record
                             .id
                             .clone();
                         cx.new(|cx| {
-                            AgentSettings::new(w.agents.clone(), w.mcp.clone(), id, window, cx)
+                            AssistantSettings::new(
+                                w.assistants.clone(),
+                                w.mcp.clone(),
+                                id,
+                                window,
+                                cx,
+                            )
                         })
                     })
                 })
@@ -374,7 +380,7 @@ fn agent_ui_preview() {
             cx.update_window(handle.into(), |_, window, cx| {
                 let settings = settings.clone();
                 window.open_dialog(cx, move |d, _, _| {
-                    d.title("Agent settings")
+                    d.title("Assistant settings")
                         .w(px(720.))
                         .child(settings.clone())
                 });

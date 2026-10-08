@@ -21,25 +21,25 @@ impl Workspace {
             self.hub
                 .read(cx)
                 .spawn_context(r.harness, &r.provider, r.model.as_deref())?;
-        if let Some(id) = &r.agent_id {
-            let agent = self
-                .agents
+        if let Some(id) = &r.assistant_id {
+            let assistant = self
+                .assistants
                 .read(cx)
                 .entry_for(id)
-                .ok_or("Agent is no longer registered.")?;
-            if agent.syncing {
+                .ok_or("Assistant is no longer registered.")?;
+            if assistant.syncing {
                 return Err("Repository sync is in progress. Send again when it finishes.".into());
             }
-            if !agent.mcp.read(cx).ready() || !self.mcp.read(cx).ready() {
+            if !assistant.mcp.read(cx).ready() || !self.mcp.read(cx).ready() {
                 return Err(
                     "MCP secret values are still loading. Send again when they are ready.".into(),
                 );
             }
-            let snapshot = agent.snapshot.as_ref().ok_or_else(|| {
-                agent
+            let snapshot = assistant.snapshot.as_ref().ok_or_else(|| {
+                assistant
                     .error
                     .clone()
-                    .unwrap_or("Agent configuration is loading.".into())
+                    .unwrap_or("Assistant configuration is loading.".into())
             })?;
             let excluded = snapshot
                 .mcp
@@ -48,7 +48,7 @@ impl Workspace {
                 .map(|s| s.id.clone())
                 .collect::<Vec<_>>();
             (ctx.mcp_servers, ctx.mcp_skipped) = self.mcp.read(cx).resolved_excluding(&excluded);
-            let (own, skipped) = agent.mcp.read(cx).resolved();
+            let (own, skipped) = assistant.mcp.read(cx).resolved();
             ctx.mcp_servers.extend(own);
             ctx.mcp_skipped.extend(skipped);
             ctx.agent_context = Some(snapshot.context.clone());
@@ -128,9 +128,9 @@ impl Workspace {
         };
         self.composer
             .update(cx, |c, cx| c.set_value("", window, cx));
-        self.mark_agent_busy(session, true, cx);
+        self.mark_assistant_busy(session, true, cx);
         session.update(cx, |s, cx| s.send(text, &ctx, cx));
-        self.mark_agent_busy(session, session.read(cx).is_busy(), cx);
+        self.mark_assistant_busy(session, session.read(cx).is_busy(), cx);
     }
 
     /// Sends queued message `ix` now, steering the turn in progress.
@@ -140,9 +140,9 @@ impl Workspace {
         };
         match self.spawn_context(&session, cx) {
             Ok(ctx) => {
-                self.mark_agent_busy(&session, true, cx);
+                self.mark_assistant_busy(&session, true, cx);
                 session.update(cx, |s, cx| s.steer(ix, &ctx, cx));
-                self.mark_agent_busy(&session, session.read(cx).is_busy(), cx);
+                self.mark_assistant_busy(&session, session.read(cx).is_busy(), cx);
             }
             Err(err) => window.push_notification(err, cx),
         }
