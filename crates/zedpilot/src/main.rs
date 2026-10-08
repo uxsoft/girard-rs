@@ -32,10 +32,13 @@ mod workspace;
 
 use gpui_kit::*;
 
-actions!(zedpilot, [Quit, OpenSettings, NewTicket]);
+actions!(zedpilot, [Quit, OpenSettings, NewTicket, ToggleSidebar]);
 
 /// Opens the new-ticket dialog on the Kanban board; shown on its button.
 pub(crate) const NEW_TICKET_KEY: &str = "secondary-n";
+
+/// Collapses the sidebar to its icon rail and back (Cmd+B on macOS, Ctrl+B elsewhere).
+pub(crate) const TOGGLE_SIDEBAR_KEY: &str = "secondary-b";
 
 /// Matches the macOS bundle id and the Linux `.desktop` file, through which
 /// Wayland and X11 desktops find the app's icon.
@@ -75,6 +78,7 @@ fn main() {
                 KeyBinding::new("cmd-,", OpenSettings, None),
                 // Cmd+N on macOS, Ctrl+N elsewhere; only acts on a visible board.
                 KeyBinding::new(NEW_TICKET_KEY, NewTicket, None),
+                KeyBinding::new(TOGGLE_SIDEBAR_KEY, ToggleSidebar, None),
             ]);
             cx.set_menus(vec![Menu {
                 name: "Wisp".into(),
@@ -132,6 +136,12 @@ fn main() {
                                     workspace.update(cx, |w, cx| w.new_ticket(window, cx)).ok();
                                 })
                                 .ok();
+                        }
+                    });
+                    cx.on_action({
+                        let workspace = workspace.clone();
+                        move |_: &ToggleSidebar, cx| {
+                            workspace.update(cx, |w, cx| w.toggle_sidebar(cx)).ok();
                         }
                     });
                     cx.on_action(move |_: &OpenSettings, cx| {

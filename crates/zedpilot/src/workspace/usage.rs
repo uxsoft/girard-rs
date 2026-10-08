@@ -240,38 +240,42 @@ impl Workspace {
             );
         }
         row.when(has_providers, |row| row.child(logos))
+            .child(self.appearance_button(theme))
+            .child(self.settings_button(cx))
+    }
+
+    pub(super) fn appearance_button(&self, theme: &Theme) -> impl IntoElement {
+        crate::design::button("appearance-toggle")
+            .accessibility_label("Switch appearance")
             .child(
-                crate::design::button("appearance-toggle")
-                    .accessibility_label("Switch appearance")
-                    .child(
-                        Icon::new(if theme.is_dark() {
-                            Lucide::Sun
-                        } else {
-                            Lucide::Moon
-                        })
-                        .size(px(design::FOOTER_ICON)),
-                    )
-                    .w(px(design::CONTROL))
-                    .p_0()
-                    .small()
-                    .ghost()
-                    .tooltip(if theme.is_dark() {
-                        "Switch to light mode"
-                    } else {
-                        "Switch to dark mode"
-                    })
-                    .on_click(|_, window, cx| design::toggle_appearance(window, cx)),
+                Icon::new(if theme.is_dark() {
+                    Lucide::Sun
+                } else {
+                    Lucide::Moon
+                })
+                .size(px(design::FOOTER_ICON)),
             )
-            .child(
-                crate::design::button("settings")
-                    .accessibility_label("Settings")
-                    .child(Icon::new(IconName::Settings).size(px(design::FOOTER_ICON)))
-                    .w(px(design::CONTROL))
-                    .p_0()
-                    .small()
-                    .ghost()
-                    .tooltip("Settings (⌘,)")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
-            )
+            .w(px(design::CONTROL))
+            .p_0()
+            .small()
+            .ghost()
+            .tooltip(if theme.is_dark() {
+                "Switch to light mode"
+            } else {
+                "Switch to dark mode"
+            })
+            .on_click(|_, window, cx| design::toggle_appearance(window, cx))
+    }
+
+    pub(super) fn settings_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::design::button("settings")
+            .accessibility_label("Settings")
+            .child(Icon::new(IconName::Settings).size(px(design::FOOTER_ICON)))
+            .w(px(design::CONTROL))
+            .p_0()
+            .small()
+            .ghost()
+            .tooltip("Settings (⌘,)")
+            .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)))
     }
 }

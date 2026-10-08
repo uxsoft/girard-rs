@@ -1,7 +1,94 @@
 use super::*;
 
+/// What the sidebar shows for an agent, in the full list and on the rail.
+struct AgentRow {
+    id: String,
+    session: Option<Entity<Session>>,
+    name: String,
+    icon: Option<PathBuf>,
+    active: bool,
+    status: Status,
+    has_error: bool,
+    detail: String,
+}
+
+fn agent_icon(icon: Option<PathBuf>) -> AnyElement {
+    match icon {
+        Some(path) => img(path).size(px(24.)).flex_shrink_0().into_any_element(),
+        None => Icon::new(Lucide::Bot).size(px(24.)).into_any_element(),
+    }
+}
+
 impl Workspace {
-    pub(super) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn agent_rows(&self, cx: &App) -> Vec<AgentRow> {
+        self.agents
+            .read(cx)
+            .entries
+            .iter()
+            .map(|e| {
+                let session = self
+                    .sessions
+                    .iter()
+                    .find(|s| s.read(cx).id() == e.record.session_id)
+                    .cloned();
+                let snapshot = e.snapshot.as_ref();
+                AgentRow {
+                    id: e.record.id.clone(),
+                    name: snapshot
+                        .map(|s| s.config.name.clone())
+                        .unwrap_or_else(|| "Loading agent…".into()),
+                    icon: snapshot.and_then(|s| s.icon.clone()),
+                    active: session
+                        .as_ref()
+                        .is_some_and(|s| self.active.as_ref() == Some(s)),
+                    status: session
+                        .as_ref()
+                        .map(|s| s.read(cx).status())
+                        .unwrap_or(Status::Idle),
+                    has_error: e.error.is_some()
+                        || snapshot.is_some_and(|s| s.icon_error.is_some()),
+                    detail: e
+                        .error
+                        .clone()
+                        .or_else(|| snapshot.and_then(|s| s.icon_error.clone()))
+                        .unwrap_or_else(|| e.sync_status.clone()),
+                    session,
+                }
+            })
+            .collect()
+    }
+
+    fn sidebar_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let collapsed = self.settings.sidebar_collapsed;
+        crate::design::compact_button("sidebar-toggle")
+            .icon(if collapsed {
+                IconName::PanelLeftOpen
+            } else {
+                IconName::PanelLeftClose
+            })
+            .small()
+            .ghost()
+            .accessibility_label(if collapsed {
+                "Expand sidebar"
+            } else {
+                "Collapse sidebar"
+            })
+            .tooltip_with_action(
+                if collapsed {
+                    "Expand sidebar"
+                } else {
+                    "Collapse sidebar"
+                },
+                &crate::ToggleSidebar,
+                None,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
+    }
+
+    pub(super) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.settings.sidebar_collapsed {
+            return self.render_sidebar_rail(cx);
+        }
         let theme = cx.theme().clone();
         let section = |label: &str| {
             h_flex()
@@ -9,7 +96,7 @@ impl Workspace {
                 .px_2()
                 .items_center()
                 .justify_between()
-                .text_xs()
+                .text_sm()
                 .font_medium()
                 .text_color(theme.muted_foreground)
                 .child(label.to_string())
@@ -57,46 +144,21 @@ impl Workspace {
                     ),
             ),
         );
-        let entries: Vec<_> = self
-            .agents
-            .read(cx)
-            .entries
-            .iter()
-            .map(|e| {
-                (
-                    e.record.id.clone(),
-                    e.record.session_id.clone(),
-                    e.snapshot.clone(),
-                    e.error.clone(),
-                    e.sync_status.clone(),
-                )
-            })
-            .collect();
+        let entries = self.agent_rows(cx);
         if entries.is_empty() {
             list = list.child(hint("Pick a repository to create an agent"));
         }
-        for (id, session_id, snapshot, error, sync_status) in entries {
-            let session = self
-                .sessions
-                .iter()
-                .find(|s| s.read(cx).id() == session_id)
-                .cloned();
-            let name = snapshot
-                .as_ref()
-                .map(|s| s.config.name.clone())
-                .unwrap_or_else(|| "Loading agent…".into());
-            let active = session
-                .as_ref()
-                .is_some_and(|s| self.active.as_ref() == Some(s));
-            let status = session
-                .as_ref()
-                .map(|s| s.read(cx).status())
-                .unwrap_or(Status::Idle);
-            let has_error =
-                error.is_some() || snapshot.as_ref().is_some_and(|s| s.icon_error.is_some());
-            let detail = error
-                .or_else(|| snapshot.as_ref().and_then(|s| s.icon_error.clone()))
-                .unwrap_or(sync_status);
+        for AgentRow {
+            id,
+            session,
+            name,
+            icon,
+            active,
+            status,
+            has_error,
+            detail,
+        } in entries
+        {
             let settings_id = id.clone();
             let agent_tooltip = format!("{name} · {detail}");
             list = list.child(
@@ -116,18 +178,8 @@ impl Workspace {
                     .when(!active, |d| {
                         d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
                     })
-                    .child(match snapshot.and_then(|s| s.icon) {
-                        Some(path) => img(path).size(px(24.)).flex_shrink_0().into_any_element(),
-                        None => Icon::new(Lucide::Bot).size(px(24.)).into_any_element(),
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_sm()
-                            .truncate()
-                            .child(name.clone()),
-                    )
+                    .child(agent_icon(icon))
+                    .child(div().flex_1().min_w_0().text_sm().truncate().child(name))
                     .child(
                         div()
                             .w(px(44.))
@@ -225,10 +277,12 @@ impl Workspace {
             .child(
                 h_flex()
                     .px_3()
-                    .py_2()
+                    .py_2p5()
                     .gap_2()
-                    .child(app_logo(px(20.)))
-                    .child(div().font_semibold().child("Wisp")),
+                    .items_center()
+                    .child(app_logo(px(design::HEADER_LOGO)))
+                    .child(div().flex_1().text_lg().font_semibold().child("Wisp"))
+                    .child(self.sidebar_toggle(cx)),
             )
             .child(
                 div()
@@ -240,6 +294,135 @@ impl Workspace {
             )
             .children(self.render_active_usage(&theme, cx))
             .child(self.render_sidebar_footer(&theme, cx))
+            .into_any_element()
+    }
+
+    /// The collapsed sidebar: agents and projects as icons, names in tooltips.
+    fn render_sidebar_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let brand = design::brand(cx);
+        let tile = |id: SharedString, tooltip: String, active: bool| {
+            div()
+                .id(id)
+                .relative()
+                .size(px(design::CONTROL + 4.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(theme.radius)
+                .cursor_pointer()
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+                })
+                .when(active, |d| d.bg(theme.sidebar_accent))
+                .when(!active, |d| {
+                    d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
+                })
+        };
+
+        let mut list = v_flex().items_center().gap_1().py_2();
+        for row in self.agent_rows(cx) {
+            let dot = if row.status == Status::Error || row.has_error {
+                Some(theme.danger)
+            } else if matches!(row.status, Status::Working | Status::NeedsInput) {
+                Some(brand.accent)
+            } else {
+                None
+            };
+            let session = row.session;
+            list = list.child(
+                tile(
+                    SharedString::from(format!("rail-agent-{}", row.id)),
+                    format!("{} · {}", row.name, row.detail),
+                    row.active,
+                )
+                .child(agent_icon(row.icon))
+                .when_some(dot, |d, color| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top(px(3.))
+                            .right(px(3.))
+                            .size(px(7.))
+                            .rounded_full()
+                            .bg(color),
+                    )
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(session) = &session {
+                        this.activate(session.clone(), window, cx);
+                    }
+                })),
+            );
+        }
+        let mut projects = self.projects.clone();
+        projects.sort_by_key(|p| p.name.to_lowercase());
+        if !projects.is_empty() {
+            list = list.child(
+                div()
+                    .w(px(design::CONTROL))
+                    .h(px(1.))
+                    .my_1()
+                    .bg(theme.sidebar_border),
+            );
+        }
+        for project in projects {
+            let active = self.settings.active_board.as_deref() == Some(&project.id);
+            let id = project.id.clone();
+            list = list.child(
+                tile(
+                    SharedString::from(format!("rail-project-{id}")),
+                    project.name.clone(),
+                    active,
+                )
+                .child(
+                    Icon::new(IconName::FolderClosed)
+                        .size(px(design::FOOTER_ICON))
+                        .text_color(theme.muted_foreground),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.open_board(&id, cx))),
+            );
+        }
+
+        v_flex()
+            .w(px(design::SIDEBAR_RAIL))
+            .h_full()
+            .flex_shrink_0()
+            .items_center()
+            .bg(theme.sidebar)
+            .text_color(theme.sidebar_foreground)
+            .border_r_1()
+            .border_color(theme.sidebar_border)
+            .child(
+                v_flex()
+                    .items_center()
+                    .gap_2()
+                    .py_2p5()
+                    .child(app_logo(px(design::HEADER_LOGO)))
+                    .child(self.sidebar_toggle(cx)),
+            )
+            .child(
+                div()
+                    .id("session-rail")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scrollbar()
+                    .child(list),
+            )
+            .child(
+                v_flex()
+                    .w_full()
+                    .items_center()
+                    .gap_0p5()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(theme.sidebar_border)
+                    .child(self.appearance_button(&theme))
+                    .child(self.settings_button(cx)),
+            )
+            .into_any_element()
     }
 
     /// The actions offered for a project, both in its `⋯` menu and on right-click.
