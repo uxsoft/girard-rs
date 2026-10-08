@@ -19,10 +19,6 @@ impl Render for CanvasResize {
     }
 }
 
-/// Width of the grab band at the canvas's leading edge: the handle's 1px
-/// line plus its 4px inner padding.
-const RESIZE_BAND: f32 = 5.;
-
 /// Where a canvas drag to `width` px from the window's right edge lands;
 /// `None` hides the canvas.
 fn dragged_canvas_width(width: f32) -> Option<f32> {
@@ -131,37 +127,15 @@ impl Workspace {
     /// The draggable leading edge; a double-click restores the default width.
     fn canvas_resize_handle(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let workspace = cx.entity().downgrade();
-        // The handle occludes, so its ancestors never see the double-click;
-        // listen at the window instead, within the handle's band.
-        let reset = canvas(
-            |_, _, _| {},
-            move |bounds, _, window, _| {
-                window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
-                    if phase.bubble()
-                        && event.button == MouseButton::Left
-                        && event.click_count == 2
-                        && bounds.contains(&event.position)
-                    {
-                        workspace
-                            .update(cx, |this, cx| this.reset_canvas_width(cx))
-                            .ok();
-                    }
-                });
+        resize_band::resize_band(
+            "canvas-resize",
+            base::HandleEdge::Leading,
+            CanvasResize,
+            move |cx| {
+                workspace
+                    .update(cx, |this, cx| this.reset_canvas_width(cx))
+                    .ok();
             },
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .h_full()
-        .w(px(RESIZE_BAND));
-        div().child(reset).child(
-            base::resize_handle("canvas-resize", Axis::Horizontal)
-                .with_appearance(gpui_kit::component::resize_handle_appearance())
-                .inside(base::HandleEdge::Leading)
-                .on_drag(CanvasResize, |_, _, _, cx| {
-                    cx.stop_propagation();
-                    cx.new(|_| CanvasResize)
-                }),
         )
     }
 
@@ -295,8 +269,6 @@ impl Workspace {
                 .w(px(self.canvas_width()))
                 .h_full()
                 .flex_shrink_0()
-                .border_l_1()
-                .border_color(theme.border)
                 .bg(theme.background)
                 .child(header)
                 .child(body)

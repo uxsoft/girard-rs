@@ -1,6 +1,6 @@
 //! The main window: session sidebar, transcript and composer.
 
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{collections::HashMap, path::PathBuf, rc::Rc, sync::Arc};
 
 use agent_core::{HarnessKind, SlashCommand};
 use gpui_kit::assets::IconName as Lucide;
@@ -439,24 +439,30 @@ impl Render for Workspace {
                 h_flex()
                     .flex_1()
                     .min_h_0()
+                    // Resize handles carry their payload as an `Rc`.
                     .on_drag_move(cx.listener(
-                        |this, event: &DragMoveEvent<sidebar::SidebarResize>, window, cx| {
+                        |this, event: &DragMoveEvent<Rc<sidebar::SidebarResize>>, window, cx| {
                             let pointer = event.event.position.x - event.bounds.left();
                             this.resize_sidebar(f32::from(pointer), window, cx)
                         },
                     ))
-                    .on_drop(
-                        cx.listener(|this, _: &sidebar::SidebarResize, _, _| this.save_settings()),
-                    )
+                    .on_drop(cx.listener(|this, _: &Rc<sidebar::SidebarResize>, _, _| {
+                        this.save_settings()
+                    }))
                     .on_drag_move(cx.listener(
-                        |this, event: &DragMoveEvent<canvas_panel::CanvasResize>, window, cx| {
+                        |this,
+                         event: &DragMoveEvent<Rc<canvas_panel::CanvasResize>>,
+                         window,
+                         cx| {
                             let width = event.bounds.right() - event.event.position.x;
                             this.resize_canvas(f32::from(width), window, cx)
                         },
                     ))
-                    .on_drop(cx.listener(|this, _: &canvas_panel::CanvasResize, _, _| {
-                        this.save_settings()
-                    }))
+                    .on_drop(
+                        cx.listener(|this, _: &Rc<canvas_panel::CanvasResize>, _, _| {
+                            this.save_settings()
+                        }),
+                    )
                     .child(self.render_sidebar(cx))
                     .child(self.render_main(cx))
                     .children(self.render_canvas(cx)),
@@ -507,6 +513,7 @@ mod canvas_panel;
 mod composer;
 mod main_view;
 mod projects;
+mod resize_band;
 mod selection;
 mod sidebar;
 
