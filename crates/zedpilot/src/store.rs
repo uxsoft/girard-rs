@@ -297,6 +297,9 @@ pub struct Settings {
     /// The sidebar is shrunk to its icon rail.
     #[serde(default)]
     pub sidebar_collapsed: bool,
+    /// Dragged sidebar width; `None` is the default.
+    #[serde(default)]
+    pub sidebar_width: Option<f32>,
     /// The most recent slash-command list per harness, shown until the
     /// active session's own process reports one.
     #[serde(default)]
@@ -600,14 +603,18 @@ mod tests {
     fn sidebar_collapsed_persists_and_defaults_to_expanded() {
         let legacy: Settings = serde_json::from_str(r#"{"last_model":null}"#).unwrap();
         assert!(!legacy.sidebar_collapsed);
+        assert_eq!(legacy.sidebar_width, None);
         let temp = tempfile::tempdir().unwrap();
         let _data = TestDataDir::new(temp.path().to_path_buf());
         save_settings(&Settings {
             sidebar_collapsed: true,
+            sidebar_width: Some(320.),
             ..Settings::default()
         })
         .unwrap();
-        assert!(load_settings().sidebar_collapsed);
+        let loaded = load_settings();
+        assert!(loaded.sidebar_collapsed);
+        assert_eq!(loaded.sidebar_width, Some(320.));
     }
 
     fn session(cwd: &str, project_id: Option<&str>) -> SessionRecord {

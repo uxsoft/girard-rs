@@ -12,6 +12,27 @@ struct AgentRow {
     detail: String,
 }
 
+/// The payload a sidebar edge drag carries; the handle itself is the
+/// affordance, so it draws nothing.
+#[derive(Clone)]
+pub(super) struct SidebarResize;
+
+impl Render for SidebarResize {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+/// Width of the grab band at the sidebar's trailing edge: the handle's 1px
+/// line plus its 4px inner padding.
+const RESIZE_BAND: f32 = 5.;
+
+/// Where a sidebar drag to `pointer` px lands; `None` snaps to the rail.
+fn dragged_sidebar_width(pointer: f32) -> Option<f32> {
+    (pointer >= (design::SIDEBAR_RAIL + design::SIDEBAR_MIN_WIDTH) / 2.)
+        .then(|| pointer.clamp(design::SIDEBAR_MIN_WIDTH, design::SIDEBAR_MAX_WIDTH))
+}
+
 fn agent_icon(icon: Option<PathBuf>) -> AnyElement {
     match icon {
         Some(path) => img(path).size(px(24.)).flex_shrink_0().into_any_element(),
@@ -20,6 +41,78 @@ fn agent_icon(icon: Option<PathBuf>) -> AnyElement {
 }
 
 impl Workspace {
+    fn sidebar_width(&self) -> f32 {
+        self.settings
+            .sidebar_width
+            .unwrap_or(design::SIDEBAR_WIDTH)
+            .clamp(design::SIDEBAR_MIN_WIDTH, design::SIDEBAR_MAX_WIDTH)
+    }
+
+    /// Follows an edge drag to `pointer` px from the sidebar's left edge,
+    /// snapping to the rail when narrow; saved on drop.
+    pub(super) fn resize_sidebar(
+        &mut self,
+        pointer: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if cx.active_drag_cursor_style() != Some(CursorStyle::ResizeLeftRight) {
+            cx.set_active_drag_cursor_style(CursorStyle::ResizeLeftRight, window);
+        }
+        let (collapsed, width) = match dragged_sidebar_width(pointer) {
+            Some(width) => (false, Some(width)),
+            None => (true, self.settings.sidebar_width),
+        };
+        if (collapsed, width) != (self.settings.sidebar_collapsed, self.settings.sidebar_width) {
+            self.settings.sidebar_collapsed = collapsed;
+            self.settings.sidebar_width = width;
+            cx.notify();
+        }
+    }
+
+    fn reset_sidebar_width(&mut self, cx: &mut Context<Self>) {
+        self.settings.sidebar_width = None;
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// The draggable trailing edge; a double-click restores the default width.
+    fn sidebar_resize_handle(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let workspace = cx.entity().downgrade();
+        // The handle occludes, so its ancestors never see the double-click;
+        // listen at the window instead, within the handle's band.
+        let reset = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
+                    if phase.bubble()
+                        && event.button == MouseButton::Left
+                        && event.click_count == 2
+                        && bounds.contains(&event.position)
+                    {
+                        workspace
+                            .update(cx, |this, cx| this.reset_sidebar_width(cx))
+                            .ok();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .right_0()
+        .h_full()
+        .w(px(RESIZE_BAND));
+        div().child(reset).child(
+            base::resize_handle("sidebar-resize", Axis::Horizontal)
+                .with_appearance(gpui_kit::component::resize_handle_appearance())
+                .inside(base::HandleEdge::Trailing)
+                .on_drag(SidebarResize, |_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.new(|_| SidebarResize)
+                }),
+        )
+    }
+
     fn agent_rows(&self, cx: &App) -> Vec<AgentRow> {
         self.agents
             .read(cx)
@@ -268,13 +361,12 @@ impl Workspace {
         }
 
         v_flex()
-            .w(px(design::SIDEBAR_WIDTH))
+            .relative()
+            .w(px(self.sidebar_width()))
             .h_full()
             .flex_shrink_0()
             .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
-            .border_r_1()
-            .border_color(theme.sidebar_border)
             .child(
                 h_flex()
                     .px_3()
@@ -295,6 +387,7 @@ impl Workspace {
             )
             .children(self.render_active_usage(&theme, cx))
             .child(self.render_sidebar_footer(&theme, cx))
+            .child(self.sidebar_resize_handle(cx))
             .into_any_element()
     }
 
@@ -718,5 +811,18 @@ impl Workspace {
                 move |this, _, window, cx| this.activate(session.clone(), window, cx)
             }))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn dragged_width_clamps_and_snaps_to_the_rail() {
+        assert_eq!(dragged_sidebar_width(100.), None);
+        assert_eq!(dragged_sidebar_width(150.), Some(design::SIDEBAR_MIN_WIDTH));
+        assert_eq!(dragged_sidebar_width(320.), Some(320.));
+        assert_eq!(dragged_sidebar_width(900.), Some(design::SIDEBAR_MAX_WIDTH));
     }
 }
