@@ -125,6 +125,7 @@ impl Workspace {
 
         let header = h_flex()
             .flex_wrap()
+            .min_h(px(crate::design::HEADER_HEIGHT))
             .px_4()
             .py_2()
             .gap_3()
@@ -185,7 +186,8 @@ impl Workspace {
             )
             .when_some(ticket, |header, ticket| {
                 header.child(self.ticket_activity_badge(ticket, cx))
-            });
+            })
+            .child(self.canvas_toggle(cx));
 
         let transcript = chat::transcript(&session);
 

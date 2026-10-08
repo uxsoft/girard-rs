@@ -15,7 +15,13 @@ pub const SIDEBAR_MIN_WIDTH: f32 = 220.;
 pub const SIDEBAR_MAX_WIDTH: f32 = 480.;
 pub const SIDEBAR_FOOTER: f32 = 64.;
 pub const SIDEBAR_RAIL: f32 = 56.;
+pub const CANVAS_WIDTH: f32 = 420.;
+pub const CANVAS_MIN_WIDTH: f32 = 320.;
+pub const CANVAS_MAX_WIDTH: f32 = 760.;
 pub const HEADER_LOGO: f32 = 28.;
+/// Minimum height of the session, board and canvas headers, so their
+/// hairlines line up side by side.
+pub const HEADER_HEIGHT: f32 = 60.;
 pub const FOOTER_ICON: f32 = 20.;
 pub const ROW_ICON: f32 = 16.;
 /// Inset of project child rows before their status slot; with the 16px slot

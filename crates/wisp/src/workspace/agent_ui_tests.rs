@@ -484,3 +484,139 @@ fn wisp_tools_ui_preview() {
         .unwrap();
     }
 }
+
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/canvas-ui-test"]
+fn canvas_ui_preview() {
+    use crate::{canvas::CanvasTool, session::Session, store};
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/canvas-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Canvas preview".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(1240.), px(820.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                view.update(cx, |w, cx| {
+                    let mut record =
+                        store::SessionRecord::new(&project, store::SessionDefaults::default());
+                    record.project_master = true;
+                    record.title = "Master".into();
+                    let session = cx.new(|cx| Session::new(record, cx));
+                    w.sessions.push(session.clone());
+                    w.active = Some(session);
+                    w.settings.active_board = None;
+                    w.settings.canvas_tabs.clear();
+                    w.settings.canvas_open = false;
+                    cx.notify();
+                });
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        let shot = |cx: &mut HeadlessAppContext, name: &str| {
+            // Headless windows draw only on request: render until the tab
+            // indicator's spring settles.
+            for _ in 0..10 {
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.advance_clock(Duration::from_millis(100));
+            }
+            cx.run_until_parked();
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        };
+        let tabs = |cx: &mut HeadlessAppContext| {
+            cx.update(|cx| {
+                workspace
+                    .read(cx)
+                    .settings
+                    .canvas_tabs
+                    .get(&project.id)
+                    .cloned()
+                    .unwrap_or_default()
+            })
+        };
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("canvas-toggle", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(cx.update(|cx| workspace.read(cx).settings.canvas_open));
+        shot(&mut cx, "empty");
+
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("canvas-empty-Diff", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("canvas-add-tab", cx);
+        })
+        .unwrap();
+        shot(&mut cx, "menu");
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.within("popup-menu").click(3usize, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let state = tabs(&mut cx);
+        assert_eq!(
+            state.tabs.iter().map(|t| t.tool).collect::<Vec<_>>(),
+            [CanvasTool::Diff, CanvasTool::Browser]
+        );
+        assert_eq!(state.active_tab().unwrap().tool, CanvasTool::Browser);
+        shot(&mut cx, "tabs");
+
+        let browser = state.tabs[1].id.clone();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(
+                gpui_kit::ElementId::Name(format!("canvas-close-{browser}").into()),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let state = tabs(&mut cx);
+        assert_eq!(state.tabs.len(), 1);
+        assert_eq!(state.active_tab().unwrap().tool, CanvasTool::Diff);
+        shot(&mut cx, "closed");
+
+        cx.update(|cx| {
+            workspace.update(cx, |w, cx| w.open_board(&project.id, cx));
+        });
+        shot(&mut cx, "board");
+        assert_eq!(tabs(&mut cx).tabs.len(), 1);
+
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("canvas-toggle", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(!cx.update(|cx| workspace.read(cx).settings.canvas_open));
+        shot(&mut cx, "hidden");
+    }
+}

@@ -447,8 +447,18 @@ impl Render for Workspace {
                     .on_drop(
                         cx.listener(|this, _: &sidebar::SidebarResize, _, _| this.save_settings()),
                     )
+                    .on_drag_move(cx.listener(
+                        |this, event: &DragMoveEvent<canvas_panel::CanvasResize>, window, cx| {
+                            let width = event.bounds.right() - event.event.position.x;
+                            this.resize_canvas(f32::from(width), window, cx)
+                        },
+                    ))
+                    .on_drop(cx.listener(|this, _: &canvas_panel::CanvasResize, _, _| {
+                        this.save_settings()
+                    }))
                     .child(self.render_sidebar(cx))
-                    .child(self.render_main(cx)),
+                    .child(self.render_main(cx))
+                    .children(self.render_canvas(cx)),
             ),
         )
     }
@@ -492,6 +502,7 @@ impl Workspace {
 mod agent_integration;
 #[cfg(all(test, target_os = "linux"))]
 mod agent_ui_tests;
+mod canvas_panel;
 mod composer;
 mod main_view;
 mod projects;

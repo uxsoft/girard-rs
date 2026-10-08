@@ -1,6 +1,9 @@
 //! The keyboard shortcuts listed on the Shortcuts tab of the settings dialog.
 
-use crate::{NEW_TICKET_KEY, OPEN_KANBAN_KEY, OPEN_SETTINGS_KEY, QUIT_KEY, TOGGLE_SIDEBAR_KEY};
+use crate::{
+    NEW_TICKET_KEY, OPEN_KANBAN_KEY, OPEN_SETTINGS_KEY, QUIT_KEY, TOGGLE_CANVAS_KEY,
+    TOGGLE_SIDEBAR_KEY,
+};
 
 pub(crate) struct Shortcut {
     /// Keystrokes in `Keystroke::parse` syntax; several are alternatives.
@@ -19,6 +22,7 @@ pub(crate) const GROUPS: &[(&str, &[Shortcut])] = &[
             shortcut(&[OPEN_SETTINGS_KEY], "Open settings"),
             shortcut(&[QUIT_KEY], "Quit Wisp"),
             shortcut(&[TOGGLE_SIDEBAR_KEY], "Collapse or expand the sidebar"),
+            shortcut(&[TOGGLE_CANVAS_KEY], "Show or hide the canvas"),
         ],
     ),
     (

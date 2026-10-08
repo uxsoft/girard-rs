@@ -4,6 +4,7 @@
 mod agent_settings;
 mod agents;
 mod assets;
+mod canvas;
 mod chat;
 mod clone_dialog;
 mod commands;
@@ -38,7 +39,14 @@ use gpui_kit::*;
 
 actions!(
     wisp,
-    [Quit, OpenSettings, NewTicket, OpenKanban, ToggleSidebar]
+    [
+        Quit,
+        OpenSettings,
+        NewTicket,
+        OpenKanban,
+        ToggleSidebar,
+        ToggleCanvas
+    ]
 );
 
 /// Quits the app.
@@ -53,6 +61,8 @@ pub(crate) const OPEN_KANBAN_KEY: &str = "secondary-k";
 
 /// Collapses the sidebar to its icon rail and back (Cmd+B on macOS, Ctrl+B elsewhere).
 pub(crate) const TOGGLE_SIDEBAR_KEY: &str = "secondary-b";
+/// Shows or hides the canvas (Cmd+Shift+B on macOS, Ctrl+Shift+B elsewhere).
+pub(crate) const TOGGLE_CANVAS_KEY: &str = "secondary-shift-b";
 
 /// Matches the macOS bundle id and the Linux `.desktop` file, through which
 /// Wayland and X11 desktops find the app's icon.
@@ -96,6 +106,7 @@ fn main() {
                 // Cmd+K on macOS, Ctrl+K elsewhere; only acts in a project conversation.
                 KeyBinding::new(OPEN_KANBAN_KEY, OpenKanban, None),
                 KeyBinding::new(TOGGLE_SIDEBAR_KEY, ToggleSidebar, None),
+                KeyBinding::new(TOGGLE_CANVAS_KEY, ToggleCanvas, None),
             ]);
             cx.set_menus(vec![Menu {
                 name: "Wisp".into(),
@@ -172,6 +183,12 @@ fn main() {
                         let workspace = workspace.clone();
                         move |_: &ToggleSidebar, cx| {
                             workspace.update(cx, |w, cx| w.toggle_sidebar(cx)).ok();
+                        }
+                    });
+                    cx.on_action({
+                        let workspace = workspace.clone();
+                        move |_: &ToggleCanvas, cx| {
+                            workspace.update(cx, |w, cx| w.toggle_canvas(cx)).ok();
                         }
                     });
                     cx.on_action(move |_: &OpenSettings, cx| {

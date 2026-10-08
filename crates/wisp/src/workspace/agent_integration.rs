@@ -283,6 +283,7 @@ impl Workspace {
                         s.update(cx, |s, cx| s.stop(cx));
                         if let Err(e) = this.agents.update(cx, |h, cx| h.remove(&id, cx)) { window.push_notification(format!("Cannot remove agent: {e:#}"), cx); return; }
                         this.sessions.retain(|candidate| candidate != &s);
+                        this.forget_canvas_tabs(&format!("agent:{id}"));
                         if this.active.as_ref() == Some(&s) {
                             this.active = None;
                             this.settings.active_session = None;
