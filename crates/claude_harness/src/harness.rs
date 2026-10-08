@@ -29,6 +29,11 @@ impl Harness for ClaudeHarness {
             .collect()
     }
 
+    /// New chats and tickets let Claude Code's classifier review risky actions.
+    fn default_mode(&self) -> String {
+        PermissionMode::Auto.cli_value().into()
+    }
+
     fn normalize_mode(&self, mode: &str) -> String {
         PermissionMode::parse(mode)
             .unwrap_or_default()
@@ -183,5 +188,16 @@ impl AgentProcess for ClaudeProcess {
 
     fn kill(&self) {
         ClaudeProcess::kill(self);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_to_auto_mode() {
+        assert_eq!(ClaudeHarness.default_mode(), "auto");
+        assert_eq!(ClaudeHarness.normalize_mode("bogus"), "manual");
     }
 }

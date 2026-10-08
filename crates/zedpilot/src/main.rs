@@ -29,7 +29,10 @@ mod workspace;
 
 use gpui_kit::*;
 
-actions!(zedpilot, [Quit, OpenSettings]);
+actions!(zedpilot, [Quit, OpenSettings, NewTicket]);
+
+/// Opens the new-ticket dialog on the Kanban board; shown on its button.
+pub(crate) const NEW_TICKET_KEY: &str = "secondary-n";
 
 /// Matches the macOS bundle id and the Linux `.desktop` file, through which
 /// Wayland and X11 desktops find the app's icon.
@@ -66,6 +69,8 @@ fn main() {
             cx.bind_keys([
                 KeyBinding::new("cmd-q", Quit, None),
                 KeyBinding::new("cmd-,", OpenSettings, None),
+                // Cmd+N on macOS, Ctrl+N elsewhere; only acts on a visible board.
+                KeyBinding::new(NEW_TICKET_KEY, NewTicket, None),
             ]);
             cx.set_menus(vec![Menu {
                 name: "Wisp".into(),
@@ -114,6 +119,17 @@ fn main() {
                             .ok();
                     }
                     let workspace = workspace.downgrade();
+                    cx.on_action({
+                        let workspace = workspace.clone();
+                        move |_: &NewTicket, cx| {
+                            let workspace = workspace.clone();
+                            window
+                                .update(cx, |_, window, cx| {
+                                    workspace.update(cx, |w, cx| w.new_ticket(window, cx)).ok();
+                                })
+                                .ok();
+                        }
+                    });
                     cx.on_action(move |_: &OpenSettings, cx| {
                         let workspace = workspace.clone();
                         window
