@@ -30,7 +30,7 @@ On upgrade, existing metadata is backed up under `backups/pre-kanban.json` in th
 
 ## Persistent agents
 
-The **Agents** section contains long-lived assistants, each with one persistent chat and a dedicated Git repository. Click **+** to select a repository from your signed-in GitHub CLI account or clone a repository URL. The agent runs in its checkout under the app data directory.
+The **Agents** section contains long-lived assistants, each with one persistent chat and a dedicated Git repository. Click **+** to select a repository from your signed-in GitHub CLI account or clone a repository URL. Agent checkouts default to `~/.wisp/agents` (or `<ZEDPILOT_DATA_DIR>/agents` when overridden); you can choose another location.
 
 The repository holds the agent's portable identity and knowledge:
 
@@ -111,8 +111,10 @@ Through the gateway, Claude Code is configured with a private `--settings` file 
 |---|---|
 | `ZEDPILOT_CLAUDE_PATH` / `ZEDPILOT_CODEX_PATH` / `ZEDPILOT_COPILOT_PATH` | Paths to the harness binaries (otherwise PATH and common mise/npm/native install locations are searched). |
 | `ZEDPILOT_GITHUB_TOKEN` | GitHub OAuth token to use instead of the keychain (must be a Copilot-enabled token from the device flow). |
-| `ZEDPILOT_DATA_DIR` | Where sessions, settings and endpoints are stored (default: OS data dir + `/zedpilot`). |
+| `ZEDPILOT_DATA_DIR` | Overrides the directory for all Wisp config and app data (default: `~/.wisp`). |
 | `RUST_LOG` | Log filter, e.g. `zedpilot=debug,providers=debug,copilot_proxy=debug`. |
+
+Wisp stores settings, providers, MCP configuration, agents, sessions, tickets, worktrees, images, caches, runtime files, and logs under `~/.wisp`. If the home directory cannot be resolved, it uses `<temp_dir>/.wisp`. Existing data in the previous OS data directory (`zedpilot`) is not migrated or read automatically; the new default starts with fresh state. Set `ZEDPILOT_DATA_DIR` to the old directory to continue using it.
 
 ## Development
 

@@ -157,6 +157,11 @@ impl AgentProcess for ClaudeProcess {
         true
     }
 
+    fn request_context_usage(&self) -> bool {
+        ClaudeProcess::request_context_usage(self);
+        true
+    }
+
     fn kill(&self) {
         ClaudeProcess::kill(self);
     }

@@ -22,3 +22,18 @@ pub(super) fn save_registry(records: &[AgentRecord]) -> Result<()> {
         &serde_json::to_vec_pretty(records)?,
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{read_registry, save_registry};
+    use crate::store;
+
+    #[test]
+    fn registry_uses_selected_app_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let _guard = store::TestDataDir::new(temp.path().to_path_buf());
+        save_registry(&[]).unwrap();
+        assert!(temp.path().join("agents.json").is_file());
+        assert!(read_registry().unwrap().is_empty());
+    }
+}

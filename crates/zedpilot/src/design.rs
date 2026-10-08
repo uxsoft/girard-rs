@@ -150,6 +150,23 @@ pub fn brand(cx: &App) -> Brand {
     }
 }
 
+/// Light and dark fills for categories in data views such as the context
+/// window grid. Orange stays reserved for live state.
+const CATEGORY_COLORS: [(u32, u32); 6] = [
+    (0x3B6FD8, 0x6E9BFF),
+    (0x138A7E, 0x4CC7B8),
+    (0x7A52C7, 0xA98BF0),
+    (0xC2417A, 0xF07AAE),
+    (0x7A7A1E, 0xC4C45A),
+    (0x5A6B85, 0x93A3BD),
+];
+
+/// The fill for the `ix`th category, repeating after six.
+pub fn category_color(ix: usize, cx: &App) -> Hsla {
+    let (light, dark) = CATEGORY_COLORS[ix % CATEGORY_COLORS.len()];
+    rgb(if cx.theme().is_dark() { dark } else { light }).into()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
