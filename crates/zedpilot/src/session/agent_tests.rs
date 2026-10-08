@@ -103,6 +103,8 @@ struct Observed {
     messages: Vec<String>,
     kills: usize,
     accepts_steering: bool,
+    /// Mode switches and permission answers, in the order they were sent.
+    controls: Vec<String>,
 }
 struct FakeHarness(HarnessKind, Arc<Mutex<Observed>>);
 struct FakeProcess(
@@ -121,9 +123,21 @@ impl AgentProcess for FakeProcess {
         observed.messages.push(text.into());
         true
     }
-    fn respond_permission(&self, _: &str, _: PermissionDecision) {}
+    fn respond_permission(&self, request_id: &str, decision: PermissionDecision) {
+        let kind = match decision {
+            PermissionDecision::Deny { .. } => "deny",
+            _ => "allow",
+        };
+        self.0
+            .lock()
+            .unwrap()
+            .controls
+            .push(format!("{kind}:{request_id}"));
+    }
     fn interrupt(&self) {}
-    fn set_mode(&self, _: &str) {}
+    fn set_mode(&self, mode: &str) {
+        self.0.lock().unwrap().controls.push(format!("mode:{mode}"));
+    }
     fn set_model(&self, _: &str) -> bool {
         true
     }
@@ -230,8 +244,8 @@ fn ticket_approval_tracks_latest_plan_and_restores_generated_messages(cx: &mut T
         assert_eq!(s.record.approved_plan_item, Some(revised));
         assert_eq!(s.plan_approval_item(), None);
         s.request_plan_approval(revised, cx); // A repeated chat click cannot restart implementation.
-        assert!(matches!(s.record.items.last(), Some(ChatItem::ImplementationRequest { text }) if text == "Implement the approved plan:\nRevised"));
-        assert_eq!(observed.lock().unwrap().messages.last().unwrap(), "Implement the approved plan:\nRevised");
+        assert!(matches!(s.record.items.last(), Some(ChatItem::ImplementationRequest { text }) if *text == format!("{}Revised", crate::kanban::IMPLEMENT_PREFIX)));
+        assert_eq!(*observed.lock().unwrap().messages.last().unwrap(), format!("{}Revised", crate::kanban::IMPLEMENT_PREFIX));
         let ix = s.record.items.len() - 1;
         assert!(!s.expanded.contains(&ix));
         s.toggle_expanded(ix, cx);
@@ -685,4 +699,48 @@ fn streamed_messages_replace_deltas_and_keep_nested_tools(cx: &mut TestAppContex
         assert_eq!(s.record.items.len(), 3);
         assert!(matches!(&s.record.items[2], ChatItem::Tool { nested: true, result: Some(text), .. } if text == "contents"));
     });
+}
+
+#[gpui_kit::test]
+fn approving_a_native_plan_leaves_plan_mode_before_resuming(cx: &mut TestAppContext) {
+    use crate::{kanban::Stage, store::Decision};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    for kind in HarnessKind::ALL {
+        let observed = Arc::new(Mutex::new(Observed::default()));
+        let spawn = SpawnContext {
+            effort: None,
+            harness: Arc::new(FakeHarness(kind, observed.clone())),
+            binding: Binding::Native,
+            env: vec![],
+            mcp_servers: vec![],
+            mcp_skipped: vec![],
+            agent_context: None,
+        };
+        let mut record = SessionRecord::new(
+            &project,
+            SessionDefaults {
+                harness: kind,
+                ..Default::default()
+            },
+        );
+        record.ticket_stage = Some(Stage::Planning);
+        let session = cx.new(|cx| Session::new(record, cx));
+        session.update(cx, |s, cx| {
+            s.send("Plan".into(), &spawn, cx);
+            s.push(ChatItem::Plan {
+                request_id: "plan".into(),
+                input: serde_json::json!({"plan": "# Plan\nDo it"}),
+                decision: Decision::Pending,
+            });
+            s.implement_ticket("auto".into(), &spawn, cx);
+            assert_eq!(
+                observed.lock().unwrap().controls,
+                ["mode:auto", "allow:plan"],
+                "{kind:?}"
+            );
+            s.stop(cx);
+        });
+    }
 }

@@ -132,7 +132,7 @@ fn plan_ui_preview() {
                 });
                 if approved {
                     record.approved_plan_item = Some(0);
-                    record.items.push(ChatItem::ImplementationRequest { text: format!("Implement the approved plan:\n{}", record.final_plan.as_ref().unwrap()) });
+                    record.items.push(ChatItem::ImplementationRequest { text: format!("{}{}", crate::kanban::IMPLEMENT_PREFIX, record.final_plan.as_ref().unwrap()) });
                 }
                 let view = cx.new(|cx| Session::new(record, cx));
                 session = Some(view.clone());
