@@ -414,9 +414,7 @@ pub fn merge(project: &ProjectRecord, ticket: &mut Ticket) -> Result<()> {
 
 pub const PLAN_INSTRUCTIONS: &str = "This is a Kanban planning session. Investigate, interrogate the user about material uncertainties, and prepare a decision-complete plan. Do not implement. Ask questions through the harness question tool. Once all questions are resolved, return the complete final plan inside <wisp_plan> and </wisp_plan> tags, and use the native plan proposal mechanism if available. Remain in plan mode until the user moves the ticket to In Progress in Wisp. Every subsequent planning discussion requires a new final plan.";
 pub fn extract_plan(text: &str) -> Option<String> {
-    let (_, tail) = text.rsplit_once("<wisp_plan>")?;
-    let (plan, _) = tail.split_once("</wisp_plan>")?;
-    (!plan.trim().is_empty()).then(|| plan.trim().to_string())
+    crate::plan_text::parse(text, false).plan
 }
 
 /// Metadata migration; the UI prepares converted worktrees in the background before chats can run.

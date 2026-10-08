@@ -17,6 +17,7 @@ mod ticket_dialog;
 mod mcp;
 mod mcp_settings;
 mod provider_hub;
+mod plan_text;
 mod question_card;
 mod runtime;
 mod send_button;

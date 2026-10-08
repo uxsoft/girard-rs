@@ -208,7 +208,7 @@ impl Workspace {
             self.activate(session, window, cx);
         }
     }
-    fn transition_ticket(
+    pub(super) fn transition_ticket(
         &mut self,
         id: &str,
         destination: Stage,

@@ -340,6 +340,20 @@ impl Workspace {
                 session,
                 window,
                 |this, session, event: &SessionEvent, window, cx| match event {
+                    SessionEvent::ApprovePlan { item } => {
+                        let s = session.read(cx);
+                        if s.plan_approval_item() != Some(*item) || !s.plan_ready() {
+                            return;
+                        }
+                        if let Some(id) = this
+                            .tickets
+                            .iter()
+                            .find(|ticket| ticket.session_id == s.id())
+                            .map(|ticket| ticket.id.clone())
+                        {
+                            this.transition_ticket(&id, crate::kanban::Stage::InProgress, window, cx);
+                        }
+                    }
                     SessionEvent::TurnFinished => {
                         this.ticket_turn_finished(session, window, cx);
                         if let Some(id) = session.read(cx).record.agent_id.clone() {
@@ -1164,7 +1178,8 @@ impl Workspace {
                 .items
                 .iter()
                 .filter_map(|i| match i {
-                    store::ChatItem::User { text } => Some(format!("User: {text}")),
+                    store::ChatItem::User { text }
+                    | store::ChatItem::ImplementationRequest { text } => Some(format!("User: {text}")),
                     store::ChatItem::Assistant { text } => Some(format!("Assistant: {text}")),
                     _ => None,
                 })

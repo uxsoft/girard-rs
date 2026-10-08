@@ -4,7 +4,7 @@ use gpui_kit::base::TextView;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     message_scroller::MessageScroller,
@@ -233,14 +233,64 @@ pub fn render_item(
                 .into_any_element()
         }
 
-        ChatItem::Assistant { text } => div()
+        ChatItem::Assistant { text } => v_flex()
+            .gap_2()
             .w_full()
             .text_sm()
             .child(markdown(
                 SharedString::from(format!("md-{sid}-{ix}")),
-                text,
+                crate::plan_text::parse(&text, busy).display,
                 &cwd,
             ))
+            .when_some(ticket_plan_action(session, ix, cx), |row, action| {
+                row.child(h_flex().child(action))
+            })
+            .into_any_element(),
+
+        ChatItem::ImplementationRequest { text } => v_flex()
+            .w_full()
+            .gap_2()
+            .child(
+                h_flex().child(
+                    Button::new(("implementation-request", ix))
+                        .ghost()
+                        .small()
+                        .icon(if expanded {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .label("Implementation requested")
+                        .on_click(toggle),
+                ),
+            )
+            .when(expanded, |row| {
+                row.child(
+                    v_flex()
+                        .w_full()
+                        .p_3()
+                        .gap_2()
+                        .rounded(theme.radius)
+                        .bg(theme.muted)
+                        .text_sm()
+                        .child(
+                            TextView::markdown(
+                                SharedString::from(format!("implementation-text-{sid}-{ix}")),
+                                plain_text_markdown(&text),
+                            )
+                            .selectable(true),
+                        )
+                        .child(
+                            h_flex().child(
+                                Clipboard::new(SharedString::from(format!(
+                                    "implementation-copy-{sid}-{ix}"
+                                )))
+                                .tooltip("Copy message")
+                                .value(text),
+                            ),
+                        ),
+                )
+            })
             .into_any_element(),
 
         ChatItem::Thinking { text } => v_flex()
@@ -447,6 +497,12 @@ pub fn render_item(
             let plan = input
                 .get("plan")
                 .and_then(Value::as_str)
+                .filter(|text| !text.trim().is_empty())
+                .or_else(|| {
+                    (s.plan_approval_item() == Some(ix))
+                        .then_some(s.record.final_plan.as_deref())
+                        .flatten()
+                })
                 .unwrap_or("")
                 .to_string();
             let respond = |mode: Option<String>| {
@@ -461,10 +517,8 @@ pub fn render_item(
                         .gap_2()
                         .child(icon_tile(IconName::Map, &brand))
                         .child(div().font_semibold().child(
-                            if session.read(cx).record.ticket_stage
-                                == Some(crate::kanban::Stage::Planning)
-                            {
-                                "Plan ready · move ticket to In Progress"
+                            if session.read(cx).record.ticket_stage.is_some() {
+                                "Plan"
                             } else {
                                 "Plan ready for review"
                             },
@@ -472,7 +526,7 @@ pub fn render_item(
                 )
                 .child(div().text_sm().child(markdown(
                     SharedString::from(format!("plan-{sid}-{ix}")),
-                    plan,
+                    crate::plan_text::parse(&plan, false).display,
                     &cwd,
                 )))
                 .child(if pending {
@@ -493,6 +547,7 @@ pub fn render_item(
                     h_flex()
                         .gap_2()
                         .flex_wrap()
+                        .children(ticket_plan_action(session, ix, cx))
                         .children(modes.into_iter().enumerate().map(|(i, m)| {
                             Button::new(SharedString::from(format!("plan-{ix}-{}", m.id)))
                                 .label(format!("Approve · {}", m.label))
@@ -509,7 +564,9 @@ pub fn render_item(
                         )
                         .into_any_element()
                 } else {
-                    decided(&theme, decision)
+                    ticket_plan_action(session, ix, cx)
+                        .map(|action| h_flex().child(action).into_any_element())
+                        .unwrap_or_else(|| decided(&theme, decision))
                 })
                 .into_any_element()
         }
@@ -578,6 +635,41 @@ pub fn render_item(
                 .into_any_element()
         }
     }
+}
+
+/// Ticket approval is routed through the workspace so board and chat share gates.
+fn ticket_plan_action(session: &Entity<Session>, ix: usize, cx: &App) -> Option<AnyElement> {
+    let s = session.read(cx);
+    if s.record.approved_plan_item == Some(ix) {
+        return Some(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("Plan approved")
+                .into_any_element(),
+        );
+    }
+    if s.plan_approval_item() != Some(ix) {
+        return None;
+    }
+    let ready = s.plan_ready();
+    let session = session.clone();
+    Some(
+        Button::new(("approve-ticket-plan", ix))
+            .primary()
+            .small()
+            .label("Approve plan")
+            .disabled(!ready)
+            .tooltip(if ready {
+                "Move ticket to In Progress and start implementation"
+            } else {
+                "Finish planning and answer all pending questions before approving"
+            })
+            .on_click(move |_, _, cx| {
+                session.update(cx, |s, cx| s.request_plan_approval(ix, cx));
+            })
+            .into_any_element(),
+    )
 }
 
 /// A flat card: hairline border, orange while it waits for the user.
@@ -657,6 +749,131 @@ mod tests {
                 .size_full()
                 .child(transcript)
                 .child(Textarea::new(&self.composer))
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires Vulkan; writes isolated screenshots under target/plan-ui-test"]
+    fn plan_ui_preview() {
+        use crate::{kanban::Stage, session::SessionEvent};
+        use gpui_kit::{
+            HeadlessAppContext,
+            component::{Theme, ThemeMode},
+            test::TestWindowExt as _,
+        };
+        use std::{
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
+            time::Duration,
+        };
+
+        let output = std::env::current_dir()
+            .unwrap()
+            .join("../../target/plan-ui-test");
+        std::fs::create_dir_all(&output).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let _data = crate::store::TestDataDir::new(temp.path().into());
+        for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+            for approved in [false, true] {
+                let mut cx = HeadlessAppContext::with_platform(
+                    Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+                    Arc::new(crate::assets::Assets),
+                    gpui_kit::platform::current_headless_renderer,
+                );
+                cx.update(|cx| {
+                    gpui_kit::init(cx);
+                    design::init(cx);
+                    Theme::change(mode, None, cx);
+                });
+                let mut session = None;
+                let handle = cx.open_window(size(px(760.), px(560.)), |window, cx| {
+                    let project = ProjectRecord::new("Test".into(), temp.path().into());
+                    let mut record = SessionRecord::new(&project, SessionDefaults::default());
+                    record.ticket_stage = Some(if approved { Stage::InProgress } else { Stage::Planning });
+                    record.final_plan = Some("# Improve project search\n\n- Add keyboard navigation.\n- Keep the current selection visible.\n- Verify both appearances.".into());
+                    record.items.push(ChatItem::Plan {
+                        request_id: "preview".into(),
+                        input: serde_json::json!({"plan":format!("<proposed_plan>\n<wisp_plan>\n{}\n</wisp_plan>\n</proposed_plan>", record.final_plan.as_ref().unwrap())}),
+                        decision: if approved { Decision::Allowed } else { Decision::Pending },
+                    });
+                    if approved {
+                        record.approved_plan_item = Some(0);
+                        record.items.push(ChatItem::ImplementationRequest { text: format!("Implement the approved plan:\n{}", record.final_plan.as_ref().unwrap()) });
+                    }
+                    let view = cx.new(|cx| Session::new(record, cx));
+                    session = Some(view.clone());
+                    cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+                }).unwrap();
+                let session = session.unwrap();
+                let requests = Arc::new(AtomicUsize::new(0));
+                let received = requests.clone();
+                let _sub = cx.update(|cx| {
+                    cx.subscribe(&session, move |_, event, _| {
+                        if matches!(event, SessionEvent::ApprovePlan { item: 0 }) {
+                            received.fetch_add(1, Ordering::SeqCst);
+                        }
+                    })
+                });
+                cx.run_until_parked();
+                cx.advance_clock(Duration::from_millis(250));
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.capture_screenshot(handle.into())
+                    .unwrap()
+                    .save(output.join(format!("plan-{appearance}-{approved}.png")))
+                    .unwrap();
+                cx.update_window(handle.into(), |_, window, cx| {
+                    if approved {
+                        assert!(window.try_find(("approve-ticket-plan", 0usize)).is_none());
+                    }
+                    // A transcript-only fixture starts without the workspace composer focus.
+                    window.focus_next(cx);
+                    window.render_frame(cx);
+                    window.press("tab", cx);
+                    window.press("shift-tab", cx);
+                    window.press("enter", cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                if approved {
+                    cx.update(|cx| assert!(session.read(cx).expanded.contains(&1)));
+                    cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                        .unwrap();
+                    cx.capture_screenshot(handle.into())
+                        .unwrap()
+                        .save(output.join(format!("message-expanded-{appearance}.png")))
+                        .unwrap();
+                    cx.update_window(handle.into(), |_, window, cx| {
+                        let sid = session.read(cx).id().to_string();
+                        window.click(
+                            SharedString::from(format!("implementation-copy-{sid}-1")),
+                            cx,
+                        );
+                        let expected = match &session.read(cx).record.items[1] {
+                            ChatItem::ImplementationRequest { text } => text.clone(),
+                            _ => unreachable!(),
+                        };
+                        assert_eq!(
+                            cx.read_from_clipboard().unwrap().text().as_deref(),
+                            Some(expected.as_str())
+                        );
+                        window.click(("implementation-request", 1usize), cx);
+                    })
+                    .unwrap();
+                    cx.update(|cx| assert!(!session.read(cx).expanded.contains(&1)));
+                } else {
+                    assert_eq!(requests.load(Ordering::SeqCst), 1);
+                    cx.update_window(handle.into(), |_, window, cx| {
+                        window.click(("approve-ticket-plan", 0usize), cx);
+                    })
+                    .unwrap();
+                    cx.run_until_parked();
+                    assert_eq!(requests.load(Ordering::SeqCst), 2);
+                }
+            }
         }
     }
 

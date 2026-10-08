@@ -446,7 +446,10 @@ impl Driver {
             }
             Command::Mode(m) => {
                 self.mode = mode(&m).id.to_string();
-                if std::mem::take(&mut self.implement_plan) {
+                if std::mem::take(&mut self.implement_plan) && !self.thread_id.is_empty() {
+                    self.emit(Event::ImplementationRequest {
+                        text: IMPLEMENT_PLAN.into(),
+                    });
                     self.send(IMPLEMENT_PLAN.into()).await;
                 }
             }
@@ -917,7 +920,7 @@ fn file_change_input(item: &Value) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use futures::StreamExt;
+    use futures::{FutureExt, StreamExt};
 
     fn test_driver(script: &str) -> (Driver, EventStream, mpsc::UnboundedReceiver<Incoming>) {
         let mut command = tokio::process::Command::new("sh");
@@ -953,6 +956,36 @@ mod tests {
             }
             other => panic!("expected captured request, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn plan_approval_exposes_the_exact_generated_prompt_once() {
+        let script = r#"
+            read -r line
+            printf '{"method":"captured","params":%s}\n' "$line"
+            echo '{"id":1,"result":{}}'
+        "#;
+        let (mut driver, mut events, mut incoming) = test_driver(script);
+        driver.pending.insert("plan".into(), Pending::Plan);
+        driver.respond(
+            "plan",
+            PermissionDecision::Allow {
+                updated_input: json!({}),
+            },
+        );
+        driver.command(Command::Mode("auto".into())).await;
+        let request = captured_request(&mut incoming).await;
+        let Event::ImplementationRequest { text } = events.next().await.unwrap() else {
+            panic!("missing implementation prompt event");
+        };
+        assert_eq!(text, IMPLEMENT_PLAN);
+        assert_eq!(request["method"], "turn/start");
+        assert_eq!(request["params"]["input"][0]["text"], text);
+        assert_eq!(request["params"]["collaborationMode"]["mode"], "default");
+        driver.command(Command::Mode("auto".into())).await;
+        assert!(!driver.implement_plan);
+        assert!(events.next().now_or_never().is_none());
+        driver.rpc.kill();
     }
 
     #[tokio::test]
