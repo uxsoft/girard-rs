@@ -3,7 +3,7 @@
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Arc, OnceLock, RwLock},
+    sync::{Arc, OnceLock, PoisonError, RwLock},
 };
 
 use agent_core::{Harness, HarnessKind};
@@ -38,12 +38,17 @@ fn scan() -> HashMap<HarnessKind, Option<PathBuf>> {
 
 /// Where the harness's CLI is installed (looked up once, see [`rescan`]).
 pub fn binary(kind: HarnessKind) -> Option<PathBuf> {
-    binaries().read().unwrap().get(&kind).cloned().flatten()
+    binaries()
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&kind)
+        .cloned()
+        .flatten()
 }
 
 /// Looks for the CLIs again, e.g. after the user installed one.
 pub fn rescan() {
-    *binaries().write().unwrap() = scan();
+    *binaries().write().unwrap_or_else(PoisonError::into_inner) = scan();
 }
 
 /// How to install a missing CLI.

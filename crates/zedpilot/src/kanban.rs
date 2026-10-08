@@ -336,7 +336,10 @@ pub fn prepare(project: &ProjectRecord, ticket: &mut Ticket) -> Result<()> {
                     "-b",
                     &ticket.branch,
                     path,
-                    ticket.base.as_deref().unwrap(),
+                    ticket
+                        .base
+                        .as_deref()
+                        .context("Ticket has no base commit")?,
                 ],
             )?;
         }
@@ -367,7 +370,10 @@ pub fn merge(project: &ProjectRecord, ticket: &mut Ticket) -> Result<()> {
         ticket.target = Some(target(project)?);
         ticket.save()?;
     }
-    let branch = ticket.target.clone().unwrap();
+    let branch = ticket
+        .target
+        .clone()
+        .context("Ticket has no target branch")?;
     master_ready(project, &branch)?;
     let path = &ticket.worktree.clone();
     if ticket.step == MergeStep::Commit {
@@ -454,7 +460,10 @@ pub fn merge(project: &ProjectRecord, ticket: &mut Ticket) -> Result<()> {
             &[
                 "update-ref",
                 &format!("refs/wisp/merges/{}", ticket.id),
-                ticket.integration.as_deref().unwrap(),
+                ticket
+                    .integration
+                    .as_deref()
+                    .context("Ticket has no integration commit")?,
             ],
         )?;
         checkpoint(ticket, MergeStep::Push)?;
@@ -633,7 +642,10 @@ pub fn migrate(
                     ticket.save()?;
                     tickets.push(ticket);
                 }
-                let ticket = tickets.iter().find(|t| t.session_id == record.id).unwrap();
+                let ticket = tickets
+                    .iter()
+                    .find(|t| t.session_id == record.id)
+                    .context("Migrated ticket is missing")?;
                 record.cwd = ticket.worktree.clone();
                 record.ticket_stage = Some(Stage::InProgress);
                 record.workflow_blocked = true;
@@ -730,6 +742,21 @@ mod tests {
                 SessionDefaults::default(),
             )
         }
+    }
+    #[test]
+    fn prepare_and_merge_without_git_state_error_instead_of_panicking() {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().join("data"));
+        let project = ProjectRecord::new("Test".into(), temp.path().join("not-a-repo"));
+        let mut ticket = Ticket::new(
+            &project,
+            "Ticket".into(),
+            "Prompt".into(),
+            SessionDefaults::default(),
+        );
+        assert!(ticket.base.is_none());
+        assert!(prepare(&project, &mut ticket).is_err());
+        assert!(merge(&project, &mut ticket).is_err());
     }
     fn mark_for_deletion(t: &mut Ticket) {
         t.deletion_pending = true;

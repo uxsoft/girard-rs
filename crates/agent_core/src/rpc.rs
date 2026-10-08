@@ -6,7 +6,7 @@
 use std::{
     collections::HashMap,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -83,7 +83,7 @@ impl RpcClient {
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 tracing::debug!(target: "rpc", "stderr: {line}");
-                let mut t = tail.lock().unwrap();
+                let mut t = tail.lock().unwrap_or_else(PoisonError::into_inner);
                 t.push_str(&line);
                 t.push('\n');
                 if t.len() > 4000 {
@@ -117,7 +117,11 @@ impl RpcClient {
                     }
                     (None, Some(id)) => {
                         let Some(id) = id.as_u64() else { continue };
-                        let Some(tx) = reader_pending.lock().unwrap().remove(&id) else {
+                        let Some(tx) = reader_pending
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .remove(&id)
+                        else {
                             continue;
                         };
                         let result = match msg.get("error").filter(|e| !e.is_null()) {
@@ -136,10 +140,17 @@ impl RpcClient {
                 }
             }
             // Fail anything still waiting.
-            for (_, tx) in reader_pending.lock().unwrap().drain() {
+            for (_, tx) in reader_pending
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .drain()
+            {
                 let _ = tx.send(Err(anyhow!("the agent process exited")));
             }
-            let child = reader_child.lock().unwrap().take();
+            let child = reader_child
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
             let code = match child {
                 Some(mut child) => {
                     match tokio::time::timeout(std::time::Duration::from_secs(3), child.wait())
@@ -156,7 +167,10 @@ impl RpcClient {
             };
             // Give the stderr reader a moment to drain.
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            let stderr = stderr_tail.lock().unwrap().clone();
+            let stderr = stderr_tail
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
             let _ = in_tx.send(Incoming::Closed { code, stderr });
         });
 
@@ -179,7 +193,10 @@ impl RpcClient {
     pub async fn request(&self, method: &str, params: Value) -> Result<Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().unwrap().insert(id, tx);
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, tx);
         self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
         rx.await
             .map_err(|_| anyhow!("the agent process exited"))?
@@ -210,7 +227,12 @@ impl RpcClient {
     }
 
     pub fn kill(&self) {
-        if let Some(child) = self.child.lock().unwrap().as_mut() {
+        if let Some(child) = self
+            .child
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
             let _ = child.start_kill();
         }
     }

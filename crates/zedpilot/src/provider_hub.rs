@@ -388,14 +388,10 @@ impl ProviderHub {
         match &prompt {
             LoginPrompt::DeviceCode { url, code } => {
                 cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
-                if let Err(err) = open::that(url) {
-                    tracing::warn!("open browser: {err}");
-                }
+                crate::launch::open_url(url);
             }
             LoginPrompt::Browser { url, opened: false } => {
-                if let Err(err) = open::that(url) {
-                    tracing::warn!("open browser: {err}");
-                }
+                crate::launch::open_url(url);
             }
             LoginPrompt::Browser { opened: true, .. } => {}
         }

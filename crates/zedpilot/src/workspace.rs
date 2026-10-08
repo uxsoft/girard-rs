@@ -315,6 +315,17 @@ impl Workspace {
         })
         .detach();
 
+        if crate::crash::take_pending() {
+            let message = format!(
+                "Wisp closed unexpectedly last time. Details: {}",
+                crate::crash::log_path().display()
+            );
+            // Workspace is constructed before the window's Root exists.
+            cx.defer_in(window, move |_, window, cx| {
+                window.push_notification(message, cx)
+            });
+        }
+
         let board_orders = projects
             .iter()
             .map(|project| {
@@ -714,6 +725,11 @@ impl Workspace {
     }
 
     fn open_agent_settings(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        // AgentSettings::new requires a registered agent.
+        if self.agents.read(cx).entry_for(&id).is_none() {
+            window.push_notification("This agent no longer exists.", cx);
+            return;
+        }
         let view = cx.new(|cx| {
             AgentSettings::new(
                 self.agents.clone(),
@@ -2329,7 +2345,7 @@ impl Workspace {
                 PopupMenuItem::new("Reveal in Finder")
                     .icon(IconName::FolderOpen)
                     .on_click(move |_, _, _| {
-                        let _ = open::that(&path);
+                        crate::launch::open_url(&path);
                     }),
             )
             .separator()
@@ -2724,7 +2740,7 @@ impl Workspace {
                     .ghost()
                     .tooltip("Open folder")
                     .on_click(move |_, _, _| {
-                        let _ = open::that(&cwd);
+                        crate::launch::open_url(&cwd);
                     }),
             )
             .when_some(ticket, |header, ticket| {

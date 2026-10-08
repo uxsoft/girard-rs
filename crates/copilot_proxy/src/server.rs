@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, RwLock},
+    sync::{Arc, Mutex, PoisonError, RwLock},
 };
 
 use anyhow::Result;
@@ -36,16 +36,24 @@ impl ProxyHandle {
         self.state
             .upstreams
             .write()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .insert(id.to_string(), upstream);
     }
 
     pub fn remove_upstream(&self, id: &str) {
-        self.state.upstreams.write().unwrap().remove(id);
+        self.state
+            .upstreams
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(id);
     }
 
     pub fn has_upstream(&self, id: &str) -> bool {
-        self.state.upstreams.read().unwrap().contains_key(id)
+        self.state
+            .upstreams
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(id)
     }
 
     /// Anthropic-style base URL for provider `id` (clients append `/v1/messages`).
@@ -162,7 +170,12 @@ async fn prepare(
             "bad gateway secret",
         ));
     }
-    let upstream = st.upstreams.read().unwrap().get(provider).cloned();
+    let upstream = st
+        .upstreams
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(provider)
+        .cloned();
     let Some(upstream) = upstream else {
         return Err(api_error(
             api,
@@ -345,7 +358,12 @@ async fn messages(
         .get("x-wisp-explicit-effort")
         .is_some_and(|v| v == "true");
     sanitize_messages_request(&mut req);
-    let known = st.learned_fixes.lock().unwrap().get(&model).cloned();
+    let known = st
+        .learned_fixes
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&model)
+        .cloned();
     for msg in known.iter().flatten() {
         repair_with_effort(&mut req, msg, explicit_effort);
     }
@@ -376,7 +394,10 @@ async fn messages(
             };
         }
         tracing::info!("retrying {model} after upstream rejected request: {message}");
-        let mut learned = st.learned_fixes.lock().unwrap();
+        let mut learned = st
+            .learned_fixes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let fixes = learned.entry(model.clone()).or_default();
         if !fixes.contains(&message) {
             fixes.push(message);
@@ -593,13 +614,28 @@ fn quoted(s: &str) -> Option<&str> {
 }
 
 fn sse_response(events: impl futures::Stream<Item = Bytes> + Send + 'static) -> Response {
-    Response::builder()
-        .header(header::CONTENT_TYPE, "text/event-stream")
-        .header(header::CACHE_CONTROL, "no-cache")
-        .body(Body::from_stream(
-            events.map(Ok::<_, std::convert::Infallible>),
-        ))
-        .unwrap()
+    stream_response(
+        StatusCode::OK,
+        HeaderValue::from_static("text/event-stream"),
+        Body::from_stream(events.map(Ok::<_, std::convert::Infallible>)),
+    )
+}
+
+/// An uncached streaming response; built directly so it cannot fail.
+fn stream_response(status: StatusCode, content_type: HeaderValue, body: Body) -> Response {
+    let mut response = Response::new(body);
+    *response.status_mut() = status;
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, content_type);
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    response
+}
+
+/// Upstream's content type if it is a valid header value, else JSON.
+fn relay_content_type(upstream: Option<&[u8]>) -> HeaderValue {
+    upstream
+        .and_then(|v| HeaderValue::from_bytes(v).ok())
+        .unwrap_or_else(|| HeaderValue::from_static("application/json"))
 }
 
 async fn relay(resp: reqwest::Response, model: &str, api: Api) -> Response {
@@ -613,19 +649,13 @@ async fn relay(resp: reqwest::Response, model: &str, api: Api) -> Response {
             _ => api_error(api, status, "api_error", format!("upstream error: {text}")),
         };
     }
-    let content_type = resp
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/json")
-        .to_string();
-    let stream = resp.bytes_stream();
-    Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, content_type)
-        .header(header::CACHE_CONTROL, "no-cache")
-        .body(Body::from_stream(stream))
-        .unwrap()
+    // reqwest and axum may link different `http` versions; go through bytes.
+    let content_type = relay_content_type(
+        resp.headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .map(|v| v.as_bytes()),
+    );
+    stream_response(status, content_type, Body::from_stream(resp.bytes_stream()))
 }
 
 async fn chat_completions_fallback(
@@ -700,7 +730,12 @@ async fn models(
             "bad gateway secret",
         );
     }
-    let upstream = st.upstreams.read().unwrap().get(&provider).cloned();
+    let upstream = st
+        .upstreams
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&provider)
+        .cloned();
     let models = match upstream {
         Some(u) => u.models().await.unwrap_or_default(),
         None => Vec::new(),
@@ -887,6 +922,23 @@ fn remove_path(v: &mut Value, path: &[&str]) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn relay_tolerates_bad_or_missing_content_type() {
+        assert_eq!(relay_content_type(None), "application/json");
+        assert_eq!(relay_content_type(Some(b"bad\nvalue")), "application/json");
+        assert_eq!(
+            relay_content_type(Some(b"text/event-stream")),
+            "text/event-stream"
+        );
+        let response = stream_response(
+            StatusCode::OK,
+            relay_content_type(Some(b"\x7f")),
+            Body::empty(),
+        );
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-cache");
+    }
 
     #[test]
     fn explicit_effort_survives_learned_and_new_repairs() {

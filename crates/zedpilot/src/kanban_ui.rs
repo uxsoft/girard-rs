@@ -381,6 +381,21 @@ impl Workspace {
         });
     }
 
+    /// The board's copy of ticket `id`; it may be gone after an await.
+    fn ticket_mut(&mut self, id: &str) -> Option<&mut Ticket> {
+        let ticket = self.tickets.iter_mut().find(|t| t.id == id);
+        if ticket.is_none() {
+            tracing::warn!("ticket {id} is no longer on the board");
+        }
+        ticket
+    }
+
+    fn replace_ticket(&mut self, ticket: Ticket) {
+        if let Some(t) = self.ticket_mut(&ticket.id) {
+            *t = ticket;
+        }
+    }
+
     fn delete_ticket_now(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut ticket) = self.tickets.iter().find(|t| t.id == id).cloned() else {
             return;
@@ -401,7 +416,7 @@ impl Workspace {
         if let Some(session) = self.ticket_session(&ticket, cx) {
             session.update(cx, |s, cx| s.detach_for_deletion(cx));
         }
-        *self.tickets.iter_mut().find(|t| t.id == id).unwrap() = ticket.clone();
+        self.replace_ticket(ticket.clone());
         self.ticket_operations.insert(id.to_string());
         let task = cx.background_executor().spawn(async move {
             let result = kanban::delete_ticket(&project, &ticket);
@@ -762,7 +777,7 @@ impl Workspace {
                     window.push_notification(format!("Cannot save transition: {error:#}"), cx);
                     return;
                 }
-                *self.tickets.iter_mut().find(|t| t.id == id).unwrap() = changed.clone();
+                self.replace_ticket(changed.clone());
                 session.update(cx, |s, cx| {
                     s.implement_ticket(changed.execution_mode, &ctx, cx)
                 });
@@ -792,7 +807,7 @@ impl Workspace {
                     window.push_notification(format!("Cannot save transition: {error:#}"), cx);
                     return;
                 }
-                *self.tickets.iter_mut().find(|t| t.id == id).unwrap() = changed;
+                self.replace_ticket(changed);
                 self.start_merge_chat(id, window, cx);
             }
             _ => {}
@@ -834,7 +849,9 @@ impl Workspace {
             } else {
                 ticket.prompt.clone()
             };
-            let t = self.tickets.iter_mut().find(|t| t.id == id).unwrap();
+            let Some(t) = self.ticket_mut(id) else {
+                return;
+            };
             t.initial_sent = true;
             if let Err(error) = t.save() {
                 window.push_notification(format!("Cannot save ticket: {error:#}"), cx);
@@ -979,7 +996,7 @@ impl Workspace {
             }
         }
         self.ticket_operations.insert(id.to_string());
-        *self.tickets.iter_mut().find(|t| t.id == id).unwrap() = ticket.clone();
+        self.replace_ticket(ticket.clone());
         let task = cx.background_executor().spawn(async move {
             let result = if merging {
                 kanban::merge(&project, &mut ticket)
@@ -1096,7 +1113,9 @@ impl Workspace {
             {
                 match self.spawn_context(&session, cx) {
                     Ok(ctx) => {
-                        let t = self.tickets.iter_mut().find(|t| t.id == ticket.id).unwrap();
+                        let Some(t) = self.ticket_mut(&ticket.id) else {
+                            return;
+                        };
                         // At most one automatic resolution request. Further failures need user feedback.
                         t.conflict_prompt_sent = true;
                         if let Err(error) = t.save() {
@@ -1129,7 +1148,9 @@ impl Workspace {
             match self.spawn_context(&session, cx) {
                 Ok(ctx) => {
                     // Persist intent first; explicit resume avoids duplicating a request after a crash.
-                    let t = self.tickets.iter_mut().find(|t| t.id == ticket.id).unwrap();
+                    let Some(t) = self.ticket_mut(&ticket.id) else {
+                        return;
+                    };
                     t.initial_sent = true;
                     if let Err(error) = t.save() {
                         window.push_notification(format!("Cannot save send intent: {error:#}"), cx);
@@ -1419,10 +1440,12 @@ impl Workspace {
             }
             if !working
                 && ticket.prepared
-                && session.is_some_and(|s| !s.has_process() && !s.is_busy())
-                && ((ticket.stage == Stage::Planning && !session.unwrap().plan_ready())
+                && let Some(session) = session
+                && !session.has_process()
+                && !session.is_busy()
+                && ((ticket.stage == Stage::Planning && !session.plan_ready())
                     || (ticket.stage == Stage::InProgress
-                        && Some(session.unwrap().record.mode.clone())
+                        && Some(session.record.mode.clone())
                             == harnesses::get(ticket.harness).plan_mode()))
             {
                 actions.push((

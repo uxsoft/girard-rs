@@ -45,15 +45,21 @@ fn with_entry<T>(
     account: &str,
     op: impl Fn(&keyring::Entry) -> keyring::Result<T>,
 ) -> keyring::Result<T> {
+    #[cfg(target_os = "linux")]
+    let used_fallback = FALLBACK.load(Ordering::Relaxed);
     let result = op(&entry(service, account)?);
+    // A concurrent call may have switched over while this one tried the
+    // Secret Service; retry with the fallback either way.
     #[cfg(target_os = "linux")]
     if let Err(keyring::Error::PlatformFailure(err) | keyring::Error::NoStorageAccess(err)) =
         &result
-        && !FALLBACK.swap(true, Ordering::Relaxed)
+        && !used_fallback
     {
-        tracing::warn!(
-            "No Secret Service ({err}); keeping secrets in the kernel keyring until reboot"
-        );
+        if !FALLBACK.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                "No Secret Service ({err}); keeping secrets in the kernel keyring until reboot"
+            );
+        }
         return op(&entry(service, account)?);
     }
     result
