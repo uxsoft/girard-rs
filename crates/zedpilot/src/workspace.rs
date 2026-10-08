@@ -497,4 +497,5 @@ mod completion;
 
 mod pickers;
 
+mod peer_tickets;
 mod peers;

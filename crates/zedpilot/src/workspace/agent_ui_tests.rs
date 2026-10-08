@@ -452,8 +452,14 @@ fn wisp_tools_ui_preview() {
             assert!(wisp_tools::any_enabled(cx));
             // The group switch turns off its tools without collapsing it.
             window.click(("tool-group", 0usize), cx);
-            assert!(!wisp_tools::any_enabled(cx));
+            assert!(!wisp_tools::enabled("intercom", cx));
             assert!(settings.read(cx).tools_open_contains(0));
+            // The other group's tools stay on.
+            assert!(wisp_tools::any_enabled(cx));
+            window.click(("tool-group", 1usize), cx);
+            assert!(!wisp_tools::any_enabled(cx));
+            window.click(("tool-group", 1usize), cx);
+            assert!(wisp_tools::enabled("tickets", cx));
             window.render_frame(cx);
         })
         .unwrap();

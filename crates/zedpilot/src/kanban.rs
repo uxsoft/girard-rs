@@ -55,6 +55,19 @@ impl Stage {
             Self::Done => "Done",
         }
     }
+    /// The stage's name in Wisp's agent tools.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Todo => "todo",
+            Self::Planning => "planning",
+            Self::InProgress => "in_progress",
+            Self::Merge => "merge",
+            Self::Done => "done",
+        }
+    }
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|stage| stage.id() == id)
+    }
     pub fn next(self) -> Option<Self> {
         match self {
             Self::Todo => Some(Self::Planning),

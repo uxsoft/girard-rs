@@ -101,10 +101,13 @@ mod tests {
 
     #[test]
     fn keeps_only_known_disabled_ids() {
-        let json = br#"{ "disabled": ["intercom", "send_message", "gone"] }"#;
+        let json =
+            br#"{ "disabled": ["intercom", "send_message", "tickets", "edit_ticket", "gone"] }"#;
         assert_eq!(
             parse(json),
-            BTreeSet::from(["intercom".to_string(), "send_message".to_string()])
+            BTreeSet::from(
+                ["intercom", "send_message", "tickets", "edit_ticket"].map(String::from)
+            )
         );
         assert!(parse(b"not json").is_empty());
         assert!(parse(b"{}").is_empty());

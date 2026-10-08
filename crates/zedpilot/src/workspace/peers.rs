@@ -103,6 +103,7 @@ impl Workspace {
                     .collect();
                 Ok(Value::Array(results))
             }
+            call => self.ticket_call(&project_id, call, cx),
         }
     }
 
@@ -143,7 +144,7 @@ impl Workspace {
             "cwd": r.cwd,
         });
         if let Some(ticket) = ticket {
-            entry["stage"] = stage_name(ticket.stage).into();
+            entry["stage"] = ticket.stage.id().into();
             entry["branch"] = ticket.branch.clone().into();
             entry["description"] = peers::excerpt(&ticket.prompt, 1000).into();
         }
@@ -233,16 +234,6 @@ fn delivery_name(delivery: Delivery) -> &'static str {
         Delivery::DeliveredNow => "delivered_now",
         Delivery::StartedTurn => "started_turn",
         Delivery::Queued => "queued",
-    }
-}
-
-fn stage_name(stage: Stage) -> &'static str {
-    match stage {
-        Stage::Todo => "todo",
-        Stage::Planning => "planning",
-        Stage::InProgress => "in_progress",
-        Stage::Merge => "merge",
-        Stage::Done => "done",
     }
 }
 
