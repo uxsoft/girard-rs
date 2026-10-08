@@ -201,10 +201,9 @@ fn effort_ui_preview() {
 
 /// Run against an isolated, seeded data directory; never touch real app data.
 #[test]
-#[ignore = "requires Vulkan and ZEDPILOT_DATA_DIR with an isolated agent fixture"]
+#[ignore = "requires Vulkan and WISP_DATA_DIR with an isolated agent fixture"]
 fn agent_ui_preview() {
-    let data =
-        PathBuf::from(std::env::var("ZEDPILOT_DATA_DIR").expect("Set isolated ZEDPILOT_DATA_DIR"));
+    let data = PathBuf::from(std::env::var("WISP_DATA_DIR").expect("Set isolated WISP_DATA_DIR"));
     assert!(data.to_string_lossy().contains("target/agent-ui-test"));
     crate::agents::seed_preview(&data).unwrap();
     let mut project = crate::store::ProjectRecord::new("Wisp".into(), data.join("checkout"));

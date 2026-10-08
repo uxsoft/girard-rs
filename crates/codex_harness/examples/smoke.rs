@@ -30,7 +30,7 @@ async fn main() -> anyhow::Result<()> {
         Arc::new(copilot_proxy::CopilotUpstream::new(session)),
     );
 
-    let cwd = std::env::temp_dir().join("zedpilot-codex-smoke");
+    let cwd = std::env::temp_dir().join("wisp-codex-smoke");
     std::fs::create_dir_all(&cwd)?;
     let (proc, mut events) = codex_harness::CodexHarness.spawn(SpawnRequest {
         effort: None,

@@ -1,5 +1,5 @@
 [package]
-name = "zedpilot"
+name = "wisp"
 edition.workspace = true
 version.workspace = true
 license.workspace = true

@@ -9,8 +9,7 @@ use std::{
 /// Commands never prompt invisibly. Capture output to a temporary file to avoid
 /// pipe-buffer deadlocks, and kill stalled credential helpers or remote operations.
 pub(crate) fn git(path: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let executable =
-        claude_harness::find_tool("git", "ZEDPILOT_GIT_PATH").context("git not found")?;
+    let executable = claude_harness::find_tool("git", "WISP_GIT_PATH").context("git not found")?;
     let output_path = std::env::temp_dir().join(format!("wisp-git-{}", uuid::Uuid::new_v4()));
     let output = std::fs::OpenOptions::new()
         .write(true)

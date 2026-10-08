@@ -37,18 +37,18 @@ ordering and pending navigation state.
 
 ```sh
 cargo test --workspace --offline
-cargo clippy -p zedpilot --offline --all-targets -- -D warnings
+cargo clippy -p wisp --offline --all-targets -- -D warnings
 cargo fmt --all -- --check
 
 # Linux headless rendering and native pointer/keyboard gestures; requires Vulkan.
-cargo test -p zedpilot --release --offline kanban_ui_preview -- --ignored --nocapture
+cargo test -p wisp --release --offline kanban_ui_preview -- --ignored --nocapture
 
 # Measure the development build used by cargo run / mise run run.
-WISP_KANBAN_BENCH=1 cargo test -p zedpilot --offline kanban_ui_preview -- --ignored --nocapture
+WISP_KANBAN_BENCH=1 cargo test -p wisp --offline kanban_ui_preview -- --ignored --nocapture
 
 # 100 tickets, concentrated in To Do or distributed across the five stages.
-WISP_KANBAN_BENCH=1 cargo test -p zedpilot --release --offline kanban_ui_preview -- --ignored --nocapture
-WISP_KANBAN_BENCH=distributed cargo test -p zedpilot --release --offline kanban_ui_preview -- --ignored --nocapture
+WISP_KANBAN_BENCH=1 cargo test -p wisp --release --offline kanban_ui_preview -- --ignored --nocapture
+WISP_KANBAN_BENCH=distributed cargo test -p wisp --release --offline kanban_ui_preview -- --ignored --nocapture
 ```
 
 The headless fixture uses isolated application data. It checks both themes at

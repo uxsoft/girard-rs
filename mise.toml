@@ -5,10 +5,10 @@ claude = "latest"
 "npm:@github/copilot" = "latest"
 
 [env]
-RUST_LOG = "zedpilot=info,copilot_proxy=info,claude_harness=info"
+RUST_LOG = "wisp=info,copilot_proxy=info,claude_harness=info"
 
 [tasks.run]
-run = "cargo run -p zedpilot"
+run = "cargo run -p wisp"
 [tasks.check]
 run = "cargo clippy --workspace --all-targets"
 [tasks.test]
@@ -27,8 +27,8 @@ description = "Offline fake Anthropic API on :8765 for UI development"
 run = "python3 scripts/fake_anthropic.py 8765"
 [tasks.dev]
 description = "Run against the fake upstream (start `mise run fake-upstream` first)"
-env = { ZEDPILOT_DEV_UPSTREAM = "http://127.0.0.1:8765", ZEDPILOT_DATA_DIR = "{{config_root}}/target/dev-data" }
-run = "cargo run -p zedpilot"
+env = { WISP_DEV_UPSTREAM = "http://127.0.0.1:8765", WISP_DATA_DIR = "{{config_root}}/target/dev-data" }
+run = "cargo run -p wisp"
 [tasks.login]
 description = "CLI device-flow login (stores the GitHub token in the keychain)"
 run = "cargo run -p copilot_auth --example login"

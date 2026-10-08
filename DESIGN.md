@@ -28,9 +28,9 @@ https://claude.ai/artifact/9EVxJpXJ9sbyz1Nct5vBx3
 
 ## Color
 
-The palette lives in [`crates/zedpilot/assets/themes/wisp.json`](crates/zedpilot/assets/themes/wisp.json)
+The palette lives in [`crates/wisp/assets/themes/wisp.json`](crates/wisp/assets/themes/wisp.json)
 (gpui-component theme keys). The brand orange tokens, which the theme has no slots for, are in
-[`crates/zedpilot/src/design.rs`](crates/zedpilot/src/design.rs) (`design::brand(cx)`).
+[`crates/wisp/src/design.rs`](crates/wisp/src/design.rs) (`design::brand(cx)`).
 
 ### Neutrals
 
@@ -193,9 +193,9 @@ Keep it minimal: hover and active fills change instantly, the busy ring on Send 
 
 ## Implementation
 
-- [`assets/themes/wisp.json`](crates/zedpilot/assets/themes/wisp.json) defines "Wisp Light" and
+- [`assets/themes/wisp.json`](crates/wisp/assets/themes/wisp.json) defines "Wisp Light" and
   "Wisp Dark": colors, `font.size` 15.4, `radius` 7, `radius.lg` 11, `shadow` false.
-- [`src/design.rs`](crates/zedpilot/src/design.rs):
+- [`src/design.rs`](crates/wisp/src/design.rs):
   - `design::init` registers both themes and applies the saved appearance (System by default).
   - `follow_system_appearance` keeps it in step when the system appearance changes, unless Light or Dark is selected.
   - `brand(cx)` gives the orange tokens.

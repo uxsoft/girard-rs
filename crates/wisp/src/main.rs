@@ -37,7 +37,7 @@ mod workspace;
 use gpui_kit::*;
 
 actions!(
-    zedpilot,
+    wisp,
     [Quit, OpenSettings, NewTicket, OpenKanban, ToggleSidebar]
 );
 
@@ -56,7 +56,7 @@ pub(crate) const TOGGLE_SIDEBAR_KEY: &str = "secondary-b";
 
 /// Matches the macOS bundle id and the Linux `.desktop` file, through which
 /// Wayland and X11 desktops find the app's icon.
-const APP_ID: &str = "dev.zedpilot.Zedpilot";
+const APP_ID: &str = "dev.uxsoft.Wisp";
 
 /// The window icon; only X11 takes one from the app.
 fn window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
@@ -71,7 +71,7 @@ fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,zedpilot=debug".into()),
+                .unwrap_or_else(|_| "info,wisp=debug".into()),
         )
         .init();
     crash::install();
@@ -136,7 +136,7 @@ fn main() {
                         .update(cx, |_, window, _| design::follow_system_appearance(window))
                         .ok();
                     // Dev-only: open settings (at tab N) on launch, for scripted UI checks.
-                    if std::env::var_os("ZEDPILOT_DEV_SETTINGS").is_some() {
+                    if std::env::var_os("WISP_DEV_SETTINGS").is_some() {
                         window
                             .update(cx, |_, window, cx| {
                                 workspace.update(cx, |w, cx| w.open_settings(window, cx))

@@ -99,7 +99,7 @@ impl SettingsDialog {
                 cx.notify();
             }
         });
-        let tab = std::env::var("ZEDPILOT_DEV_SETTINGS")
+        let tab = std::env::var("WISP_DEV_SETTINGS")
             .ok()
             .and_then(|t| t.parse().ok())
             .filter(|t| *t < TABS.len())

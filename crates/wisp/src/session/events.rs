@@ -278,8 +278,8 @@ impl Session {
             },
         };
         let auto_allow = matches!(item, ChatItem::Permission { .. })
-            && std::env::var_os("ZEDPILOT_DEV_UPSTREAM").is_some()
-            && std::env::var_os("ZEDPILOT_DEV_AUTO_ALLOW").is_some();
+            && std::env::var_os("WISP_DEV_UPSTREAM").is_some()
+            && std::env::var_os("WISP_DEV_AUTO_ALLOW").is_some();
         if matches!(item, ChatItem::Question { .. }) {
             self.record.final_plan = None;
         }

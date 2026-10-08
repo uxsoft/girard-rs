@@ -2,8 +2,8 @@
 Type=Application
 Name=Wisp
 Comment=Run coding agents side by side
-Exec=zedpilot
-Icon=dev.zedpilot.Zedpilot
-StartupWMClass=dev.zedpilot.Zedpilot
+Exec=wisp
+Icon=dev.uxsoft.Wisp
+StartupWMClass=dev.uxsoft.Wisp
 Terminal=false
 Categories=Development;

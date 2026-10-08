@@ -47,7 +47,7 @@ impl Harness for ClaudeHarness {
 
     fn spawn(&self, req: SpawnRequest) -> Result<(Box<dyn AgentProcess>, EventStream)> {
         let claude_path = self.binary().ok_or_else(|| {
-            anyhow::anyhow!("Claude Code not found. Install it or set ZEDPILOT_CLAUDE_PATH.")
+            anyhow::anyhow!("Claude Code not found. Install it or set WISP_CLAUDE_PATH.")
         })?;
         let mut settings_env: BTreeMap<String, String> = req.env.iter().cloned().collect();
         let proxy = match &req.binding {

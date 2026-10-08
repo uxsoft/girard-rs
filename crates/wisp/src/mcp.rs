@@ -15,7 +15,7 @@ use crate::store;
 const SECRET_ACCOUNT: &str = "values";
 
 fn secret_service(id: &str) -> String {
-    format!("dev.zedpilot.mcp.{id}")
+    format!("{}mcp.{id}", secrets::SERVICE_PREFIX)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

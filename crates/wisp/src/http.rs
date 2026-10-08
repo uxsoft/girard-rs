@@ -14,7 +14,7 @@ pub struct ReqwestHttpClient {
 
 impl ReqwestHttpClient {
     pub fn new() -> Self {
-        let user_agent = concat!("zedpilot/", env!("CARGO_PKG_VERSION"));
+        let user_agent = concat!("wisp/", env!("CARGO_PKG_VERSION"));
         Self {
             client: reqwest::Client::builder()
                 .user_agent(user_agent)

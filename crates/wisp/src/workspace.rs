@@ -369,15 +369,15 @@ impl Workspace {
         }
     }
 
-    /// Dev-only: with `ZEDPILOT_DEV_UPSTREAM` set, auto-sends `ZEDPILOT_DEV_PROMPT`
+    /// Dev-only: with `WISP_DEV_UPSTREAM` set, auto-sends `WISP_DEV_PROMPT`
     /// to the active session once, for scripted UI checks.
     fn send_dev_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if std::env::var_os("ZEDPILOT_DEV_UPSTREAM").is_none()
+        if std::env::var_os("WISP_DEV_UPSTREAM").is_none()
             || self.hub.read(cx).connected_count() == 0
         {
             return;
         }
-        let Some(prompt) = std::env::var("ZEDPILOT_DEV_PROMPT")
+        let Some(prompt) = std::env::var("WISP_DEV_PROMPT")
             .ok()
             .filter(|p| !p.is_empty())
         else {

@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# Builds target/<profile>/Wisp.app around the zedpilot binary.
+# Builds target/<profile>/Wisp.app around the wisp binary.
 set -euo pipefail
 profile="${1:-release}"
 cd "$(dirname "$0")/.."
-if [[ "$profile" == "release" ]]; then cargo build --release -p zedpilot; else cargo build -p zedpilot; fi
+if [[ "$profile" == "release" ]]; then cargo build --release -p wisp; else cargo build -p wisp; fi
 app="target/$profile/Wisp.app"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "target/$profile/zedpilot" "$app/Contents/MacOS/zedpilot"
+cp "target/$profile/wisp" "$app/Contents/MacOS/wisp"
 
 # AppIcon.icns from the pre-rendered tile (scripts/gen-icons.sh).
-tile=crates/zedpilot/resources/icon-macos-1024.png
+tile=crates/wisp/resources/icon-macos-1024.png
 iconset="$(mktemp -d)/AppIcon.iconset"
 mkdir -p "$iconset"
 for size in 16 32 128 256 512; do
@@ -27,8 +27,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <dict>
   <key>CFBundleName</key><string>Wisp</string>
   <key>CFBundleDisplayName</key><string>Wisp</string>
-  <key>CFBundleIdentifier</key><string>dev.zedpilot.Zedpilot</string>
-  <key>CFBundleExecutable</key><string>zedpilot</string>
+  <key>CFBundleIdentifier</key><string>dev.uxsoft.Wisp</string>
+  <key>CFBundleExecutable</key><string>wisp</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${version}</string>
