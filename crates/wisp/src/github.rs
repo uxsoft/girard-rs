@@ -123,7 +123,14 @@ pub fn parse_accounts(json: &[u8]) -> Result<Vec<Account>> {
                 })
         })
         .collect();
-    let key = |a: &Account| (!a.active, a.host != "github.com", a.host.clone(), a.login.clone());
+    let key = |a: &Account| {
+        (
+            !a.active,
+            a.host != "github.com",
+            a.host.clone(),
+            a.login.clone(),
+        )
+    };
     accounts.sort_by_key(key);
     Ok(accounts)
 }
@@ -240,7 +247,9 @@ pub async fn list_repos(account: &Account) -> Result<Vec<Repo>> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reachability {
     /// `via` is the account that can see it, when it's on a signed-in host.
-    Reachable { via: Option<Account> },
+    Reachable {
+        via: Option<Account>,
+    },
     NotFound,
     Error(String),
 }
