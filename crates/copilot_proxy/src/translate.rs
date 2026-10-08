@@ -90,6 +90,9 @@ pub fn request_to_openai(req: &Value) -> Value {
     }
 
     let mut out = Map::new();
+    if let Some(effort) = req["output_config"]["effort"].as_str() {
+        out.insert("reasoning_effort".into(), Value::String(effort.into()));
+    }
     out.insert("model".into(), req["model"].clone());
     out.insert("messages".into(), Value::Array(messages));
     for (from, to) in [
@@ -354,6 +357,18 @@ where
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn preserves_effort_when_translating_messages() {
+        let original = json!({"model":"model", "messages":[], "output_config":{"effort":"max"}});
+        assert_eq!(request_to_openai(&original)["reasoning_effort"], "max");
+        assert!(
+            request_to_openai(&json!({"model":"model", "messages":[]}))
+                .get("reasoning_effort")
+                .is_none()
+        );
+    }
+
     use super::*;
 
     #[test]

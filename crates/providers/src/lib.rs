@@ -139,6 +139,25 @@ pub fn model_info(m: &copilot_auth::Model) -> ModelInfo {
     let mut info = ModelInfo::new(&m.id, m.display_name());
     info.wires = wires_from_endpoints(&m.supported_endpoints);
     info.multiplier = m.multiplier();
+    let levels = m.supported_reasoning_efforts.as_ref().or_else(|| {
+        m.capabilities
+            .as_ref()
+            .and_then(|c| c.supported_reasoning_efforts.as_ref())
+    });
+    if let Some(levels) = levels {
+        info.effort = Some(agent_core::EffortCapabilities::new(
+            &levels.iter().map(String::as_str).collect::<Vec<_>>(),
+            m.default_reasoning_effort.as_deref(),
+        ));
+    } else if m
+        .capabilities
+        .as_ref()
+        .and_then(|c| c.supports.as_ref())
+        .and_then(|s| s.reasoning_effort)
+        == Some(false)
+    {
+        info.effort = Some(agent_core::EffortCapabilities::default());
+    }
     info
 }
 
@@ -221,6 +240,20 @@ pub fn launch(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn effort_capabilities_are_provider_data_not_model_names() {
+        let known: copilot_auth::Model = serde_json::from_value(serde_json::json!({
+            "id":"same-model", "supportedReasoningEfforts":["low","high"], "defaultReasoningEffort":"low"
+        })).unwrap();
+        let unknown: copilot_auth::Model =
+            serde_json::from_value(serde_json::json!({"id":"same-model"})).unwrap();
+        let unsupported: copilot_auth::Model = serde_json::from_value(serde_json::json!({"id":"same-model", "capabilities":{"supports":{"reasoning_effort":false}}})).unwrap();
+        assert!(model_info(&known).effort.unwrap().supports("high"));
+        assert!(model_info(&unknown).effort.is_none());
+        assert!(model_info(&unsupported).effort.unwrap().levels.is_empty());
+    }
+
     use super::*;
 
     fn model(id: &str, wires: &[WireApi]) -> ModelInfo {

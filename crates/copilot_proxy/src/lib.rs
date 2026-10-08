@@ -166,7 +166,19 @@ impl OpenAiUpstream {
                     preview: false,
                     model_picker_enabled: true,
                     supported_endpoints: self.endpoints.clone(),
-                    capabilities: None,
+                    capabilities: serde_json::from_value(m["capabilities"].clone()).ok(),
+                    supported_reasoning_efforts: serde_json::from_value(
+                        m.get("supported_reasoning_efforts")
+                            .or_else(|| m.get("supportedReasoningEfforts"))
+                            .cloned()
+                            .unwrap_or_default(),
+                    )
+                    .ok(),
+                    default_reasoning_effort: m
+                        .get("default_reasoning_effort")
+                        .or_else(|| m.get("defaultReasoningEffort"))
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
                     policy: None,
                     billing: None,
                 })

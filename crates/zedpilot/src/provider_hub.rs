@@ -150,6 +150,27 @@ impl ProviderHub {
         );
     }
 
+    #[cfg(test)]
+    pub(crate) fn seed_effort_preview(&mut self) {
+        self.seed_usage_preview(providers::CHATGPT_ID);
+        let mut model = ModelInfo::new("effort-model", "Reasoning model");
+        model.effort = Some(agent_core::EffortCapabilities::new(
+            &["low", "high"],
+            Some("low"),
+        ));
+        self.status.insert(
+            providers::CHATGPT_ID.into(),
+            ProviderStatus::Connected(Arc::new(Connection {
+                account: "preview@example.invalid".into(),
+                detail: None,
+                models: vec![model, ModelInfo::new("basic-model", "Basic model")],
+                upstream: None,
+                direct: None,
+                env: vec![],
+            })),
+        );
+    }
+
     pub fn providers(&self) -> &[Arc<dyn Provider>] {
         self.registry.providers()
     }
@@ -516,6 +537,25 @@ impl ProviderHub {
             })
     }
 
+    /// Effort supported by the complete provider/model/harness route.
+    pub fn effort_capabilities(
+        &self,
+        harness: HarnessKind,
+        provider: &str,
+        model: Option<&str>,
+    ) -> Option<agent_core::EffortCapabilities> {
+        let p = self.registry.get(provider)?;
+        self.connection(provider)?
+            .models
+            .iter()
+            .find(|m| Some(m.id.as_str()) == model)?
+            .effort_for(harness, p.kind())
+    }
+
+    pub fn provider_connected(&self, provider: &str) -> bool {
+        self.connection(provider).is_some()
+    }
+
     /// How to launch `harness` with `provider`'s `model`, or why it can't be.
     pub fn spawn_context(
         &self,
@@ -562,6 +602,7 @@ impl ProviderHub {
         let (binding, env) = providers::launch(harness, &*p, conn, self.gateway.as_ref(), model)
             .map_err(|e| format!("{e:#}"))?;
         Ok(SpawnContext {
+            effort: self.effort_capabilities(harness, provider, model),
             harness: harnesses::get(harness),
             binding,
             env,

@@ -132,6 +132,8 @@ pub struct SessionRecord {
     #[serde(default = "default_provider")]
     pub provider: String,
     pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
     /// A mode id of the harness (older sessions stored Claude Code's
     /// `PermissionMode` names, which the Claude harness still accepts).
     pub mode: String,
@@ -151,6 +153,7 @@ fn default_provider() -> String {
 /// What a new session starts with.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SessionDefaults {
+    pub effort: Option<String>,
     pub harness: HarnessKind,
     pub provider: String,
     pub model: Option<String>,
@@ -174,6 +177,7 @@ impl SessionRecord {
             harness: defaults.harness,
             provider: defaults.provider,
             model: defaults.model,
+            effort: defaults.effort,
             mode: defaults.mode,
             harness_session_id: None,
             created_at: now,
@@ -530,6 +534,25 @@ pub fn save_projects(projects: &[ProjectRecord]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn effort_defaults_and_backward_compatible_persistence() {
+        let mut record = session("/project", None);
+        let mut old = serde_json::to_value(&record).unwrap();
+        old.as_object_mut().unwrap().remove("effort");
+        assert!(
+            serde_json::from_value::<SessionRecord>(old)
+                .unwrap()
+                .effort
+                .is_none()
+        );
+        record.effort = Some("xhigh".into());
+        let loaded: SessionRecord =
+            serde_json::from_value(serde_json::to_value(&record).unwrap()).unwrap();
+        assert_eq!(loaded.effort, record.effort);
+        assert!(session("/another", None).effort.is_none());
+    }
+
     use super::*;
 
     fn session(cwd: &str, project_id: Option<&str>) -> SessionRecord {

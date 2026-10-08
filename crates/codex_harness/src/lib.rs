@@ -150,6 +150,11 @@ impl Harness for CodexHarness {
                 config.push(format!("{p}.base_url={}", toml_str(base_url)));
                 config.push(format!("{p}.env_key={}", toml_str(GATEWAY_KEY_ENV)));
                 config.push(format!("{p}.wire_api=\"responses\""));
+                if req.effort.is_some() {
+                    config.push(format!(
+                        "{p}.http_headers={{\"x-wisp-explicit-effort\"=\"true\"}}"
+                    ));
+                }
                 cmd_env.push((GATEWAY_KEY_ENV.to_string(), api_key.clone()));
                 PROVIDER_ID.to_string()
             }
@@ -172,6 +177,8 @@ impl Harness for CodexHarness {
             turn_id: None,
             mode: self.normalize_mode(&req.mode),
             model: req.model.clone(),
+            effort: req.effort.clone(),
+            default_effort: req.default_effort.clone(),
             pending: HashMap::new(),
             next_request: 0,
             files: HashMap::new(),
@@ -253,6 +260,7 @@ enum Command {
     Interrupt,
     Mode(String),
     Model(String),
+    Effort(Option<String>, Option<String>),
 }
 
 pub struct CodexProcess {
@@ -289,6 +297,14 @@ impl AgentProcess for CodexProcess {
         true
     }
 
+    fn set_effort(&self, effort: Option<&str>, default: Option<&str>) -> bool {
+        let _ = self.commands.send(Command::Effort(
+            effort.map(str::to_string),
+            default.map(str::to_string),
+        ));
+        true
+    }
+
     fn kill(&self) {
         self.rpc.kill();
     }
@@ -319,6 +335,8 @@ struct Driver {
     turn_id: Option<String>,
     mode: String,
     model: Option<String>,
+    effort: Option<String>,
+    default_effort: Option<String>,
     pending: HashMap<String, Pending>,
     next_request: u64,
     /// fileChange item id → (paths, diff), for approvals.
@@ -454,6 +472,10 @@ impl Driver {
                 }
             }
             Command::Model(m) => self.model = Some(m),
+            Command::Effort(e, d) => {
+                self.effort = e;
+                self.default_effort = d;
+            }
         }
     }
 
@@ -502,9 +524,11 @@ impl Driver {
         self.proposed_plan = None;
         self.usage = Usage::default();
         let m = mode(&self.mode);
+        let effort = self.effort.as_ref().or(self.default_effort.as_ref());
         let mut params = json!({
             "threadId": self.thread_id,
             "input": [{"type": "text", "text": text, "text_elements": []}],
+            "effort": effort,
             "model": self.model,
             "approvalPolicy": m.approval,
             "approvalsReviewer": m.reviewer,
@@ -515,7 +539,7 @@ impl Driver {
         if let Some(model) = &self.model {
             params["collaborationMode"] = json!({
                 "mode": m.collaboration,
-                "settings": {"model": model, "reasoning_effort": null, "developer_instructions": null},
+                "settings": {"model": model, "reasoning_effort": effort, "developer_instructions": null},
             });
         }
         if let Err(e) = self.rpc.request("turn/start", params).await {
@@ -920,6 +944,43 @@ fn file_change_input(item: &Value) -> Value {
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn effort_is_sent_in_plan_and_execution_and_default_clears_override() {
+        let script = r#"
+            for id in 1 2 3; do
+                read -r line
+                printf '{"method":"captured","params":%s}\n' "$line"
+                printf '{"id":%s,"result":{}}\n' "$id"
+            done
+        "#;
+        let (mut driver, _events, mut incoming) = test_driver(script);
+        driver
+            .command(Command::Effort(Some("high".into()), Some("medium".into())))
+            .await;
+        for mode in ["plan", "auto"] {
+            driver.mode = mode.into();
+            driver.send("Continue".into()).await;
+            let req = captured_request(&mut incoming).await;
+            assert_eq!(req["params"]["effort"], "high");
+            assert_eq!(
+                req["params"]["collaborationMode"]["settings"]["reasoning_effort"],
+                "high"
+            );
+        }
+        driver
+            .command(Command::Effort(None, Some("medium".into())))
+            .await;
+        driver.send("Use default".into()).await;
+        let req = captured_request(&mut incoming).await;
+        assert_eq!(req["params"]["effort"], "medium");
+        assert_eq!(
+            req["params"]["collaborationMode"]["settings"]["reasoning_effort"],
+            "medium"
+        );
+        driver.rpc.kill();
+    }
+
     use futures::{FutureExt, StreamExt};
 
     fn test_driver(script: &str) -> (Driver, EventStream, mpsc::UnboundedReceiver<Incoming>) {
@@ -936,6 +997,8 @@ mod tests {
             turn_id: None,
             mode: "plan".into(),
             model: Some("selected-model".into()),
+            effort: None,
+            default_effort: Some("medium".into()),
             pending: HashMap::new(),
             next_request: 0,
             files: HashMap::new(),
