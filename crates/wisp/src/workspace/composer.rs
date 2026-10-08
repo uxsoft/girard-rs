@@ -138,6 +138,22 @@ impl Workspace {
         self.mark_assistant_busy(session, session.read(cx).is_busy(), cx);
     }
 
+    /// Sends `text` to `session` on the app's behalf, leaving the composer
+    /// draft alone.
+    pub(super) fn send_on_behalf(
+        &mut self,
+        text: String,
+        session: &Entity<Session>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.fill_missing_model(cx);
+        let ctx = self.spawn_context(session, cx)?;
+        self.mark_assistant_busy(session, true, cx);
+        session.update(cx, |s, cx| s.send(text, &ctx, cx));
+        self.mark_assistant_busy(session, session.read(cx).is_busy(), cx);
+        Ok(())
+    }
+
     /// Sends queued message `ix` now, steering the turn in progress.
     pub(super) fn steer_queued(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.active.clone() else {

@@ -271,34 +271,63 @@ impl Workspace {
                 cx,
             )
         });
-        self._subscriptions.push(cx.subscribe_in(&view, window, move |this, _, event: &AssistantSettingsEvent, window, cx| {
-            let session_id = this.assistants.read(cx).entry_for(&id).map(|a| a.record.session_id.clone());
-            let session = session_id.and_then(|sid| this.sessions.iter().find(|s| s.read(cx).id() == sid).cloned());
-            match event {
-                AssistantSettingsEvent::GenerateIcon(prompt) => {
-                    if let Some(s) = session {
-                        this.activate(s.clone(), window, cx);
-                        let request = format!("Generate or replace my icon.svg with a self-contained SVG icon based on this description: {prompt}. Use a square viewBox and vector paths/shapes. Do not use external resources or embedded images. Write icon.svg in this repository.");
-                        this.send_text(request, &s, window, cx);
+        self._subscriptions.push(cx.subscribe_in(
+            &view,
+            window,
+            move |this, view, event: &AssistantSettingsEvent, window, cx| {
+                let session_id = this
+                    .assistants
+                    .read(cx)
+                    .entry_for(&id)
+                    .map(|a| a.record.session_id.clone());
+                let session = session_id.and_then(|sid| {
+                    this.sessions
+                        .iter()
+                        .find(|s| s.read(cx).id() == sid)
+                        .cloned()
+                });
+                match event {
+                    AssistantSettingsEvent::GenerateIcon(prompt) => {
+                        let sent = match session {
+                            Some(s) => this.send_on_behalf(
+                                crate::assistant_settings::icon_request(prompt),
+                                &s,
+                                cx,
+                            ),
+                            None => Err("This assistant's chat isn't loaded.".into()),
+                        };
+                        if let Err(message) = sent {
+                            view.update(cx, |v, cx| v.icon_failed(message, cx));
+                        }
                     }
-                }
-                AssistantSettingsEvent::Remove => {
-                    if let Some(s) = session {
-                        s.update(cx, |s, cx| s.stop(cx));
-                        if let Err(e) = this.assistants.update(cx, |h, cx| h.remove(&id, cx)) { window.push_notification(format!("Cannot remove assistant: {e:#}"), cx); return; }
-                        this.sessions.retain(|candidate| candidate != &s);
-                        this.forget_canvas_tabs(&format!("assistant:{id}"));
-                        if this.active.as_ref() == Some(&s) {
-                            this.active = None;
-                            this.settings.active_session = None;
-                            if let Some(next) = this.sessions.first().cloned() { this.activate(next, window, cx); }
-                            else { this.save_settings(); }
+                    AssistantSettingsEvent::Remove => {
+                        if let Some(s) = session {
+                            s.update(cx, |s, cx| s.stop(cx));
+                            if let Err(e) = this.assistants.update(cx, |h, cx| h.remove(&id, cx)) {
+                                window.push_notification(
+                                    format!("Cannot remove assistant: {e:#}"),
+                                    cx,
+                                );
+                                return;
+                            }
+                            window.close_dialog(cx);
+                            this.sessions.retain(|candidate| candidate != &s);
+                            this.forget_canvas_tabs(&format!("assistant:{id}"));
+                            if this.active.as_ref() == Some(&s) {
+                                this.active = None;
+                                this.settings.active_session = None;
+                                if let Some(next) = this.sessions.first().cloned() {
+                                    this.activate(next, window, cx);
+                                } else {
+                                    this.save_settings();
+                                }
+                            }
                         }
                     }
                 }
-            }
-            cx.notify();
-        }));
+                cx.notify();
+            },
+        ));
         window.open_dialog(cx, move |d, _, _| {
             d.title("Assistant settings")
                 .w(crate::design::layout_px(760.))

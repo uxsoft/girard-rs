@@ -56,7 +56,7 @@ The repository holds the assistant's portable identity and knowledge:
 | `mcp.json` | Assistant-specific MCP definitions and secret names. |
 | `memory/*.md` | Durable memory; `memory/index.md` is included in each normal turn. |
 
-Assistants can edit all of these files through chat, including their own name and icon. The settings button opens editors for identity, instructions, skills, MCP servers, and memory. **Generate icon** sends your description to the selected assistant, asking it to write `icon.svg`. Model and mode changes in the composer also become repository defaults.
+Assistants can edit all of these files through chat, including their own name and icon. The settings button opens editors for identity, instructions, skills, MCP servers, and memory. **Generate icon** asks the selected assistant for four icon options based on your description; the one you pick becomes `icon.svg`. Model and mode changes in the composer also become repository defaults.
 
 Global MCP servers are inherited. An assistant definition with the same server ID overrides the global definition; a disabled override excludes that server. MCP forms store secret values in an assistant-specific system keychain namespace, never in the repository. After cloning on another machine, enter assistant-specific secrets there.
 

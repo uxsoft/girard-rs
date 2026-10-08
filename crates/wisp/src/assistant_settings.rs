@@ -1,9 +1,13 @@
 //! Assistant configuration editor; files are the source of truth.
+use std::path::{Path, PathBuf};
+
+use anyhow::Context as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
     button::ButtonVariants as _,
     h_flex,
     input::{Input, InputState, Textarea, TextareaState},
+    spinner::Spinner,
     tab::{Tab, TabBar},
     v_flex,
 };
@@ -26,8 +30,39 @@ const TABS: [&str; 6] = [
 ];
 
 pub enum AssistantSettingsEvent {
+    /// Ask the assistant for icon options (see [`icon_request`]).
     GenerateIcon(String),
     Remove,
+}
+
+/// Where the assistant writes icon options, inside its repository. Kept out of
+/// Git through `.git/info/exclude`, so sync never commits them.
+pub const ICON_OPTIONS_DIR: &str = ".icon-options";
+const ICON_OPTIONS: usize = 4;
+
+/// The request that makes the assistant draw icon options without touching
+/// its current icon.
+pub fn icon_request(prompt: &str) -> String {
+    format!(
+        "Design {ICON_OPTIONS} distinctly different options for my icon based on this \
+         description: {prompt}. Write them as {ICON_OPTIONS_DIR}/1.svg to \
+         {ICON_OPTIONS_DIR}/{ICON_OPTIONS}.svg in this repository. Each must be a \
+         self-contained SVG with a square viewBox, using only vector paths and shapes: no \
+         external resources, embedded images, scripts or text. Do not create, modify or \
+         delete icon.svg; the user picks one of the options themselves."
+    )
+}
+
+/// Generating icon options and picking one.
+enum IconGen {
+    Idle,
+    /// Waiting for the assistant's turn; `started` once it went busy.
+    Generating {
+        started: bool,
+    },
+    /// SVG files and their PNG previews.
+    Options(Vec<(PathBuf, PathBuf)>),
+    Failed(String),
 }
 
 pub struct AssistantSettings {
@@ -38,6 +73,8 @@ pub struct AssistantSettings {
     name: Entity<InputState>,
     filename: Entity<InputState>,
     icon_prompt: Entity<InputState>,
+    icon_gen: IconGen,
+    chosen_icon: Option<usize>,
     editor: Entity<TextareaState>,
     file: String,
     original: String,
@@ -49,6 +86,46 @@ pub struct AssistantSettings {
 }
 
 impl EventEmitter<AssistantSettingsEvent> for AssistantSettings {}
+
+impl Drop for AssistantSettings {
+    /// Closing the dialog with options on show discards them. Options still
+    /// being generated stay, to be picked when the dialog opens again.
+    fn drop(&mut self) {
+        if let IconGen::Options(options) = &self.icon_gen
+            && let Some(dir) = options.first().and_then(|(svg, _)| svg.parent())
+        {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+fn assistant_busy(hub: &Entity<AssistantHub>, id: &str, cx: &App) -> bool {
+    hub.read(cx).entry_for(id).is_some_and(|a| a.busy)
+}
+
+/// Empties the options folder and keeps it out of Git.
+fn prepare_options_dir(dir: &Path) -> anyhow::Result<()> {
+    if dir.exists() {
+        std::fs::remove_dir_all(dir)?;
+    }
+    let repo = dir.parent().context("assistant repository")?;
+    let exclude = repo.join(".git/info/exclude");
+    if repo.join(".git").is_dir() {
+        let current = std::fs::read_to_string(&exclude).unwrap_or_default();
+        let entry = format!("/{ICON_OPTIONS_DIR}/");
+        if !current.lines().any(|l| l.trim() == entry) {
+            let mut text = current;
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&entry);
+            text.push('\n');
+            std::fs::create_dir_all(exclude.parent().context("git info")?)?;
+            std::fs::write(&exclude, text)?;
+        }
+    }
+    Ok(())
+}
 
 impl AssistantSettings {
     pub fn new(
@@ -70,17 +147,22 @@ impl AssistantSettings {
         let mcp_hub = assistant.mcp.clone();
         let mcp = cx.new(|cx| McpSettings::new(mcp_hub.clone(), cx));
         let subscriptions = vec![
-            cx.observe(&hub, |_, _, cx| cx.notify()),
+            cx.observe(&hub, |this, _, cx| {
+                this.watch_icon_turn(cx);
+                cx.notify()
+            }),
             cx.observe(&global_mcp, |_, _, cx| cx.notify()),
             cx.observe(&mcp_hub, |_, _, cx| cx.notify()),
         ];
-        Self {
+        let mut this = Self {
             name: cx.new(|cx| InputState::new(window, cx).default_value(name)),
             filename: cx
                 .new(|cx| InputState::new(window, cx).placeholder("skills/my-skill/SKILL.md")),
             icon_prompt: cx.new(|cx| {
                 InputState::new(window, cx).placeholder("Describe your assistant’s icon")
             }),
+            icon_gen: IconGen::Idle,
+            chosen_icon: None,
             editor: cx.new(|cx| {
                 TextareaState::new(window, cx)
                     .auto_grow(12, 20)
@@ -97,6 +179,232 @@ impl AssistantSettings {
             tab: 0,
             mcp,
             _subscriptions: subscriptions,
+        };
+        // Options generated while the dialog was closed are still waiting.
+        if this
+            .options_dir(cx)
+            .is_some_and(|dir| std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some()))
+            && !assistant_busy(&this.hub, &this.id, cx)
+        {
+            this.load_icon_options(cx);
+        }
+        this
+    }
+
+    fn options_dir(&self, cx: &App) -> Option<PathBuf> {
+        let assistant = self.hub.read(cx).entry_for(&self.id)?;
+        Some(assistant.record.path.join(ICON_OPTIONS_DIR))
+    }
+
+    fn generate_icon(&mut self, cx: &mut Context<Self>) {
+        let prompt = self.icon_prompt.read(cx).value().trim().to_string();
+        if prompt.is_empty() {
+            self.icon_gen = IconGen::Failed("Describe the icon first.".into());
+            cx.notify();
+            return;
+        }
+        let Some(dir) = self.options_dir(cx) else {
+            return;
+        };
+        if let Err(e) = prepare_options_dir(&dir) {
+            self.icon_gen = IconGen::Failed(format!("{e:#}"));
+            cx.notify();
+            return;
+        }
+        self.icon_gen = IconGen::Generating { started: false };
+        self.chosen_icon = None;
+        cx.emit(AssistantSettingsEvent::GenerateIcon(prompt));
+        // The workspace marks the assistant busy as it sends.
+        self.watch_icon_turn(cx);
+        cx.notify();
+    }
+
+    /// Called by the workspace when the request couldn't be sent.
+    pub fn icon_failed(&mut self, message: String, cx: &mut Context<Self>) {
+        self.icon_gen = IconGen::Failed(message);
+        cx.notify();
+    }
+
+    /// Picks up the options once the assistant's turn is over.
+    fn watch_icon_turn(&mut self, cx: &mut Context<Self>) {
+        let IconGen::Generating { started } = self.icon_gen else {
+            return;
+        };
+        if assistant_busy(&self.hub, &self.id, cx) {
+            self.icon_gen = IconGen::Generating { started: true };
+        } else if started {
+            self.load_icon_options(cx);
+        }
+    }
+
+    fn load_icon_options(&mut self, cx: &mut Context<Self>) {
+        let Some(dir) = self.options_dir(cx) else {
+            return;
+        };
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "svg"))
+            .collect();
+        files.sort();
+        let options: Vec<(PathBuf, PathBuf)> = files
+            .into_iter()
+            .filter_map(|svg| {
+                let png = assistants::preview_icon(&std::fs::read(&svg).ok()?).ok()?;
+                Some((svg, png))
+            })
+            .take(ICON_OPTIONS)
+            .collect();
+        self.chosen_icon = None;
+        self.icon_gen = if options.is_empty() {
+            let _ = std::fs::remove_dir_all(&dir);
+            IconGen::Failed("The assistant didn't produce any valid icons. Try again.".into())
+        } else {
+            IconGen::Options(options)
+        };
+        cx.notify();
+    }
+
+    fn discard_icon_options(&mut self, cx: &mut Context<Self>) {
+        if let Some(dir) = self.options_dir(cx) {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        self.icon_gen = IconGen::Idle;
+        self.chosen_icon = None;
+        cx.notify();
+    }
+
+    /// Replaces icon.svg with the chosen option.
+    fn confirm_icon(&mut self, cx: &mut Context<Self>) {
+        let (IconGen::Options(options), Some(ix)) = (&self.icon_gen, self.chosen_icon) else {
+            return;
+        };
+        let Some((svg, _)) = options.get(ix) else {
+            return;
+        };
+        let Some(assistant) = self.hub.read(cx).entry_for(&self.id) else {
+            return;
+        };
+        let text = match std::fs::read_to_string(svg) {
+            Ok(text) => text,
+            Err(e) => {
+                self.error = Some(format!("Reading the icon: {e}"));
+                cx.notify();
+                return;
+            }
+        };
+        let original =
+            std::fs::read_to_string(assistant.record.path.join("icon.svg")).unwrap_or_default();
+        self.saving = true;
+        self.error = None;
+        let task = self.hub.update(cx, |h, cx| {
+            h.save_file(&self.id, "icon.svg".into(), text, Some(original), cx)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.saving = false;
+                match result {
+                    Ok(()) => this.discard_icon_options(cx),
+                    Err(e) => this.error = Some(format!("{e:#}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn icon_section(&self, busy: bool, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        match &self.icon_gen {
+            IconGen::Generating { .. } => h_flex()
+                .gap_2()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(Spinner::new().small())
+                .child(format!("Generating {ICON_OPTIONS} icon options…"))
+                .into_any_element(),
+            IconGen::Options(options) => {
+                let accent = crate::design::brand(cx).accent;
+                let tiles = options.iter().enumerate().map(|(ix, (_, png))| {
+                    let chosen = self.chosen_icon == Some(ix);
+                    div()
+                        .id(("icon-option", ix))
+                        .p_1()
+                        .rounded(theme.radius)
+                        .border_2()
+                        .border_color(if chosen { accent } else { theme.border })
+                        .cursor_pointer()
+                        .hover(|d| d.bg(theme.accent.opacity(0.5)))
+                        .child(img(png.clone()).size(px(64.)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.chosen_icon = Some(ix);
+                            cx.notify();
+                        }))
+                });
+                v_flex()
+                    .gap_2()
+                    .child(div().text_sm().child("Pick an icon"))
+                    .child(h_flex().gap_2().children(tiles))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                crate::design::button("use-icon")
+                                    .label("Use this icon")
+                                    .small()
+                                    .primary()
+                                    .disabled(busy || self.chosen_icon.is_none())
+                                    .on_click(cx.listener(|this, _, _, cx| this.confirm_icon(cx))),
+                            )
+                            .child(
+                                crate::design::button("regenerate-icon")
+                                    .label("Regenerate")
+                                    .small()
+                                    .secondary()
+                                    .disabled(busy)
+                                    .on_click(cx.listener(|this, _, _, cx| this.generate_icon(cx))),
+                            )
+                            .child(
+                                crate::design::button("discard-icons")
+                                    .label("Discard")
+                                    .small()
+                                    .ghost()
+                                    .disabled(self.saving)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.discard_icon_options(cx)),
+                                    ),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            IconGen::Idle | IconGen::Failed(_) => v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(Input::new(&self.icon_prompt).disabled(busy))
+                        .child(
+                            crate::design::button("generate-icon")
+                                .label("Generate icon")
+                                .small()
+                                .secondary()
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, _, cx| this.generate_icon(cx))),
+                        ),
+                )
+                .when_some(
+                    match &self.icon_gen {
+                        IconGen::Failed(message) => Some(message.clone()),
+                        _ => None,
+                    },
+                    |d, message| d.child(div().text_xs().text_color(theme.danger).child(message)),
+                )
+                .into_any_element(),
         }
     }
 
@@ -413,7 +721,7 @@ impl Render for AssistantSettings {
                         .on_click(cx.listener(|this, _, _, cx| this.hub.update(cx, |h, cx| h.request_sync(&this.id, true, cx)))))
                     .child(crate::design::button("open-repo").label("Open repository").small().ghost().on_click(move |_, _, _| { crate::launch::open_url(&path); })))
                 .child(crate::design::button("remove-assistant").label("Remove from Wisp").small().ghost().disabled(busy)
-                    .on_click(cx.listener(|_, _, window, cx| { cx.emit(AssistantSettingsEvent::Remove); window.close_dialog(cx); })));
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(AssistantSettingsEvent::Remove))));
         } else {
             if self.tab == 0 {
                 content = content.child(div().text_sm().font_semibold().child("Name"))
@@ -425,12 +733,7 @@ impl Render for AssistantSettings {
                         .child(crate::design::button("identity-icon").label("SVG source").small().secondary().disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| { this.load("icon.svg".into(), window, cx); this.show_source = true; }))))
                     .child(div().text_xs().text_color(theme.muted_foreground).child("Defaults apply between turns. Changing the harness starts a new harness conversation while preserving the full transcript and repository memory."))
-                    .child(h_flex().gap_2().child(Input::new(&self.icon_prompt).disabled(editing_busy))
-                        .child(crate::design::button("generate-icon").label("Generate icon").small().secondary().disabled(busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let prompt = this.icon_prompt.read(cx).value().trim().to_string();
-                                if !prompt.is_empty() { cx.emit(AssistantSettingsEvent::GenerateIcon(prompt)); window.close_dialog(cx); }
-                            }))));
+                    .child(self.icon_section(busy, cx));
             }
             if self.tab == 2 || self.tab == 4 {
                 let prefix = if self.tab == 2 { "skills/" } else { "memory/" };
@@ -547,5 +850,140 @@ impl Render for AssistantSettings {
                 d.child(editor_actions)
             })
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AssistantSettings, ICON_OPTIONS_DIR, IconGen, icon_request};
+    use crate::{assistants, mcp::McpHub, store};
+    use gpui_kit::{AppContext as _, TestAppContext};
+
+    #[test]
+    fn request_asks_for_options_and_spares_the_icon() {
+        let request = icon_request("a blue fox");
+        assert!(request.contains("a blue fox"));
+        assert!(request.contains(".icon-options/1.svg") && request.contains(".icon-options/4.svg"));
+        assert!(request.contains("Do not create, modify or delete icon.svg"));
+    }
+
+    fn svg(color: &str) -> String {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="{color}"/></svg>"#
+        )
+    }
+
+    #[gpui_kit::test]
+    fn icon_changes_only_when_an_option_is_confirmed(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::design::init(cx);
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().join("data"));
+        let repo = temp.path().join("assistant");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(&repo)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            )
+        };
+        git(&["init", "-q"]);
+        let config = serde_json::from_value(serde_json::json!({
+            "name": "Fox", "harness": "claude-code"
+        }))
+        .unwrap();
+        assistants::initialize(&repo, &config).unwrap();
+        let original = std::fs::read_to_string(repo.join("icon.svg")).unwrap();
+        let hub = cx.new(assistants::AssistantHub::new);
+        let mcp = cx.new(McpHub::new);
+        hub.update(cx, |h, cx| {
+            h.add(
+                assistants::AssistantRecord {
+                    id: "fox".into(),
+                    path: repo.clone(),
+                    session_id: "s".into(),
+                    removed: false,
+                },
+                cx,
+            )
+            .unwrap()
+        });
+        cx.run_until_parked();
+
+        let mut settings = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                AssistantSettings::new(hub.clone(), mcp.clone(), "fox".into(), window, cx)
+            });
+            settings = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let settings = settings.unwrap();
+        cx.update(|window, cx| {
+            settings.update(cx, |s, cx| {
+                s.icon_prompt
+                    .update(cx, |i, cx| i.set_value("a blue fox", window, cx));
+                s.generate_icon(cx);
+            })
+        });
+        assert_eq!(
+            settings.read_with(cx, |s, _| s.icon_gen_state()),
+            "generating"
+        );
+        let exclude = std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap();
+        assert!(
+            exclude
+                .lines()
+                .any(|l| l == format!("/{ICON_OPTIONS_DIR}/"))
+        );
+
+        // The assistant's turn: it writes three good options and a broken one.
+        hub.update(cx, |h, cx| h.set_busy("fox", true, cx));
+        let dir = repo.join(ICON_OPTIONS_DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (i, color) in ["red", "green", "blue"].iter().enumerate() {
+            std::fs::write(dir.join(format!("{}.svg", i + 1)), svg(color)).unwrap();
+        }
+        std::fs::write(dir.join("4.svg"), "not an svg").unwrap();
+        hub.update(cx, |h, cx| h.set_busy("fox", false, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            settings.read_with(cx, |s, _| s.icon_gen_state()),
+            "options:3"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.join("icon.svg")).unwrap(),
+            original
+        );
+
+        settings.update(cx, |s, cx| {
+            s.chosen_icon = Some(1);
+            s.confirm_icon(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            std::fs::read_to_string(repo.join("icon.svg")).unwrap(),
+            svg("green")
+        );
+        assert!(!dir.exists());
+        assert_eq!(settings.read_with(cx, |s, _| s.icon_gen_state()), "idle");
+    }
+
+    impl AssistantSettings {
+        fn icon_gen_state(&self) -> String {
+            match &self.icon_gen {
+                IconGen::Idle => "idle".into(),
+                IconGen::Generating { .. } => "generating".into(),
+                IconGen::Options(o) => format!("options:{}", o.len()),
+                IconGen::Failed(m) => format!("failed:{m}"),
+            }
+        }
     }
 }
