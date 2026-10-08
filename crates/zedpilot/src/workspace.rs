@@ -2516,6 +2516,10 @@ impl Workspace {
             Some(p) => format!("{} · {}", p.name, cwd.display()),
             None => cwd.display().to_string(),
         };
+        let ticket = self
+            .tickets
+            .iter()
+            .find(|ticket| ticket.session_id == s.id());
         let status_text = match status {
             Status::Idle => "Idle",
             Status::Working => "Working",
@@ -2551,12 +2555,14 @@ impl Workspace {
                             .child(location),
                     ),
             )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(status_text),
-            )
+            .when(ticket.is_none(), |header| {
+                header.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(status_text),
+                )
+            })
             .when_some(agent_id, |d, id| {
                 d.child(
                     Button::new("agent-config")
@@ -2578,7 +2584,10 @@ impl Workspace {
                     .on_click(move |_, _, _| {
                         let _ = open::that(&cwd);
                     }),
-            );
+            )
+            .when_some(ticket, |header, ticket| {
+                header.child(self.ticket_activity_badge(ticket, cx))
+            });
 
         let transcript = chat::transcript(&session);
 

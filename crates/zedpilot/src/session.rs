@@ -178,6 +178,10 @@ impl Session {
         }
     }
 
+    pub fn error(&self) -> Option<&str> {
+        self.last_error.as_deref()
+    }
+
     pub fn read_only(&self) -> bool {
         self.deletion_detached
             || self.record.workflow_blocked

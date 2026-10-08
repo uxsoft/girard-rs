@@ -34,6 +34,7 @@ pub(super) struct CardPresentation {
     pub metadata: String,
     pub stage: Stage,
     pub state: &'static str,
+    pub activity: ActivityPresentation,
     pub error: Option<String>,
     pub working: bool,
     pub delete_blocked: Option<String>,
@@ -130,6 +131,11 @@ fn card_surface(
         } else {
             theme.border
         })
+        .child(
+            h_flex()
+                .justify_end()
+                .child(card.activity.render(&card.id, cx)),
+        )
         .child(div().text_sm().font_semibold().child(card.title.clone()))
         .child(
             div()
@@ -807,7 +813,11 @@ mod tests {
             title: "Example".into(),
             metadata: "Codex".into(),
             stage,
-            state: "Idle",
+            state: "",
+            activity: ActivityPresentation {
+                activity: TicketActivity::Idle,
+                tooltip: "No work is running".into(),
+            },
             error: None,
             working: false,
             delete_blocked: None,
