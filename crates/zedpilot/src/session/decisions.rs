@@ -1,0 +1,238 @@
+use super::*;
+
+impl Session {
+    pub fn respond_permission(
+        &mut self,
+        ix: usize,
+        choice: PermissionChoice,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ChatItem::Permission {
+            request_id,
+            input,
+            suggestions,
+            decision,
+            ..
+        }) = self.record.items.get_mut(ix)
+        else {
+            return;
+        };
+        if *decision != Decision::Pending {
+            return;
+        }
+        let (response, new_decision) = match choice {
+            PermissionChoice::Allow => (
+                PermissionDecision::Allow {
+                    updated_input: input.clone(),
+                },
+                Decision::Allowed,
+            ),
+            PermissionChoice::AllowAlways => (
+                PermissionDecision::AllowAlways {
+                    updated_input: input.clone(),
+                    suggestions: suggestions.clone(),
+                },
+                Decision::AllowedAlways,
+            ),
+            PermissionChoice::Deny => (
+                PermissionDecision::Deny {
+                    message: "The user denied this action.".into(),
+                    interrupt: false,
+                },
+                Decision::Denied,
+            ),
+        };
+        *decision = new_decision;
+        if let Some(p) = &self.process {
+            p.respond_permission(request_id, response);
+        }
+        self.after_decision(ix, cx);
+    }
+
+    /// Approve the plan (switching to `mode`) or reject it to keep planning.
+    pub fn respond_plan(&mut self, ix: usize, approve: Option<String>, cx: &mut Context<Self>) {
+        if approve.is_some() && self.record.ticket_stage == Some(crate::kanban::Stage::Planning) {
+            return;
+        }
+        if approve.is_none() {
+            self.record.final_plan = None;
+        }
+        let Some(ChatItem::Plan {
+            request_id,
+            input,
+            decision,
+        }) = self.record.items.get_mut(ix)
+        else {
+            return;
+        };
+        if *decision != Decision::Pending {
+            return;
+        }
+        let request_id = request_id.clone();
+        match approve {
+            Some(mode) => {
+                *decision = Decision::Allowed;
+                if let Some(p) = &self.process {
+                    p.respond_permission(
+                        &request_id,
+                        PermissionDecision::Allow {
+                            updated_input: input.clone(),
+                        },
+                    );
+                }
+                // Harnesses whose plan ends the turn (Codex) start the
+                // implementation as a new one.
+                self.busy = true;
+                self.set_mode(mode, cx);
+            }
+            None => {
+                *decision = Decision::Denied;
+                if let Some(p) = &self.process {
+                    p.respond_permission(
+                        &request_id,
+                        PermissionDecision::Deny {
+                            message: "The user wants to keep planning. Wait for their feedback on the plan.".into(),
+                            interrupt: true,
+                        },
+                    );
+                }
+            }
+        }
+        self.after_decision(ix, cx);
+    }
+
+    /// Answers every question of an `AskUserQuestion` request, allowing the
+    /// tool call with them.
+    pub fn submit_answers(&mut self, ix: usize, given: Vec<String>, cx: &mut Context<Self>) {
+        let Some(ChatItem::Question {
+            request_id,
+            input,
+            answers,
+            decision,
+        }) = self.record.items.get_mut(ix)
+        else {
+            return;
+        };
+        if *decision != Decision::Pending || given.len() != answers.len() {
+            return;
+        }
+        self.record.final_plan = None;
+        *answers = given.into_iter().map(Some).collect();
+        {
+            let questions = input["questions"].as_array().cloned().unwrap_or_default();
+            let mut map = serde_json::Map::new();
+            for (question, answer) in questions.iter().zip(answers.iter()) {
+                let key = question["question"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                map.insert(key, Value::String(answer.clone().unwrap_or_default()));
+            }
+            let mut updated = input.clone();
+            updated["answers"] = Value::Object(map);
+            *decision = Decision::Allowed;
+            if let Some(p) = &self.process {
+                p.respond_permission(
+                    request_id,
+                    PermissionDecision::Allow {
+                        updated_input: updated,
+                    },
+                );
+            }
+        }
+        self.after_decision(ix, cx);
+    }
+
+    pub(super) fn after_decision(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.touch(ix);
+        self.changed(cx);
+        self.save();
+    }
+
+    pub(super) fn capture_merge_ready(&mut self) {
+        let Some(start) = self.turn_start else { return };
+        if self.record.ticket_stage != Some(crate::kanban::Stage::Merge) {
+            return;
+        }
+        let Some(ix) = self
+            .record
+            .items
+            .iter()
+            .enumerate()
+            .skip(start)
+            .rev()
+            .find_map(|(ix, item)| {
+                matches!(
+                    item,
+                    ChatItem::User { .. }
+                        | ChatItem::ImplementationRequest { .. }
+                        | ChatItem::Assistant { .. }
+                )
+                .then_some(ix)
+            })
+        else {
+            return;
+        };
+        if let ChatItem::Assistant { text, presentation } = &mut self.record.items[ix]
+            && text.trim_end().ends_with("<wisp_merge_ready/>")
+        {
+            *presentation = Some(ChatPresentation::MergeReady);
+            self.touch(ix);
+        }
+    }
+
+    pub(super) fn capture_plan(&mut self) {
+        if self.record.ticket_stage != Some(crate::kanban::Stage::Planning) {
+            return;
+        }
+        for item in self.record.items.iter().rev().take_while(|i| {
+            !matches!(
+                i,
+                ChatItem::User { .. }
+                    | ChatItem::ImplementationRequest { .. }
+                    | ChatItem::Question { .. }
+            )
+        }) {
+            if let ChatItem::Assistant { text, .. } = item {
+                let parsed = crate::plan_text::parse(text, false);
+                if parsed.wrapped {
+                    self.record.final_plan = parsed.plan;
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Only the workspace ticket transition may approve ticket implementation.
+    pub fn implement_ticket(&mut self, mode: String, spawn: &SpawnContext, cx: &mut Context<Self>) {
+        if self.record.approved_plan_item.is_none() {
+            self.record.approved_plan_item = self.current_plan_item();
+        }
+        self.record.ticket_stage = Some(crate::kanban::Stage::InProgress);
+        if self.has_process()
+            && let Some(ix) = self.record.items.iter().rposition(|i| {
+                matches!(
+                    i,
+                    ChatItem::Plan {
+                        decision: Decision::Pending,
+                        ..
+                    }
+                )
+            })
+        {
+            self.respond_plan(ix, Some(mode), cx);
+            return;
+        }
+        self.set_mode(mode, cx);
+        let plan = self.record.final_plan.clone().unwrap_or_default();
+        self.dispatch_message(
+            format!("Implement the approved plan:\n{plan}").into(),
+            true,
+            spawn,
+            cx,
+        );
+        self.save();
+    }
+
+    // MARK: Events
+}

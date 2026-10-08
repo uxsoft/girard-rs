@@ -1,0 +1,159 @@
+use super::*;
+
+pub(super) fn authorized(st: &AppState, headers: &HeaderMap) -> bool {
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    let api_key = headers.get("x-api-key").and_then(|v| v.to_str().ok());
+    bearer == Some(st.secret.as_str()) || api_key == Some(st.secret.as_str())
+}
+
+/// The upstream, its credentials, its models and the parsed request body.
+pub(super) struct Prepared {
+    pub(super) registration: Arc<UpstreamRegistration>,
+    pub(super) upstream: Arc<dyn Upstream>,
+    pub(super) creds: UpstreamCredentials,
+    pub(super) models: Vec<Model>,
+    pub(super) req: Value,
+}
+
+/// Checks the request; `Err` is the error response to send back.
+#[allow(clippy::result_large_err)]
+pub(super) async fn prepare(
+    st: &AppState,
+    api: Api,
+    provider: &str,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<Prepared, Response> {
+    if !authorized(st, headers) {
+        return Err(api_error(
+            api,
+            StatusCode::UNAUTHORIZED,
+            "authentication_error",
+            "bad gateway secret",
+        ));
+    }
+    let registration = st
+        .upstreams
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(provider)
+        .cloned();
+    let Some(registration) = registration else {
+        return Err(api_error(
+            api,
+            StatusCode::NOT_FOUND,
+            "not_found_error",
+            format!("provider {provider} is not signed in"),
+        ));
+    };
+    let upstream = registration.upstream.clone();
+    let req: Value = serde_json::from_slice(body).map_err(|e| {
+        api_error(
+            api,
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            e.to_string(),
+        )
+    })?;
+    let creds = upstream.credentials().await.map_err(|e| {
+        api_error(
+            api,
+            StatusCode::UNAUTHORIZED,
+            "authentication_error",
+            format!("{e:#}"),
+        )
+    })?;
+    let models = upstream.models().await.unwrap_or_else(|e| {
+        tracing::warn!("could not list models for {provider}: {e:#}");
+        Vec::new()
+    });
+    Ok(Prepared {
+        registration,
+        upstream,
+        creds,
+        models,
+        req,
+    })
+}
+
+/// Copilot bills a premium request only for user-initiated turns; follow-up
+/// turns that merely carry tool results are agent-initiated.
+pub(super) fn initiator(req: &Value) -> &'static str {
+    let last = req["messages"].as_array().and_then(|m| m.last());
+    let Some(last) = last else { return "user" };
+    if last["role"] == "tool" {
+        return "agent";
+    }
+    if last["role"] != "user" {
+        return "agent";
+    }
+    match &last["content"] {
+        Value::Array(blocks) if blocks.iter().any(|b| b["type"] == "tool_result") => "agent",
+        _ => "user",
+    }
+}
+
+/// [`initiator`] for an OpenAI Responses request.
+pub(super) fn responses_initiator(req: &Value) -> &'static str {
+    let Some(last) = req["input"].as_array().and_then(|i| i.last()) else {
+        return "user";
+    };
+    match last["type"].as_str() {
+        Some("message") | None if last["role"] == "user" => "user",
+        _ => "agent",
+    }
+}
+
+/// Maps whatever model id Claude Code sends (Anthropic-style ids such as
+/// `claude-sonnet-4-5-20250929`, aliases, or Copilot ids) to a Copilot model id.
+pub(crate) fn resolve_model(requested: &str, models: &[Model]) -> Option<String> {
+    if models.iter().any(|m| m.id == requested) {
+        return None;
+    }
+    let claude: Vec<&Model> = models.iter().filter(|m| m.is_claude()).collect();
+    let claude_like = ["claude", "opus", "sonnet", "haiku"]
+        .iter()
+        .any(|f| requested.contains(f));
+    if claude.is_empty() || !claude_like {
+        return None;
+    }
+    let normalize = |s: &str| -> String {
+        let s = s.split('[').next().unwrap_or(s);
+        let parts: Vec<&str> = s
+            .split(['-', '.'])
+            .filter(|p| !(p.len() == 8 && p.chars().all(|c| c.is_ascii_digit())))
+            .collect();
+        parts.join("-")
+    };
+    let wanted = normalize(requested);
+    if let Some(m) = claude.iter().find(|m| normalize(&m.id) == wanted) {
+        return Some(m.id.clone());
+    }
+    let family = ["opus", "sonnet", "haiku"]
+        .into_iter()
+        .find(|f| requested.contains(f));
+    let mut candidates: Vec<&&Model> = claude
+        .iter()
+        .filter(|m| m.is_enabled() && family.is_none_or(|f| m.id.contains(f)))
+        .collect();
+    candidates.sort_by(|a, b| a.id.cmp(&b.id));
+    candidates.last().map(|m| m.id.clone())
+}
+
+/// Whether the upstream serves `model` on `path` natively.
+pub(super) fn serves(flavor: Flavor, model: &str, models: &[Model], path: &str) -> bool {
+    match models.iter().find(|m| m.id == model) {
+        Some(m) if !m.supported_endpoints.is_empty() => {
+            m.supported_endpoints.iter().any(|e| e == path)
+        }
+        // Copilot lists endpoints for every model it can route; assume the
+        // native API for unknown models there, Chat Completions elsewhere.
+        _ => match flavor {
+            Flavor::Copilot => path != CHAT_PATH,
+            Flavor::OpenAi => path == CHAT_PATH,
+        },
+    }
+}

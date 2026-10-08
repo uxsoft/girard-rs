@@ -315,7 +315,7 @@ where
 {
     async_stream::stream! {
         let mut state = StreamState::default();
-        let mut buf = String::new();
+        let mut lines = crate::sse::Lines::default();
         let mut done = false;
         futures::pin_mut!(input);
         while let Some(chunk) = input.next().await {
@@ -326,10 +326,7 @@ where
                     return;
                 }
             };
-            buf.push_str(&String::from_utf8_lossy(&chunk));
-            while let Some(pos) = buf.find('\n') {
-                let line = buf[..pos].trim_end_matches('\r').to_string();
-                buf.drain(..=pos);
+            for line in lines.push(&chunk) {
                 let Some(data) = line.strip_prefix("data:").map(str::trim) else { continue };
                 let mut out = Vec::new();
                 if data == "[DONE]" {

@@ -1,0 +1,198 @@
+use super::*;
+
+impl Session {
+    pub fn send(&mut self, text: String, spawn: &SpawnContext, cx: &mut Context<Self>) {
+        self.send_message(text.into(), spawn, cx);
+    }
+
+    pub fn send_merge_instructions(
+        &mut self,
+        text: String,
+        spawn: &SpawnContext,
+        cx: &mut Context<Self>,
+    ) {
+        self.send_message(
+            QueuedMessage {
+                text,
+                presentation: Some(ChatPresentation::MergeInstructions),
+            },
+            spawn,
+            cx,
+        );
+    }
+
+    pub(super) fn send_message(
+        &mut self,
+        text: QueuedMessage,
+        spawn: &SpawnContext,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only() {
+            return;
+        }
+        if self.busy || self.workflow_running {
+            if self.record.ticket_stage == Some(crate::kanban::Stage::Planning) {
+                self.record.final_plan = None;
+                if let Some(ix) = self.record.items.iter().rposition(|i| {
+                    matches!(
+                        i,
+                        ChatItem::Plan {
+                            decision: Decision::Pending,
+                            ..
+                        }
+                    )
+                }) {
+                    self.steering = true;
+                    self.respond_plan(ix, None, cx);
+                }
+            }
+            self.queue.push(text);
+            self.changed(cx);
+            return;
+        }
+        self.dispatch(text, spawn, cx);
+    }
+
+    pub fn can_continue_queue(&self) -> bool {
+        self.queue_ready && !self.busy && !self.workflow_running && !self.queue.is_empty()
+    }
+
+    /// Sends the next queued message.
+    pub fn send_queued(&mut self, spawn: &SpawnContext, cx: &mut Context<Self>) {
+        if !self.busy && !self.workflow_running && !self.queue.is_empty() {
+            let text = self.queue.remove(0);
+            self.dispatch(text, spawn, cx);
+        }
+    }
+
+    /// Sends queued message `ix` now: into the running turn when the harness
+    /// can take it, otherwise by interrupting the turn and sending it next.
+    pub fn steer(&mut self, ix: usize, spawn: &SpawnContext, cx: &mut Context<Self>) {
+        if self.read_only() {
+            return;
+        }
+        if self.record.ticket_stage == Some(crate::kanban::Stage::Planning) {
+            self.record.final_plan = None;
+        }
+        if self.workflow_running || ix >= self.queue.len() {
+            return;
+        }
+        let text = self.queue.remove(ix);
+        if !self.busy {
+            return self.dispatch(text, spawn, cx);
+        }
+        match &self.process {
+            Some(p) if p.steer(&text.text) => {
+                self.push(ChatItem::User {
+                    text: text.text,
+                    presentation: text.presentation,
+                });
+                self.changed(cx);
+                self.save();
+            }
+            _ => {
+                self.queue.insert(0, text);
+                self.steering = true;
+                self.interrupt();
+                cx.notify();
+            }
+        }
+    }
+
+    /// Takes queued message `ix` out of the queue.
+    pub fn unqueue(&mut self, ix: usize, cx: &mut Context<Self>) -> Option<String> {
+        let text = (ix < self.queue.len()).then(|| self.queue.remove(ix));
+        self.changed(cx);
+        text.map(|message| message.text)
+    }
+
+    pub(super) fn dispatch(
+        &mut self,
+        text: QueuedMessage,
+        spawn: &SpawnContext,
+        cx: &mut Context<Self>,
+    ) {
+        self.dispatch_message(text, false, spawn, cx);
+    }
+
+    pub(super) fn dispatch_message(
+        &mut self,
+        message: QueuedMessage,
+        implementation: bool,
+        spawn: &SpawnContext,
+        cx: &mut Context<Self>,
+    ) {
+        let QueuedMessage { text, presentation } = message;
+        if self.read_only() {
+            return;
+        }
+        if self.record.ticket_stage == Some(crate::kanban::Stage::Planning) {
+            self.record.final_plan = None;
+            let pending: Vec<_> = self
+                .record
+                .items
+                .iter()
+                .enumerate()
+                .filter_map(|(i, item)| {
+                    matches!(
+                        item,
+                        ChatItem::Plan {
+                            decision: Decision::Pending,
+                            ..
+                        }
+                    )
+                    .then_some(i)
+                })
+                .collect();
+            for i in pending {
+                self.respond_plan(i, None, cx);
+            }
+        }
+        if let Err(err) = self.ensure_started(spawn, cx) {
+            self.notice(
+                NoticeKind::Error,
+                format!("Failed to start {}: {err:#}", self.harness_label()),
+            );
+            self.changed(cx);
+            return;
+        }
+        if self.record.agent_id.is_none()
+            && !self.record.project_master
+            && self.record.ticket_stage.is_none()
+            && self
+                .record
+                .items
+                .iter()
+                .all(|i| !matches!(i, ChatItem::User { .. }))
+        {
+            let first_line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+            let mut title: String = first_line.trim().chars().take(60).collect();
+            if first_line.trim().chars().count() > 60 {
+                title.push('…');
+            }
+            if !title.is_empty() {
+                self.record.title = title;
+            }
+        }
+        if let Some(p) = &self.process {
+            let message = match &spawn.agent_context {
+                Some(context) if !text.starts_with('/') => {
+                    format!("{context}\nUser request:\n{text}")
+                }
+                _ => text.clone(),
+            };
+            p.send_user_message(&message);
+        }
+        self.turn_start = Some(self.record.items.len());
+        self.push(if implementation {
+            ChatItem::ImplementationRequest { text }
+        } else {
+            ChatItem::User { text, presentation }
+        });
+        self.busy = true;
+        self.queue_ready = false;
+        self.last_error = None;
+        self.changed(cx);
+        self.save();
+    }
+}

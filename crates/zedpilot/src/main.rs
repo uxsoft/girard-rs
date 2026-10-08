@@ -9,6 +9,7 @@ mod clone_dialog;
 mod commands;
 mod crash;
 mod design;
+mod git;
 mod github;
 mod harnesses;
 mod http;

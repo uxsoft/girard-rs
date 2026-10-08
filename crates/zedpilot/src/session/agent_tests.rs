@@ -1,0 +1,688 @@
+#[gpui_kit::test]
+fn effort_changes_wait_for_turn_and_survive_queue_resume_and_stages(cx: &mut TestAppContext) {
+    use crate::kanban::Stage;
+    use agent_core::EffortCapabilities;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    for kind in HarnessKind::ALL {
+        let observed = Arc::new(Mutex::new(Observed::default()));
+        let project = ProjectRecord::new("Project".into(), temp.path().into());
+        let mut record = SessionRecord::new(
+            &project,
+            SessionDefaults {
+                harness: kind,
+                effort: Some("low".into()),
+                ..Default::default()
+            },
+        );
+        record.ticket_stage = Some(Stage::Planning);
+        record.harness_session_id = Some("existing-session".into());
+        let spawn = SpawnContext {
+            effort: Some(EffortCapabilities::new(&["low", "high"], Some("low"))),
+            harness: Arc::new(FakeHarness(kind, observed.clone())),
+            binding: Binding::Native,
+            env: vec![],
+            mcp_servers: vec![],
+            mcp_skipped: vec![],
+            agent_context: None,
+        };
+        let session = cx.new(|cx| Session::new(record, cx));
+        session.update(cx, |s, cx| {
+            s.send("Plan".into(), &spawn, cx);
+            s.set_effort(Some("high".into()), cx);
+            assert_eq!(observed.lock().unwrap().kills, 0);
+            assert!(s.restart_after_turn);
+            s.send("Follow up".into(), &spawn, cx);
+            s.handle_event(result(false), cx);
+            s.send_queued(&spawn, cx);
+            let requests = &observed.lock().unwrap().requests.clone();
+            assert_eq!(requests.len(), 2);
+            assert_eq!(requests[0].effort.as_deref(), Some("low"));
+            assert_eq!(requests[1].effort.as_deref(), Some("high"));
+            assert_eq!(requests[1].resume.as_deref(), Some("existing-session"));
+            s.handle_event(result(false), cx);
+            s.implement_ticket("auto".into(), &spawn, cx);
+            assert_eq!(s.record.effort.as_deref(), Some("high"));
+            assert_eq!(s.record.ticket_stage, Some(Stage::InProgress));
+            s.handle_event(result(false), cx);
+            s.set_effort(None, cx);
+            s.send("Default".into(), &spawn, cx);
+            let requests = &observed.lock().unwrap().requests.clone();
+            assert!(requests.last().unwrap().effort.is_none());
+            assert_eq!(
+                requests.last().unwrap().default_effort.as_deref(),
+                Some("low")
+            );
+            s.handle_event(result(false), cx);
+            // A provider refresh/model switch can change Default while the process is alive.
+            let mut new_default = spawn.clone();
+            new_default.effort.as_mut().unwrap().default = Some("high".into());
+            s.send("Changed model default".into(), &new_default, cx);
+            assert_eq!(
+                observed
+                    .lock()
+                    .unwrap()
+                    .requests
+                    .last()
+                    .unwrap()
+                    .default_effort
+                    .as_deref(),
+                Some("high")
+            );
+            assert!(s.record.effort.is_none());
+            s.handle_event(result(false), cx);
+            s.set_effort(Some("high".into()), cx);
+            let mut unavailable = spawn.clone();
+            unavailable.effort = None;
+            assert!(s.ensure_started(&unavailable, cx).is_err());
+            assert_eq!(s.record.effort.as_deref(), Some("high"));
+            s.revalidate_effort(spawn.effort.as_ref(), cx);
+            assert_eq!(s.record.effort.as_deref(), Some("high"));
+            s.revalidate_effort(Some(&EffortCapabilities::new(&["low"], Some("low"))), cx);
+            assert!(s.record.effort.is_none());
+            s.stop(cx);
+        });
+    }
+}
+
+use super::{Session, SessionEvent, SpawnContext};
+use crate::store::{self, ChatItem, ProjectRecord, SessionDefaults, SessionRecord, TestDataDir};
+use agent_core::{
+    AgentProcess, Binding, Event, EventStream, Harness, HarnessKind, McpServer, McpTransport,
+    ModeInfo, PermissionDecision, ResultInfo, SpawnRequest, Usage,
+};
+use gpui_kit::{AppContext as _, TestAppContext};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+
+#[derive(Default)]
+struct Observed {
+    requests: Vec<SpawnRequest>,
+    messages: Vec<String>,
+    kills: usize,
+    accepts_steering: bool,
+}
+struct FakeHarness(HarnessKind, Arc<Mutex<Observed>>);
+struct FakeProcess(
+    Arc<Mutex<Observed>>,
+    futures::channel::mpsc::UnboundedSender<Event>,
+);
+impl AgentProcess for FakeProcess {
+    fn send_user_message(&self, text: &str) {
+        self.0.lock().unwrap().messages.push(text.into());
+    }
+    fn steer(&self, text: &str) -> bool {
+        let mut observed = self.0.lock().unwrap();
+        if !observed.accepts_steering {
+            return false;
+        }
+        observed.messages.push(text.into());
+        true
+    }
+    fn respond_permission(&self, _: &str, _: PermissionDecision) {}
+    fn interrupt(&self) {}
+    fn set_mode(&self, _: &str) {}
+    fn set_model(&self, _: &str) -> bool {
+        true
+    }
+    fn kill(&self) {
+        self.0.lock().unwrap().kills += 1;
+        self.1.close_channel();
+    }
+}
+impl Harness for FakeHarness {
+    fn kind(&self) -> HarnessKind {
+        self.0
+    }
+    fn binary(&self) -> Option<PathBuf> {
+        None
+    }
+    fn modes(&self) -> Vec<ModeInfo> {
+        vec![ModeInfo::new("test", "Test", "")]
+    }
+    fn spawn(&self, request: SpawnRequest) -> anyhow::Result<(Box<dyn AgentProcess>, EventStream)> {
+        self.1.lock().unwrap().requests.push(request);
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        Ok((Box::new(FakeProcess(self.1.clone(), tx)), rx))
+    }
+}
+fn result(error: bool) -> Event {
+    Event::Result(ResultInfo {
+        subtype: if error { "error" } else { "success" }.into(),
+        is_error: error,
+        result: None,
+        duration_ms: 1,
+        num_turns: 1,
+        usage: Usage::default(),
+    })
+}
+
+#[gpui_kit::test]
+fn ticket_approval_tracks_latest_plan_and_restores_generated_messages(cx: &mut TestAppContext) {
+    use crate::{kanban::Stage, store::Decision};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let spawn = SpawnContext {
+        effort: None,
+        harness: Arc::new(FakeHarness(HarnessKind::Codex, observed.clone())),
+        binding: Binding::Native,
+        env: vec![],
+        mcp_servers: vec![],
+        mcp_skipped: vec![],
+        agent_context: None,
+    };
+    let mut record = SessionRecord::new(&project, SessionDefaults::default());
+    record.harness = HarnessKind::Codex;
+    record.ticket_stage = Some(Stage::Planning);
+    record.final_plan = Some("# Plan\nDo it".into());
+    record.items.push(ChatItem::Assistant {
+        text: "<proposed_plan>\n<wisp_plan>\n# Plan\nDo it\n</wisp_plan>\n</proposed_plan>".into(),
+        presentation: None,
+    });
+    let session = cx.new(|cx| Session::new(record, cx));
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let received = requests.clone();
+    let _sub = cx.update(|cx| {
+        cx.subscribe(&session, move |_, event, _| {
+            if let SessionEvent::ApprovePlan { item } = event {
+                received.lock().unwrap().push(*item);
+            }
+        })
+    });
+    session.update(cx, |s, cx| {
+        assert_eq!(s.plan_approval_item(), Some(0));
+        s.busy = true;
+        s.request_plan_approval(0, cx);
+        s.busy = false;
+        s.queue.push("feedback".into());
+        s.request_plan_approval(0, cx);
+        s.queue.clear();
+        s.record.workflow_blocked = true;
+        s.request_plan_approval(0, cx);
+        s.record.workflow_blocked = false;
+        let native = s.push(ChatItem::Plan {
+            request_id: "native".into(),
+            input: serde_json::json!({"plan":"# Plan\nDo it"}),
+            decision: Decision::Cancelled, // A native proposal reopened from disk.
+        });
+        assert_eq!(s.plan_approval_item(), Some(native));
+        s.request_plan_approval(0, cx); // The duplicate assistant proposal is not actionable.
+        s.request_plan_approval(native, cx);
+        assert_eq!(s.record.ticket_stage, Some(Stage::Planning)); // Requests alone do not transition.
+    });
+    cx.run_until_parked();
+    assert_eq!(*requests.lock().unwrap(), vec![1]);
+    session.update(cx, |s, cx| {
+        s.send("Revise it".into(), &spawn, cx);
+        assert_eq!(s.plan_approval_item(), None);
+        s.push(ChatItem::Assistant { text: "<wisp_plan>incomplete".into(), presentation: None });
+        s.handle_event(result(false), cx);
+        assert!(!s.plan_ready());
+        let revised = s.push(ChatItem::Assistant { text: "<wisp_plan>Revised</wisp_plan>".into(), presentation: None });
+        s.handle_event(result(false), cx);
+        assert_eq!(s.plan_approval_item(), Some(revised));
+        s.implement_ticket("auto".into(), &spawn, cx);
+        assert_eq!(s.record.ticket_stage, Some(Stage::InProgress));
+        assert_eq!(s.record.approved_plan_item, Some(revised));
+        assert_eq!(s.plan_approval_item(), None);
+        s.request_plan_approval(revised, cx); // A repeated chat click cannot restart implementation.
+        assert!(matches!(s.record.items.last(), Some(ChatItem::ImplementationRequest { text }) if text == "Implement the approved plan:\nRevised"));
+        assert_eq!(observed.lock().unwrap().messages.last().unwrap(), "Implement the approved plan:\nRevised");
+        let ix = s.record.items.len() - 1;
+        assert!(!s.expanded.contains(&ix));
+        s.toggle_expanded(ix, cx);
+        assert!(s.expanded.contains(&ix));
+        s.handle_event(result(false), cx);
+        s.stop(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(*requests.lock().unwrap(), vec![1]);
+    let restored = store::load_sessions().pop().unwrap();
+    assert!(restored.approved_plan_item.is_some());
+    assert_eq!(
+        restored
+            .items
+            .iter()
+            .filter(|i| matches!(i, ChatItem::ImplementationRequest { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        restored
+            .items
+            .iter()
+            .filter(|i| matches!(i, ChatItem::User { .. }))
+            .count(),
+        1
+    );
+    let reopened = cx.new(|cx| Session::new(restored, cx));
+    reopened.update(cx, |s, cx| {
+        assert!(s.expanded.is_empty());
+        s.handle_event(Event::ImplementationRequest { text: "Implement the plan.".into() }, cx);
+        assert!(matches!(s.record.items.last(), Some(ChatItem::ImplementationRequest { text }) if text == "Implement the plan."));
+    });
+}
+
+#[gpui_kit::test]
+fn deletion_requires_idle_and_detached_sessions_cannot_recreate_records(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Project".into(), temp.path().into());
+    let record = SessionRecord::new(&project, SessionDefaults::default());
+    let session = cx.new(|cx| Session::new(record, cx));
+    session.update(cx, |s, cx| {
+        assert!(s.deletion_idle());
+        s.busy = true;
+        assert!(!s.deletion_idle());
+        s.busy = false;
+        s.workflow_running = true;
+        assert!(!s.deletion_idle());
+        s.workflow_running = false;
+        s.queue.push("next".into());
+        assert!(!s.deletion_idle());
+        s.queue.clear();
+        s.record.items.push(ChatItem::Question {
+            request_id: "pending".into(),
+            input: serde_json::json!({}),
+            answers: vec![],
+            decision: crate::store::Decision::Pending,
+        });
+        assert!(!s.deletion_idle());
+        s.record.items.clear();
+        s.last_error = Some("Agent failed".into());
+        assert!(s.deletion_idle());
+        s.save();
+        assert_eq!(crate::store::load_sessions().len(), 1);
+        s.detach_for_deletion(cx);
+        crate::store::delete_session(s.id()).unwrap();
+        s.save();
+        s.info("late notification".into(), cx);
+        assert!(crate::store::load_sessions().is_empty());
+        assert!(s.read_only());
+    });
+}
+
+#[gpui_kit::test]
+fn merge_messages_preserve_payloads_and_tag_only_successful_new_responses(cx: &mut TestAppContext) {
+    use crate::{kanban::Stage, store::ChatPresentation};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    for kind in HarnessKind::ALL {
+        let observed = Arc::new(Mutex::new(Observed::default()));
+        let project = ProjectRecord::new("Project".into(), temp.path().into());
+        let mut record = SessionRecord::new(
+            &project,
+            SessionDefaults {
+                effort: None,
+                harness: kind,
+                provider: "test".into(),
+                model: None,
+                mode: "auto".into(),
+            },
+        );
+        record.ticket_stage = Some(Stage::Merge);
+        record.items.push(ChatItem::Assistant {
+            text: "Old <wisp_merge_ready/>".into(),
+            presentation: None,
+        });
+        let spawn = SpawnContext {
+            effort: None,
+            harness: Arc::new(FakeHarness(kind, observed.clone())),
+            binding: Binding::Native,
+            env: vec![],
+            mcp_servers: vec![],
+            mcp_skipped: vec![],
+            agent_context: None,
+        };
+        let session = cx.new(|cx| Session::new(record, cx));
+        session.update(cx, |s, cx| {
+            // A result without a newly dispatched turn must not restyle history.
+            s.handle_event(result(false), cx);
+            assert!(matches!(s.record.items[0], ChatItem::Assistant { presentation: None, .. }));
+            let prompt = "Merge prompt with **literal** instructions";
+            s.send_merge_instructions(prompt.into(), &spawn, cx);
+            assert_eq!(observed.lock().unwrap().messages.last().unwrap(), prompt);
+            assert!(matches!(s.record.items.last(), Some(ChatItem::User { presentation: Some(ChatPresentation::MergeInstructions), .. })));
+            s.send_merge_instructions("Retry instructions".into(), &spawn, cx);
+            assert_eq!(s.queue[0].presentation, Some(ChatPresentation::MergeInstructions));
+            // FakeProcess cannot steer, so the tagged message stays queued until dispatch.
+            s.steer(0, &spawn, cx);
+            assert_eq!(s.queue[0].presentation, Some(ChatPresentation::MergeInstructions));
+            s.handle_event(result(false), cx);
+            s.send_queued(&spawn, cx);
+            assert_eq!(observed.lock().unwrap().messages.last().unwrap(), "Retry instructions");
+            assert!(matches!(s.record.items.last(), Some(ChatItem::User { presentation: Some(ChatPresentation::MergeInstructions), .. })));
+            s.handle_event(Event::TextDelta { parent_tool_use_id: None, text: "Checked. <wisp_merge_".into() }, cx);
+            s.handle_event(Event::TextDelta { parent_tool_use_id: None, text: "ready/> \n".into() }, cx);
+            let ready_ix = s.record.items.len() - 1;
+            assert!(matches!(s.record.items[ready_ix], ChatItem::Assistant { presentation: None, .. }));
+            s.handle_event(Event::Assistant {
+                message_id: None, parent_tool_use_id: None,
+                content: vec![agent_core::ContentBlock::Text("Checked. <wisp_merge_ready/> \n".into())],
+            }, cx);
+            assert_eq!(s.record.items.len() - 1, ready_ix);
+            s.handle_event(result(false), cx);
+            assert!(matches!(s.record.items[ready_ix], ChatItem::Assistant { presentation: Some(ChatPresentation::MergeReady), .. }));
+            assert!(s.merge_ready());
+            assert!(!s.expanded.contains(&ready_ix));
+            s.toggle_expanded(ready_ix, cx);
+            assert!(s.expanded.contains(&ready_ix));
+            s.toggle_expanded(ready_ix, cx);
+            assert!(!s.expanded.contains(&ready_ix));
+
+            observed.lock().unwrap().accepts_steering = true;
+            s.send("Check again".into(), &spawn, cx);
+            let conflict_prompt = format!("Resolve this pending merge in this chat. {}", crate::kanban::MERGE_INSTRUCTIONS);
+            s.send_merge_instructions(conflict_prompt.clone(), &spawn, cx);
+            s.steer(0, &spawn, cx);
+            assert!(s.queue.is_empty());
+            assert_eq!(observed.lock().unwrap().messages.last(), Some(&conflict_prompt));
+            assert!(matches!(s.record.items.last(), Some(ChatItem::User { presentation: Some(ChatPresentation::MergeInstructions), .. })));
+            s.handle_event(result(false), cx);
+            assert!(!s.merge_ready());
+
+            for (text, error, interrupted, stage, expected) in [
+                ("<wisp_merge_ready/>", false, false, Stage::Merge, true),
+                ("<wisp_merge_ready/>", true, false, Stage::Merge, false),
+                ("<wisp_merge_ready/>", false, true, Stage::Merge, false),
+                ("Quoted <wisp_merge_ready/> marker", false, false, Stage::Merge, false),
+                ("<wisp_merge_ready/>", false, false, Stage::InProgress, false),
+            ] {
+                s.record.ticket_stage = Some(stage);
+                s.send(prompt.into(), &spawn, cx);
+                assert!(matches!(s.record.items.last(), Some(ChatItem::User { presentation: None, .. })));
+                let ix = s.push(ChatItem::Assistant { text: text.into(), presentation: None });
+                let mut event = result(error);
+                if interrupted && let Event::Result(info) = &mut event { info.subtype = "interrupted".into(); }
+                s.handle_event(event, cx);
+                assert!(matches!(&s.record.items[ix], ChatItem::Assistant { presentation, .. } if presentation.is_some() == expected));
+            }
+            s.stop(cx);
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn kanban_plan_gate_and_read_only_sessions(cx: &mut TestAppContext) {
+    use crate::{kanban::Stage, store::Decision};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    for kind in HarnessKind::ALL {
+        let observed = Arc::new(Mutex::new(Observed::default()));
+        let project = ProjectRecord::new("Project".into(), temp.path().into());
+        let mut record = SessionRecord::new(
+            &project,
+            SessionDefaults {
+                effort: None,
+                harness: kind,
+                provider: "test".into(),
+                model: Some("model".into()),
+                mode: "plan".into(),
+            },
+        );
+        record.ticket_stage = Some(Stage::Planning);
+        record.title = "Ticket title".into();
+        let spawn = SpawnContext {
+            effort: None,
+            harness: Arc::new(FakeHarness(kind, observed.clone())),
+            binding: Binding::Native,
+            env: vec![],
+            mcp_servers: vec![],
+            mcp_skipped: vec![],
+            agent_context: Some(crate::kanban::PLAN_INSTRUCTIONS.into()),
+        };
+        let session = cx.new(|cx| Session::new(record, cx));
+        session.update(cx, |s, cx| {
+            s.send("Plan this work".into(), &spawn, cx);
+            assert_eq!(s.record.title, "Ticket title");
+            s.push(ChatItem::Assistant {
+                presentation: None,
+                text: "I am still investigating".into(),
+            });
+            s.handle_event(result(false), cx);
+            assert!(!s.plan_ready());
+            s.send("Produce a final plan".into(), &spawn, cx);
+            s.push(ChatItem::Assistant {
+                presentation: None,
+                text: "<wisp_plan>Build it, then test it.</wisp_plan>".into(),
+            });
+            s.handle_event(result(false), cx);
+            assert!(s.plan_ready());
+            s.set_mode("auto".into(), cx);
+            assert_eq!(s.record.mode, "plan");
+            let ix = s.push(ChatItem::Plan {
+                request_id: "approval".into(),
+                input: serde_json::json!({"plan":"Build it"}),
+                decision: Decision::Pending,
+            });
+            s.respond_plan(ix, Some("auto".into()), cx);
+            assert_eq!(s.record.ticket_stage, Some(Stage::Planning));
+            assert_eq!(s.record.mode, "plan");
+            s.send("Revise the scope".into(), &spawn, cx);
+            assert!(!s.plan_ready());
+            s.handle_event(result(false), cx);
+            s.push(ChatItem::Assistant {
+                presentation: None,
+                text: "<wisp_plan>Revised plan</wisp_plan>".into(),
+            });
+            s.handle_event(result(false), cx);
+            assert!(s.plan_ready());
+            let q = s.push(ChatItem::Question {
+                request_id: "question".into(),
+                input: serde_json::json!({"questions":[{"question":"Which?"}]}),
+                answers: vec![None],
+                decision: Decision::Pending,
+            });
+            assert!(!s.plan_ready());
+            s.submit_answers(q, vec!["One".into()], cx);
+            assert!(!s.plan_ready());
+            s.push(ChatItem::Assistant {
+                presentation: None,
+                text: "<wisp_plan>Confirmed plan</wisp_plan>".into(),
+            });
+            s.handle_event(result(false), cx);
+            assert!(s.plan_ready());
+            s.implement_ticket("auto".into(), &spawn, cx);
+            assert_eq!(s.record.ticket_stage, Some(Stage::InProgress));
+            assert_eq!(s.record.mode, "auto");
+            s.handle_event(result(false), cx);
+            s.stop(cx);
+            s.record.ticket_stage = Some(Stage::Merge);
+            s.record.workflow_blocked = false;
+            s.send("Merge this ticket in this chat".into(), &spawn, cx);
+            assert!(!s.read_only());
+            s.push(ChatItem::Assistant {
+                presentation: None,
+                text: "Which side should I keep?".into(),
+            });
+            s.handle_event(result(false), cx);
+            assert!(
+                !s.merge_ready(),
+                "a question must not trigger synchronization"
+            );
+            s.send("Keep the new implementation".into(), &spawn, cx);
+            s.push(ChatItem::Assistant {
+                presentation: None,
+                text: "Resolved and checked. <wisp_merge_ready/>".into(),
+            });
+            s.handle_event(result(false), cx);
+            assert!(s.merge_ready());
+            s.queue.push("One more correction".into());
+            assert!(
+                !s.merge_ready(),
+                "user feedback takes precedence over finalization"
+            );
+            s.queue.clear();
+            s.stop(cx);
+            s.workflow_running = true;
+            let before = observed.lock().unwrap().messages.len();
+            s.send("Check the resolution again".into(), &spawn, cx);
+            assert!(
+                !s.read_only(),
+                "Git synchronization must not disable the chat"
+            );
+            assert_eq!(s.queue, ["Check the resolution again".into()]);
+            s.send_queued(&spawn, cx);
+            s.steer(0, &spawn, cx);
+            assert_eq!(observed.lock().unwrap().messages.len(), before);
+            assert_eq!(
+                s.queue.len(),
+                1,
+                "messages wait while Git owns the checkout"
+            );
+            s.workflow_running = false;
+            s.send_queued(&spawn, cx);
+            assert!(s.queue.is_empty());
+            assert_eq!(observed.lock().unwrap().messages.len(), before + 1);
+            s.handle_event(result(false), cx);
+            assert!(
+                !s.merge_ready(),
+                "an earlier ready marker cannot approve a new turn"
+            );
+            s.stop(cx);
+            s.record.ticket_stage = Some(Stage::Done);
+            let before = observed.lock().unwrap().messages.len();
+            s.send("Do more".into(), &spawn, cx);
+            assert_eq!(observed.lock().unwrap().messages.len(), before);
+            assert!(!s.has_process());
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn persistent_agent_context_resume_and_history_work_for_every_harness(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    for kind in HarnessKind::ALL {
+        let observed = Arc::new(Mutex::new(Observed::default()));
+        let project = ProjectRecord::new("Archivist".into(), temp.path().into());
+        let mut record = SessionRecord::new(
+            &project,
+            SessionDefaults {
+                effort: None,
+                harness: kind,
+                provider: "test".into(),
+                model: Some("model".into()),
+                mode: "test".into(),
+            },
+        );
+        record.project_id = None;
+        record.agent_id = Some("agent".into());
+        record.title = "Archivist".into();
+        record.harness_session_id = Some("existing-conversation".into());
+        let session = cx.new(|cx| Session::new(record, cx));
+        let spawn = SpawnContext { effort: None, harness: Arc::new(FakeHarness(kind, observed.clone())), binding: Binding::Native, env: Vec::new(),
+            mcp_servers: vec![McpServer { name: "docs".into(), transport: McpTransport::Stdio { command: "docs".into(), args: Vec::new(), env: Vec::new() } }],
+            mcp_skipped: Vec::new(), agent_context: Some("Name: Archivist\nInstructions: Check dates\nSkills: skills/research/SKILL.md\nMemory: memory/index.md".into()) };
+        session.update(cx, |s, cx| {
+            s.send("Remember my preference".into(), &spawn, cx);
+            s.queue.push("Next task".into());
+            s.configuration_changed(cx);
+            s.handle_event(result(false), cx);
+        });
+        {
+            let seen = observed.lock().unwrap();
+            assert_eq!(seen.requests[0].cwd, temp.path());
+            assert_eq!(
+                seen.requests[0].resume.as_deref(),
+                Some("existing-conversation")
+            );
+            assert_eq!(seen.requests[0].mcp_servers[0].name, "docs");
+            assert!(seen.messages[0].contains("skills/research/SKILL.md"));
+            assert!(seen.messages[0].contains("memory/index.md"));
+            assert!(seen.messages[0].ends_with("User request:\nRemember my preference"));
+            assert_eq!(seen.kills, 1);
+        }
+        session.update(cx, |s, cx| {
+            assert!(s.can_continue_queue());
+            assert_eq!(s.record.title, "Archivist");
+            s.send_queued(&spawn, cx);
+            s.handle_event(result(false), cx);
+            s.handle_event(Event::ConversationReset, cx);
+            assert_eq!(
+                s.record
+                    .items
+                    .iter()
+                    .filter(|i| matches!(i, ChatItem::User { .. }))
+                    .count(),
+                2
+            );
+            assert!(s.record.items.iter().any(
+                |i| matches!(i, ChatItem::User { text, .. } if text == "Remember my preference")
+            ));
+            s.send("/compact".into(), &spawn, cx);
+            s.handle_event(result(false), cx);
+        });
+        assert_eq!(
+            observed.lock().unwrap().messages.last().unwrap(),
+            "/compact"
+        );
+        let restored = store::load_sessions()
+            .into_iter()
+            .find(|r| r.harness == kind)
+            .unwrap();
+        assert_eq!(restored.agent_id.as_deref(), Some("agent"));
+        assert_eq!(
+            restored.harness_session_id.as_deref(),
+            Some("existing-conversation")
+        );
+        session.update(cx, |s, cx| s.stop(cx));
+    }
+}
+
+#[gpui_kit::test]
+fn failed_or_stopped_turn_does_not_automatically_resume_agent_queue(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().into());
+    let project = ProjectRecord::new("Agent".into(), temp.path().into());
+    let mut record = SessionRecord::new(&project, SessionDefaults::default());
+    record.agent_id = Some("agent".into());
+    let session = cx.new(|cx| Session::new(record, cx));
+    session.update(cx, |s, cx| {
+        s.busy = true;
+        s.queue.push("Pending task".into());
+        s.handle_event(result(true), cx);
+        assert!(!s.can_continue_queue());
+        s.queue_ready = true;
+        s.stop(cx);
+        assert!(!s.can_continue_queue());
+    });
+}
+
+#[gpui_kit::test]
+fn streamed_messages_replace_deltas_and_keep_nested_tools(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let session =
+        cx.new(|cx| Session::new(SessionRecord::new(&project, SessionDefaults::default()), cx));
+    session.update(cx, |s, cx| {
+        for event in [
+            Event::MessageStart { parent_tool_use_id: None },
+            Event::ThinkingDelta { parent_tool_use_id: None, text: "think".into() },
+            Event::TextDelta { parent_tool_use_id: None, text: "hel".into() },
+            Event::TextDelta { parent_tool_use_id: None, text: "lo".into() },
+            Event::TextDelta { parent_tool_use_id: Some("parent".into()), text: "hidden".into() },
+        ] { s.handle_event(event, cx); }
+        assert_eq!(s.record.items.len(), 2);
+        assert!(matches!(&s.record.items[1], ChatItem::Assistant { text, .. } if text == "hello"));
+        s.handle_event(Event::Assistant {
+            message_id: None, parent_tool_use_id: None,
+            content: vec![agent_core::ContentBlock::Thinking("finished thought".into()), agent_core::ContentBlock::Text("final answer".into())],
+        }, cx);
+        assert_eq!(s.record.items.len(), 2);
+        assert!(matches!(&s.record.items[0], ChatItem::Thinking { text } if text == "finished thought"));
+        assert!(matches!(&s.record.items[1], ChatItem::Assistant { text, .. } if text == "final answer"));
+        s.handle_event(Event::Assistant {
+            message_id: None, parent_tool_use_id: Some("parent".into()),
+            content: vec![agent_core::ContentBlock::Text("hidden".into()), agent_core::ContentBlock::ToolUse { id: "tool".into(), name: "Read".into(), input: serde_json::json!({"file_path":"file"}) }],
+        }, cx);
+        s.handle_event(Event::ToolResults { parent_tool_use_id: Some("parent".into()), results: vec![agent_core::ToolResult { tool_use_id: "tool".into(), content: "contents".into(), images: vec![], is_error: false }] }, cx);
+        assert_eq!(s.record.items.len(), 3);
+        assert!(matches!(&s.record.items[2], ChatItem::Tool { nested: true, result: Some(text), .. } if text == "contents"));
+    });
+}

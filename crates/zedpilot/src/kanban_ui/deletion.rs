@@ -1,0 +1,229 @@
+use super::*;
+
+impl Workspace {
+    pub(in crate::workspace) fn session_is_master(&self, session: &Session) -> bool {
+        session.record.project_master
+            || self
+                .projects
+                .iter()
+                .any(|p| p.master_session_id.as_deref() == Some(session.id()))
+    }
+
+    pub(in crate::workspace) fn deletion_running(&self, project: &str) -> bool {
+        self.workflow.tickets.iter().any(|t| {
+            t.project_id == project
+                && t.deletion_pending
+                && self.workflow.ticket_operations.contains(&t.id)
+        })
+    }
+
+    /// Build shared project/session deletion checks once per render,
+    /// rather than scanning every ticket and transcript for every sidebar row.
+    pub(in crate::workspace) fn refresh_ticket_delete_reasons(&mut self, cx: &App) {
+        if self.workflow.tickets.is_empty() {
+            self.workflow.ticket_delete_reasons.clear();
+            return;
+        }
+        let ticket_sessions: std::collections::HashSet<_> = self
+            .workflow
+            .tickets
+            .iter()
+            .map(|ticket| ticket.session_id.as_str())
+            .collect();
+        let masters: std::collections::HashSet<_> = self
+            .projects
+            .iter()
+            .filter_map(|p| p.master_session_id.as_deref())
+            .collect();
+        let sessions: HashMap<_, _> = self
+            .sessions
+            .iter()
+            .map(|entity| entity.read(cx))
+            .filter(|session| ticket_sessions.contains(session.id()))
+            .map(|session| {
+                (
+                    session.id(),
+                    (
+                        session.deletion_idle(),
+                        session.record.project_master || masters.contains(session.id()),
+                    ),
+                )
+            })
+            .collect();
+        let busy_projects: std::collections::HashSet<_> = self
+            .workflow
+            .tickets
+            .iter()
+            .filter(|t| {
+                self.workflow.ticket_operations.contains(&t.id)
+                    || (self.workflow.merge_assisting.contains(&t.id)
+                        && sessions
+                            .get(t.session_id.as_str())
+                            .is_some_and(|(idle, _)| !idle))
+            })
+            .map(|t| t.project_id.as_str())
+            .collect();
+        self.workflow.ticket_delete_reasons = self
+            .workflow
+            .tickets
+            .iter()
+            .map(|ticket| {
+                let (idle, master) = sessions
+                    .get(ticket.session_id.as_str())
+                    .copied()
+                    .unwrap_or((true, false));
+                let reason = deletion_reason(
+                    self.workflow.workflow_error.is_some(),
+                    master || masters.contains(ticket.session_id.as_str()),
+                    busy_projects.contains(ticket.project_id.as_str()),
+                    idle,
+                );
+                (ticket.session_id.clone(), reason)
+            })
+            .collect();
+    }
+
+    pub(in crate::workspace) fn render_ticket_delete_reason(
+        &self,
+        ticket: &Ticket,
+    ) -> Option<&'static str> {
+        self.workflow.ticket_delete_reasons[&ticket.session_id]
+    }
+
+    pub(in crate::workspace) fn ticket_delete_reason(
+        &self,
+        ticket: &Ticket,
+        cx: &App,
+    ) -> Option<&'static str> {
+        let session = self.ticket_session(ticket, cx);
+        deletion_reason(
+            self.workflow.workflow_error.is_some(),
+            self.projects
+                .iter()
+                .any(|p| p.master_session_id.as_deref() == Some(&ticket.session_id))
+                || session
+                    .as_ref()
+                    .is_some_and(|s| self.session_is_master(s.read(cx))),
+            self.workflow.tickets.iter().any(|t| {
+                t.project_id == ticket.project_id
+                    && (self.workflow.ticket_operations.contains(&t.id)
+                        || (self.workflow.merge_assisting.contains(&t.id)
+                            && self
+                                .ticket_session(t, cx)
+                                .is_some_and(|s| !s.read(cx).deletion_idle())))
+            }),
+            session.as_ref().is_none_or(|s| s.read(cx).deletion_idle()),
+        )
+    }
+
+    pub(in crate::workspace) fn delete_ticket(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ticket) = self.workflow.tickets.iter().find(|t| t.id == id).cloned() else {
+            return;
+        };
+        if let Some(reason) = self.ticket_delete_reason(&ticket, cx) {
+            window.push_notification(reason, cx);
+            return;
+        }
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let this = this.clone();
+            let id = ticket.id.clone();
+            dialog.title(format!("Delete “{}”?", ticket.title))
+                .description(format!("Permanently deletes this ticket, its session and chat history, and all worktree files, including uncommitted, untracked, and ignored files. Deletes local branch {}. This cannot be undone.\n\nWorktree: {}", ticket.branch, ticket.worktree.display()))
+                .ok_text(if ticket.deletion_pending { "Retry deletion" } else { "Delete" })
+                .ok_variant(ButtonVariant::Danger).show_cancel(true)
+                .on_ok(move |_, window, cx| {
+                    this.update(cx, |this, cx| this.delete_ticket_now(&id, window, cx)).ok();
+                    true
+                })
+        });
+    }
+
+    pub(in crate::workspace) fn delete_ticket_now(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut ticket) = self.workflow.tickets.iter().find(|t| t.id == id).cloned() else {
+            return;
+        };
+        if let Some(reason) = self.ticket_delete_reason(&ticket, cx) {
+            window.push_notification(reason, cx);
+            return;
+        }
+        let Some(project) = self.project(&ticket.project_id).cloned() else {
+            return;
+        };
+        ticket.deletion_pending = true;
+        ticket.error = None;
+        if let Err(error) = ticket.save() {
+            window.push_notification(format!("Cannot start deletion: {error:#}"), cx);
+            return;
+        }
+        if let Some(session) = self.ticket_session(&ticket, cx) {
+            session.update(cx, |s, cx| s.detach_for_deletion(cx));
+        }
+        self.replace_ticket(ticket.clone());
+        self.workflow.ticket_operations.insert(id.to_string());
+        let task = cx.background_executor().spawn(async move {
+            let result = kanban::delete_ticket(&project, &ticket);
+            (ticket, result)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (mut ticket, result) = task.await;
+            this.update_in(cx, |this, window, cx| {
+                this.workflow.ticket_operations.remove(&ticket.id);
+                match result {
+                    Ok(()) => {
+                        let active = this
+                            .active
+                            .as_ref()
+                            .is_some_and(|s| s.read(cx).id() == ticket.session_id);
+                        this.sessions
+                            .retain(|s| s.read(cx).id() != ticket.session_id);
+                        this.workflow.tickets.retain(|t| t.id != ticket.id);
+                        this.workflow.pending_board_moves.remove(&ticket.id);
+                        this.workflow.background_tickets.remove(&ticket.id);
+                        this.save_board_order(&ticket.project_id, None, window, cx);
+                        this.workflow.merge_assisting.remove(&ticket.id);
+                        if this.settings.active_session.as_deref() == Some(&ticket.session_id) {
+                            this.settings.active_session = None;
+                        }
+                        if active {
+                            this.open_board(&ticket.project_id, cx);
+                        }
+                        this.save_settings();
+                    }
+                    Err(error) => {
+                        let message = format!(
+                            "Deletion failed: {error:#}. Retry deletion to finish cleanup."
+                        );
+                        ticket.error = Some(message.clone());
+                        if let Err(save_error) = ticket.save() {
+                            window.push_notification(
+                                format!("Cannot save deletion error: {save_error:#}"),
+                                cx,
+                            );
+                        }
+                        if let Some(saved) =
+                            this.workflow.tickets.iter_mut().find(|t| t.id == ticket.id)
+                        {
+                            *saved = ticket;
+                        }
+                        window.push_notification(message, cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+}

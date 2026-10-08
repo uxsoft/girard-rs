@@ -1,0 +1,127 @@
+#[test]
+fn launch_effort_is_explicit_and_default_overrides_resumed_effort() {
+    let mut req = SpawnRequest {
+        cwd: "/workspace".into(),
+        model: Some("model".into()),
+        mode: "auto".into(),
+        resume: Some("saved-session".into()),
+        binding: Binding::Native,
+        runtime_dir: "/tmp".into(),
+        env: vec![],
+        mcp_servers: vec![],
+        effort: Some("high".into()),
+        default_effort: Some("low".into()),
+    };
+    let args = |req: &SpawnRequest| {
+        launch_command("copilot".into(), req)
+            .unwrap()
+            .as_std()
+            .get_args()
+            .map(|s| s.to_string_lossy().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        args(&req)
+            .windows(2)
+            .any(|w| w == ["--reasoning-effort", "high"])
+    );
+    assert!(args(&req).windows(2).any(|w| w == ["--model", "model"]));
+    req.effort = None;
+    assert!(
+        args(&req)
+            .windows(2)
+            .any(|w| w == ["--reasoning-effort", "low"])
+    );
+    req.default_effort = None;
+    assert!(!args(&req).iter().any(|a| a == "--reasoning-effort"));
+}
+
+use super::*;
+
+#[test]
+fn maps_tools() {
+    let (name, input) = map_tool(&json!({
+        "kind": "execute", "title": "Run", "rawInput": {"command": "ls"}
+    }));
+    assert_eq!(name, "Bash");
+    assert_eq!(input["command"], "ls");
+    let (name, input) = map_tool(&json!({
+        "kind": "edit", "title": "Edit", "rawInput": {"path": "/a.rs"}
+    }));
+    assert_eq!(name, "Edit");
+    assert_eq!(input["file_path"], "/a.rs");
+    let (name, _) = map_tool(&json!({"kind": "think", "title": "Thinking"}));
+    assert_eq!(name, "Thinking");
+}
+
+#[test]
+fn normalizes_modes() {
+    let h = CopilotHarness;
+    assert_eq!(h.normalize_mode(&format!("{MODE_URI}plan")), "plan");
+    assert_eq!(h.normalize_mode("acceptEdits"), "agent");
+    assert_eq!(h.normalize_mode("full-access"), "autopilot");
+    assert_eq!(
+        current_mode(
+            &json!({"configOptions": [{"id": "mode", "currentValue": format!("{MODE_URI}autopilot")}]})
+        ),
+        Some("autopilot".into())
+    );
+}
+
+#[test]
+fn joins_tool_content() {
+    let c = json!([
+        {"type": "content", "content": {"type": "text", "text": "out"}},
+        {"type": "diff", "path": "a", "newText": "b"}
+    ]);
+    assert_eq!(tool_content(&c), "out\na\nb");
+}
+
+#[test]
+fn passes_mcp_servers_over_acp() {
+    let servers = [
+        McpServer {
+            name: "GitHub".into(),
+            transport: McpTransport::Stdio {
+                command: "npx".into(),
+                args: vec!["-y".into()],
+                env: vec![("GITHUB_TOKEN".into(), "ghp_x".into())],
+            },
+        },
+        McpServer {
+            name: "docs".into(),
+            transport: McpTransport::Http {
+                url: "https://mcp.example.com".into(),
+                headers: vec![("Authorization".into(), "Bearer t".into())],
+            },
+        },
+    ];
+    assert_eq!(
+        acp_mcp_servers(&servers, true),
+        vec![
+            json!({"name": "github", "command": "npx", "args": ["-y"],
+                   "env": [{"name": "GITHUB_TOKEN", "value": "ghp_x"}]}),
+            json!({"type": "http", "name": "docs", "url": "https://mcp.example.com",
+                   "headers": [{"name": "Authorization", "value": "Bearer t"}]}),
+        ]
+    );
+    assert_eq!(acp_mcp_servers(&servers, false).len(), 1);
+}
+
+#[test]
+fn collects_tool_images() {
+    let c = json!([
+        {"type": "content", "content": {"type": "text", "text": "out"}},
+        {
+            "type": "content",
+            "content": {"type": "image", "mimeType": "image/png", "data": "iVBO"}
+        }
+    ]);
+    assert_eq!(
+        tool_images(&c),
+        vec![ImageData {
+            media_type: "image/png".into(),
+            data: "iVBO".into(),
+        }]
+    );
+}
