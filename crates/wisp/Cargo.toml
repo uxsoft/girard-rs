@@ -3,6 +3,9 @@ name = "wisp"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+description = "Run coding agents side by side"
+homepage = "https://github.com/uxsoft/wisp"
+repository = "https://github.com/uxsoft/wisp"
 
 [dependencies]
 anyhow.workspace = true
@@ -67,3 +70,25 @@ gpui-kit = { version = "0.7", features = ["test-support"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 gpui-wgpu = { package = "gpui-pre-wgpu", version = "0.3.8" }
+
+# `cargo deb -p wisp` (scripts/package-linux.sh). Mirrors scripts/install-files.sh.
+[package.metadata.deb]
+maintainer = "Jan Dryk <me@uxsoft.cz>"
+copyright = "Jan Dryk"
+extended-description = "Runs Claude Code, Codex and Copilot CLI sessions side by side, with a Kanban board that plans, implements and merges tickets in their own git worktrees."
+section = "devel"
+priority = "optional"
+# wisp_<v>_amd64.deb rather than wisp_<v>-1_amd64.deb.
+revision = ""
+# Vulkan, Wayland and fontconfig are loaded at runtime, so $auto misses them.
+depends = "$auto, git, libvulkan1, libwayland-client0, libfontconfig1"
+assets = [
+    ["target/release/wisp", "usr/bin/", "755"],
+    ["resources/dev.uxsoft.Wisp.desktop", "usr/share/applications/", "644"],
+    ["resources/dev.uxsoft.Wisp.metainfo.xml", "usr/share/metainfo/", "644"],
+    ["assets/app/icon.svg", "usr/share/icons/hicolor/scalable/apps/dev.uxsoft.Wisp.svg", "644"],
+    ["resources/icon-48.png", "usr/share/icons/hicolor/48x48/apps/dev.uxsoft.Wisp.png", "644"],
+    ["resources/icon-128.png", "usr/share/icons/hicolor/128x128/apps/dev.uxsoft.Wisp.png", "644"],
+    ["resources/icon-256.png", "usr/share/icons/hicolor/256x256/apps/dev.uxsoft.Wisp.png", "644"],
+    ["resources/icon-512.png", "usr/share/icons/hicolor/512x512/apps/dev.uxsoft.Wisp.png", "644"],
+]

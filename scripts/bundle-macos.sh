@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Builds target/<profile>/Wisp.app around the wisp binary.
+# Builds target/<profile>/Wisp.app around the wisp binary. Signs it with
+# $APPLE_SIGNING_IDENTITY (Developer ID, hardened runtime) when set, and
+# ad hoc otherwise.
 set -euo pipefail
 profile="${1:-release}"
 cd "$(dirname "$0")/.."
-if [[ "$profile" == "release" ]]; then cargo build --release -p wisp; else cargo build -p wisp; fi
+if [[ "$profile" == "release" ]]; then cargo build --release --locked -p wisp; else cargo build -p wisp; fi
 app="target/$profile/Wisp.app"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 rm -rf "$app"
@@ -39,5 +41,9 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-codesign --force --sign - "$app" >/dev/null 2>&1 || true
+if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
+  codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$app"
+else
+  codesign --force --sign - "$app" >/dev/null 2>&1 || true
+fi
 echo "$app"

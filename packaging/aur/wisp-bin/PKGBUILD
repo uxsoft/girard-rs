@@ -1,0 +1,20 @@
+# Maintainer: Jan Dryk <me at uxsoft dot cz>
+# Template; scripts/render-packaging.sh fills in the placeholders and the
+# release workflow publishes it to the AUR.
+pkgname=wisp-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Run coding agents side by side"
+arch=(x86_64)
+url="https://github.com/uxsoft/wisp"
+license=(Apache-2.0)
+depends=(git glibc gcc-libs openssl libxcb libxkbcommon libxkbcommon-x11 vulkan-icd-loader wayland fontconfig)
+optdepends=('nodejs: the Codex and Copilot CLIs')
+provides=(wisp)
+conflicts=(wisp wisp-git)
+source=("https://github.com/uxsoft/wisp/releases/download/v$pkgver/wisp-$pkgver-linux-x86_64.tar.gz")
+sha256sums=('@SHA256_LINUX_X86_64@')
+
+package() {
+  cp -a "wisp-$pkgver-linux-x86_64/usr" "$pkgdir/"
+}

@@ -28,6 +28,7 @@ mod runtime;
 mod send_button;
 mod session;
 mod settings_dialog;
+mod shell_env;
 mod shortcuts;
 mod store;
 mod ticket_dialog;
@@ -84,6 +85,8 @@ fn main() {
                 .unwrap_or_else(|_| "info,wisp=debug".into()),
         )
         .init();
+    // Before any other thread exists: this changes the process environment.
+    shell_env::load_login_env();
     crash::install();
     // Start the IO runtime before any window exists.
     runtime::rt();
