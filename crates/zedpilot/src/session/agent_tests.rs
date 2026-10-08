@@ -85,7 +85,7 @@ fn effort_changes_wait_for_turn_and_survive_queue_resume_and_stages(cx: &mut Tes
     }
 }
 
-use super::{Session, SessionEvent, SpawnContext};
+use super::{ContextState, Session, SessionEvent, SpawnContext};
 use crate::store::{self, ChatItem, ProjectRecord, SessionDefaults, SessionRecord, TestDataDir};
 use agent_core::{
     AgentProcess, Binding, Event, EventStream, Harness, HarnessKind, McpServer, McpTransport,
@@ -684,5 +684,40 @@ fn streamed_messages_replace_deltas_and_keep_nested_tools(cx: &mut TestAppContex
         s.handle_event(Event::ToolResults { parent_tool_use_id: Some("parent".into()), results: vec![agent_core::ToolResult { tool_use_id: "tool".into(), content: "contents".into(), images: vec![], is_error: false }] }, cx);
         assert_eq!(s.record.items.len(), 3);
         assert!(matches!(&s.record.items[2], ChatItem::Tool { nested: true, result: Some(text), .. } if text == "contents"));
+    });
+}
+
+#[gpui_kit::test]
+fn context_usage_follows_harness_reports(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let session =
+        cx.new(|cx| Session::new(SessionRecord::new(&project, SessionDefaults::default()), cx));
+    session.update(cx, |s, cx| {
+        // Claude Code with no process to ask.
+        s.request_context(cx);
+        assert_eq!(s.context, ContextState::Unavailable);
+        let usage = agent_core::ContextUsage {
+            used: 1_000,
+            limit: Some(200_000),
+            ..Default::default()
+        };
+        s.handle_event(Event::ContextUsage(usage.clone()), cx);
+        assert_eq!(s.context, ContextState::Ready(usage));
+        assert!(s.record.items.is_empty());
+        s.handle_event(
+            Event::ContextUsageFailed {
+                error: "nope".into(),
+            },
+            cx,
+        );
+        assert_eq!(s.context, ContextState::Failed("nope".into()));
+        s.context = ContextState::Loading;
+        s.handle_event(Event::Exited { code: Some(0) }, cx);
+        assert_eq!(s.context, ContextState::Unavailable);
+        s.handle_event(Event::ContextUsage(Default::default()), cx);
+        s.handle_event(Event::ConversationReset, cx);
+        assert_eq!(s.context, ContextState::Unavailable);
     });
 }
