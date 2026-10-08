@@ -1,4 +1,7 @@
 //! Persisted ticket state and restartable Git operations. No UI or model calls.
+#[path = "kanban_order.rs"]
+pub mod order;
+
 use crate::{
     agents::git,
     store::{self, ChatItem, ProjectRecord, SessionDefaults, SessionRecord},
@@ -40,6 +43,9 @@ impl Stage {
         Self::Merge,
         Self::Done,
     ];
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|stage| *stage == self).unwrap()
+    }
     pub fn label(self) -> &'static str {
         match self {
             Self::Todo => "To Do",

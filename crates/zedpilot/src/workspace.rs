@@ -124,7 +124,10 @@ pub struct Workspace {
     projects: Vec<ProjectRecord>,
     tickets: Vec<crate::kanban::Ticket>,
     workflow_error: Option<String>,
-    ticket_focus: HashMap<String, FocusHandle>,
+    board_views: HashMap<String, Entity<kanban_ui::Board>>,
+    board_orders: HashMap<String, crate::kanban::order::BoardOrder>,
+    pending_board_moves: HashMap<String, kanban_ui::PendingBoardMove>,
+    background_tickets: std::collections::HashSet<String>,
     ticket_operations: std::collections::HashSet<String>,
     merge_assisting: std::collections::HashSet<String>,
     sessions: Vec<Entity<Session>>,
@@ -296,6 +299,22 @@ impl Workspace {
         })
         .detach();
 
+        let board_orders = projects
+            .iter()
+            .map(|project| {
+                let mut order =
+                    crate::kanban::order::BoardOrder::load(&project.id).unwrap_or_else(|error| {
+                        let message = format!("Cannot load board order: {error:#}");
+                        // Workspace is constructed before the window's Root exists.
+                        cx.defer_in(window, move |_, window, cx| {
+                            window.push_notification(message, cx)
+                        });
+                        Default::default()
+                    });
+                order.reconcile(&project.id, &tickets);
+                (project.id.clone(), order)
+            })
+            .collect();
         Self {
             hub,
             mcp,
@@ -306,7 +325,10 @@ impl Workspace {
             projects,
             tickets,
             workflow_error,
-            ticket_focus: HashMap::new(),
+            board_views: HashMap::new(),
+            board_orders,
+            pending_board_moves: HashMap::new(),
+            background_tickets: Default::default(),
             ticket_operations: Default::default(),
             merge_assisting: Default::default(),
             sessions,
@@ -1038,6 +1060,12 @@ impl Workspace {
             let _ = crate::kanban::remove(&ticket.id);
         }
         self.tickets.retain(|t| t.project_id != project_id);
+        self.board_views.remove(project_id);
+        self.board_orders.remove(project_id);
+        self.pending_board_moves
+            .retain(|id, _| self.tickets.iter().any(|ticket| &ticket.id == id));
+        self.background_tickets
+            .retain(|id| self.tickets.iter().any(|ticket| &ticket.id == id));
         if self.settings.active_board.as_deref() == Some(project_id) {
             self.settings.active_board = None;
             self.save_settings();
