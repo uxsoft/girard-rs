@@ -83,6 +83,8 @@ pub struct Ticket {
     pub harness: HarnessKind,
     pub provider: String,
     pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
     pub execution_mode: String,
     pub stage: Stage,
     pub session_id: String,
@@ -121,6 +123,7 @@ impl Ticket {
             harness: defaults.harness,
             provider: defaults.provider,
             model: defaults.model,
+            effort: defaults.effort,
             execution_mode: defaults.mode,
             stage: Stage::Todo,
             session_id: uuid::Uuid::new_v4().to_string(),
@@ -137,6 +140,7 @@ impl Ticket {
     }
     pub fn defaults(&self) -> SessionDefaults {
         SessionDefaults {
+            effort: self.effort.clone(),
             harness: self.harness,
             provider: self.provider.clone(),
             model: self.model.clone(),
@@ -511,6 +515,19 @@ pub fn merge(project: &ProjectRecord, ticket: &mut Ticket) -> Result<()> {
                 ],
             )?;
         }
+        // The ticket branch is merged and pushed; Done keeps only the card.
+        let reference = format!("refs/heads/{}", ticket.branch);
+        if ticket.branch == format!("wisp/{}", ticket.id)
+            && project.target_branch.as_deref() != Some(&ticket.branch)
+            && !text(
+                &project.path,
+                &["for-each-ref", "--format=%(refname)", &reference],
+            )?
+            .is_empty()
+        {
+            git(&project.path, &["branch", "-D", "--", &ticket.branch])
+                .context("Deleting ticket branch")?;
+        }
         ticket.stage = Stage::Done;
         ticket.error = None;
         checkpoint(ticket, MergeStep::Complete)?;
@@ -520,9 +537,7 @@ pub fn merge(project: &ProjectRecord, ticket: &mut Ticket) -> Result<()> {
 
 pub const PLAN_INSTRUCTIONS: &str = "This is a Kanban planning session. Investigate, interrogate the user about material uncertainties, and prepare a decision-complete plan. Do not implement. Ask questions through the harness question tool. Once all questions are resolved, return the complete final plan inside <wisp_plan> and </wisp_plan> tags, and use the native plan proposal mechanism if available. Remain in plan mode until the user moves the ticket to In Progress in Wisp. Every subsequent planning discussion requires a new final plan.";
 pub fn extract_plan(text: &str) -> Option<String> {
-    let (_, tail) = text.rsplit_once("<wisp_plan>")?;
-    let (plan, _) = tail.split_once("</wisp_plan>")?;
-    (!plan.trim().is_empty()).then(|| plan.trim().to_string())
+    crate::plan_text::parse(text, false).plan
 }
 
 /// Metadata migration; the UI prepares converted worktrees in the background before chats can run.
@@ -595,6 +610,7 @@ pub fn migrate(
                         record.title.clone(),
                         prompt,
                         SessionDefaults {
+                            effort: record.effort.clone(),
                             harness: record.harness,
                             provider: record.provider.clone(),
                             model: record.model.clone(),
@@ -633,6 +649,31 @@ pub fn migrate(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn ticket_effort_initializes_session_and_old_tickets_default() {
+        let project = ProjectRecord::new("Project".into(), "/project".into());
+        let ticket = Ticket::new(
+            &project,
+            "Ticket".into(),
+            "Prompt".into(),
+            SessionDefaults {
+                effort: Some("high".into()),
+                ..Default::default()
+            },
+        );
+        let record = SessionRecord::new(&project, ticket.defaults());
+        assert_eq!(record.effort.as_deref(), Some("high"));
+        let mut json = serde_json::to_value(&ticket).unwrap();
+        json.as_object_mut().unwrap().remove("effort");
+        assert!(
+            serde_json::from_value::<Ticket>(json)
+                .unwrap()
+                .effort
+                .is_none()
+        );
+    }
+
     use super::*;
     struct Repo {
         _temp: tempfile::TempDir,
@@ -881,6 +922,11 @@ mod tests {
         merge(&r.project, &mut t).unwrap();
         assert_eq!(t.stage, Stage::Done);
         assert!(!t.worktree.exists());
+        assert!(
+            text(&r.project.path, &["branch", "--list", &t.branch])
+                .unwrap()
+                .is_empty()
+        );
         assert!(r.project.path.join("feature.txt").exists());
         let merged = head(&r.project.path).unwrap();
         assert_eq!(text(&r.remote, &["rev-parse", "main"]).unwrap(), merged);

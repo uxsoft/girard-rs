@@ -36,6 +36,10 @@ pub enum ChatPresentation {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ChatItem {
+    /// An automatically generated prompt, distinct from user-authored messages.
+    ImplementationRequest {
+        text: String,
+    },
     User {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -104,6 +108,9 @@ pub struct SessionRecord {
     pub ticket_stage: Option<crate::kanban::Stage>,
     #[serde(default)]
     pub final_plan: Option<String>,
+    /// Transcript row approved by the ticket transition, retained across restarts.
+    #[serde(default)]
+    pub approved_plan_item: Option<usize>,
     #[serde(default)]
     pub project_master: bool,
     #[serde(default)]
@@ -125,6 +132,8 @@ pub struct SessionRecord {
     #[serde(default = "default_provider")]
     pub provider: String,
     pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
     /// A mode id of the harness (older sessions stored Claude Code's
     /// `PermissionMode` names, which the Claude harness still accepts).
     pub mode: String,
@@ -144,6 +153,7 @@ fn default_provider() -> String {
 /// What a new session starts with.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SessionDefaults {
+    pub effort: Option<String>,
     pub harness: HarnessKind,
     pub provider: String,
     pub model: Option<String>,
@@ -158,6 +168,7 @@ impl SessionRecord {
             title: "New session".into(),
             ticket_stage: None,
             final_plan: None,
+            approved_plan_item: None,
             project_master: false,
             workflow_blocked: false,
             cwd: project.path.clone(),
@@ -166,6 +177,7 @@ impl SessionRecord {
             harness: defaults.harness,
             provider: defaults.provider,
             model: defaults.model,
+            effort: defaults.effort,
             mode: defaults.mode,
             harness_session_id: None,
             created_at: now,
@@ -522,6 +534,25 @@ pub fn save_projects(projects: &[ProjectRecord]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn effort_defaults_and_backward_compatible_persistence() {
+        let mut record = session("/project", None);
+        let mut old = serde_json::to_value(&record).unwrap();
+        old.as_object_mut().unwrap().remove("effort");
+        assert!(
+            serde_json::from_value::<SessionRecord>(old)
+                .unwrap()
+                .effort
+                .is_none()
+        );
+        record.effort = Some("xhigh".into());
+        let loaded: SessionRecord =
+            serde_json::from_value(serde_json::to_value(&record).unwrap()).unwrap();
+        assert_eq!(loaded.effort, record.effort);
+        assert!(session("/another", None).effort.is_none());
+    }
+
     use super::*;
 
     fn session(cwd: &str, project_id: Option<&str>) -> SessionRecord {

@@ -189,7 +189,12 @@ fn card_surface(
                 cx.stop_propagation();
                 workspace
                     .update(cx, |workspace, cx| {
-                        workspace.background_tickets.remove(&id);
+                        // Stage moves stay on the board; other actions open the chat.
+                        if matches!(action, CardAction::Move(_) | CardAction::Prepare) {
+                            workspace.background_tickets.insert(id.clone());
+                        } else {
+                            workspace.background_tickets.remove(&id);
+                        }
                         match action {
                             CardAction::Delete | CardAction::RetryDeletion => {
                                 workspace.delete_ticket(&id, window, cx)
@@ -690,7 +695,14 @@ impl Render for Board {
                             .primary()
                             .small()
                             .icon(IconName::Plus)
-                            .label("New ticket")
+                            .label("New")
+                            .child(
+                                gpui_kit::component::kbd::Kbd::new(
+                                    Keystroke::parse(crate::NEW_TICKET_KEY).unwrap(),
+                                )
+                                .outline(),
+                            )
+                            .tooltip("New ticket")
                             .on_click(move |_, window, cx| {
                                 workspace
                                     .update(cx, |workspace, cx| {

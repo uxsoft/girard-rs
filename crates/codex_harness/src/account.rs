@@ -150,6 +150,22 @@ fn parse_models(v: &Value) -> Vec<ModelInfo> {
             let id = m["id"].as_str().or(m["model"].as_str())?;
             let mut info = ModelInfo::new(id, m["displayName"].as_str().unwrap_or(id));
             info.description = m["description"].as_str().unwrap_or_default().to_string();
+            if let Some(levels) = m["supportedReasoningEfforts"].as_array() {
+                let ids: Vec<&str> = levels
+                    .iter()
+                    .filter_map(|l| l["reasoningEffort"].as_str())
+                    .collect();
+                let mut caps =
+                    agent_core::EffortCapabilities::new(&ids, m["defaultReasoningEffort"].as_str());
+                for (level, raw) in caps
+                    .levels
+                    .iter_mut()
+                    .zip(levels.iter().filter(|l| l["reasoningEffort"].is_string()))
+                {
+                    level.description = raw["description"].as_str().unwrap_or_default().into();
+                }
+                info.effort = Some(caps);
+            }
             info.wires = vec![WireApi::Responses];
             info.is_default = m["isDefault"].as_bool().unwrap_or(false);
             Some(info)
@@ -159,6 +175,20 @@ fn parse_models(v: &Value) -> Vec<ModelInfo> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn preserves_effort_metadata_and_unknown_vs_unsupported() {
+        let models = parse_models(&json!({"data":[
+            {"id":"one", "supportedReasoningEfforts":[{"reasoningEffort":"high", "description":"Think more"}], "defaultReasoningEffort":"high"},
+            {"id":"two", "supportedReasoningEfforts":[]}, {"id":"unknown"}
+        ]}));
+        let caps = models[0].effort.as_ref().unwrap();
+        assert_eq!(caps.default.as_deref(), Some("high"));
+        assert_eq!(caps.levels[0].description, "Think more");
+        assert!(models[1].effort.as_ref().unwrap().levels.is_empty());
+        assert!(models[2].effort.is_none());
+    }
+
     use super::*;
 
     #[test]

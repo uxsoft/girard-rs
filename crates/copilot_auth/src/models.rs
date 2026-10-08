@@ -23,6 +23,10 @@ pub struct Model {
     pub policy: Option<Policy>,
     #[serde(default)]
     pub billing: Option<Billing>,
+    #[serde(default, alias = "supportedReasoningEfforts")]
+    pub supported_reasoning_efforts: Option<Vec<String>>,
+    #[serde(default, alias = "defaultReasoningEffort")]
+    pub default_reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -33,6 +37,16 @@ pub struct Capabilities {
     pub family: String,
     #[serde(default)]
     pub limits: Option<Limits>,
+    #[serde(default)]
+    pub supports: Option<Supports>,
+    #[serde(default, alias = "supportedReasoningEfforts")]
+    pub supported_reasoning_efforts: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct Supports {
+    #[serde(default)]
+    pub reasoning_effort: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]

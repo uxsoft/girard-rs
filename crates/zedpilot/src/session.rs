@@ -25,6 +25,7 @@ use crate::{
 /// Everything needed to launch the session's harness against its provider.
 #[derive(Clone)]
 pub struct SpawnContext {
+    pub effort: Option<agent_core::EffortCapabilities>,
     pub harness: Arc<dyn Harness>,
     pub binding: Binding,
     pub env: Vec<(String, String)>,
@@ -51,6 +52,10 @@ pub enum PermissionChoice {
 }
 
 pub enum SessionEvent {
+    /// Request the workspace-owned, persisted ticket transition.
+    ApprovePlan {
+        item: usize,
+    },
     ModeChanged,
     CommandsChanged,
     /// The turn ended and the next queued message should be sent.
@@ -86,6 +91,7 @@ pub struct Session {
     process: Option<Box<dyn AgentProcess>>,
     /// The provider the running process was started with.
     process_provider: String,
+    process_effort: (Option<String>, Option<String>),
     /// The model changed in a way the running process can't follow; restart
     /// (resuming the conversation) once the current turn ends.
     restart_after_turn: bool,
@@ -110,6 +116,7 @@ pub struct Session {
     pub expanded: HashSet<usize>,
     pub scroller: Entity<MessageScrollerState>,
     touched: Option<usize>,
+    plan_ui: Option<(usize, bool, bool)>,
     _events: Option<Task<()>>,
     _scroller_subscription: Subscription,
     /// Accept chat messages while Wisp finishes Git synchronization, but do not
@@ -134,11 +141,12 @@ impl Session {
         let scroller = cx.new(|cx| MessageScrollerState::new(count, cx));
         // Scroll/jump state also invalidates the cached transcript view.
         let scroller_subscription = cx.observe(&scroller, |_, _, cx| cx.notify());
-        Self {
+        let mut session = Self {
             record,
             commands: Vec::new(),
             process: None,
             process_provider: String::new(),
+            process_effort: (None, None),
             restart_after_turn: false,
             busy: false,
             deletion_detached: false,
@@ -156,10 +164,13 @@ impl Session {
             expanded: HashSet::new(),
             scroller,
             touched: None,
+            plan_ui: None,
             _events: None,
             _scroller_subscription: scroller_subscription,
             workflow_running: false,
-        }
+        };
+        session.plan_ui = session.plan_ui_state();
+        session
     }
 
     pub fn id(&self) -> &str {
@@ -195,15 +206,17 @@ impl Session {
             && !self.workflow_running
             && self.queue.is_empty()
             && matches!(self.record.items.iter().rev().find(|item| matches!(item,
-                ChatItem::Assistant { .. } | ChatItem::User { .. })),
+                ChatItem::Assistant { .. } | ChatItem::User { .. } | ChatItem::ImplementationRequest { .. })),
                 Some(ChatItem::Assistant { text, .. }) if text.trim_end().ends_with("<wisp_merge_ready/>"))
     }
 
     pub fn plan_ready(&self) -> bool {
-        self.record
-            .final_plan
-            .as_ref()
-            .is_some_and(|p| !p.trim().is_empty())
+        !self.read_only()
+            && !self.workflow_running
+            && self.record.final_plan.as_ref().is_some_and(|p| {
+                let parsed = crate::plan_text::parse(p, false);
+                !parsed.incomplete && !parsed.display.trim().is_empty()
+            })
             && self.queue.is_empty()
             && !self.record.items.iter().any(|i| {
                 matches!(
@@ -222,7 +235,12 @@ impl Session {
                 .items
                 .iter()
                 .rev()
-                .take_while(|i| !matches!(i, ChatItem::User { .. }))
+                .take_while(|i| {
+                    !matches!(
+                        i,
+                        ChatItem::User { .. } | ChatItem::ImplementationRequest { .. }
+                    )
+                })
                 .any(|i| {
                     matches!(
                         i,
@@ -249,6 +267,61 @@ impl Session {
 
     pub fn is_busy(&self) -> bool {
         self.busy
+    }
+
+    /// One approval affordance for the current proposal, preferring a native card.
+    pub fn plan_approval_item(&self) -> Option<usize> {
+        if self.record.ticket_stage != Some(crate::kanban::Stage::Planning) {
+            return None;
+        }
+        self.current_plan_item()
+    }
+
+    fn current_plan_item(&self) -> Option<usize> {
+        let plan = crate::plan_text::parse(self.record.final_plan.as_deref()?, false).display;
+        let recent = self
+            .record
+            .items
+            .iter()
+            .enumerate()
+            .rev()
+            .take_while(|(_, item)| {
+                !matches!(
+                    item,
+                    ChatItem::User { .. }
+                        | ChatItem::ImplementationRequest { .. }
+                        | ChatItem::Question { .. }
+                )
+            });
+        let mut assistant = None;
+        for (ix, item) in recent {
+            match item {
+                ChatItem::Plan {
+                    input, decision, ..
+                } if *decision != Decision::Denied => {
+                    let text = input["plan"].as_str().unwrap_or_default();
+                    if text.trim().is_empty()
+                        || crate::plan_text::parse(text, false).display.trim() == plan.trim()
+                    {
+                        return Some(ix);
+                    }
+                }
+                ChatItem::Assistant { text, .. }
+                    if assistant.is_none()
+                        && crate::kanban::extract_plan(text).as_deref() == Some(plan.trim()) =>
+                {
+                    assistant = Some(ix);
+                }
+                _ => {}
+            }
+        }
+        assistant
+    }
+
+    pub fn request_plan_approval(&mut self, item: usize, cx: &mut Context<Self>) {
+        if self.plan_approval_item() == Some(item) && self.plan_ready() {
+            cx.emit(SessionEvent::ApprovePlan { item });
+        }
     }
 
     fn has_pending(&self) -> bool {
@@ -317,7 +390,7 @@ impl Session {
                 }
             }
             self.queue.push(text);
-            cx.notify();
+            self.changed(cx);
             return;
         }
         self.dispatch(text, spawn, cx);
@@ -372,11 +445,21 @@ impl Session {
     /// Takes queued message `ix` out of the queue.
     pub fn unqueue(&mut self, ix: usize, cx: &mut Context<Self>) -> Option<String> {
         let text = (ix < self.queue.len()).then(|| self.queue.remove(ix));
-        cx.notify();
+        self.changed(cx);
         text.map(|message| message.text)
     }
 
-    fn dispatch(&mut self, message: QueuedMessage, spawn: &SpawnContext, cx: &mut Context<Self>) {
+    fn dispatch(&mut self, text: QueuedMessage, spawn: &SpawnContext, cx: &mut Context<Self>) {
+        self.dispatch_message(text, false, spawn, cx);
+    }
+
+    fn dispatch_message(
+        &mut self,
+        message: QueuedMessage,
+        implementation: bool,
+        spawn: &SpawnContext,
+        cx: &mut Context<Self>,
+    ) {
         let QueuedMessage { text, presentation } = message;
         if self.read_only() {
             return;
@@ -439,7 +522,11 @@ impl Session {
             p.send_user_message(&message);
         }
         self.turn_start = Some(self.record.items.len());
-        self.push(ChatItem::User { text, presentation });
+        self.push(if implementation {
+            ChatItem::ImplementationRequest { text }
+        } else {
+            ChatItem::User { text, presentation }
+        });
         self.busy = true;
         self.queue_ready = false;
         self.last_error = None;
@@ -458,10 +545,59 @@ impl Session {
             !self.workflow_running,
             "Repository synchronization is still running"
         );
+        anyhow::ensure!(
+            self.record.effort.is_none() || spawn.effort.is_some(),
+            "Effort capabilities are temporarily unavailable. Reconnect the provider or choose another model before sending."
+        );
+        self.revalidate_effort(spawn.effort.as_ref(), cx);
+        let effort = (
+            self.record.effort.clone(),
+            spawn.effort.as_ref().and_then(|c| c.default.clone()),
+        );
+        if effort != self.process_effort
+            && let Some(process) = &self.process
+        {
+            if process.set_effort(effort.0.as_deref(), effort.1.as_deref()) {
+                self.process_effort = effort;
+            } else {
+                self.configuration_changed(cx);
+            }
+        }
         if self.process.is_none() {
             self.start(spawn, cx)?;
         }
         Ok(())
+    }
+
+    /// Effort is a conversation preference; a running turn keeps its old setting.
+    pub fn set_effort(&mut self, effort: Option<String>, cx: &mut Context<Self>) {
+        if self.read_only() || self.record.effort == effort {
+            return;
+        }
+        self.record.effort = effort;
+        // Restarting also clears launch-time flags and gateway headers when returning to Default.
+        self.configuration_changed(cx);
+        self.save();
+        cx.notify();
+    }
+
+    pub fn revalidate_effort(
+        &mut self,
+        caps: Option<&agent_core::EffortCapabilities>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only() {
+            return;
+        }
+        if self
+            .record
+            .effort
+            .as_deref()
+            .is_some_and(|e| !caps.is_some_and(|c| c.supports(e)))
+        {
+            self.set_effort(None, cx);
+            self.info("Effort reset to Default because the selected model and provider do not support the previous level.".into(), cx);
+        }
     }
 
     pub fn has_process(&self) -> bool {
@@ -486,6 +622,8 @@ impl Session {
             self.harness_label()
         );
         let req = SpawnRequest {
+            effort: self.record.effort.clone(),
+            default_effort: spawn.effort.as_ref().and_then(|c| c.default.clone()),
             cwd: self.record.cwd.clone(),
             model: self.record.model.clone(),
             mode: spawn.harness.normalize_mode(&self.record.mode),
@@ -498,11 +636,13 @@ impl Session {
         for note in &spawn.mcp_skipped {
             self.notice(NoticeKind::Error, note.clone());
         }
+        let process_effort = (req.effort.clone(), req.default_effort.clone());
         let (process, mut events) = {
             let _guard = runtime::rt().enter();
             spawn.harness.spawn(req)?
         };
         self.process = Some(process);
+        self.process_effort = process_effort;
         self.process_provider = self.record.provider.clone();
         self.restart_after_turn = false;
         self.killing = false;
@@ -806,7 +946,13 @@ impl Session {
             .skip(start)
             .rev()
             .find_map(|(ix, item)| {
-                matches!(item, ChatItem::User { .. } | ChatItem::Assistant { .. }).then_some(ix)
+                matches!(
+                    item,
+                    ChatItem::User { .. }
+                        | ChatItem::ImplementationRequest { .. }
+                        | ChatItem::Assistant { .. }
+                )
+                .then_some(ix)
             })
         else {
             return;
@@ -823,24 +969,29 @@ impl Session {
         if self.record.ticket_stage != Some(crate::kanban::Stage::Planning) {
             return;
         }
-        for item in self
-            .record
-            .items
-            .iter()
-            .rev()
-            .take_while(|i| !matches!(i, ChatItem::User { .. } | ChatItem::Question { .. }))
-        {
-            if let ChatItem::Assistant { text, .. } = item
-                && let Some(plan) = crate::kanban::extract_plan(text)
-            {
-                self.record.final_plan = Some(plan);
-                break;
+        for item in self.record.items.iter().rev().take_while(|i| {
+            !matches!(
+                i,
+                ChatItem::User { .. }
+                    | ChatItem::ImplementationRequest { .. }
+                    | ChatItem::Question { .. }
+            )
+        }) {
+            if let ChatItem::Assistant { text, .. } = item {
+                let parsed = crate::plan_text::parse(text, false);
+                if parsed.wrapped {
+                    self.record.final_plan = parsed.plan;
+                    break;
+                }
             }
         }
     }
 
-    /// The board is the sole caller that can approve ticket implementation.
+    /// Only the workspace ticket transition may approve ticket implementation.
     pub fn implement_ticket(&mut self, mode: String, spawn: &SpawnContext, cx: &mut Context<Self>) {
+        if self.record.approved_plan_item.is_none() {
+            self.record.approved_plan_item = self.current_plan_item();
+        }
         self.record.ticket_stage = Some(crate::kanban::Stage::InProgress);
         if self.has_process()
             && let Some(ix) = self.record.items.iter().rposition(|i| {
@@ -858,13 +1009,23 @@ impl Session {
         }
         self.set_mode(mode, cx);
         let plan = self.record.final_plan.clone().unwrap_or_default();
-        self.send(format!("Implement the approved plan:\n{plan}"), spawn, cx);
+        self.dispatch_message(
+            format!("Implement the approved plan:\n{plan}").into(),
+            true,
+            spawn,
+            cx,
+        );
+        self.save();
     }
 
     // MARK: Events
 
     fn handle_event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
+            Event::ImplementationRequest { text } => {
+                self.push(ChatItem::ImplementationRequest { text });
+                self.save();
+            }
             Event::Init {
                 session_id,
                 model,
@@ -1288,8 +1449,24 @@ impl Session {
         self.touched = Some(self.touched.map_or(ix, |t| t.min(ix)));
     }
 
+    fn plan_ui_state(&self) -> Option<(usize, bool, bool)> {
+        self.plan_approval_item()
+            .map(|ix| (ix, self.plan_ready(), false))
+            .or_else(|| self.record.approved_plan_item.map(|ix| (ix, false, true)))
+    }
+
     /// Syncs the virtual list with the transcript and re-renders.
     fn changed(&mut self, cx: &mut Context<Self>) {
+        let plan_ui = self.plan_ui_state();
+        if plan_ui != self.plan_ui {
+            if let Some((ix, _, _)) = self.plan_ui {
+                self.touch(ix);
+            }
+            if let Some((ix, _, _)) = plan_ui {
+                self.touch(ix);
+            }
+            self.plan_ui = plan_ui;
+        }
         let count = self.record.items.len();
         let touched = self.touched.take();
         self.scroller.update(cx, |s, cx| {
@@ -1368,6 +1545,7 @@ pub fn pretty_json(v: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+
     use super::{strip_reminders, tool_summary};
     use serde_json::json;
 
@@ -1389,7 +1567,94 @@ mod tests {
 
 #[cfg(test)]
 mod agent_tests {
-    use super::{Session, SpawnContext};
+    #[gpui_kit::test]
+    fn effort_changes_wait_for_turn_and_survive_queue_resume_and_stages(cx: &mut TestAppContext) {
+        use crate::kanban::Stage;
+        use agent_core::EffortCapabilities;
+        let temp = tempfile::tempdir().unwrap();
+        let _data = TestDataDir::new(temp.path().join("data"));
+        for kind in HarnessKind::ALL {
+            let observed = Arc::new(Mutex::new(Observed::default()));
+            let project = ProjectRecord::new("Project".into(), temp.path().into());
+            let mut record = SessionRecord::new(
+                &project,
+                SessionDefaults {
+                    harness: kind,
+                    effort: Some("low".into()),
+                    ..Default::default()
+                },
+            );
+            record.ticket_stage = Some(Stage::Planning);
+            record.harness_session_id = Some("existing-session".into());
+            let spawn = SpawnContext {
+                effort: Some(EffortCapabilities::new(&["low", "high"], Some("low"))),
+                harness: Arc::new(FakeHarness(kind, observed.clone())),
+                binding: Binding::Native,
+                env: vec![],
+                mcp_servers: vec![],
+                mcp_skipped: vec![],
+                agent_context: None,
+            };
+            let session = cx.new(|cx| Session::new(record, cx));
+            session.update(cx, |s, cx| {
+                s.send("Plan".into(), &spawn, cx);
+                s.set_effort(Some("high".into()), cx);
+                assert_eq!(observed.lock().unwrap().kills, 0);
+                assert!(s.restart_after_turn);
+                s.send("Follow up".into(), &spawn, cx);
+                s.handle_event(result(false), cx);
+                s.send_queued(&spawn, cx);
+                let requests = &observed.lock().unwrap().requests.clone();
+                assert_eq!(requests.len(), 2);
+                assert_eq!(requests[0].effort.as_deref(), Some("low"));
+                assert_eq!(requests[1].effort.as_deref(), Some("high"));
+                assert_eq!(requests[1].resume.as_deref(), Some("existing-session"));
+                s.handle_event(result(false), cx);
+                s.implement_ticket("auto".into(), &spawn, cx);
+                assert_eq!(s.record.effort.as_deref(), Some("high"));
+                assert_eq!(s.record.ticket_stage, Some(Stage::InProgress));
+                s.handle_event(result(false), cx);
+                s.set_effort(None, cx);
+                s.send("Default".into(), &spawn, cx);
+                let requests = &observed.lock().unwrap().requests.clone();
+                assert!(requests.last().unwrap().effort.is_none());
+                assert_eq!(
+                    requests.last().unwrap().default_effort.as_deref(),
+                    Some("low")
+                );
+                s.handle_event(result(false), cx);
+                // A provider refresh/model switch can change Default while the process is alive.
+                let mut new_default = spawn.clone();
+                new_default.effort.as_mut().unwrap().default = Some("high".into());
+                s.send("Changed model default".into(), &new_default, cx);
+                assert_eq!(
+                    observed
+                        .lock()
+                        .unwrap()
+                        .requests
+                        .last()
+                        .unwrap()
+                        .default_effort
+                        .as_deref(),
+                    Some("high")
+                );
+                assert!(s.record.effort.is_none());
+                s.handle_event(result(false), cx);
+                s.set_effort(Some("high".into()), cx);
+                let mut unavailable = spawn.clone();
+                unavailable.effort = None;
+                assert!(s.ensure_started(&unavailable, cx).is_err());
+                assert_eq!(s.record.effort.as_deref(), Some("high"));
+                s.revalidate_effort(spawn.effort.as_ref(), cx);
+                assert_eq!(s.record.effort.as_deref(), Some("high"));
+                s.revalidate_effort(Some(&EffortCapabilities::new(&["low"], Some("low"))), cx);
+                assert!(s.record.effort.is_none());
+                s.stop(cx);
+            });
+        }
+    }
+
+    use super::{Session, SessionEvent, SpawnContext};
     use crate::store::{
         self, ChatItem, ProjectRecord, SessionDefaults, SessionRecord, TestDataDir,
     };
@@ -1469,6 +1734,115 @@ mod agent_tests {
     }
 
     #[gpui_kit::test]
+    fn ticket_approval_tracks_latest_plan_and_restores_generated_messages(cx: &mut TestAppContext) {
+        use crate::{kanban::Stage, store::Decision};
+        let temp = tempfile::tempdir().unwrap();
+        let _data = TestDataDir::new(temp.path().join("data"));
+        let project = ProjectRecord::new("Test".into(), temp.path().into());
+        let observed = Arc::new(Mutex::new(Observed::default()));
+        let spawn = SpawnContext {
+            effort: None,
+            harness: Arc::new(FakeHarness(HarnessKind::Codex, observed.clone())),
+            binding: Binding::Native,
+            env: vec![],
+            mcp_servers: vec![],
+            mcp_skipped: vec![],
+            agent_context: None,
+        };
+        let mut record = SessionRecord::new(&project, SessionDefaults::default());
+        record.harness = HarnessKind::Codex;
+        record.ticket_stage = Some(Stage::Planning);
+        record.final_plan = Some("# Plan\nDo it".into());
+        record.items.push(ChatItem::Assistant {
+            text: "<proposed_plan>\n<wisp_plan>\n# Plan\nDo it\n</wisp_plan>\n</proposed_plan>"
+                .into(),
+            presentation: None,
+        });
+        let session = cx.new(|cx| Session::new(record, cx));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let received = requests.clone();
+        let _sub = cx.update(|cx| {
+            cx.subscribe(&session, move |_, event, _| {
+                if let SessionEvent::ApprovePlan { item } = event {
+                    received.lock().unwrap().push(*item);
+                }
+            })
+        });
+        session.update(cx, |s, cx| {
+            assert_eq!(s.plan_approval_item(), Some(0));
+            s.busy = true;
+            s.request_plan_approval(0, cx);
+            s.busy = false;
+            s.queue.push("feedback".into());
+            s.request_plan_approval(0, cx);
+            s.queue.clear();
+            s.record.workflow_blocked = true;
+            s.request_plan_approval(0, cx);
+            s.record.workflow_blocked = false;
+            let native = s.push(ChatItem::Plan {
+                request_id: "native".into(),
+                input: serde_json::json!({"plan":"# Plan\nDo it"}),
+                decision: Decision::Cancelled, // A native proposal reopened from disk.
+            });
+            assert_eq!(s.plan_approval_item(), Some(native));
+            s.request_plan_approval(0, cx); // The duplicate assistant proposal is not actionable.
+            s.request_plan_approval(native, cx);
+            assert_eq!(s.record.ticket_stage, Some(Stage::Planning)); // Requests alone do not transition.
+        });
+        cx.run_until_parked();
+        assert_eq!(*requests.lock().unwrap(), vec![1]);
+        session.update(cx, |s, cx| {
+            s.send("Revise it".into(), &spawn, cx);
+            assert_eq!(s.plan_approval_item(), None);
+            s.push(ChatItem::Assistant { text: "<wisp_plan>incomplete".into(), presentation: None });
+            s.handle_event(result(false), cx);
+            assert!(!s.plan_ready());
+            let revised = s.push(ChatItem::Assistant { text: "<wisp_plan>Revised</wisp_plan>".into(), presentation: None });
+            s.handle_event(result(false), cx);
+            assert_eq!(s.plan_approval_item(), Some(revised));
+            s.implement_ticket("auto".into(), &spawn, cx);
+            assert_eq!(s.record.ticket_stage, Some(Stage::InProgress));
+            assert_eq!(s.record.approved_plan_item, Some(revised));
+            assert_eq!(s.plan_approval_item(), None);
+            s.request_plan_approval(revised, cx); // A repeated chat click cannot restart implementation.
+            assert!(matches!(s.record.items.last(), Some(ChatItem::ImplementationRequest { text }) if text == "Implement the approved plan:\nRevised"));
+            assert_eq!(observed.lock().unwrap().messages.last().unwrap(), "Implement the approved plan:\nRevised");
+            let ix = s.record.items.len() - 1;
+            assert!(!s.expanded.contains(&ix));
+            s.toggle_expanded(ix, cx);
+            assert!(s.expanded.contains(&ix));
+            s.handle_event(result(false), cx);
+            s.stop(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(*requests.lock().unwrap(), vec![1]);
+        let restored = store::load_sessions().pop().unwrap();
+        assert!(restored.approved_plan_item.is_some());
+        assert_eq!(
+            restored
+                .items
+                .iter()
+                .filter(|i| matches!(i, ChatItem::ImplementationRequest { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(
+            restored
+                .items
+                .iter()
+                .filter(|i| matches!(i, ChatItem::User { .. }))
+                .count(),
+            1
+        );
+        let reopened = cx.new(|cx| Session::new(restored, cx));
+        reopened.update(cx, |s, cx| {
+            assert!(s.expanded.is_empty());
+            s.handle_event(Event::ImplementationRequest { text: "Implement the plan.".into() }, cx);
+            assert!(matches!(s.record.items.last(), Some(ChatItem::ImplementationRequest { text }) if text == "Implement the plan."));
+        });
+    }
+
+    #[gpui_kit::test]
     fn deletion_requires_idle_and_detached_sessions_cannot_recreate_records(
         cx: &mut TestAppContext,
     ) {
@@ -1522,6 +1896,7 @@ mod agent_tests {
             let mut record = SessionRecord::new(
                 &project,
                 SessionDefaults {
+                    effort: None,
                     harness: kind,
                     provider: "test".into(),
                     model: None,
@@ -1534,6 +1909,7 @@ mod agent_tests {
                 presentation: None,
             });
             let spawn = SpawnContext {
+                effort: None,
                 harness: Arc::new(FakeHarness(kind, observed.clone())),
                 binding: Binding::Native,
                 env: vec![],
@@ -1620,6 +1996,7 @@ mod agent_tests {
             let mut record = SessionRecord::new(
                 &project,
                 SessionDefaults {
+                    effort: None,
                     harness: kind,
                     provider: "test".into(),
                     model: Some("model".into()),
@@ -1629,6 +2006,7 @@ mod agent_tests {
             record.ticket_stage = Some(Stage::Planning);
             record.title = "Ticket title".into();
             let spawn = SpawnContext {
+                effort: None,
                 harness: Arc::new(FakeHarness(kind, observed.clone())),
                 binding: Binding::Native,
                 env: vec![],
@@ -1764,6 +2142,7 @@ mod agent_tests {
             let mut record = SessionRecord::new(
                 &project,
                 SessionDefaults {
+                    effort: None,
                     harness: kind,
                     provider: "test".into(),
                     model: Some("model".into()),
@@ -1775,7 +2154,7 @@ mod agent_tests {
             record.title = "Archivist".into();
             record.harness_session_id = Some("existing-conversation".into());
             let session = cx.new(|cx| Session::new(record, cx));
-            let spawn = SpawnContext { harness: Arc::new(FakeHarness(kind, observed.clone())), binding: Binding::Native, env: Vec::new(),
+            let spawn = SpawnContext { effort: None, harness: Arc::new(FakeHarness(kind, observed.clone())), binding: Binding::Native, env: Vec::new(),
                 mcp_servers: vec![McpServer { name: "docs".into(), transport: McpTransport::Stdio { command: "docs".into(), args: Vec::new(), env: Vec::new() } }],
                 mcp_skipped: Vec::new(), agent_context: Some("Name: Archivist\nInstructions: Check dates\nSkills: skills/research/SKILL.md\nMemory: memory/index.md".into()) };
             session.update(cx, |s, cx| {

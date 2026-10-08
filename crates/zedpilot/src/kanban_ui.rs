@@ -577,11 +577,33 @@ impl Workspace {
             },
         ));
         window.open_dialog(cx, move |dialog, _, _| {
+            let submit = view.clone();
             dialog
                 .title(if editing { "Edit ticket" } else { "New ticket" })
                 .w(crate::design::layout_px(640.))
                 .child(view.clone())
+                // Enter confirms the dialog; save instead of just closing it.
+                // The `Saved` subscription closes it once the ticket is stored.
+                .on_ok(move |_, window, cx| {
+                    submit.update(cx, |dialog, cx| dialog.submit(window, cx));
+                    false
+                })
         });
+    }
+    /// Opens the new-ticket dialog for the board on screen, if any.
+    pub(crate) fn new_ticket(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self
+            .settings
+            .active_board
+            .clone()
+            .filter(|id| self.project(id).is_some())
+        else {
+            return;
+        };
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        self.edit_ticket(&project, None, window, cx);
     }
     fn repository_settings(
         &mut self,
@@ -663,7 +685,7 @@ impl Workspace {
             self.activate(session, window, cx);
         }
     }
-    fn transition_ticket(
+    pub(super) fn transition_ticket(
         &mut self,
         id: &str,
         destination: Stage,
@@ -993,13 +1015,19 @@ impl Workspace {
 
     fn ticket_operation_finished(
         &mut self,
-        ticket: Ticket,
+        mut ticket: Ticket,
         merging: bool,
         needs_agent: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.ticket_operations.remove(&ticket.id);
+        if let Some(session) = self.ticket_session(&ticket, cx) {
+            ticket.effort = session.read(cx).record.effort.clone();
+            if let Err(e) = ticket.save() {
+                window.push_notification(format!("Could not save ticket effort: {e:#}"), cx);
+            }
+        }
         let Some(saved) = self.tickets.iter_mut().find(|t| t.id == ticket.id) else {
             return;
         };
@@ -1017,6 +1045,11 @@ impl Workspace {
                     cx.notify();
                 });
             }
+        }
+        if ticket.stage == Stage::Done {
+            self.discard_done_session(&ticket, cx);
+            cx.notify();
+            return;
         }
         let session = if let Some(session) = self.ticket_session(&ticket, cx) {
             Some(session)
@@ -1109,6 +1142,27 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+
+    /// A finished ticket keeps its card only: stop and forget its chat.
+    fn discard_done_session(&mut self, ticket: &Ticket, cx: &mut Context<Self>) {
+        if let Some(session) = self.ticket_session(ticket, cx) {
+            session.update(cx, |s, cx| s.detach_for_deletion(cx));
+            let active = self.active.as_ref() == Some(&session);
+            self.sessions.retain(|s| s != &session);
+            if active {
+                self.open_board(&ticket.project_id, cx);
+            }
+        }
+        self.merge_assisting.remove(&ticket.id);
+        self.background_tickets.remove(&ticket.id);
+        if self.settings.active_session.as_deref() == Some(&ticket.session_id) {
+            self.settings.active_session = None;
+            self.save_settings();
+        }
+        if let Err(error) = store::delete_session(&ticket.session_id) {
+            tracing::warn!("Cannot delete finished ticket session: {error:#}");
+        }
     }
 
     pub(super) fn ticket_turn_finished(
@@ -1612,6 +1666,7 @@ mod tests {
                 title.into(),
                 "Explore the current behavior and prepare a plan for this change.".into(),
                 SessionDefaults {
+                    effort: None,
                     harness: HarnessKind::Codex,
                     provider: "chatgpt".into(),
                     model: Some("gpt-5.4".into()),

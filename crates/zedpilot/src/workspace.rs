@@ -168,6 +168,7 @@ impl Workspace {
             }),
             cx.observe_in(&hub, window, |this, _, window, cx| {
                 this.fill_missing_model(cx);
+                this.revalidate_efforts(cx);
                 this.send_dev_prompt(window, cx);
                 cx.notify();
             }),
@@ -196,6 +197,7 @@ impl Workspace {
                 let mut recovered = SessionRecord::new(
                     &project,
                     SessionDefaults {
+                        effort: None,
                         harness: settings.last_harness.unwrap_or_default(),
                         provider: settings
                             .last_provider
@@ -241,6 +243,7 @@ impl Workspace {
             ),
         };
         let defaults = SessionDefaults {
+            effort: None,
             harness: settings.last_harness.unwrap_or_default(),
             provider: settings
                 .last_provider
@@ -255,6 +258,16 @@ impl Workspace {
         {
             workflow_error = Some(format!("Kanban migration failed: {error:#}"));
         }
+        // Finished tickets keep only their card; drop chats left by older versions.
+        records.retain(|r| {
+            let done = tickets
+                .iter()
+                .any(|t| t.session_id == r.id && t.stage == crate::kanban::Stage::Done);
+            if done && let Err(e) = store::delete_session(&r.id) {
+                tracing::warn!("Cannot delete finished ticket session: {e:#}");
+            }
+            !done
+        });
         for record in &mut records {
             if record.project_master {
                 record.workflow_blocked = false;
@@ -353,6 +366,7 @@ impl Workspace {
     ) -> [Subscription; 2] {
         [
             cx.observe(session, |this, session, cx| {
+                this.sync_ticket_effort(&session, cx);
                 let (id, busy) = {
                     let s = session.read(cx);
                     (s.record.agent_id.clone(), s.is_busy())
@@ -366,6 +380,25 @@ impl Workspace {
                 session,
                 window,
                 |this, session, event: &SessionEvent, window, cx| match event {
+                    SessionEvent::ApprovePlan { item } => {
+                        let s = session.read(cx);
+                        if s.plan_approval_item() != Some(*item) || !s.plan_ready() {
+                            return;
+                        }
+                        if let Some(id) = this
+                            .tickets
+                            .iter()
+                            .find(|ticket| ticket.session_id == s.id())
+                            .map(|ticket| ticket.id.clone())
+                        {
+                            this.transition_ticket(
+                                &id,
+                                crate::kanban::Stage::InProgress,
+                                window,
+                                cx,
+                            );
+                        }
+                    }
                     SessionEvent::TurnFinished => {
                         this.ticket_turn_finished(session, window, cx);
                         if let Some(id) = session.read(cx).record.agent_id.clone() {
@@ -452,6 +485,7 @@ impl Workspace {
                 self.pending_agent_defaults.insert(
                     id.clone(),
                     SessionDefaults {
+                        effort: None,
                         harness: r.harness,
                         provider: r.provider.clone(),
                         model: r.model.clone(),
@@ -794,6 +828,7 @@ impl Workspace {
             ),
         };
         SessionDefaults {
+            effort: None,
             harness,
             provider,
             model,
@@ -848,6 +883,7 @@ impl Workspace {
                 });
             }
         }
+        self.revalidate_active_effort(cx);
         self.remember_agent_defaults(cx);
         cx.notify();
     }
@@ -861,8 +897,67 @@ impl Workspace {
         if let Some(s) = &self.active {
             s.update(cx, |s, cx| s.set_model(provider, model, cx));
         }
+        self.revalidate_active_effort(cx);
         self.remember_agent_defaults(cx);
         cx.notify();
+    }
+
+    fn sync_ticket_effort(&mut self, session: &Entity<Session>, cx: &App) {
+        let r = &session.read(cx).record;
+        if let Some(ticket) = self.tickets.iter_mut().find(|t| t.session_id == r.id)
+            && ticket.effort != r.effort
+        {
+            ticket.effort = r.effort.clone();
+            if let Err(e) = ticket.save() {
+                tracing::warn!("Could not save ticket effort: {e:#}");
+            }
+        }
+    }
+
+    fn revalidate_efforts(&mut self, cx: &mut Context<Self>) {
+        for session in self.sessions.clone() {
+            let r = &session.read(cx).record;
+            if r.effort.is_none() || !self.hub.read(cx).provider_connected(&r.provider) {
+                continue;
+            }
+            let caps =
+                self.hub
+                    .read(cx)
+                    .effort_capabilities(r.harness, &r.provider, r.model.as_deref());
+            // Missing discovery data can be transient; validate known capabilities only.
+            if let Some(caps) = caps {
+                session.update(cx, |s, cx| s.revalidate_effort(Some(&caps), cx));
+            }
+        }
+    }
+
+    fn revalidate_active_effort(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.active.clone() {
+            let r = &session.read(cx).record;
+            let caps =
+                self.hub
+                    .read(cx)
+                    .effort_capabilities(r.harness, &r.provider, r.model.as_deref());
+            session.update(cx, |s, cx| s.revalidate_effort(caps.as_ref(), cx));
+        }
+    }
+
+    fn apply_effort(&mut self, effort: Option<String>, cx: &mut Context<Self>) {
+        if let Some(session) = self.active.clone() {
+            let r = &session.read(cx).record;
+            let caps =
+                self.hub
+                    .read(cx)
+                    .effort_capabilities(r.harness, &r.provider, r.model.as_deref());
+            if effort
+                .as_deref()
+                .is_some_and(|e| !caps.as_ref().is_some_and(|c| c.supports(e)))
+            {
+                return;
+            }
+            session.update(cx, |s, cx| s.set_effort(effort, cx));
+            self.sync_ticket_effort(&session, cx);
+        }
     }
 
     /// Use `mode` for the active session and as the default for new ones.
@@ -1265,7 +1360,10 @@ impl Workspace {
                 .items
                 .iter()
                 .filter_map(|i| match i {
-                    store::ChatItem::User { text, .. } => Some(format!("User: {text}")),
+                    store::ChatItem::User { text, .. }
+                    | store::ChatItem::ImplementationRequest { text } => {
+                        Some(format!("User: {text}"))
+                    }
                     store::ChatItem::Assistant { text, .. } => Some(format!("Assistant: {text}")),
                     _ => None,
                 })
@@ -2895,11 +2993,73 @@ impl Workspace {
                 menu
             });
 
-        vec![
+        let mut pickers = vec![
             harness_button.into_any_element(),
             model_button.into_any_element(),
-            mode_button.into_any_element(),
-        ]
+        ];
+        if let Some(caps) = hub
+            .effort_capabilities(harness, &record.provider, record.model.as_deref())
+            .filter(|c| !c.levels.is_empty())
+        {
+            let selected = record.effort.clone();
+            let label = selected
+                .as_deref()
+                .map(|e| caps.label(e))
+                .unwrap_or_else(|| "Default".into());
+            let weak = cx.entity().downgrade();
+            let busy = session.read(cx).is_busy();
+            pickers.push(
+                crate::design::button("effort-picker")
+                    .ghost()
+                    .small()
+                    .label(format!("Effort: {label}"))
+                    .dropdown_caret(true)
+                    .tooltip(if busy {
+                        "Applies to next turn"
+                    } else {
+                        "Model effort"
+                    })
+                    .dropdown_menu(move |mut menu, _, _| {
+                        let weak_default = weak.clone();
+                        menu = menu.check_side(Side::Right).item(
+                            PopupMenuItem::new("Default")
+                                .checked(selected.is_none())
+                                .on_click(move |_, _, cx| {
+                                    weak_default
+                                        .update(cx, |this, cx| this.apply_effort(None, cx))
+                                        .ok();
+                                }),
+                        );
+                        for level in &caps.levels {
+                            let weak = weak.clone();
+                            let id = level.id.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(level.label.clone())
+                                    .checked(selected.as_deref() == Some(level.id.as_str()))
+                                    .on_click(move |_, _, cx| {
+                                        weak.update(cx, |this, cx| {
+                                            this.apply_effort(Some(id.clone()), cx)
+                                        })
+                                        .ok();
+                                    }),
+                            );
+                        }
+                        menu
+                    })
+                    .into_any_element(),
+            );
+            if busy {
+                pickers.push(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Applies to next turn")
+                        .into_any_element(),
+                );
+            }
+        }
+        pickers.push(mode_button.into_any_element());
+        pickers
     }
 
     fn render_completion(
@@ -3087,6 +3247,199 @@ mod agent_ui_tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, HeadlessAppContext, ParentElement as _, px, size};
     use std::{path::PathBuf, sync::Arc, time::Duration};
+
+    #[test]
+    #[ignore = "requires Vulkan; writes isolated screenshots under target/effort-ui-test"]
+    fn effort_ui_preview() {
+        use crate::{kanban::Ticket, session::Session, store, ticket_dialog::TicketDialog};
+        use agent_core::HarnessKind;
+        let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/effort-ui-test");
+        std::fs::create_dir_all(&output).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().join("data"));
+        let project = store::ProjectRecord::new("Effort preview".into(), temp.path().into());
+        store::save_projects(std::slice::from_ref(&project)).unwrap();
+        for (width, height) in [(1240., 820.), (760., 600.)] {
+            for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+                let mut cx = HeadlessAppContext::with_platform(
+                    Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+                    Arc::new(Assets),
+                    gpui_kit::platform::current_headless_renderer,
+                );
+                cx.update(|cx| {
+                    gpui_kit::init(cx);
+                    design::init(cx);
+                    Theme::change(mode, None, cx);
+                });
+                let mut workspace = None;
+                let handle = cx
+                    .open_window(size(px(width), px(height)), |window, cx| {
+                        let view = cx.new(|cx| Workspace::new(window, cx));
+                        view.update(cx, |w, cx| {
+                            w.hub.update(cx, |h, _| h.seed_effort_preview());
+                            let mut record = store::SessionRecord::new(
+                                &project,
+                                store::SessionDefaults {
+                                    harness: HarnessKind::Codex,
+                                    provider: providers::CHATGPT_ID.into(),
+                                    model: Some("effort-model".into()),
+                                    mode: "auto".into(),
+                                    effort: None,
+                                },
+                            );
+                            record.project_master = true;
+                            record.title = "Model effort".into();
+                            let mut ticket = Ticket::new(
+                                &project,
+                                "Effort ticket".into(),
+                                "Prompt".into(),
+                                store::SessionDefaults::default(),
+                            );
+                            ticket.session_id = record.id.clone();
+                            ticket.save().unwrap();
+                            w.tickets.push(ticket);
+                            let session = cx.new(|cx| Session::new(record, cx));
+                            w._subscriptions
+                                .extend(Workspace::watch_session(&session, window, cx));
+                            w.sessions.push(session.clone());
+                            w.active = Some(session);
+                            w.settings.active_board = None;
+                            cx.notify();
+                        });
+                        workspace = Some(view.clone());
+                        cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+                    })
+                    .unwrap();
+                let workspace = workspace.unwrap();
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| {
+                    window.render_frame(cx);
+                    assert_eq!(
+                        window.find("effort-picker").label(),
+                        Some("Effort: Default")
+                    );
+                    window.click("effort-picker", cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.capture_screenshot(handle.into())
+                    .unwrap()
+                    .save(output.join(format!("composer-menu-{appearance}-{width}.png")))
+                    .unwrap();
+                cx.update_window(handle.into(), |_, window, cx| {
+                    // A menu opening above its trigger can already have a hovered row.
+                    let mut menu = window.within("popup-menu");
+                    assert_eq!(menu.find(2usize).label(), Some("High"));
+                    menu.click(2usize, cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| {
+                    workspace.update(cx, |w, cx| {
+                        assert_eq!(
+                            w.active.as_ref().unwrap().read(cx).record.effort.as_deref(),
+                            Some("high")
+                        );
+                        let id = &w.active.as_ref().unwrap().read(cx).record.id;
+                        assert_eq!(
+                            w.tickets
+                                .iter()
+                                .find(|t| &t.session_id == id)
+                                .unwrap()
+                                .effort
+                                .as_deref(),
+                            Some("high")
+                        );
+                        assert_eq!(
+                            crate::kanban::load()
+                                .unwrap()
+                                .iter()
+                                .find(|t| &t.session_id == id)
+                                .unwrap()
+                                .effort
+                                .as_deref(),
+                            Some("high")
+                        );
+                        assert!(w.defaults(cx).effort.is_none());
+                    });
+                    window.render_frame(cx);
+                    assert_eq!(window.find("effort-picker").label(), Some("Effort: High"));
+                })
+                .unwrap();
+                cx.capture_screenshot(handle.into())
+                    .unwrap()
+                    .save(output.join(format!("composer-{appearance}-{width}.png")))
+                    .unwrap();
+                cx.update_window(handle.into(), |_, window, cx| {
+                    workspace.update(cx, |w, cx| {
+                        let ticket = Ticket::new(
+                            &project,
+                            "Configure model effort".into(),
+                            "Plan and implement this ticket.".into(),
+                            store::SessionDefaults {
+                                harness: HarnessKind::Codex,
+                                provider: providers::CHATGPT_ID.into(),
+                                model: Some("effort-model".into()),
+                                mode: "auto".into(),
+                                effort: Some("high".into()),
+                            },
+                        );
+                        let view = cx
+                            .new(|cx| TicketDialog::new(ticket, false, w.hub.clone(), window, cx));
+                        window.open_dialog(cx, move |dialog, _, _| {
+                            dialog.title("New ticket").w(px(640.)).child(view.clone())
+                        });
+                    });
+                    window.render_frame(cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| {
+                    window.render_frame(cx);
+                    assert_eq!(window.find("ticket-effort").label(), Some("Effort: High"));
+                    window.click("ticket-effort", cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.capture_screenshot(handle.into())
+                    .unwrap()
+                    .save(output.join(format!("ticket-menu-{appearance}-{width}.png")))
+                    .unwrap();
+                cx.update_window(handle.into(), |_, window, cx| {
+                    let mut menu = window.within("popup-menu");
+                    assert_eq!(menu.find(0usize).label(), Some("Default"));
+                    menu.click(0usize, cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| {
+                    window.render_frame(cx);
+                    assert_eq!(
+                        window.find("ticket-effort").label(),
+                        Some("Effort: Default")
+                    );
+                    window.close_dialog(cx);
+                    workspace.update(cx, |w, cx| {
+                        w.apply_model(
+                            super::ModelKey {
+                                provider: providers::CHATGPT_ID.into(),
+                                model: "basic-model".into(),
+                            },
+                            cx,
+                        );
+                        assert!(w.active.as_ref().unwrap().read(cx).record.effort.is_none());
+                    });
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| {
+                    window.render_frame(cx);
+                    assert!(window.try_find("effort-picker").is_none());
+                })
+                .unwrap();
+            }
+        }
+    }
 
     /// Run against an isolated, seeded data directory; never touch real app data.
     #[test]
