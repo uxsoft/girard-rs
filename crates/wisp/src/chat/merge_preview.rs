@@ -32,8 +32,8 @@ fn merge_message_ui_preview() {
             let mut record = SessionRecord::new(&project, SessionDefaults::default());
             record.ticket_stage = Some(crate::kanban::Stage::Done);
             record.items = vec![
-                ChatItem::User { text: "Please merge this ticket.".into(), presentation: None },
-                ChatItem::User { text: format!("Merge this ticket using this chat. The target is branch main on remote origin.\n\n{}", crate::kanban::MERGE_INSTRUCTIONS), presentation: Some(ChatPresentation::MergeInstructions) },
+                ChatItem::User { text: "Please merge this ticket.".into(), presentation: None, attachments: Vec::new() },
+                ChatItem::User { text: format!("Merge this ticket using this chat. The target is branch main on remote origin.\n\n{}", crate::kanban::MERGE_INSTRUCTIONS), presentation: Some(ChatPresentation::MergeInstructions), attachments: Vec::new() },
                 ChatItem::Assistant { text: "Committed the changes and merged **main** into the worktree.\n\n- Conflicts resolved.\n- Relevant checks passed.\n- Worktree is clean.\n\n<wisp_merge_ready/>".into(), presentation: Some(ChatPresentation::MergeReady) },
             ];
             let mut session = None;

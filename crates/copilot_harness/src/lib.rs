@@ -8,9 +8,9 @@ pub use models::model_efforts;
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Instant};
 
 use agent_core::{
-    AgentProcess, Binding, ContentBlock, Event, EventStream, Harness, HarnessKind, ImageData,
-    McpServer, McpTransport, ModeInfo, PermissionDecision, PermissionRequest, ResultInfo,
-    SlashCommand, SpawnRequest, ToolResult, Usage, WireApi,
+    AgentProcess, Attachment, Binding, ContentBlock, Event, EventStream, Harness, HarnessKind,
+    ImageData, McpServer, McpTransport, ModeInfo, PermissionDecision, PermissionRequest,
+    ResultInfo, SlashCommand, SpawnRequest, ToolResult, Usage, WireApi,
     rpc::{Incoming, RpcClient},
     unique_keys,
 };
@@ -86,6 +86,7 @@ impl Harness for CopilotHarness {
             commands: cmd_tx.clone(),
             session_id: String::new(),
             mode: self.normalize_mode(&req.mode),
+            prompt_images: false,
             loading: false,
             pending: HashMap::new(),
             next_request: 0,
@@ -106,7 +107,7 @@ impl Harness for CopilotHarness {
 }
 
 enum Command {
-    Send(String),
+    Send(String, Vec<Attachment>),
     Permission(String, PermissionDecision),
     Interrupt,
     Mode(String),
@@ -120,6 +121,8 @@ struct Driver {
     commands: mpsc::UnboundedSender<Command>,
     session_id: String,
     mode: String,
+    /// The agent accepts image blocks in prompts.
+    prompt_images: bool,
     /// `session/load` replays the conversation; the UI already has it.
     loading: bool,
     /// Our request id → (JSON-RPC id, options).
@@ -147,6 +150,7 @@ mod items;
 mod permissions;
 use items::current_mode;
 use items::map_tool;
+use items::prompt_blocks;
 use items::tool_content;
 use items::tool_images;
 #[cfg(test)]

@@ -48,6 +48,8 @@ pub enum ChatItem {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         presentation: Option<ChatPresentation>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<SavedAttachment>,
     },
     Assistant {
         text: String,
@@ -389,7 +391,7 @@ pub fn runtime_dir() -> PathBuf {
 }
 
 /// An image saved under [`images_dir`].
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedImage {
     pub path: PathBuf,
     pub width: u32,
@@ -404,12 +406,10 @@ fn images_dir() -> PathBuf {
 /// the same picture is stored once.
 pub fn save_image(image: &ImageData) -> Result<SavedImage> {
     use base64::Engine as _;
-    use std::hash::{Hash as _, Hasher as _};
 
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(image.data.trim())
         .context("Image isn't valid base64")?;
-    let size = imagesize::blob_size(&bytes).context("Unreadable image")?;
     let ext = match image.media_type.as_str() {
         "image/jpeg" | "image/jpg" => "jpg",
         "image/gif" => "gif",
@@ -418,17 +418,76 @@ pub fn save_image(image: &ImageData) -> Result<SavedImage> {
         "image/bmp" => "bmp",
         _ => "png",
     };
+    save_image_bytes(&bytes, ext)
+}
+
+/// Saves `bytes` under [`images_dir`] with extension `ext`, named by their
+/// content so the same picture is stored once.
+pub fn save_image_bytes(bytes: &[u8], ext: &str) -> Result<SavedImage> {
+    use std::hash::{Hash as _, Hasher as _};
+
+    let size = imagesize::blob_size(bytes).context("Unreadable image")?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     bytes.hash(&mut hasher);
     let path = images_dir().join(format!("{:016x}.{ext}", hasher.finish()));
     if !path.exists() {
-        write_atomic(&path, &bytes)?;
+        write_atomic(&path, bytes)?;
     }
     Ok(SavedImage {
         path,
         width: size.width as u32,
         height: size.height as u32,
     })
+}
+
+/// A picture or file the user attached to a message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum SavedAttachment {
+    /// A copy under [`images_dir`], sent for the model to see.
+    Image(SavedImage),
+    /// The user's own file or folder, passed to the agent by path.
+    File { path: PathBuf },
+}
+
+impl SavedAttachment {
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Image(image) => &image.path,
+            Self::File { path } => path,
+        }
+    }
+
+    pub fn name(&self) -> String {
+        let path = self.path();
+        path.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string())
+    }
+
+    pub fn to_agent(&self) -> agent_core::Attachment {
+        match self {
+            Self::Image(image) => {
+                let ext = image
+                    .path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let media_type = match ext.as_str() {
+                    "jpg" | "jpeg" => "image/jpeg",
+                    "gif" => "image/gif",
+                    "webp" => "image/webp",
+                    _ => "image/png",
+                };
+                agent_core::Attachment::Image {
+                    path: image.path.clone(),
+                    media_type: media_type.into(),
+                }
+            }
+            Self::File { path } => agent_core::Attachment::File { path: path.clone() },
+        }
+    }
 }
 
 fn sessions_dir() -> PathBuf {
@@ -736,6 +795,45 @@ mod tests {
             assert_eq!(serde_json::to_value(loaded).unwrap(), saved);
             assert_eq!(saved[role]["text"], old[role]["text"]);
         }
+    }
+
+    #[test]
+    fn user_attachments_round_trip() {
+        let item = ChatItem::User {
+            text: "Look".into(),
+            presentation: None,
+            attachments: vec![
+                SavedAttachment::Image(SavedImage {
+                    path: "/d/images/1.JPG".into(),
+                    width: 2,
+                    height: 1,
+                }),
+                SavedAttachment::File {
+                    path: "/r/notes.pdf".into(),
+                },
+            ],
+        };
+        let saved = serde_json::to_value(&item).unwrap();
+        assert_eq!(
+            saved["User"]["attachments"],
+            serde_json::json!([
+                {"kind": "image", "path": "/d/images/1.JPG", "width": 2, "height": 1},
+                {"kind": "file", "path": "/r/notes.pdf"},
+            ])
+        );
+        let loaded: ChatItem = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&loaded).unwrap(), saved);
+        let ChatItem::User { attachments, .. } = loaded else {
+            unreachable!()
+        };
+        assert_eq!(
+            attachments[0].to_agent(),
+            agent_core::Attachment::Image {
+                path: "/d/images/1.JPG".into(),
+                media_type: "image/jpeg".into(),
+            }
+        );
+        assert_eq!(attachments[1].name(), "notes.pdf");
     }
 
     #[test]

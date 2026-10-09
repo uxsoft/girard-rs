@@ -6,12 +6,16 @@ pub struct CodexProcess {
 }
 
 impl AgentProcess for CodexProcess {
-    fn send_user_message(&self, text: &str) {
-        let _ = self.commands.send(Command::Send(text.to_string()));
+    fn send_user_message(&self, text: &str, attachments: &[Attachment]) {
+        let _ = self
+            .commands
+            .send(Command::Send(text.to_string(), attachments.to_vec()));
     }
 
-    fn steer(&self, text: &str) -> bool {
-        let _ = self.commands.send(Command::Steer(text.to_string()));
+    fn steer(&self, text: &str, attachments: &[Attachment]) -> bool {
+        let _ = self
+            .commands
+            .send(Command::Steer(text.to_string(), attachments.to_vec()));
         true
     }
 

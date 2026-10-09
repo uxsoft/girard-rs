@@ -90,6 +90,7 @@ pub enum Delivery {
 pub struct QueuedMessage {
     pub text: String,
     pub presentation: Option<ChatPresentation>,
+    pub attachments: Vec<crate::store::SavedAttachment>,
 }
 
 impl From<String> for QueuedMessage {
@@ -97,6 +98,7 @@ impl From<String> for QueuedMessage {
         Self {
             text,
             presentation: None,
+            attachments: Vec::new(),
         }
     }
 }

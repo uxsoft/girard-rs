@@ -7,9 +7,9 @@ pub mod account;
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use agent_core::{
-    AgentProcess, Binding, ContentBlock, Event, EventStream, Harness, HarnessKind, McpServer,
-    McpTransport, ModeInfo, PermissionDecision, PermissionRequest, ResultInfo, SlashCommand,
-    SpawnRequest, ToolResult, Usage, WireApi,
+    AgentProcess, Attachment, Binding, ContentBlock, Event, EventStream, Harness, HarnessKind,
+    McpServer, McpTransport, ModeInfo, PermissionDecision, PermissionRequest, ResultInfo,
+    SlashCommand, SpawnRequest, ToolResult, Usage, WireApi,
     rpc::{Incoming, RpcClient},
     secret_var, unique_keys,
 };
@@ -167,8 +167,8 @@ impl Harness for CodexHarness {
 }
 
 enum Command {
-    Send(String),
-    Steer(String),
+    Send(String, Vec<Attachment>),
+    Steer(String, Vec<Attachment>),
     Permission(String, PermissionDecision),
     Interrupt,
     Mode(String),
@@ -219,6 +219,7 @@ mod items;
 mod permissions;
 use items::file_change_input;
 use items::join_text;
+use items::user_input;
 #[cfg(test)]
 mod tests;
 
