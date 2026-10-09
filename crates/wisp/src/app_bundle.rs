@@ -1,0 +1,207 @@
+//! Makes Wisp run from an app bundle on macOS.
+//!
+//! macOS services look running apps up by bundle identifier. As a bare binary
+//! (`cargo run`, `target/*/wisp`, or Homebrew's `wisp` symlink into the app)
+//! Wisp has none, and they fail: dictation can't find the window holding the
+//! insertion point, hangs for a few seconds, then hides its popup. So a bare
+//! binary re-executes itself from a bundle: the app it is a symlink into, or
+//! a development bundle next to it.
+
+#[cfg(target_os = "macos")]
+use std::path::{Path, PathBuf};
+
+/// Set on the re-executed process so a failed lookup can't loop.
+#[cfg(target_os = "macos")]
+const REEXEC_VAR: &str = "WISP_BUNDLE_REEXEC";
+
+/// Must run before any other thread starts: it can replace the process, and
+/// it changes the environment.
+#[cfg(target_os = "macos")]
+pub fn ensure() {
+    use std::os::unix::process::CommandExt as _;
+
+    if std::env::var_os(REEXEC_VAR).is_some() {
+        // SAFETY: called first thing in `main`, before any other thread
+        // exists that could read the environment.
+        unsafe { std::env::remove_var(REEXEC_VAR) };
+        return;
+    }
+    let Ok(invoked) = std::env::current_exe() else {
+        return;
+    };
+    if bundle_of(&invoked).is_some() {
+        return;
+    }
+    let target = match invoked.canonicalize() {
+        Ok(real) if bundle_of(&real).is_some() => Ok(real),
+        Ok(real) => dev_bundle(&real),
+        Err(err) => Err(err.into()),
+    };
+    let target = match target {
+        Ok(target) => target,
+        Err(err) => {
+            tracing::warn!("not running from an app bundle; dictation won't work: {err:#}");
+            return;
+        }
+    };
+    // `exec` keeps the process id, so `cargo run` and the terminal still own it.
+    let err = std::process::Command::new(&target)
+        .args(std::env::args_os().skip(1))
+        .env(REEXEC_VAR, "1")
+        .exec();
+    tracing::warn!("re-executing from {}: {err}", target.display());
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn ensure() {}
+
+/// The `.app` an executable belongs to, if it sits in one's `Contents/MacOS`.
+#[cfg(target_os = "macos")]
+fn bundle_of(exe: &Path) -> Option<&Path> {
+    let contents = exe.parent().filter(|p| p.ends_with("MacOS"))?.parent()?;
+    let app = contents.parent()?;
+    (contents.ends_with("Contents")
+        && app.extension().is_some_and(|ext| ext == "app")
+        && contents.join("Info.plist").is_file())
+    .then_some(app)
+}
+
+/// Lays out `Wisp Dev.app` next to `exe` and returns the executable inside it.
+#[cfg(target_os = "macos")]
+fn dev_bundle(exe: &Path) -> anyhow::Result<PathBuf> {
+    use anyhow::Context as _;
+    use std::{fs, os::unix::fs::MetadataExt as _};
+
+    let dir = exe.parent().context("executable has no directory")?;
+    let name = exe.file_name().context("executable has no name")?;
+    let app = dir.join("Wisp Dev.app");
+    let macos = app.join("Contents/MacOS");
+    fs::create_dir_all(&macos).with_context(|| format!("creating {}", macos.display()))?;
+
+    let plist = info_plist(&name.to_string_lossy(), &bundle_id(dir));
+    let plist_path = app.join("Contents/Info.plist");
+    if fs::read_to_string(&plist_path).ok().as_deref() != Some(plist.as_str()) {
+        fs::write(&plist_path, plist)
+            .with_context(|| format!("writing {}", plist_path.display()))?;
+    }
+
+    // Cargo writes a new file on every build, so link the current one in.
+    let bundled = macos.join(name);
+    let current = fs::metadata(exe)?;
+    let linked =
+        fs::metadata(&bundled).is_ok_and(|m| m.dev() == current.dev() && m.ino() == current.ino());
+    if !linked {
+        // Staged and renamed, so a concurrent launch never sees a partial file.
+        let staged = macos.join(format!(
+            ".{}.{}",
+            name.to_string_lossy(),
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&staged);
+        if fs::hard_link(exe, &staged).is_err() {
+            fs::copy(exe, &staged).with_context(|| format!("copying to {}", staged.display()))?;
+        }
+        fs::rename(&staged, &bundled)
+            .with_context(|| format!("replacing {}", bundled.display()))?;
+    }
+    Ok(bundled)
+}
+
+/// Unique per build directory, so a debug and a release build running side
+/// by side, or the installed app, aren't mistaken for one another.
+#[cfg(target_os = "macos")]
+fn bundle_id(dir: &Path) -> String {
+    let profile: String = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    format!("{}.dev.{profile}", crate::APP_ID)
+}
+
+#[cfg(target_os = "macos")]
+fn info_plist(executable: &str, bundle_id: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Wisp</string>
+  <key>CFBundleIdentifier</key><string>{bundle_id}</string>
+  <key>CFBundleExecutable</key><string>{executable}</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+</dict>
+</plist>
+"#
+    )
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn fake_app(root: &Path) -> PathBuf {
+        let macos = root.join("Wisp.app/Contents/MacOS");
+        fs::create_dir_all(&macos).unwrap();
+        fs::write(root.join("Wisp.app/Contents/Info.plist"), "").unwrap();
+        let exe = macos.join("wisp");
+        fs::write(&exe, "").unwrap();
+        exe
+    }
+
+    #[test]
+    fn bundle_of_recognizes_app_executables_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = fake_app(dir.path());
+        assert_eq!(bundle_of(&exe), Some(dir.path().join("Wisp.app").as_path()));
+        let bare = dir.path().join("wisp");
+        fs::write(&bare, "").unwrap();
+        assert_eq!(bundle_of(&bare), None);
+        fs::remove_file(dir.path().join("Wisp.app/Contents/Info.plist")).unwrap();
+        assert_eq!(bundle_of(&exe), None, "a bundle needs its Info.plist");
+    }
+
+    #[test]
+    fn bundle_id_is_per_build_directory() {
+        assert_eq!(
+            bundle_id(Path::new("/repo/target/debug")),
+            "dev.uxsoft.Wisp.dev.debug"
+        );
+        assert_eq!(
+            bundle_id(Path::new("/repo/target/my_profile")),
+            "dev.uxsoft.Wisp.dev.my-profile"
+        );
+    }
+
+    #[test]
+    fn dev_bundle_links_the_current_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("wisp");
+        fs::write(&exe, "build 1").unwrap();
+        let bundled = dev_bundle(&exe).unwrap();
+        assert_eq!(bundled, dir.path().join("Wisp Dev.app/Contents/MacOS/wisp"));
+        assert_eq!(
+            bundle_of(&bundled),
+            Some(dir.path().join("Wisp Dev.app").as_path())
+        );
+        let plist =
+            fs::read_to_string(dir.path().join("Wisp Dev.app/Contents/Info.plist")).unwrap();
+        assert!(plist.contains("<string>wisp</string>"), "{plist}");
+
+        // Cargo replaces the file rather than rewriting it.
+        fs::remove_file(&exe).unwrap();
+        fs::write(&exe, "build 2").unwrap();
+        assert_eq!(dev_bundle(&exe).unwrap(), bundled);
+        assert_eq!(fs::read_to_string(&bundled).unwrap(), "build 2");
+        let leftovers: Vec<_> = fs::read_dir(bundled.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(leftovers, ["wisp"]);
+    }
+}
