@@ -1,10 +1,11 @@
 use super::*;
+use crate::github::with_account_repair;
 
 pub(super) fn scan(path: &Path, worker: &mut Worker, requested: bool, fetch: bool) -> Scan {
     // Startup fetch must run even if local configuration is invalid. A remote
     // repair can recover a clean checkout without the user editing files.
     let fetch_error = if fetch {
-        let result = git(path, &["fetch", "origin"]).and_then(|_| {
+        let result = fetch_origin(path).and_then(|_| {
             if dirty_fingerprint(path)?.is_none() {
                 fast_forward(path)?;
             }
@@ -96,11 +97,7 @@ pub(super) fn dirty_fingerprint(path: &Path) -> Result<Option<u64>> {
 
 /// Fast-forward only. Dirty work is committed locally even when fetch/push fails.
 pub fn synchronize(path: &Path, fetch: bool) -> Result<()> {
-    let fetch_result = if fetch {
-        git(path, &["fetch", "origin"]).map(|_| ())
-    } else {
-        Ok(())
-    };
+    let fetch_result = if fetch { fetch_origin(path) } else { Ok(()) };
     let dirty = !git(path, &["status", "--porcelain=v1", "-z"])?.is_empty();
     if dirty {
         git(path, &["add", "--all"])?;
@@ -119,8 +116,14 @@ pub fn synchronize(path: &Path, fetch: bool) -> Result<()> {
             return Ok(());
         }
     }
-    git(path, &["push", "--set-upstream", "origin", &branch])?;
+    with_account_repair(path, "origin", || {
+        git(path, &["push", "--set-upstream", "origin", &branch])
+    })?;
     Ok(())
+}
+
+fn fetch_origin(path: &Path) -> Result<()> {
+    with_account_repair(path, "origin", || git(path, &["fetch", "origin"])).map(|_| ())
 }
 
 pub(super) fn current_branch(path: &Path) -> Result<String> {
