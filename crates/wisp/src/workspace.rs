@@ -28,7 +28,7 @@ mod kanban_ui;
 use crate::{
     assets::{BrandIcon, app_logo},
     assistant_settings::{AssistantSettings, AssistantSettingsEvent},
-    assistants::{self, AssistantConfig, AssistantHub, AssistantRecord},
+    assistants::{self, AssistantConfig, AssistantEvent, AssistantHub, AssistantRecord},
     chat,
     clone_dialog::{CloneDialog, CloneDialogEvent},
     commands::{self, Query},
@@ -164,6 +164,22 @@ impl Workspace {
             cx.observe_in(&assistants, window, |this, _, window, cx| {
                 this.refresh_assistants(window, cx);
                 cx.notify();
+            }),
+            cx.subscribe_in(
+                &assistants,
+                window,
+                |this, _, event: &AssistantEvent, window, cx| match event {
+                    AssistantEvent::Conflict { id, branch } => {
+                        this.resolve_assistant_conflict(id, branch, window, cx)
+                    }
+                },
+            ),
+            // Blocks inside the callback: GPUI only waits 200 ms for the returned future.
+            cx.on_app_quit(|this, cx| {
+                this.assistants
+                    .read(cx)
+                    .sync_on_quit(std::time::Duration::from_secs(10));
+                async {}
             }),
             cx.observe_in(&hub, window, |this, _, window, cx| {
                 this.fill_missing_model(cx);
@@ -320,11 +336,10 @@ impl Workspace {
                     }
                     SessionEvent::TurnFinished => {
                         this.ticket_turn_finished(session, window, cx);
+                        // Repository sync waits until the assistant has been idle a while.
                         if let Some(id) = session.read(cx).record.assistant_id.clone() {
-                            this.assistants.update(cx, |h, cx| {
-                                h.set_busy(&id, false, cx);
-                                h.request_sync(&id, false, cx);
-                            });
+                            this.assistants
+                                .update(cx, |h, cx| h.set_busy(&id, false, cx));
                         }
                     }
                     SessionEvent::ModeChanged => {
