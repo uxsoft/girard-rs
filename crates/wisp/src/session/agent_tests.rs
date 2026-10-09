@@ -760,6 +760,66 @@ fn streamed_messages_replace_deltas_and_keep_nested_tools(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn restart_reconnects_mcp_and_reports_each_failure_once_per_process(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let spawn = SpawnContext {
+        effort: None,
+        harness: Arc::new(FakeHarness(HarnessKind::Codex, observed.clone())),
+        binding: Binding::Native,
+        env: vec![],
+        mcp_servers: vec![],
+        mcp_skipped: vec![],
+        agent_context: None,
+    };
+    let mut record = SessionRecord::new(&project, SessionDefaults::default());
+    record.harness = HarnessKind::Codex;
+    let session = cx.new(|cx| Session::new(record, cx));
+    let init = || Event::Init {
+        session_id: "thread".into(),
+        model: String::new(),
+        cwd: String::new(),
+        permission_mode: "test".into(),
+        tools: vec![],
+        mcp_problems: vec![("docs".into(), "failed to connect".into())],
+    };
+    let mcp_notices = |s: &Session| {
+        s.record
+            .items
+            .iter()
+            .filter(
+                |i| matches!(i, ChatItem::Notice { text, .. } if text.contains("MCP server docs")),
+            )
+            .count()
+    };
+
+    session.update(cx, |s, cx| {
+        s.send("Work", &spawn, cx);
+        s.handle_event(init(), cx);
+        s.handle_event(init(), cx);
+        assert_eq!(mcp_notices(s), 1, "init repeats every turn");
+        s.handle_event(result(false), cx);
+
+        s.restart_harness(cx);
+        assert!(!s.has_process());
+        s.send("Again", &spawn, cx);
+        s.handle_event(init(), cx);
+        assert_eq!(mcp_notices(s), 2, "a new process reports again");
+
+        s.restart_harness(cx);
+        assert!(s.has_process(), "a running turn finishes first");
+        s.handle_event(result(false), cx);
+        assert!(!s.has_process());
+    });
+    let observed = observed.lock().unwrap();
+    assert_eq!(observed.kills, 2);
+    assert_eq!(observed.requests.len(), 2);
+    assert_eq!(observed.requests[1].resume.as_deref(), Some("thread"));
+}
+
+#[gpui_kit::test]
 fn stop_kills_a_harness_that_ignores_the_interrupt(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let _data = TestDataDir::new(temp.path().join("data"));

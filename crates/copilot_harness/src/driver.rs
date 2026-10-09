@@ -79,7 +79,7 @@ impl Driver {
         let http = init["agentCapabilities"]["mcpCapabilities"]["http"].as_bool() == Some(true);
         self.prompt_images =
             init["agentCapabilities"]["promptCapabilities"]["image"].as_bool() == Some(true);
-        let mcp_servers = acp_mcp_servers(&req.mcp_servers, http);
+        let (mcp_servers, dropped) = acp_mcp_servers(&req.mcp_servers, http);
         let cwd = req.cwd.display().to_string();
         let resp = match &req.resume {
             Some(id) => {
@@ -141,6 +141,10 @@ impl Driver {
             cwd,
             permission_mode: self.mode.clone(),
             tools: Vec::new(),
+            mcp_problems: dropped
+                .into_iter()
+                .map(|name| (name, "Copilot CLI doesn't support HTTP MCP servers".into()))
+                .collect(),
         });
         Ok(())
     }

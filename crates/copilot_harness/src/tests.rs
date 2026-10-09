@@ -98,14 +98,19 @@ fn passes_mcp_servers_over_acp() {
     ];
     assert_eq!(
         acp_mcp_servers(&servers, true),
-        vec![
-            json!({"name": "github", "command": "npx", "args": ["-y"],
-                   "env": [{"name": "GITHUB_TOKEN", "value": "ghp_x"}]}),
-            json!({"type": "http", "name": "docs", "url": "https://mcp.example.com",
-                   "headers": [{"name": "Authorization", "value": "Bearer t"}]}),
-        ]
+        (
+            vec![
+                json!({"name": "github", "command": "npx", "args": ["-y"],
+                       "env": [{"name": "GITHUB_TOKEN", "value": "ghp_x"}]}),
+                json!({"type": "http", "name": "docs", "url": "https://mcp.example.com",
+                       "headers": [{"name": "Authorization", "value": "Bearer t"}]}),
+            ],
+            vec![]
+        )
     );
-    assert_eq!(acp_mcp_servers(&servers, false).len(), 1);
+    let (kept, dropped) = acp_mcp_servers(&servers, false);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(dropped, ["docs"]);
 }
 
 #[test]

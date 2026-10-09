@@ -372,6 +372,11 @@ impl Workspace {
                 };
                 self.select_model(&choice, session, window, cx);
             }
+            "restart" => {
+                session.update(cx, |s, cx| s.restart_harness(cx));
+                self.composer
+                    .update(cx, |c, cx| c.set_value("", window, cx));
+            }
             _ => {}
         }
     }
