@@ -128,6 +128,11 @@ impl McpChecks {
     }
 }
 
+/// The user saved, toggled, or removed a server, as opposed to a reload from disk.
+pub struct McpSaved;
+
+impl EventEmitter<McpSaved> for McpHub {}
+
 pub struct McpHub {
     path: PathBuf,
     namespace: String,
@@ -454,7 +459,9 @@ impl McpHub {
                 this.values.insert(id, Ok(values));
                 this.revision += 1;
                 cx.notify();
-                this.write()
+                this.write()?;
+                cx.emit(McpSaved);
+                Ok(())
             })?
         })
     }
@@ -463,8 +470,9 @@ impl McpHub {
         if let Some(s) = self.servers.iter_mut().find(|s| s.id == id) {
             s.enabled = enabled;
             self.revision += 1;
-            if let Err(err) = self.write() {
-                tracing::warn!("{err:#}");
+            match self.write() {
+                Ok(()) => cx.emit(McpSaved),
+                Err(err) => tracing::warn!("{err:#}"),
             }
             cx.notify();
         }
@@ -475,8 +483,9 @@ impl McpHub {
         self.values.remove(id);
         self.checks.update(cx, |c, _| c.results.remove(id));
         self.revision += 1;
-        if let Err(err) = self.write() {
-            tracing::warn!("{err:#}");
+        match self.write() {
+            Ok(()) => cx.emit(McpSaved),
+            Err(err) => tracing::warn!("{err:#}"),
         }
         let ids: Vec<String> = std::iter::once(&self.namespace)
             .chain(&self.legacy_namespace)

@@ -114,4 +114,45 @@ impl Workspace {
         }
         self.deliver_peer_message(target, from, body, cx)
     }
+
+    /// Asks an assistant to rebase its repository after Wisp's own rebase hit conflicts.
+    pub(super) fn resolve_assistant_conflict(
+        &mut self,
+        id: &str,
+        branch: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session_id) = self
+            .assistants
+            .read(cx)
+            .entry_for(id)
+            .map(|e| e.record.session_id.clone())
+        else {
+            return;
+        };
+        let Some(session) = self
+            .sessions
+            .iter()
+            .find(|s| s.read(cx).id() == session_id)
+            .cloned()
+        else {
+            return;
+        };
+        let body = format!(
+            "Wisp couldn't sync your repository: your local commits and origin/{branch} have \
+diverged and an automatic rebase hit conflicts. Run `git fetch origin` and \
+`git rebase origin/{branch}`. Resolve each conflict so both sides' intent survives (memory, \
+instructions, skills, configuration), then `git rebase --continue` until the rebase is done and \
+the working tree is clean. Then `git push origin {branch}`. Never force-push. Ask the user if a \
+conflict is ambiguous."
+        );
+        if let Err(error) = self.deliver_to_assistant(&session, Sender::Wisp, &body, cx) {
+            let title = session.read(cx).record.title.clone();
+            window.push_notification(
+                format!("Could not ask \"{title}\" to resolve sync conflicts: {error}"),
+                cx,
+            );
+        }
+    }
 }
