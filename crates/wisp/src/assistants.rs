@@ -4,7 +4,7 @@ use std::{
     hash::{Hash, Hasher},
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use agent_core::HarnessKind;
@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::git::git;
 
 use crate::{
-    mcp::{McpFile, McpHub},
+    mcp::{McpFile, McpHub, McpSaved},
     store,
 };
 
@@ -68,6 +68,8 @@ pub struct AssistantEntry {
     worker: Arc<Mutex<Worker>>,
     requested: bool,
     fetch: bool,
+    /// When the last turn started or finished; idle syncs wait from here.
+    idle_since: Instant,
     _mcp_subscription: Subscription,
 }
 
@@ -81,16 +83,29 @@ pub struct AssistantHub {
     _monitor: Task<()>,
 }
 
+pub enum AssistantEvent {
+    /// Syncing hit rebase conflicts the assistant should resolve in its chat.
+    Conflict { id: String, branch: String },
+}
+
+impl EventEmitter<AssistantEvent> for AssistantHub {}
+
 #[derive(Default)]
 struct Worker {
     dirty: Option<u64>,
+    changed_at: Option<Instant>,
+    last_attempt: Option<Instant>,
     pending_push: bool,
     last_error: Option<String>,
+    /// The remote head the assistant was last asked to rebase onto.
+    conflict_prompted: Option<String>,
 }
 
 struct Scan {
     snapshot: Result<Snapshot, String>,
     status: String,
+    /// The branch to rebase, when the assistant should be asked to resolve conflicts.
+    conflict: Option<String>,
 }
 
 impl AssistantHub {
@@ -121,7 +136,10 @@ impl AssistantHub {
         let legacy = format!("agent.{}", record.id);
         let mcp = cx.new(|cx| McpHub::scoped(path, namespace, Some(legacy), cx));
         let id = record.id.clone();
-        let subscription = cx.observe(&mcp, move |this, _, cx| this.request_sync(&id, false, cx));
+        // Only saves from the MCP form push right away; reloads come from the repository.
+        let subscription = cx.subscribe(&mcp, move |this, _, _: &McpSaved, cx| {
+            this.request_sync(&id, false, cx)
+        });
         AssistantEntry {
             snapshot: None,
             error: None,
@@ -131,6 +149,7 @@ impl AssistantHub {
             worker: Arc::new(Mutex::new(Worker::default())),
             requested: true,
             fetch: true,
+            idle_since: Instant::now(),
             record,
             mcp,
             _mcp_subscription: subscription,
@@ -168,10 +187,8 @@ impl AssistantHub {
             if e.busy == busy {
                 return;
             }
-            if e.busy && !busy {
-                e.requested = true;
-            }
             e.busy = busy;
+            e.idle_since = Instant::now();
             cx.notify();
         }
     }
@@ -183,6 +200,33 @@ impl AssistantHub {
         }
         self.tick(cx);
         cx.notify();
+    }
+
+    /// Pushes unsynced work before the app exits. Blocks for at most
+    /// `deadline`; syncs still running then are abandoned.
+    pub fn sync_on_quit(&self, deadline: Duration) {
+        let (done, finished) = std::sync::mpsc::channel();
+        let count = self.entries.len();
+        for entry in &self.entries {
+            let path = entry.record.path.clone();
+            let worker = entry.worker.clone();
+            let done = done.clone();
+            std::thread::spawn(move || {
+                let mut worker = worker.lock().unwrap_or_else(|e| e.into_inner());
+                if let Err(error) = sync_before_quit(&path, &mut worker) {
+                    tracing::warn!("Cannot sync {} on quit: {error:#}", path.display());
+                }
+                let _ = done.send(());
+            });
+        }
+        let end = Instant::now() + deadline;
+        for _ in 0..count {
+            let left = end.saturating_duration_since(Instant::now());
+            if finished.recv_timeout(left).is_err() {
+                tracing::warn!("Assistant sync on quit timed out");
+                break;
+            }
+        }
     }
 
     /// Save through the same lock as Git. Refuse saves during a running turn.
@@ -280,6 +324,7 @@ impl AssistantHub {
             entry.syncing = true;
             let requested = std::mem::take(&mut entry.requested);
             let fetch = std::mem::take(&mut entry.fetch);
+            let quiet_since = entry.idle_since;
             let path = entry.record.path.clone();
             let id = entry.record.id.clone();
             let worker = entry.worker.clone();
@@ -288,7 +333,14 @@ impl AssistantHub {
                     .background_executor()
                     .spawn(async move {
                         let mut worker = worker.lock().unwrap_or_else(|e| e.into_inner());
-                        scan(&path, &mut worker, requested, fetch)
+                        scan(
+                            &path,
+                            &mut worker,
+                            requested,
+                            fetch,
+                            quiet_since,
+                            Instant::now(),
+                        )
                     })
                     .await;
                 this.update(cx, |this, cx| {
@@ -308,6 +360,9 @@ impl AssistantHub {
                             }
                         }
                         Err(error) => entry.error = Some(error),
+                    }
+                    if let Some(branch) = scan.conflict {
+                        cx.emit(AssistantEvent::Conflict { id, branch });
                     }
                     cx.notify();
                 })
@@ -341,9 +396,11 @@ pub fn preview_icon(svg: &[u8]) -> Result<PathBuf> {
     cache_icon(svg, &store::data_dir().join("assistant-icons"))
 }
 mod sync;
-use sync::scan;
 #[cfg(test)]
 pub use sync::synchronize;
+#[cfg(test)]
+use sync::{IDLE_SYNC, SyncConflict, has_unpushed, rebase_in_progress, sync_due};
+use sync::{scan, sync_before_quit};
 #[cfg(test)]
 mod tests;
 
