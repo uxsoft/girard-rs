@@ -72,9 +72,43 @@ impl Workspace {
             .find(|s| s.read(cx).id() == ticket.session_id)
             .cloned()
     }
-    /// The settings a new ticket starts with: the workspace defaults, never in
-    /// plan mode since planning always starts there anyway.
+    /// The settings a new ticket starts with: those of the last ticket created
+    /// while still available, else the workspace defaults; never plan mode
+    /// since planning always starts there anyway.
     pub(in crate::workspace) fn new_ticket_defaults(&self, cx: &App) -> SessionDefaults {
+        if let Some(last) = &self.settings.last_ticket {
+            let hub = self.hub.read(cx);
+            let h = harnesses::get(last.harness);
+            if harnesses::binary(last.harness).is_some() && hub.harness_usable(last.harness) {
+                let (provider, model) = match hub.default_choice(
+                    last.harness,
+                    Some(&last.provider),
+                    last.model.as_deref(),
+                ) {
+                    Some(c) => (c.provider_id, Some(c.model.id)),
+                    None => (last.provider.clone(), None),
+                };
+                let mode = if h.modes().iter().any(|m| m.id == last.mode)
+                    && Some(last.mode.clone()) != h.plan_mode()
+                {
+                    last.mode.clone()
+                } else {
+                    h.default_mode()
+                };
+                let caps = hub.effort_capabilities(last.harness, &provider, model.as_deref());
+                let effort = last
+                    .effort
+                    .clone()
+                    .filter(|e| caps.as_ref().is_some_and(|c| c.supports(e)));
+                return SessionDefaults {
+                    effort,
+                    harness: last.harness,
+                    provider,
+                    model,
+                    mode,
+                };
+            }
+        }
         let mut defaults = self.defaults(cx);
         if Some(defaults.mode.clone()) == harnesses::get(defaults.harness).plan_mode() {
             defaults.mode = harnesses::get(defaults.harness).default_mode();
@@ -134,6 +168,10 @@ impl Workspace {
                 if let Err(error) = saved.0.save() {
                     window.push_notification(format!("Could not save ticket: {error:#}"), cx);
                     return;
+                }
+                if !editing {
+                    this.settings.last_ticket = Some(saved.0.defaults().into());
+                    this.save_settings();
                 }
                 if let Some(t) = this
                     .workflow
