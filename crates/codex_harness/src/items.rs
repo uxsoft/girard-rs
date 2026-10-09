@@ -19,3 +19,24 @@ pub(super) fn file_change_input(item: &Value) -> Value {
         .join("\n");
     json!({"file_path": paths.join(", "), "diff": diff})
 }
+
+/// A turn's `input`: the text with any non-image attachments listed by path,
+/// then the attached pictures.
+pub(super) fn user_input(text: &str, attachments: &[Attachment]) -> Value {
+    let files: Vec<&std::path::Path> = attachments
+        .iter()
+        .filter(|a| matches!(a, Attachment::File { .. }))
+        .map(Attachment::path)
+        .collect();
+    let text = agent_core::with_files_note(text, &files);
+    let mut input = Vec::new();
+    if !text.is_empty() {
+        input.push(json!({"type": "text", "text": text, "text_elements": []}));
+    }
+    for attachment in attachments {
+        if let Attachment::Image { path, .. } = attachment {
+            input.push(json!({"type": "localImage", "path": path}));
+        }
+    }
+    Value::Array(input)
+}

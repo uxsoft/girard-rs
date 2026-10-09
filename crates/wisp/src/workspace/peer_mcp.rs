@@ -79,7 +79,7 @@ impl Workspace {
         };
         let request = match call {
             McpCall::List => return PeerReply::Now(Ok(list(&scope, cx))),
-            McpCall::Test { id } => return self.test_mcp(caller, &scope, &id, cx),
+            McpCall::Test { id } => return self.test_mcp(&scope, &id, cx),
             McpCall::Create { id, change } => create_request(&scope, id, change, cx),
             McpCall::Update { id, change } => update_request(&scope, &id, change, cx),
             McpCall::Delete { id, reason } => delete_request(&scope, &id, reason, cx),
@@ -316,13 +316,7 @@ tools reach you from your next turn."
         }
     }
 
-    fn test_mcp(
-        &self,
-        caller: &Entity<Session>,
-        scope: &McpScope,
-        id: &str,
-        cx: &App,
-    ) -> PeerReply {
+    fn test_mcp(&self, scope: &McpScope, id: &str, cx: &App) -> PeerReply {
         let hub = match find(scope, id, cx) {
             Some((hub, _)) => hub,
             None => return PeerReply::Now(Err(no_such_server(id))),
@@ -347,13 +341,11 @@ tools reach you from your next turn."
             Err(why) => {
                 return PeerReply::Now(Ok(json!({
                     "ok": false,
-                    "error": format!("It can't be started: {why}"),
+                    "error": why,
                 })));
             }
         };
-        let cwd = caller.read(cx).record.cwd.clone();
-        let probe =
-            crate::runtime::rt().spawn(async move { crate::mcp_probe::probe(&server, &cwd).await });
+        let probe = crate::runtime::rt().spawn(crate::mcp_probe::report(server));
         PeerReply::Later(
             async move { probe.await.map_err(|err| format!("The test failed: {err}")) }.boxed(),
         )

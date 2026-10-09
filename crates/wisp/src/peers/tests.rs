@@ -35,6 +35,19 @@ fn echo() -> PeerSender {
                     description,
                 } => json!({ "id": id, "title": title, "description": description }),
                 PeerCall::OpenMarkdown { path } => json!({ "caller": req.caller, "path": path }),
+                PeerCall::ListSkills => json!({ "caller": req.caller, "call": "list_skills" }),
+                PeerCall::SaveSkill {
+                    name,
+                    description,
+                    body,
+                } => json!({ "name": name, "description": description, "body": body }),
+                PeerCall::ScheduleWakeup {
+                    at,
+                    in_minutes,
+                    message,
+                } => json!({ "at": at, "in_minutes": in_minutes, "message": message }),
+                PeerCall::ListWakeups => json!("list_wakeups"),
+                PeerCall::CancelWakeup { id } => json!({ "cancel": id }),
                 PeerCall::Mcp(call) => json!({ "caller": req.caller, "mcp": format!("{call:?}") }),
             };
             req.reply.send(Ok(value)).ok();
@@ -112,6 +125,11 @@ async fn answers_mcp_lifecycle_and_tool_listing() {
             "create_ticket",
             "edit_ticket",
             "open_markdown",
+            "list_skills",
+            "save_skill",
+            "schedule_wakeup",
+            "list_wakeups",
+            "cancel_wakeup",
             "list_mcp_servers",
             "create_mcp_server",
             "update_mcp_server",
@@ -257,6 +275,11 @@ async fn leaves_out_disabled_tool_groups() {
             "create_ticket",
             "edit_ticket",
             "open_markdown",
+            "list_skills",
+            "save_skill",
+            "schedule_wakeup",
+            "list_wakeups",
+            "cancel_wakeup",
             "list_mcp_servers",
             "create_mcp_server",
             "update_mcp_server",
@@ -287,7 +310,7 @@ async fn leaves_out_disabled_tool_groups() {
         .unwrap();
     assert!(listed["result"].get("isError").is_none());
 
-    let all_off = disabling(&["intercom", "tickets", "canvas", "mcp"]);
+    let all_off = disabling(&["intercom", "tickets", "canvas", "skills", "wakeups", "mcp"]);
     let list = handle_rpc(
         call(5, "tools/list", json!({})),
         "me",
@@ -330,7 +353,14 @@ async fn ticket_tools_turn_off_apart_from_intercom() {
     .unwrap();
     assert_eq!(create["result"]["isError"], true);
 
-    let intercom_off = disabling(&["intercom", "create_ticket", "canvas", "mcp"]);
+    let intercom_off = disabling(&[
+        "intercom",
+        "create_ticket",
+        "canvas",
+        "skills",
+        "wakeups",
+        "mcp",
+    ]);
     let init = handle_rpc(
         call(3, "initialize", json!({})),
         "me",
@@ -432,10 +462,24 @@ async fn assistants_get_only_their_own_tools() {
     };
     let list = rpc(call(1, "tools/list", json!({})), none()).await;
     assert_eq!(
-        tool_names(&list)[..3],
-        ["list_assistants", "send_assistant_message", "open_markdown"]
+        tool_names(&list),
+        [
+            "list_assistants",
+            "send_assistant_message",
+            "open_markdown",
+            "list_skills",
+            "save_skill",
+            "schedule_wakeup",
+            "list_wakeups",
+            "cancel_wakeup",
+            "list_mcp_servers",
+            "create_mcp_server",
+            "update_mcp_server",
+            "delete_mcp_server",
+            "request_mcp_secrets",
+            "test_mcp_server",
+        ]
     );
-    assert_eq!(tool_names(&list)[3..], *mcp_tools::TOOLS);
     let init = rpc(call(2, "initialize", json!({})), none()).await;
     let text = init["result"]["instructions"].as_str().unwrap();
     assert!(text.contains("persistent assistants") && text.contains("send_assistant_message"));
@@ -501,9 +545,24 @@ async fn assistant_intercom_turns_off_apart_from_project_tools() {
     )
     .await
     .unwrap();
-    // The canvas and MCP servers are groups of their own.
-    assert_eq!(tool_names(&assistant_list)[0], "open_markdown");
-    assert_eq!(tool_names(&assistant_list)[1..], *mcp_tools::TOOLS);
+    // The canvas, skills and wake-up calls are groups of their own.
+    assert_eq!(
+        tool_names(&assistant_list),
+        [
+            "open_markdown",
+            "list_skills",
+            "save_skill",
+            "schedule_wakeup",
+            "list_wakeups",
+            "cancel_wakeup",
+            "list_mcp_servers",
+            "create_mcp_server",
+            "update_mcp_server",
+            "delete_mcp_server",
+            "request_mcp_secrets",
+            "test_mcp_server",
+        ]
+    );
     let project_list = handle_rpc(
         call(2, "tools/list", json!({})),
         "s1",
@@ -513,7 +572,7 @@ async fn assistant_intercom_turns_off_apart_from_project_tools() {
     )
     .await
     .unwrap();
-    assert_eq!(tool_names(&project_list).len(), 12);
+    assert_eq!(tool_names(&project_list).len(), 17);
     let refused = handle_rpc(
         call(3, "tools/call", json!({ "name": "list_assistants" })),
         "a1",
@@ -528,7 +587,7 @@ async fn assistant_intercom_turns_off_apart_from_project_tools() {
         "This tool is turned off in Wisp settings."
     );
 
-    let project_off = disabling(&["intercom", "tickets", "canvas", "mcp"]);
+    let project_off = disabling(&["intercom", "tickets", "canvas", "skills", "wakeups", "mcp"]);
     assert_eq!(
         enabled_tools(&project_off.read().unwrap(), Scope::Project),
         Vec::<&str>::new()
@@ -632,6 +691,199 @@ async fn forwards_and_checks_open_markdown() {
     .await
     .unwrap();
     assert!(from_assistant["result"].get("isError").is_none());
+}
+
+#[tokio::test]
+async fn forwards_and_checks_skill_calls() {
+    let tx = echo();
+    for scope in [Scope::Project, Scope::Assistants] {
+        let list = handle_rpc(call(1, "tools/list", json!({})), "me", scope, &tx, &none())
+            .await
+            .unwrap();
+        let names = tool_names(&list);
+        assert!(
+            names.windows(2).any(|w| w == ["list_skills", "save_skill"]),
+            "{names:?}"
+        );
+        let init = handle_rpc(call(2, "initialize", json!({})), "me", scope, &tx, &none())
+            .await
+            .unwrap();
+        assert!(
+            init["result"]["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("save_skill")
+        );
+    }
+    let rpc = |args: Value| {
+        let tx = tx.clone();
+        async move {
+            handle_rpc(
+                call(
+                    3,
+                    "tools/call",
+                    json!({ "name": "save_skill", "arguments": args }),
+                ),
+                "me",
+                Scope::Project,
+                &tx,
+                &none(),
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let saved =
+        rpc(json!({ "name": "notes", "description": "Write notes", "body": "Do it" })).await;
+    let text = saved["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("\"name\": \"notes\"") && text.contains("Do it"),
+        "{text}"
+    );
+    let bad = rpc(json!({ "name": "../x", "description": "d", "body": "b" })).await;
+    assert_eq!(bad["result"]["isError"], true);
+    let missing = rpc(json!({ "name": "notes", "description": "d" })).await;
+    assert_eq!(
+        missing["result"]["content"][0]["text"],
+        "`body` is required."
+    );
+    let off = handle_rpc(
+        call(4, "tools/list", json!({})),
+        "me",
+        Scope::Project,
+        &tx,
+        &disabling(&["skills"]),
+    )
+    .await
+    .unwrap();
+    assert!(!tool_names(&off).contains(&"save_skill"));
+}
+
+#[test]
+fn strips_only_the_wisp_header() {
+    let text = format!(
+        "{}\nRebase now.\nThanks",
+        message_header(Sender::Session { name: "A", id: "1" })
+    );
+    assert_eq!(message_body(&text), "Rebase now.\nThanks");
+    assert_eq!(message_body("Plain\ntext"), "Plain\ntext");
+    let from_assistant = message_header(Sender::Assistant {
+        name: "Archivist",
+        id: "a1",
+    });
+    assert!(
+        from_assistant.contains("assistant \"Archivist\"")
+            && from_assistant.contains("send_assistant_message")
+    );
+    assert_eq!(message_body(&format!("{from_assistant}\nHello")), "Hello");
+    assert_eq!(message_header(Sender::Wisp), "[Wisp message from Wisp]");
+    let wakeup = format!("{}\nCheck HR.", message_header(Sender::Wakeup));
+    assert_eq!(message_body(&wakeup), "Check HR.");
+    assert_eq!(excerpt("abcdef", 3), "abc…");
+    assert_eq!(excerpt(" ab ", 3), "ab");
+}
+
+#[tokio::test]
+async fn forwards_and_checks_wakeup_calls() {
+    let tx = echo();
+    let tool = |name: &str, args: Value, scope: Scope, disabled: DisabledTools| {
+        let tx = tx.clone();
+        let message = call(1, "tools/call", json!({ "name": name, "arguments": args }));
+        async move {
+            handle_rpc(message, "me", scope, &tx, &disabled)
+                .await
+                .unwrap()
+        }
+    };
+    let text = |reply: &Value| {
+        serde_json::from_str::<Value>(reply["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap()
+    };
+
+    let at = tool(
+        "schedule_wakeup",
+        json!({ "at": " 2026-10-10T09:00 ", "message": " Check HR. " }),
+        Scope::Project,
+        none(),
+    )
+    .await;
+    assert_eq!(
+        text(&at),
+        json!({ "at": "2026-10-10T09:00", "in_minutes": null, "message": "Check HR." })
+    );
+    let later = tool(
+        "schedule_wakeup",
+        json!({ "in_minutes": 90, "message": "Later" }),
+        Scope::Project,
+        none(),
+    )
+    .await;
+    assert_eq!(text(&later)["in_minutes"], 90);
+    let listed = tool("list_wakeups", json!({}), Scope::Project, none()).await;
+    assert_eq!(text(&listed), json!("list_wakeups"));
+    let cancelled = tool(
+        "cancel_wakeup",
+        json!({ "id": "w1" }),
+        Scope::Project,
+        none(),
+    )
+    .await;
+    assert_eq!(text(&cancelled), json!({ "cancel": "w1" }));
+
+    // Assistants have them too.
+    let from_assistant = tool(
+        "schedule_wakeup",
+        json!({ "in_minutes": 5, "message": "Hi" }),
+        Scope::Assistants,
+        none(),
+    )
+    .await;
+    assert!(from_assistant["result"].get("isError").is_none());
+
+    for args in [
+        json!({ "message": "No time" }),
+        json!({ "at": "2026-10-10T09:00", "in_minutes": 5, "message": "Both" }),
+        json!({ "in_minutes": 0, "message": "Now" }),
+        json!({ "in_minutes": -5, "message": "Past" }),
+        json!({ "in_minutes": "5", "message": "Text" }),
+        json!({ "in_minutes": 5 }),
+        json!({ "in_minutes": 5, "message": "  " }),
+        json!({ "in_minutes": 5, "message": "x".repeat(MAX_MESSAGE_CHARS + 1) }),
+    ] {
+        let bad = tool("schedule_wakeup", args.clone(), Scope::Project, none()).await;
+        assert_eq!(bad["result"]["isError"], true, "{args}");
+    }
+    let no_id = tool("cancel_wakeup", json!({}), Scope::Project, none()).await;
+    assert_eq!(no_id["result"]["isError"], true);
+
+    let off = tool(
+        "list_wakeups",
+        json!({}),
+        Scope::Assistants,
+        disabling(&["wakeups"]),
+    )
+    .await;
+    assert_eq!(
+        off["result"]["content"][0]["text"],
+        "This tool is turned off in Wisp settings."
+    );
+    let init = handle_rpc(
+        call(2, "initialize", json!({})),
+        "me",
+        Scope::Assistants,
+        &tx,
+        &disabling(&["assistant_intercom", "canvas", "skills"]),
+    )
+    .await
+    .unwrap();
+    let instructions = init["result"]["instructions"].as_str().unwrap();
+    assert!(
+        instructions.starts_with("Use schedule_wakeup to have Wisp message you again")
+            && instructions.contains("list_wakeups")
+            && instructions.contains("cancel_wakeup")
+            && instructions.contains("in the user's time zone"),
+        "{instructions}"
+    );
 }
 
 async fn call_tool(name: &str, args: Value, scope: Scope, tx: &PeerSender) -> Value {
@@ -843,26 +1095,4 @@ async fn approval_calls_wait_for_the_answer() {
             .unwrap()
             .contains("approved")
     );
-}
-
-#[test]
-fn strips_only_the_wisp_header() {
-    let text = format!(
-        "{}\nRebase now.\nThanks",
-        message_header(Sender::Session { name: "A", id: "1" })
-    );
-    assert_eq!(message_body(&text), "Rebase now.\nThanks");
-    assert_eq!(message_body("Plain\ntext"), "Plain\ntext");
-    let from_assistant = message_header(Sender::Assistant {
-        name: "Archivist",
-        id: "a1",
-    });
-    assert!(
-        from_assistant.contains("assistant \"Archivist\"")
-            && from_assistant.contains("send_assistant_message")
-    );
-    assert_eq!(message_body(&format!("{from_assistant}\nHello")), "Hello");
-    assert_eq!(message_header(Sender::Wisp), "[Wisp message from Wisp]");
-    assert_eq!(excerpt("abcdef", 3), "abc…");
-    assert_eq!(excerpt(" ab ", 3), "ab");
 }

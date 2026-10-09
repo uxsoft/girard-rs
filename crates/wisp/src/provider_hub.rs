@@ -116,6 +116,21 @@ impl ProviderHub {
         this
     }
 
+    /// A hub with no gateway and no providers checked yet.
+    #[cfg(test)]
+    pub(crate) fn empty(_: &mut Context<Self>) -> Self {
+        Self {
+            registry: Registry::load(&store::data_dir().join("providers.json")),
+            gateway: None,
+            gateway_error: None,
+            status: HashMap::new(),
+            tasks: HashMap::new(),
+            usage: HashMap::new(),
+            usage_tasks: HashMap::new(),
+            _gateway_task: Task::ready(()),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn seed_usage_preview(&mut self, provider_id: &str) {
         self.tasks.clear();

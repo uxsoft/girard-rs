@@ -1,9 +1,11 @@
 // Release builds on Windows are GUI apps: no console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app_bundle;
 mod assets;
 mod assistant_settings;
 mod assistants;
+mod attachments;
 mod canvas;
 mod chat;
 mod clone_dialog;
@@ -22,6 +24,7 @@ mod mcp;
 mod mcp_card;
 mod mcp_probe;
 mod mcp_settings;
+mod movable_dialog;
 mod peers;
 mod plan_text;
 mod provider_hub;
@@ -32,12 +35,16 @@ mod session;
 mod settings_dialog;
 mod shell_env;
 mod shortcuts;
+mod skill_settings;
+mod skills;
 mod store;
 mod ticket_dialog;
 mod usage_panel;
+mod wakeups;
 mod wisp_tools;
 mod workspace;
 
+use gpui_kit::component::input;
 use gpui_kit::*;
 
 actions!(
@@ -80,6 +87,36 @@ fn window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
         .map(|icon| std::sync::Arc::new(icon.into_rgba8()))
 }
 
+fn app_menus() -> Vec<Menu> {
+    vec![
+        Menu {
+            name: "Wisp".into(),
+            items: vec![
+                MenuItem::action("Settings…", OpenSettings),
+                MenuItem::separator(),
+                MenuItem::action("Quit Wisp", Quit),
+            ],
+            disabled: false,
+        },
+        // macOS adds Start Dictation… and Emoji & Symbols to the menu titled
+        // exactly "Edit"; without it the dictation shortcut does nothing.
+        Menu {
+            name: "Edit".into(),
+            items: vec![
+                MenuItem::os_action("Undo", input::Undo, OsAction::Undo),
+                MenuItem::os_action("Redo", input::Redo, OsAction::Redo),
+                MenuItem::separator(),
+                MenuItem::os_action("Cut", input::Cut, OsAction::Cut),
+                MenuItem::os_action("Copy", input::Copy, OsAction::Copy),
+                MenuItem::os_action("Paste", input::Paste, OsAction::Paste),
+                MenuItem::separator(),
+                MenuItem::os_action("Select All", input::SelectAll, OsAction::SelectAll),
+            ],
+            disabled: false,
+        },
+    ]
+}
+
 fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -87,7 +124,9 @@ fn main() {
                 .unwrap_or_else(|_| "info,wisp=debug".into()),
         )
         .init();
-    // Before any other thread exists: this changes the process environment.
+    // Before any other thread exists: these may replace the process and
+    // change its environment.
+    app_bundle::ensure();
     shell_env::load_login_env();
     crash::install();
     // Start the IO runtime before any window exists.
@@ -102,6 +141,7 @@ fn main() {
             gpui_kit::init(cx);
             design::init(cx);
             wisp_tools::init(cx);
+            skills::init(cx);
 
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.bind_keys([
@@ -114,15 +154,7 @@ fn main() {
                 KeyBinding::new(TOGGLE_SIDEBAR_KEY, ToggleSidebar, None),
                 KeyBinding::new(TOGGLE_CANVAS_KEY, ToggleCanvas, None),
             ]);
-            cx.set_menus(vec![Menu {
-                name: "Wisp".into(),
-                items: vec![
-                    MenuItem::action("Settings…", OpenSettings),
-                    MenuItem::separator(),
-                    MenuItem::action("Quit Wisp", Quit),
-                ],
-                disabled: false,
-            }]);
+            cx.set_menus(app_menus());
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -215,4 +247,30 @@ fn main() {
             }
             cx.activate(true);
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MenuItem, app_menus};
+
+    #[test]
+    fn app_menus_include_edit_menu() {
+        let menus = app_menus();
+        let edit = menus
+            .iter()
+            .find(|menu| menu.name.as_ref() == "Edit")
+            .expect("macOS only offers dictation in a menu titled \"Edit\"");
+        let names: Vec<&str> = edit
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action { name, .. } => Some(name.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            names.contains(&"Copy") && names.contains(&"Paste"),
+            "{names:?}"
+        );
+    }
 }

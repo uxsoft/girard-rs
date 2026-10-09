@@ -46,7 +46,7 @@ pub(crate) fn seed_preview(data: &Path) -> Result<()> {
         &checkout.join("memory/index.md"),
         b"# Memory index\n\nKeep preferences in preferences.md.\n",
     )?;
-    synchronize(&checkout, true)?;
+    synchronize(&checkout)?;
     let project = store::ProjectRecord::new(config.name.clone(), checkout.clone());
     let mut session = store::SessionRecord::new(
         &project,
@@ -66,6 +66,7 @@ pub(crate) fn seed_preview(data: &Path) -> Result<()> {
         store::ChatItem::User {
             presentation: None,
             text: "Remember that I prefer Rust and concise answers.".into(),
+            attachments: Vec::new(),
         },
         store::ChatItem::Assistant {
             presentation: None,

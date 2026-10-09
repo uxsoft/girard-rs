@@ -28,13 +28,14 @@ mod kanban_ui;
 use crate::{
     assets::{BrandIcon, app_logo},
     assistant_settings::{AssistantSettings, AssistantSettingsEvent},
-    assistants::{self, AssistantConfig, AssistantHub, AssistantRecord},
+    assistants::{self, AssistantConfig, AssistantEvent, AssistantHub, AssistantRecord},
     chat,
     clone_dialog::{CloneDialog, CloneDialogEvent},
     commands::{self, Query},
     context_panel::ContextPanel,
     design, harnesses,
     mcp::McpHub,
+    movable_dialog::MovableDialogExt as _,
     provider_hub::{HubEvent, ModelChoice, ProviderHub},
     send_button::SendButton,
     session::{Session, SessionEvent, SpawnContext, Status},
@@ -119,6 +120,8 @@ pub struct Workspace {
     mcp: Entity<McpHub>,
     assistants: Entity<AssistantHub>,
     assistant_revisions: HashMap<String, (u64, u64, u64)>,
+    /// The global MCP revision project sessions' processes were last restarted for.
+    mcp_revision: u64,
     pending_assistant_defaults: HashMap<String, SessionDefaults>,
     /// Plan usage popovers of the sidebar's provider logos.
     usage_panels: HashMap<String, Entity<UsagePanel>>,
@@ -130,6 +133,8 @@ pub struct Workspace {
     active: Option<Entity<Session>>,
     settings: Settings,
     composer: Entity<TextareaState>,
+    /// Pictures and files attached to the composer draft.
+    composer_attachments: Vec<store::SavedAttachment>,
     /// Highlighted row of the slash-command popup.
     completion_ix: usize,
     /// Escape hides the popup until the composer text changes.
@@ -139,6 +144,10 @@ pub struct Workspace {
     markdown_viewers: HashMap<String, Entity<crate::canvas::markdown_viewer::MarkdownViewer>>,
     /// Lets project sessions and assistants list and message their peers.
     peers: Option<crate::peers::PeerServer>,
+    /// Wake-up calls sessions scheduled for themselves.
+    wakeups: Entity<crate::wakeups::WakeupStore>,
+    /// Failed deliveries, by wake-up call id.
+    wakeup_retries: HashMap<String, wakeups::WakeupRetry>,
     /// Agents' MCP requests waiting for the user, by request id.
     pending_mcp: HashMap<String, peer_mcp::PendingMcp>,
     _subscriptions: Vec<Subscription>,
@@ -149,6 +158,7 @@ impl Workspace {
         let hub = cx.new(ProviderHub::new);
         let mcp = cx.new(McpHub::new);
         let assistants = cx.new(AssistantHub::new);
+        let wakeup_store = cx.new(crate::wakeups::WakeupStore::new);
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 12)
@@ -159,12 +169,29 @@ impl Workspace {
         });
         let mut subs = vec![
             cx.observe_in(&mcp, window, |this, _, window, cx| {
+                this.refresh_project_mcp(cx);
                 this.refresh_assistants(window, cx);
                 cx.notify();
             }),
             cx.observe_in(&assistants, window, |this, _, window, cx| {
                 this.refresh_assistants(window, cx);
                 cx.notify();
+            }),
+            cx.subscribe_in(
+                &assistants,
+                window,
+                |this, _, event: &AssistantEvent, window, cx| match event {
+                    AssistantEvent::Conflict { id, branch } => {
+                        this.resolve_assistant_conflict(id, branch, window, cx)
+                    }
+                },
+            ),
+            // Blocks inside the callback: GPUI only waits 200 ms for the returned future.
+            cx.on_app_quit(|this, cx| {
+                this.assistants
+                    .read(cx)
+                    .sync_on_quit(std::time::Duration::from_secs(10));
+                async {}
             }),
             cx.observe_in(&hub, window, |this, _, window, cx| {
                 this.fill_missing_model(cx);
@@ -185,6 +212,8 @@ impl Workspace {
                 },
             ),
         ];
+
+        subs.push(Self::start_wakeups(&wakeup_store, window, cx));
 
         let initialization::Restored {
             settings,
@@ -254,6 +283,7 @@ impl Workspace {
             mcp,
             assistants,
             assistant_revisions: HashMap::new(),
+            mcp_revision: 0,
             pending_assistant_defaults: HashMap::new(),
             usage_panels: HashMap::new(),
             context_panel: None,
@@ -268,11 +298,14 @@ impl Workspace {
             active,
             settings,
             composer,
+            composer_attachments: Vec::new(),
             completion_ix: 0,
             completion_dismissed: false,
             completion_scroll: ScrollHandle::new(),
             markdown_viewers: HashMap::new(),
             peers: Self::start_peers(cx),
+            wakeups: wakeup_store,
+            wakeup_retries: HashMap::new(),
             pending_mcp: HashMap::new(),
             _subscriptions: subs,
         }
@@ -322,11 +355,10 @@ impl Workspace {
                     }
                     SessionEvent::TurnFinished => {
                         this.ticket_turn_finished(session, window, cx);
+                        // Repository sync waits until the assistant has been idle a while.
                         if let Some(id) = session.read(cx).record.assistant_id.clone() {
-                            this.assistants.update(cx, |h, cx| {
-                                h.set_busy(&id, false, cx);
-                                h.request_sync(&id, false, cx);
-                            });
+                            this.assistants
+                                .update(cx, |h, cx| h.set_busy(&id, false, cx));
                         }
                     }
                     SessionEvent::ModeChanged => {
@@ -406,11 +438,8 @@ impl Workspace {
 
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.new(|cx| SettingsDialog::new(self.hub.clone(), self.mcp.clone(), window, cx));
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .title("Settings")
-                .w(crate::design::layout_px(760.))
-                .child(view.clone())
+        window.open_movable_dialog(cx, "Settings", move |dialog, _, _| {
+            dialog.w(crate::design::layout_px(760.)).child(view.clone())
         });
     }
 }
@@ -520,6 +549,7 @@ impl Workspace {
 mod assistant_integration;
 #[cfg(all(test, target_os = "linux"))]
 mod assistant_ui_tests;
+mod attachments;
 mod canvas_panel;
 mod composer;
 mod main_view;
@@ -540,3 +570,4 @@ mod peer_assistants;
 mod peer_mcp;
 mod peer_tickets;
 mod peers;
+mod wakeups;

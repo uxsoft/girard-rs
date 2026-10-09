@@ -77,7 +77,9 @@ impl Driver {
             )
             .await?;
         let http = init["agentCapabilities"]["mcpCapabilities"]["http"].as_bool() == Some(true);
-        let mcp_servers = acp_mcp_servers(&req.mcp_servers, http);
+        self.prompt_images =
+            init["agentCapabilities"]["promptCapabilities"]["image"].as_bool() == Some(true);
+        let (mcp_servers, dropped) = acp_mcp_servers(&req.mcp_servers, http);
         let cwd = req.cwd.display().to_string();
         let resp = match &req.resume {
             Some(id) => {
@@ -139,13 +141,17 @@ impl Driver {
             cwd,
             permission_mode: self.mode.clone(),
             tools: Vec::new(),
+            mcp_problems: dropped
+                .into_iter()
+                .map(|name| (name, "Copilot CLI doesn't support HTTP MCP servers".into()))
+                .collect(),
         });
         Ok(())
     }
 
     pub(super) fn command(&mut self, cmd: Command) {
         match cmd {
-            Command::Send(text) => {
+            Command::Send(text, attachments) => {
                 if self.session_id.is_empty() {
                     return;
                 }
@@ -156,7 +162,7 @@ impl Driver {
                 let tx = self.commands.clone();
                 let params = json!({
                     "sessionId": self.session_id,
-                    "prompt": [{"type": "text", "text": text}],
+                    "prompt": prompt_blocks(&text, &attachments, self.prompt_images),
                 });
                 tokio::spawn(async move {
                     let r = rpc.request("session/prompt", params).await;

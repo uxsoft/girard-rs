@@ -1,5 +1,7 @@
 use super::*;
 
+use crate::session::QueuedMessage;
+
 impl Workspace {
     /// How to launch `session`'s harness with its provider and model.
     pub(super) fn spawn_context(
@@ -71,11 +73,19 @@ impl Workspace {
         } else if r.ticket_stage == Some(crate::kanban::Stage::Merge) {
             ctx.agent_context = Some(crate::kanban::MERGE_INSTRUCTIONS.into());
         }
+        ctx.agent_context =
+            crate::skills::with_context(ctx.agent_context, &crate::skills::context(cx));
         if r.ticket_stage.is_some() && r.harness_session_id.is_none() && !r.items.is_empty() {
             let history = r
                 .items
                 .iter()
                 .filter_map(|i| match i {
+                    store::ChatItem::User {
+                        text, attachments, ..
+                    } if !attachments.is_empty() => {
+                        let names: Vec<_> = attachments.iter().map(|a| a.name()).collect();
+                        Some(format!("User: {text} [Attached: {}]", names.join(", ")))
+                    }
                     store::ChatItem::User { text, .. }
                     | store::ChatItem::ImplementationRequest { text } => {
                         Some(format!("User: {text}"))
@@ -102,7 +112,7 @@ impl Workspace {
             return;
         }
         let text = self.composer.read(cx).value().trim().to_string();
-        if text.is_empty() {
+        if text.is_empty() && self.composer_attachments.is_empty() {
             return;
         }
         if let Some((name, args)) = commands::parse(&text)
@@ -115,7 +125,8 @@ impl Workspace {
         self.send_text(text, &session, window, cx);
     }
 
-    /// Sends `text` as a prompt; the harness itself runs any slash command in it.
+    /// Sends `text` and the draft's attachments as a prompt; the harness itself
+    /// runs any slash command in it.
     pub(super) fn send_text(
         &mut self,
         text: String,
@@ -133,8 +144,13 @@ impl Workspace {
         };
         self.composer
             .update(cx, |c, cx| c.set_value("", window, cx));
+        let message = QueuedMessage {
+            text,
+            presentation: None,
+            attachments: std::mem::take(&mut self.composer_attachments),
+        };
         self.mark_assistant_busy(session, true, cx);
-        session.update(cx, |s, cx| s.send(text, &ctx, cx));
+        session.update(cx, |s, cx| s.send(message, &ctx, cx));
         self.mark_assistant_busy(session, session.read(cx).is_busy(), cx);
     }
 
@@ -174,9 +190,15 @@ impl Workspace {
         let Some(session) = self.active.clone() else {
             return;
         };
-        let Some(text) = session.update(cx, |s, cx| s.unqueue(ix, cx)) else {
+        let Some(QueuedMessage {
+            text, attachments, ..
+        }) = session.update(cx, |s, cx| s.unqueue(ix, cx))
+        else {
             return;
         };
+        self.composer_attachments.splice(0..0, attachments);
+        self.composer_attachments
+            .truncate(crate::attachments::MAX_ATTACHMENTS);
         self.composer.update(cx, |c, cx| {
             let draft = c.value().trim().to_string();
             let value = if draft.is_empty() {
@@ -191,7 +213,7 @@ impl Workspace {
 
     pub(super) fn render_queue(
         &self,
-        queue: &[crate::session::QueuedMessage],
+        queue: &[QueuedMessage],
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -224,10 +246,25 @@ impl Workspace {
                                             crate::peers::message_body(&text.text)
                                         )
                                     }
+                                    Some(store::ChatPresentation::WakeupCall) => format!(
+                                        "Wake-up call: {}",
+                                        crate::peers::message_body(&text.text)
+                                    ),
                                     _ => text.text.clone(),
                                 },
                             )),
                     )
+                    .when(!text.attachments.is_empty(), |row| {
+                        let names: Vec<_> = text.attachments.iter().map(|a| a.name()).collect();
+                        row.child(
+                            h_flex()
+                                .gap_2()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(Icon::new(Lucide::Paperclip).xsmall())
+                                .child(div().flex_1().min_w_0().truncate().child(names.join(", "))),
+                        )
+                    })
                     .child(
                         h_flex()
                             .gap_1()
@@ -340,6 +377,11 @@ impl Workspace {
                     return;
                 };
                 self.select_model(&choice, session, window, cx);
+            }
+            "restart" => {
+                session.update(cx, |s, cx| s.restart_harness(cx));
+                self.composer
+                    .update(cx, |c, cx| c.set_value("", window, cx));
             }
             _ => {}
         }

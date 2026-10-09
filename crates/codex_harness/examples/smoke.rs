@@ -55,7 +55,7 @@ async fn main() -> anyhow::Result<()> {
         match &ev {
             Event::Init { .. } if !sent => {
                 println!("{ev:?}");
-                proc.send_user_message(&prompt);
+                proc.send_user_message(&prompt, &[]);
                 sent = true;
             }
             Event::TextDelta { .. } | Event::ThinkingDelta { .. } => {}

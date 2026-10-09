@@ -28,11 +28,11 @@ fn effort_changes_wait_for_turn_and_survive_queue_resume_and_stages(cx: &mut Tes
         };
         let session = cx.new(|cx| Session::new(record, cx));
         session.update(cx, |s, cx| {
-            s.send("Plan".into(), &spawn, cx);
+            s.send("Plan", &spawn, cx);
             s.set_effort(Some("high".into()), cx);
             assert_eq!(observed.lock().unwrap().kills, 0);
             assert!(s.restart_after_turn);
-            s.send("Follow up".into(), &spawn, cx);
+            s.send("Follow up", &spawn, cx);
             s.handle_event(result(false), cx);
             s.send_queued(&spawn, cx);
             let requests = &observed.lock().unwrap().requests.clone();
@@ -46,7 +46,7 @@ fn effort_changes_wait_for_turn_and_survive_queue_resume_and_stages(cx: &mut Tes
             assert_eq!(s.record.ticket_stage, Some(Stage::InProgress));
             s.handle_event(result(false), cx);
             s.set_effort(None, cx);
-            s.send("Default".into(), &spawn, cx);
+            s.send("Default", &spawn, cx);
             let requests = &observed.lock().unwrap().requests.clone();
             assert!(requests.last().unwrap().effort.is_none());
             assert_eq!(
@@ -57,7 +57,7 @@ fn effort_changes_wait_for_turn_and_survive_queue_resume_and_stages(cx: &mut Tes
             // A provider refresh/model switch can change Default while the process is alive.
             let mut new_default = spawn.clone();
             new_default.effort.as_mut().unwrap().default = Some("high".into());
-            s.send("Changed model default".into(), &new_default, cx);
+            s.send("Changed model default", &new_default, cx);
             assert_eq!(
                 observed
                     .lock()
@@ -101,6 +101,8 @@ use std::{
 struct Observed {
     requests: Vec<SpawnRequest>,
     messages: Vec<String>,
+    /// What each sent message carried.
+    attachments: Vec<Vec<agent_core::Attachment>>,
     kills: usize,
     accepts_steering: bool,
     /// Mode switches and permission answers, in the order they were sent.
@@ -112,10 +114,12 @@ struct FakeProcess(
     futures::channel::mpsc::UnboundedSender<Event>,
 );
 impl AgentProcess for FakeProcess {
-    fn send_user_message(&self, text: &str) {
-        self.0.lock().unwrap().messages.push(text.into());
+    fn send_user_message(&self, text: &str, attachments: &[agent_core::Attachment]) {
+        let mut observed = self.0.lock().unwrap();
+        observed.messages.push(text.into());
+        observed.attachments.push(attachments.to_vec());
     }
-    fn steer(&self, text: &str) -> bool {
+    fn steer(&self, text: &str, _attachments: &[agent_core::Attachment]) -> bool {
         let mut observed = self.0.lock().unwrap();
         if !observed.accepts_steering {
             return false;
@@ -231,7 +235,7 @@ fn ticket_approval_tracks_latest_plan_and_restores_generated_messages(cx: &mut T
     cx.run_until_parked();
     assert_eq!(*requests.lock().unwrap(), vec![1]);
     session.update(cx, |s, cx| {
-        s.send("Revise it".into(), &spawn, cx);
+        s.send("Revise it", &spawn, cx);
         assert_eq!(s.plan_approval_item(), None);
         s.push(ChatItem::Assistant { text: "<wisp_plan>incomplete".into(), presentation: None });
         s.handle_event(result(false), cx);
@@ -389,7 +393,7 @@ fn merge_messages_preserve_payloads_and_tag_only_successful_new_responses(cx: &m
             assert!(!s.expanded.contains(&ready_ix));
 
             observed.lock().unwrap().accepts_steering = true;
-            s.send("Check again".into(), &spawn, cx);
+            s.send("Check again", &spawn, cx);
             let conflict_prompt = format!("Resolve this pending merge in this chat. {}", crate::kanban::MERGE_INSTRUCTIONS);
             s.send_merge_instructions(conflict_prompt.clone(), &spawn, cx);
             s.steer(0, &spawn, cx);
@@ -407,7 +411,7 @@ fn merge_messages_preserve_payloads_and_tag_only_successful_new_responses(cx: &m
                 ("<wisp_merge_ready/>", false, false, Stage::InProgress, false),
             ] {
                 s.record.ticket_stage = Some(stage);
-                s.send(prompt.into(), &spawn, cx);
+                s.send(prompt, &spawn, cx);
                 assert!(matches!(s.record.items.last(), Some(ChatItem::User { presentation: None, .. })));
                 let ix = s.push(ChatItem::Assistant { text: text.into(), presentation: None });
                 let mut event = result(error);
@@ -451,7 +455,7 @@ fn kanban_plan_gate_and_read_only_sessions(cx: &mut TestAppContext) {
         };
         let session = cx.new(|cx| Session::new(record, cx));
         session.update(cx, |s, cx| {
-            s.send("Plan this work".into(), &spawn, cx);
+            s.send("Plan this work", &spawn, cx);
             assert_eq!(s.record.title, "Ticket title");
             s.push(ChatItem::Assistant {
                 presentation: None,
@@ -459,7 +463,7 @@ fn kanban_plan_gate_and_read_only_sessions(cx: &mut TestAppContext) {
             });
             s.handle_event(result(false), cx);
             assert!(!s.plan_ready());
-            s.send("Produce a final plan".into(), &spawn, cx);
+            s.send("Produce a final plan", &spawn, cx);
             s.push(ChatItem::Assistant {
                 presentation: None,
                 text: "<wisp_plan>Build it, then test it.</wisp_plan>".into(),
@@ -476,7 +480,7 @@ fn kanban_plan_gate_and_read_only_sessions(cx: &mut TestAppContext) {
             s.respond_plan(ix, Some("auto".into()), cx);
             assert_eq!(s.record.ticket_stage, Some(Stage::Planning));
             assert_eq!(s.record.mode, "plan");
-            s.send("Revise the scope".into(), &spawn, cx);
+            s.send("Revise the scope", &spawn, cx);
             assert!(!s.plan_ready());
             s.handle_event(result(false), cx);
             s.push(ChatItem::Assistant {
@@ -507,7 +511,7 @@ fn kanban_plan_gate_and_read_only_sessions(cx: &mut TestAppContext) {
             s.stop(cx);
             s.record.ticket_stage = Some(Stage::Merge);
             s.record.workflow_blocked = false;
-            s.send("Merge this ticket in this chat".into(), &spawn, cx);
+            s.send("Merge this ticket in this chat", &spawn, cx);
             assert!(!s.read_only());
             s.push(ChatItem::Assistant {
                 presentation: None,
@@ -518,7 +522,7 @@ fn kanban_plan_gate_and_read_only_sessions(cx: &mut TestAppContext) {
                 !s.merge_ready(),
                 "a question must not trigger synchronization"
             );
-            s.send("Keep the new implementation".into(), &spawn, cx);
+            s.send("Keep the new implementation", &spawn, cx);
             s.push(ChatItem::Assistant {
                 presentation: None,
                 text: "Resolved and checked. <wisp_merge_ready/>".into(),
@@ -534,7 +538,7 @@ fn kanban_plan_gate_and_read_only_sessions(cx: &mut TestAppContext) {
             s.stop(cx);
             s.workflow_running = true;
             let before = observed.lock().unwrap().messages.len();
-            s.send("Check the resolution again".into(), &spawn, cx);
+            s.send("Check the resolution again", &spawn, cx);
             assert!(
                 !s.read_only(),
                 "Git synchronization must not disable the chat"
@@ -560,7 +564,7 @@ fn kanban_plan_gate_and_read_only_sessions(cx: &mut TestAppContext) {
             s.stop(cx);
             s.record.ticket_stage = Some(Stage::Done);
             let before = observed.lock().unwrap().messages.len();
-            s.send("Do more".into(), &spawn, cx);
+            s.send("Do more", &spawn, cx);
             assert_eq!(observed.lock().unwrap().messages.len(), before);
             assert!(!s.has_process());
         });
@@ -568,7 +572,7 @@ fn kanban_plan_gate_and_read_only_sessions(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn persistent_assistant_context_resume_and_history_work_for_every_harness(cx: &mut TestAppContext) {
+fn persistent_assistant_context_resume_and_clear_work_for_every_harness(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let _data = TestDataDir::new(temp.path().join("data"));
     for kind in HarnessKind::ALL {
@@ -593,7 +597,7 @@ fn persistent_assistant_context_resume_and_history_work_for_every_harness(cx: &m
             mcp_servers: vec![McpServer { name: "docs".into(), transport: McpTransport::Stdio { command: "docs".into(), args: Vec::new(), env: Vec::new() }, tool_timeout_secs: None }],
             mcp_skipped: Vec::new(), agent_context: Some("Name: Archivist\nInstructions: Check dates\nSkills: skills/research/SKILL.md\nMemory: memory/index.md".into()) };
         session.update(cx, |s, cx| {
-            s.send("Remember my preference".into(), &spawn, cx);
+            s.send("Remember my preference", &spawn, cx);
             s.queue.push("Next task".into());
             s.configuration_changed(cx);
             s.handle_event(result(false), cx);
@@ -617,18 +621,17 @@ fn persistent_assistant_context_resume_and_history_work_for_every_harness(cx: &m
             s.send_queued(&spawn, cx);
             s.handle_event(result(false), cx);
             s.handle_event(Event::ConversationReset, cx);
-            assert_eq!(
-                s.record
+            assert!(
+                !s.record
                     .items
                     .iter()
-                    .filter(|i| matches!(i, ChatItem::User { .. }))
-                    .count(),
-                2
+                    .any(|i| matches!(i, ChatItem::User { .. }))
             );
-            assert!(s.record.items.iter().any(
-                |i| matches!(i, ChatItem::User { text, .. } if text == "Remember my preference")
+            assert!(matches!(
+                s.record.items.last(),
+                Some(ChatItem::Notice { text, .. }) if text == "Conversation cleared"
             ));
-            s.send("/compact".into(), &spawn, cx);
+            s.send("/compact", &spawn, cx);
             s.handle_event(result(false), cx);
         });
         assert_eq!(
@@ -640,12 +643,42 @@ fn persistent_assistant_context_resume_and_history_work_for_every_harness(cx: &m
             .find(|r| r.harness == kind)
             .unwrap();
         assert_eq!(restored.assistant_id.as_deref(), Some("assistant"));
+        assert!(
+            !restored
+                .items
+                .iter()
+                .any(|i| matches!(i, ChatItem::User { text, .. } if text != "/compact"))
+        );
         assert_eq!(
             restored.harness_session_id.as_deref(),
             Some("existing-conversation")
         );
         session.update(cx, |s, cx| s.stop(cx));
     }
+}
+
+#[gpui_kit::test]
+fn clearing_a_ticket_session_keeps_its_transcript(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().into());
+    let project = ProjectRecord::new("Project".into(), temp.path().into());
+    let mut record = SessionRecord::new(&project, SessionDefaults::default());
+    record.ticket_stage = Some(crate::kanban::Stage::InProgress);
+    record.items.push(ChatItem::User {
+        text: "Implement it".into(),
+        presentation: None,
+        attachments: Vec::new(),
+    });
+    let session = cx.new(|cx| Session::new(record, cx));
+    session.update(cx, |s, cx| {
+        s.handle_event(Event::ConversationReset, cx);
+        assert!(
+            s.record
+                .items
+                .iter()
+                .any(|i| matches!(i, ChatItem::User { text, .. } if text == "Implement it"))
+        );
+    });
 }
 
 #[gpui_kit::test]
@@ -682,6 +715,7 @@ fn enqueued_messages_wait_for_the_workspace_to_send_them(cx: &mut TestAppContext
             QueuedMessage {
                 text: "[Wisp message from assistant \"A\" (id a)]\nHello".into(),
                 presentation: Some(ChatPresentation::SessionMessage { from: "A".into() }),
+                attachments: Vec::new(),
             },
             cx,
         );
@@ -726,6 +760,66 @@ fn streamed_messages_replace_deltas_and_keep_nested_tools(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn restart_reconnects_mcp_and_reports_each_failure_once_per_process(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let spawn = SpawnContext {
+        effort: None,
+        harness: Arc::new(FakeHarness(HarnessKind::Codex, observed.clone())),
+        binding: Binding::Native,
+        env: vec![],
+        mcp_servers: vec![],
+        mcp_skipped: vec![],
+        agent_context: None,
+    };
+    let mut record = SessionRecord::new(&project, SessionDefaults::default());
+    record.harness = HarnessKind::Codex;
+    let session = cx.new(|cx| Session::new(record, cx));
+    let init = || Event::Init {
+        session_id: "thread".into(),
+        model: String::new(),
+        cwd: String::new(),
+        permission_mode: "test".into(),
+        tools: vec![],
+        mcp_problems: vec![("docs".into(), "failed to connect".into())],
+    };
+    let mcp_notices = |s: &Session| {
+        s.record
+            .items
+            .iter()
+            .filter(
+                |i| matches!(i, ChatItem::Notice { text, .. } if text.contains("MCP server docs")),
+            )
+            .count()
+    };
+
+    session.update(cx, |s, cx| {
+        s.send("Work", &spawn, cx);
+        s.handle_event(init(), cx);
+        s.handle_event(init(), cx);
+        assert_eq!(mcp_notices(s), 1, "init repeats every turn");
+        s.handle_event(result(false), cx);
+
+        s.restart_harness(cx);
+        assert!(!s.has_process());
+        s.send("Again", &spawn, cx);
+        s.handle_event(init(), cx);
+        assert_eq!(mcp_notices(s), 2, "a new process reports again");
+
+        s.restart_harness(cx);
+        assert!(s.has_process(), "a running turn finishes first");
+        s.handle_event(result(false), cx);
+        assert!(!s.has_process());
+    });
+    let observed = observed.lock().unwrap();
+    assert_eq!(observed.kills, 2);
+    assert_eq!(observed.requests.len(), 2);
+    assert_eq!(observed.requests[1].resume.as_deref(), Some("thread"));
+}
+
+#[gpui_kit::test]
 fn stop_kills_a_harness_that_ignores_the_interrupt(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let _data = TestDataDir::new(temp.path().join("data"));
@@ -756,7 +850,7 @@ fn stop_kills_a_harness_that_ignores_the_interrupt(cx: &mut TestAppContext) {
 
     // A turn that ends in time after the interrupt is left alone.
     session.update(cx, |s, cx| {
-        s.send("Work".into(), &spawn, cx);
+        s.send("Work", &spawn, cx);
         s.request_stop(cx);
         s.handle_event(result(false), cx);
     });
@@ -767,7 +861,7 @@ fn stop_kills_a_harness_that_ignores_the_interrupt(cx: &mut TestAppContext) {
 
     // An ignored interrupt ends the process after the grace period.
     session.update(cx, |s, cx| {
-        s.send("Hang".into(), &spawn, cx);
+        s.send("Hang", &spawn, cx);
         s.queue.push("Queued".to_string().into());
         s.request_stop(cx);
         assert!(s.is_busy(), "the interrupt gets a chance first");
@@ -822,7 +916,7 @@ fn approving_a_native_plan_leaves_plan_mode_before_resuming(cx: &mut TestAppCont
         record.ticket_stage = Some(Stage::Planning);
         let session = cx.new(|cx| Session::new(record, cx));
         session.update(cx, |s, cx| {
-            s.send("Plan".into(), &spawn, cx);
+            s.send("Plan", &spawn, cx);
             s.push(ChatItem::Plan {
                 request_id: "plan".into(),
                 input: serde_json::json!({"plan": "# Plan\nDo it"}),
@@ -905,6 +999,7 @@ fn peer_messages_start_turns_steer_or_interrupt_and_respect_locks(cx: &mut TestA
     let message = |text: &str| QueuedMessage {
         text: format!("[Wisp message from session \"A\" (id a)]\n{text}"),
         presentation: Some(ChatPresentation::SessionMessage { from: "A".into() }),
+        attachments: Vec::new(),
     };
     let session = cx.new(|cx| Session::new(record, cx));
     session.update(cx, |s, cx| {
@@ -974,5 +1069,69 @@ fn peer_messages_start_turns_steer_or_interrupt_and_respect_locks(cx: &mut TestA
 
         s.record.workflow_blocked = true;
         assert!(s.deliver(message("five"), Some(&spawn), cx).is_err());
+    });
+}
+
+#[gpui_kit::test]
+fn attachments_reach_the_harness_and_the_transcript(cx: &mut TestAppContext) {
+    use crate::{
+        session::QueuedMessage,
+        store::{SavedAttachment, SavedImage},
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let project = ProjectRecord::new("Project".into(), temp.path().into());
+    let spawn = SpawnContext {
+        effort: None,
+        harness: Arc::new(FakeHarness(HarnessKind::ClaudeCode, observed.clone())),
+        binding: Binding::Native,
+        env: vec![],
+        mcp_servers: vec![],
+        mcp_skipped: vec![],
+        agent_context: None,
+    };
+    let attachments = vec![
+        SavedAttachment::Image(SavedImage {
+            path: "/data/images/1.png".into(),
+            width: 2,
+            height: 2,
+        }),
+        SavedAttachment::File {
+            path: "/repo/notes.pdf".into(),
+        },
+    ];
+    let message = |text: &str| QueuedMessage {
+        text: text.into(),
+        presentation: None,
+        attachments: attachments.clone(),
+    };
+    let record = SessionRecord::new(&project, SessionDefaults::default());
+    let session = cx.new(|cx| Session::new(record, cx));
+    session.update(cx, |s, cx| {
+        s.send(message(""), &spawn, cx);
+        let sent = observed
+            .lock()
+            .unwrap()
+            .attachments
+            .last()
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            sent,
+            attachments.iter().map(|a| a.to_agent()).collect::<Vec<_>>()
+        );
+        assert!(matches!(
+            s.record.items.last(),
+            Some(ChatItem::User { attachments: a, .. }) if *a == attachments
+        ));
+        assert_eq!(s.record.title, "1.png");
+
+        // Queued while busy, then taken back for editing.
+        s.send(message("more"), &spawn, cx);
+        assert_eq!(s.queue.len(), 1);
+        let queued = s.unqueue(0, cx).unwrap();
+        assert_eq!(queued.attachments, attachments);
+        assert_eq!(queued.text, "more");
     });
 }
