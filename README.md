@@ -97,6 +97,7 @@ On Linux without a Secret Service (no GNOME Keyring, or KWallet without its Secr
 - **Multi-session sidebar** with live status (working / needs input / error), transcripts persisted as JSON, and conversations resumed across restarts.
 - **Canvas** – a collapsible right-hand panel (**⌘⇧B** / **Ctrl+Shift+B**) with per-project tabs for tools such as diff, files, markdown and browser. The **Markdown viewer** shows files agents and assistants open with the `wisp` MCP tool `open_markdown` (Settings → Wisp tools → Canvas): GitHub-flavoured Markdown, tables, highlighted code, Mermaid diagrams and LaTeX math, reloaded as the file changes. The other tools are still placeholders.
 - Streaming markdown with Mermaid diagrams (```` ```mermaid ````) and LaTeX math (`$…$`, `$$…$$`), collapsible thinking and tool-call rows, question cards, per-turn time/turns/tokens footer.
+- **macOS dictation** – every text field accepts system dictation (the dictation shortcut or *Edit → Start Dictation…*) and *Edit → Emoji & Symbols*.
 
 ## Architecture
 
