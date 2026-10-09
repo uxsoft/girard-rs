@@ -134,7 +134,7 @@ pub struct CloneDialog {
     /// Lowercase `owner/repo` of listed repositories already in place.
     cloned: HashSet<String>,
     parent: PathBuf,
-    agent: bool,
+    assistant: bool,
     /// The latest git progress line while cloning.
     cloning: Option<String>,
     /// Where the running clone writes, removed if it's cancelled.
@@ -213,7 +213,7 @@ impl CloneDialog {
             row_children: Vec::new(),
             cloned: HashSet::new(),
             parent,
-            agent: false,
+            assistant: false,
             cloning: None,
             cloning_dest: None,
             clone_task: None,
@@ -224,9 +224,9 @@ impl CloneDialog {
         }
     }
 
-    pub fn for_agent(parent: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn for_assistant(parent: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut dialog = Self::new(parent, window, cx);
-        dialog.agent = true;
+        dialog.assistant = true;
         dialog
     }
 
@@ -253,7 +253,7 @@ impl CloneDialog {
 
     /// Where `target` is cloned to.
     fn dest_for(&self, target: &CloneTarget) -> PathBuf {
-        if self.agent {
+        if self.assistant {
             // Include the remote URL in the folder key: owner/repo names can collide.
             use std::hash::{Hash as _, Hasher as _};
             let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -999,7 +999,7 @@ impl Render for CloneDialog {
                             .label("Change…")
                             .xsmall()
                             .secondary()
-                            .disabled(busy || self.agent)
+                            .disabled(busy || self.assistant)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.choose_parent(window, cx)),
                             ),

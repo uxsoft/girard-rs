@@ -14,6 +14,10 @@ pub(super) fn scan(path: &Path, worker: &mut Worker, requested: bool, fetch: boo
     } else {
         None
     };
+    // After the fast-forward, so a repository migrated elsewhere is not renamed twice.
+    if let Err(error) = migrate_repository(path) {
+        tracing::warn!("{error:#}");
+    }
     let snapshot = read_snapshot(path).map_err(|e| format!("{e:#}"));
     if let Err(error) = &snapshot {
         return Scan {
@@ -102,7 +106,7 @@ pub fn synchronize(path: &Path, fetch: bool) -> Result<()> {
         git(path, &["add", "--all"])?;
         git(
             path,
-            &["commit", "-m", "Update agent configuration and memory"],
+            &["commit", "-m", "Update assistant configuration and memory"],
         )?;
     }
     fetch_result?;

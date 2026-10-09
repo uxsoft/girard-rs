@@ -1,0 +1,117 @@
+//! Answers the Assistant Intercom tools: assistants see each other and
+//! message one another, apart from any project.
+
+use serde_json::{Value, json};
+
+use super::peers::{last_request, peer_message, status_name};
+use super::*;
+use crate::{
+    peers::{self, PeerCall, Sender},
+    session::Delivery,
+};
+
+impl Workspace {
+    pub(super) fn assistant_call(
+        &mut self,
+        caller: &Entity<Session>,
+        call: PeerCall,
+        cx: &mut Context<Self>,
+    ) -> Result<Value, String> {
+        let caller_id = caller.read(cx).id().to_string();
+        let name = self.assistant_name(caller.read(cx), cx);
+        let peers = self.assistant_sessions(&caller_id, cx);
+        match call {
+            PeerCall::List => Ok(Value::Array(
+                peers.iter().map(|s| self.assistant_entry(s, cx)).collect(),
+            )),
+            PeerCall::Send { to, message } => {
+                let from = Sender::Assistant {
+                    name: &name,
+                    id: &caller_id,
+                };
+                self.send_to_peers(&peers, to, from, &message, cx)
+            }
+            _ => Err("This tool is not available to assistants.".into()),
+        }
+    }
+
+    /// The registered assistants' sessions that can receive messages, except
+    /// `caller`, in sidebar order.
+    fn assistant_sessions(&self, caller: &str, cx: &App) -> Vec<Entity<Session>> {
+        self.assistants
+            .read(cx)
+            .entries
+            .iter()
+            .filter(|e| e.record.session_id != caller)
+            .filter_map(|e| {
+                self.sessions
+                    .iter()
+                    .find(|s| s.read(cx).id() == e.record.session_id)
+                    .cloned()
+            })
+            .filter(|s| !s.read(cx).read_only())
+            .collect()
+    }
+
+    fn assistant_snapshot<'a>(
+        &self,
+        session: &Session,
+        cx: &'a App,
+    ) -> Option<&'a crate::assistants::Snapshot> {
+        let id = session.record.assistant_id.as_deref()?;
+        self.assistants.read(cx).entry_for(id)?.snapshot.as_ref()
+    }
+
+    fn assistant_name(&self, session: &Session, cx: &App) -> String {
+        self.assistant_snapshot(session, cx)
+            .map(|s| s.config.name.clone())
+            .unwrap_or_else(|| session.record.title.clone())
+    }
+
+    fn assistant_entry(&self, session: &Entity<Session>, cx: &App) -> Value {
+        let s = session.read(cx);
+        let mut entry = json!({
+            "id": s.id(),
+            "name": self.assistant_name(s, cx),
+            "status": status_name(s.status()),
+            "folder": s.record.cwd,
+        });
+        if let Some(snapshot) = self.assistant_snapshot(s, cx) {
+            entry["about"] = peers::excerpt(&snapshot.instructions, 500).into();
+        }
+        if let Some(request) = last_request(&s.record) {
+            entry["last_request"] = request.into();
+        }
+        entry
+    }
+
+    /// Like [`Workspace::deliver_peer_message`], except that an idle assistant
+    /// still syncing its repository or loading secrets gets the message
+    /// queued; `refresh_assistants` sends it once the assistant can start.
+    pub(super) fn deliver_to_assistant(
+        &self,
+        target: &Entity<Session>,
+        from: Sender,
+        body: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<Delivery, String> {
+        let s = target.read(cx);
+        let waiting = !s.is_busy()
+            && (!self.mcp.read(cx).ready()
+                || s.record
+                    .assistant_id
+                    .as_deref()
+                    .and_then(|id| self.assistants.read(cx).entry_for(id))
+                    .is_some_and(|e| {
+                        e.syncing
+                            || !e.mcp.read(cx).ready()
+                            || (e.snapshot.is_none() && e.error.is_none())
+                    }));
+        if waiting {
+            let message = peer_message(from, body);
+            target.update(cx, |s, cx| s.enqueue(message, cx));
+            return Ok(Delivery::Queued);
+        }
+        self.deliver_peer_message(target, from, body, cx)
+    }
+}

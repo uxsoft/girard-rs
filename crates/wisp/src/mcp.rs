@@ -131,6 +131,9 @@ impl McpChecks {
 pub struct McpHub {
     path: PathBuf,
     namespace: String,
+    /// The namespace secrets were kept under before a rename; values found
+    /// only there are moved to `namespace` when read.
+    legacy_namespace: Option<String>,
     servers: Vec<McpServerConfig>,
     /// Loaded keychain values by server id; an error if they couldn't be read.
     values: HashMap<String, Result<Values, String>>,
@@ -143,10 +146,15 @@ pub struct McpHub {
 
 impl McpHub {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        Self::scoped(store::data_dir().join("mcp.json"), String::new(), cx)
+        Self::scoped(store::data_dir().join("mcp.json"), String::new(), None, cx)
     }
 
-    pub fn scoped(path: PathBuf, namespace: String, cx: &mut Context<Self>) -> Self {
+    pub fn scoped(
+        path: PathBuf,
+        namespace: String,
+        legacy_namespace: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let servers = std::fs::read(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<McpFile>(&bytes).ok())
@@ -154,6 +162,7 @@ impl McpHub {
             .servers;
         let ids: Vec<String> = servers.iter().map(|s| s.id.clone()).collect();
         let load_namespace = namespace.clone();
+        let load_legacy = legacy_namespace.clone();
         cx.spawn(async move |this, cx| {
             let values = cx
                 .background_executor()
@@ -162,7 +171,7 @@ impl McpHub {
                     secrets::probe();
                     ids.into_iter()
                         .map(|id| {
-                            let values = load_values(&scoped_id(&load_namespace, &id))
+                            let values = load_scoped(&load_namespace, load_legacy.as_deref(), &id)
                                 .map_err(|e| format!("{e:#}"));
                             (id, values)
                         })
@@ -184,6 +193,7 @@ impl McpHub {
         Self {
             path,
             namespace,
+            legacy_namespace,
             servers,
             values: HashMap::new(),
             loaded: false,
@@ -218,6 +228,7 @@ impl McpHub {
         });
         let ids: Vec<_> = self.servers.iter().map(|s| s.id.clone()).collect();
         let namespace = self.namespace.clone();
+        let legacy = self.legacy_namespace.clone();
         self.loaded = false;
         cx.spawn(async move |this, cx| {
             let values = cx
@@ -225,7 +236,7 @@ impl McpHub {
                 .spawn(async move {
                     ids.into_iter()
                         .map(|id| {
-                            let values = load_values(&scoped_id(&namespace, &id))
+                            let values = load_scoped(&namespace, legacy.as_deref(), &id)
                                 .map_err(|e| format!("{e:#}"));
                             (id, values)
                         })
@@ -467,11 +478,16 @@ impl McpHub {
         if let Err(err) = self.write() {
             tracing::warn!("{err:#}");
         }
-        let id = scoped_id(&self.namespace, id);
+        let ids: Vec<String> = std::iter::once(&self.namespace)
+            .chain(&self.legacy_namespace)
+            .map(|namespace| scoped_id(namespace, id))
+            .collect();
         cx.background_executor()
             .spawn(async move {
-                if let Err(err) = secrets::clear(&secret_service(&id), SECRET_ACCOUNT) {
-                    tracing::warn!("{err:#}");
+                for id in ids {
+                    if let Err(err) = secrets::clear(&secret_service(&id), SECRET_ACCOUNT) {
+                        tracing::warn!("{err:#}");
+                    }
                 }
             })
             .detach();
@@ -562,6 +578,34 @@ fn load_values(id: &str) -> Result<Values> {
     }
 }
 
+/// Server `id`'s values under `namespace`. Values found only under `legacy`
+/// are moved to `namespace`.
+fn load_scoped(namespace: &str, legacy: Option<&str>, id: &str) -> Result<Values> {
+    let new_id = scoped_id(namespace, id);
+    let values = load_values(&new_id)?;
+    let Some(legacy) = legacy.filter(|_| values.is_empty()) else {
+        return Ok(values);
+    };
+    let old_id = scoped_id(legacy, id);
+    let old = match load_values(&old_id) {
+        Ok(old) if !old.is_empty() => old,
+        Ok(_) => return Ok(values),
+        Err(err) => {
+            tracing::warn!("{err:#}");
+            return Ok(values);
+        }
+    };
+    match save_values(&new_id, &old) {
+        Ok(()) => {
+            if let Err(err) = secrets::clear(&secret_service(&old_id), SECRET_ACCOUNT) {
+                tracing::warn!("{err:#}");
+            }
+        }
+        Err(err) => tracing::warn!("{err:#}"),
+    }
+    Ok(old)
+}
+
 fn save_values(id: &str, values: &Values) -> Result<()> {
     if values.is_empty() {
         return secrets::clear(&secret_service(id), SECRET_ACCOUNT);
@@ -598,6 +642,7 @@ mod tests {
         McpHub {
             path: PathBuf::new(),
             namespace: String::new(),
+            legacy_namespace: None,
             servers,
             values: HashMap::new(),
             loaded: true,
@@ -667,7 +712,10 @@ mod tests {
             )
             .is_err()
         );
-        assert_ne!(scoped_id("agent.a", "docs"), scoped_id("agent.b", "docs"));
+        assert_ne!(
+            scoped_id("assistant.a", "docs"),
+            scoped_id("assistant.b", "docs")
+        );
         assert_eq!(scoped_id("", "docs"), "docs");
     }
 }

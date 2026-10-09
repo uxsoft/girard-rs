@@ -7,6 +7,16 @@ fn echo() -> PeerSender {
     let (tx, mut rx) = mpsc::unbounded::<PeerRequest>();
     crate::runtime::rt().spawn(async move {
         while let Some(req) = rx.next().await {
+            if req.scope == Scope::Assistants {
+                let call = match req.call {
+                    PeerCall::List => json!("list"),
+                    PeerCall::Send { to, message } => json!({ "to": to, "message": message }),
+                    _ => json!("other"),
+                };
+                let value = json!({ "caller": req.caller, "scope": "assistants", "call": call });
+                req.reply.send(Ok(value)).ok();
+                continue;
+            }
             let value = match req.call {
                 PeerCall::List => json!({ "caller": req.caller, "call": "list" }),
                 PeerCall::Send { to, message } => {
@@ -24,6 +34,7 @@ fn echo() -> PeerSender {
                     title,
                     description,
                 } => json!({ "id": id, "title": title, "description": description }),
+                PeerCall::OpenMarkdown { path } => json!({ "caller": req.caller, "path": path }),
             };
             req.reply.send(Ok(value)).ok();
         }
@@ -49,6 +60,7 @@ async fn answers_mcp_lifecycle_and_tool_listing() {
     let init = handle_rpc(
         call(1, "initialize", json!({ "protocolVersion": "2025-03-26" })),
         "s1",
+        Scope::Project,
         &tx,
         &none(),
     )
@@ -60,6 +72,7 @@ async fn answers_mcp_lifecycle_and_tool_listing() {
     let unknown = handle_rpc(
         call(2, "initialize", json!({ "protocolVersion": "1999-01-01" })),
         "s1",
+        Scope::Project,
         &tx,
         &none(),
     )
@@ -68,11 +81,21 @@ async fn answers_mcp_lifecycle_and_tool_listing() {
     assert_eq!(unknown["result"]["protocolVersion"], PROTOCOL_VERSIONS[0]);
 
     let notification = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
-    assert!(handle_rpc(notification, "s1", &tx, &none()).await.is_none());
+    assert!(
+        handle_rpc(notification, "s1", Scope::Project, &tx, &none())
+            .await
+            .is_none()
+    );
 
-    let list = handle_rpc(call(3, "tools/list", json!({})), "s1", &tx, &none())
-        .await
-        .unwrap();
+    let list = handle_rpc(
+        call(3, "tools/list", json!({})),
+        "s1",
+        Scope::Project,
+        &tx,
+        &none(),
+    )
+    .await
+    .unwrap();
     let names: Vec<_> = list["result"]["tools"]
         .as_array()
         .unwrap()
@@ -86,13 +109,20 @@ async fn answers_mcp_lifecycle_and_tool_listing() {
             "send_message",
             "list_tickets",
             "create_ticket",
-            "edit_ticket"
+            "edit_ticket",
+            "open_markdown"
         ]
     );
 
-    let missing = handle_rpc(call(4, "resources/list", json!({})), "s1", &tx, &none())
-        .await
-        .unwrap();
+    let missing = handle_rpc(
+        call(4, "resources/list", json!({})),
+        "s1",
+        Scope::Project,
+        &tx,
+        &none(),
+    )
+    .await
+    .unwrap();
     assert_eq!(missing["error"]["code"], -32601);
 }
 
@@ -102,6 +132,7 @@ async fn forwards_tool_calls_with_the_caller() {
     let list = handle_rpc(
         call(1, "tools/call", json!({ "name": "list_sessions" })),
         "me",
+        Scope::Project,
         &tx,
         &none(),
     )
@@ -120,6 +151,7 @@ async fn forwards_tool_calls_with_the_caller() {
             json!({ "name": "send_message", "arguments": { "to": "all", "message": " hi " } }),
         ),
         "me",
+        Scope::Project,
         &tx,
         &none(),
     )
@@ -143,6 +175,7 @@ async fn forwards_tool_calls_with_the_caller() {
                 json!({ "name": "send_message", "arguments": args }),
             ),
             "me",
+            Scope::Project,
             &tx,
             &none(),
         )
@@ -155,7 +188,8 @@ async fn forwards_tool_calls_with_the_caller() {
 #[tokio::test]
 async fn server_requires_the_secret() {
     let server = PeerServer::start(echo(), none()).unwrap();
-    let McpTransport::Http { url, headers } = server.mcp_server("s1").transport else {
+    let McpTransport::Http { url, headers } = server.mcp_server("s1", Scope::Project).transport
+    else {
         panic!()
     };
     assert!(url.ends_with("/mcp/s1"));
@@ -200,7 +234,7 @@ async fn server_requires_the_secret() {
 async fn leaves_out_disabled_tool_groups() {
     let tx = echo();
     let messaging_off = disabling(&["send_message"]);
-    let rpc = |message| handle_rpc(message, "me", &tx, &messaging_off);
+    let rpc = |message| handle_rpc(message, "me", Scope::Project, &tx, &messaging_off);
     let list = rpc(call(1, "tools/list", json!({}))).await.unwrap();
     let names: Vec<_> = list["result"]["tools"]
         .as_array()
@@ -214,7 +248,8 @@ async fn leaves_out_disabled_tool_groups() {
             "list_sessions",
             "list_tickets",
             "create_ticket",
-            "edit_ticket"
+            "edit_ticket",
+            "open_markdown"
         ]
     );
 
@@ -239,10 +274,16 @@ async fn leaves_out_disabled_tool_groups() {
         .unwrap();
     assert!(listed["result"].get("isError").is_none());
 
-    let all_off = disabling(&["intercom", "tickets"]);
-    let list = handle_rpc(call(5, "tools/list", json!({})), "me", &tx, &all_off)
-        .await
-        .unwrap();
+    let all_off = disabling(&["intercom", "tickets", "canvas"]);
+    let list = handle_rpc(
+        call(5, "tools/list", json!({})),
+        "me",
+        Scope::Project,
+        &tx,
+        &all_off,
+    )
+    .await
+    .unwrap();
     assert_eq!(list["result"]["tools"], json!([]));
 }
 
@@ -250,9 +291,15 @@ async fn leaves_out_disabled_tool_groups() {
 async fn ticket_tools_turn_off_apart_from_intercom() {
     let tx = echo();
     let tickets_off = disabling(&["tickets"]);
-    let init = handle_rpc(call(1, "initialize", json!({})), "me", &tx, &tickets_off)
-        .await
-        .unwrap();
+    let init = handle_rpc(
+        call(1, "initialize", json!({})),
+        "me",
+        Scope::Project,
+        &tx,
+        &tickets_off,
+    )
+    .await
+    .unwrap();
     let text = init["result"]["instructions"].as_str().unwrap();
     assert!(text.contains("send_message") && !text.contains("ticket"));
     let create = handle_rpc(
@@ -262,6 +309,7 @@ async fn ticket_tools_turn_off_apart_from_intercom() {
             json!({ "name": "create_ticket", "arguments": { "title": "a", "description": "b" } }),
         ),
         "me",
+        Scope::Project,
         &tx,
         &tickets_off,
     )
@@ -269,10 +317,16 @@ async fn ticket_tools_turn_off_apart_from_intercom() {
     .unwrap();
     assert_eq!(create["result"]["isError"], true);
 
-    let intercom_off = disabling(&["intercom", "create_ticket"]);
-    let init = handle_rpc(call(3, "initialize", json!({})), "me", &tx, &intercom_off)
-        .await
-        .unwrap();
+    let intercom_off = disabling(&["intercom", "create_ticket", "canvas"]);
+    let init = handle_rpc(
+        call(3, "initialize", json!({})),
+        "me",
+        Scope::Project,
+        &tx,
+        &intercom_off,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         init["result"]["instructions"],
         "Use list_tickets to see this project's Kanban board and edit_ticket to change tickets \
@@ -286,7 +340,11 @@ async fn forwards_and_checks_ticket_calls() {
     let tool = |name: &str, args: Value| {
         let tx = tx.clone();
         let message = call(1, "tools/call", json!({ "name": name, "arguments": args }));
-        async move { handle_rpc(message, "me", &tx, &none()).await.unwrap() }
+        async move {
+            handle_rpc(message, "me", Scope::Project, &tx, &none())
+                .await
+                .unwrap()
+        }
     };
     let text = |reply: &Value| {
         serde_json::from_str::<Value>(reply["result"]["content"][0]["text"].as_str().unwrap())
@@ -339,11 +397,246 @@ async fn forwards_and_checks_ticket_calls() {
     }
 }
 
+fn tool_names(list: &Value) -> Vec<&str> {
+    list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn assistants_get_only_their_own_tools() {
+    let tx = echo();
+    let rpc = |message, disabled: DisabledTools| {
+        let tx = tx.clone();
+        async move {
+            handle_rpc(message, "a1", Scope::Assistants, &tx, &disabled)
+                .await
+                .unwrap()
+        }
+    };
+    let list = rpc(call(1, "tools/list", json!({})), none()).await;
+    assert_eq!(
+        tool_names(&list),
+        ["list_assistants", "send_assistant_message", "open_markdown"]
+    );
+    let init = rpc(call(2, "initialize", json!({})), none()).await;
+    let text = init["result"]["instructions"].as_str().unwrap();
+    assert!(text.contains("persistent assistants") && text.contains("send_assistant_message"));
+    assert!(text.contains("open_markdown"));
+    assert!(!text.contains("ticket") && !text.contains("list_sessions"));
+
+    let listed = rpc(
+        call(3, "tools/call", json!({ "name": "list_assistants" })),
+        none(),
+    )
+    .await;
+    let text = listed["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(text).unwrap(),
+        json!({ "caller": "a1", "scope": "assistants", "call": "list" })
+    );
+    let sent = rpc(
+        call(
+            4,
+            "tools/call",
+            json!({ "name": "send_assistant_message", "arguments": { "to": ["a2"], "message": "hi" } }),
+        ),
+        none(),
+    )
+    .await;
+    let text = sent["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(text).unwrap()["call"],
+        json!({ "to": ["a2"], "message": "hi" })
+    );
+
+    // Project tools are unknown to assistants, and the other way round.
+    for name in ["send_message", "list_tickets"] {
+        let refused = rpc(call(5, "tools/call", json!({ "name": name })), none()).await;
+        assert_eq!(refused["result"]["isError"], true, "{name}");
+        assert_eq!(
+            refused["result"]["content"][0]["text"],
+            format!("Unknown tool: {name}")
+        );
+    }
+    let refused = handle_rpc(
+        call(6, "tools/call", json!({ "name": "list_assistants" })),
+        "s1",
+        Scope::Project,
+        &tx,
+        &none(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(refused["result"]["isError"], true);
+}
+
+#[tokio::test]
+async fn assistant_intercom_turns_off_apart_from_project_tools() {
+    let tx = echo();
+    let assistants_off = disabling(&["assistant_intercom"]);
+    let assistant_list = handle_rpc(
+        call(1, "tools/list", json!({})),
+        "a1",
+        Scope::Assistants,
+        &tx,
+        &assistants_off,
+    )
+    .await
+    .unwrap();
+    // The canvas is a group of its own.
+    assert_eq!(tool_names(&assistant_list), ["open_markdown"]);
+    let project_list = handle_rpc(
+        call(2, "tools/list", json!({})),
+        "s1",
+        Scope::Project,
+        &tx,
+        &assistants_off,
+    )
+    .await
+    .unwrap();
+    assert_eq!(tool_names(&project_list).len(), 6);
+    let refused = handle_rpc(
+        call(3, "tools/call", json!({ "name": "list_assistants" })),
+        "a1",
+        Scope::Assistants,
+        &tx,
+        &assistants_off,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        refused["result"]["content"][0]["text"],
+        "This tool is turned off in Wisp settings."
+    );
+
+    let project_off = disabling(&["intercom", "tickets", "canvas"]);
+    assert_eq!(
+        enabled_tools(&project_off.read().unwrap(), Scope::Project),
+        Vec::<&str>::new()
+    );
+    assert_eq!(
+        enabled_tools(&project_off.read().unwrap(), Scope::Assistants),
+        ["list_assistants", "send_assistant_message"]
+    );
+}
+
+#[tokio::test]
+async fn assistants_reach_the_server_at_their_own_path() {
+    let server = PeerServer::start(echo(), none()).unwrap();
+    let McpTransport::Http { url, headers } = server.mcp_server("a1", Scope::Assistants).transport
+    else {
+        panic!()
+    };
+    assert!(url.ends_with("/mcp/assistant/a1"));
+    let (name, value) = &headers[0];
+    let reply: Value = reqwest::Client::new()
+        .post(&url)
+        .header(name, value)
+        .json(&call(1, "tools/call", json!({ "name": "list_assistants" })))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(text).unwrap()["scope"],
+        "assistants"
+    );
+}
+
+#[tokio::test]
+async fn forwards_and_checks_open_markdown() {
+    let tx = echo();
+    let rpc = |args: Value, disabled: DisabledTools| {
+        let tx = tx.clone();
+        let message = call(
+            1,
+            "tools/call",
+            json!({ "name": "open_markdown", "arguments": args }),
+        );
+        async move {
+            handle_rpc(message, "me", Scope::Project, &tx, &disabled)
+                .await
+                .unwrap()
+        }
+    };
+    let opened = rpc(json!({ "path": " docs/report.md " }), none()).await;
+    assert_eq!(
+        opened["result"]["content"][0]["text"],
+        serde_json::to_string_pretty(&json!({ "caller": "me", "path": "docs/report.md" })).unwrap()
+    );
+    for args in [
+        json!({}),
+        json!({ "path": "  " }),
+        json!({ "path": 5 }),
+        json!({ "path": "x".repeat(MAX_PATH_CHARS + 1) }),
+    ] {
+        let bad = rpc(args.clone(), none()).await;
+        assert_eq!(bad["result"]["isError"], true, "{args}");
+    }
+
+    let off = rpc(json!({ "path": "a.md" }), disabling(&["canvas"])).await;
+    assert_eq!(
+        off["result"]["content"][0]["text"],
+        "This tool is turned off in Wisp settings."
+    );
+    let init = handle_rpc(
+        call(2, "initialize", json!({})),
+        "me",
+        Scope::Project,
+        &tx,
+        &none(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        init["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("open_markdown")
+    );
+
+    // Assistants have a canvas too.
+    let from_assistant = handle_rpc(
+        call(
+            3,
+            "tools/call",
+            json!({ "name": "open_markdown", "arguments": { "path": "a.md" } }),
+        ),
+        "a1",
+        Scope::Assistants,
+        &tx,
+        &none(),
+    )
+    .await
+    .unwrap();
+    assert!(from_assistant["result"].get("isError").is_none());
+}
+
 #[test]
 fn strips_only_the_wisp_header() {
-    let text = format!("{}\nRebase now.\nThanks", message_header("A", Some("1")));
+    let text = format!(
+        "{}\nRebase now.\nThanks",
+        message_header(Sender::Session { name: "A", id: "1" })
+    );
     assert_eq!(message_body(&text), "Rebase now.\nThanks");
     assert_eq!(message_body("Plain\ntext"), "Plain\ntext");
+    let from_assistant = message_header(Sender::Assistant {
+        name: "Archivist",
+        id: "a1",
+    });
+    assert!(
+        from_assistant.contains("assistant \"Archivist\"")
+            && from_assistant.contains("send_assistant_message")
+    );
+    assert_eq!(message_body(&format!("{from_assistant}\nHello")), "Hello");
+    assert_eq!(message_header(Sender::Wisp), "[Wisp message from Wisp]");
     assert_eq!(excerpt("abcdef", 3), "abc…");
     assert_eq!(excerpt(" ab ", 3), "ab");
 }

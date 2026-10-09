@@ -1,9 +1,9 @@
 // Release builds on Windows are GUI apps: no console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod agent_settings;
-mod agents;
 mod assets;
+mod assistant_settings;
+mod assistants;
 mod canvas;
 mod chat;
 mod clone_dialog;

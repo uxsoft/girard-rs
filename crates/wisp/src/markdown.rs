@@ -1,5 +1,6 @@
 //! Markdown as the agent writes it: images from the project, the web or
-//! inline data, copyable code blocks, and links to files in the project.
+//! inline data, copyable code blocks, links to files in the project, Mermaid
+//! diagrams and LaTeX math.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -9,12 +10,15 @@ use gpui_kit::base::TextView;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::*;
 
+mod rich;
+
 /// A selectable Markdown view whose relative image and file links resolve
 /// against `cwd`.
 pub fn markdown(id: impl Into<ElementId>, text: impl Into<SharedString>, cwd: &Path) -> TextView {
     let images = cwd.to_path_buf();
     let links = cwd.to_path_buf();
     TextView::markdown(id, text)
+        .markdown_extensions(rich::extensions())
         .selectable(true)
         .image_source(move |url| image_source(url, &images))
         .code_block_actions(|block, _, _| {
@@ -57,7 +61,7 @@ fn is_url(s: &str) -> bool {
 
 /// The file a link or image refers to: `file://` URLs, `~/…`, absolute paths
 /// and paths relative to `cwd`.
-fn local_path(link: &str, cwd: &Path) -> Option<PathBuf> {
+pub(crate) fn local_path(link: &str, cwd: &Path) -> Option<PathBuf> {
     let path = match link.strip_prefix("file://") {
         Some(path) => path,
         None if is_url(link) => return None,

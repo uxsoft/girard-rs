@@ -118,7 +118,7 @@ impl Workspace {
             }
         }
         self.revalidate_active_effort(cx);
-        self.remember_agent_defaults(cx);
+        self.remember_assistant_defaults(cx);
         cx.notify();
     }
 
@@ -132,7 +132,7 @@ impl Workspace {
             s.update(cx, |s, cx| s.set_model(provider, model, cx));
         }
         self.revalidate_active_effort(cx);
-        self.remember_agent_defaults(cx);
+        self.remember_assistant_defaults(cx);
         cx.notify();
     }
 
@@ -206,7 +206,7 @@ impl Workspace {
         if let Some(s) = &self.active {
             s.update(cx, |s, cx| s.set_mode(mode, cx));
         }
-        self.remember_agent_defaults(cx);
+        self.remember_assistant_defaults(cx);
         cx.notify();
     }
 }

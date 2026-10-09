@@ -1,5 +1,5 @@
 use super::Workspace;
-use crate::{agent_settings::AgentSettings, assets::Assets, design};
+use crate::{assets::Assets, assistant_settings::AssistantSettings, design};
 use gpui_kit::component::{Theme, ThemeMode, WindowExt as _};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, HeadlessAppContext, ParentElement as _, px, size};
@@ -201,11 +201,11 @@ fn effort_ui_preview() {
 
 /// Run against an isolated, seeded data directory; never touch real app data.
 #[test]
-#[ignore = "requires Vulkan and WISP_DATA_DIR with an isolated agent fixture"]
-fn agent_ui_preview() {
+#[ignore = "requires Vulkan and WISP_DATA_DIR with an isolated assistant fixture"]
+fn assistant_ui_preview() {
     let data = PathBuf::from(std::env::var("WISP_DATA_DIR").expect("Set isolated WISP_DATA_DIR"));
-    assert!(data.to_string_lossy().contains("target/agent-ui-test"));
-    crate::agents::seed_preview(&data).unwrap();
+    assert!(data.to_string_lossy().contains("target/assistant-ui-test"));
+    crate::assistants::seed_preview(&data).unwrap();
     let mut project = crate::store::ProjectRecord::new("Wisp".into(), data.join("checkout"));
     project.id = "preview-project".into();
     crate::store::save_projects(std::slice::from_ref(&project)).unwrap();
@@ -283,7 +283,7 @@ fn agent_ui_preview() {
                 .unwrap();
             cx.capture_screenshot(handle.into())
                 .unwrap()
-                .save(output.join(format!("agents-{appearance}-{width}.png")))
+                .save(output.join(format!("assistants-{appearance}-{width}.png")))
                 .unwrap();
             cx.update_window(handle.into(), |_, window, cx| {
                 workspace.update(cx, |w, cx| {
@@ -357,16 +357,22 @@ fn agent_ui_preview() {
                 .update_window(handle.into(), |_, window, cx| {
                     workspace.update(cx, |w, cx| {
                         let id = w
-                            .agents
+                            .assistants
                             .read(cx)
                             .entries
                             .first()
-                            .expect("Seed an agent fixture")
+                            .expect("Seed an assistant fixture")
                             .record
                             .id
                             .clone();
                         cx.new(|cx| {
-                            AgentSettings::new(w.agents.clone(), w.mcp.clone(), id, window, cx)
+                            AssistantSettings::new(
+                                w.assistants.clone(),
+                                w.mcp.clone(),
+                                id,
+                                window,
+                                cx,
+                            )
                         })
                     })
                 })
@@ -374,7 +380,7 @@ fn agent_ui_preview() {
             cx.update_window(handle.into(), |_, window, cx| {
                 let settings = settings.clone();
                 window.open_dialog(cx, move |d, _, _| {
-                    d.title("Agent settings")
+                    d.title("Assistant settings")
                         .w(px(720.))
                         .child(settings.clone())
                 });
@@ -402,7 +408,7 @@ fn agent_ui_preview() {
 #[test]
 #[ignore = "requires Vulkan; writes isolated screenshots under target/wisp-tools-ui-test"]
 fn wisp_tools_ui_preview() {
-    use crate::{settings_dialog::SettingsDialog, store, wisp_tools};
+    use crate::{peers::Scope, settings_dialog::SettingsDialog, store, wisp_tools};
     let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/wisp-tools-ui-test");
     std::fs::create_dir_all(&output).unwrap();
     let temp = tempfile::tempdir().unwrap();
@@ -448,17 +454,30 @@ fn wisp_tools_ui_preview() {
             // A tool's switch turns off only that tool.
             window.click("tool-send_message", cx);
             assert!(!wisp_tools::enabled("send_message", cx));
-            assert!(wisp_tools::any_enabled(cx));
+            assert!(wisp_tools::any_enabled(Scope::Project, cx));
             // The group switch turns off its tools without collapsing it.
             window.click(("tool-group", 0usize), cx);
             assert!(!wisp_tools::enabled("intercom", cx));
             assert!(settings.read(cx).tools_open_contains(0));
             // The other group's tools stay on.
-            assert!(wisp_tools::any_enabled(cx));
+            assert!(wisp_tools::any_enabled(Scope::Project, cx));
             window.click(("tool-group", 1usize), cx);
-            assert!(!wisp_tools::any_enabled(cx));
+            // The canvas still serves project sessions.
+            assert!(wisp_tools::any_enabled(Scope::Project, cx));
+            // Assistant Intercom turns off apart from the project groups.
+            assert!(wisp_tools::any_enabled(Scope::Assistants, cx));
+            window.click(("tool-group", 2usize), cx);
+            assert!(wisp_tools::any_enabled(Scope::Assistants, cx));
+            // The canvas serves both.
+            window.click(("tool-group", 3usize), cx);
+            assert!(!wisp_tools::any_enabled(Scope::Project, cx));
+            assert!(!wisp_tools::any_enabled(Scope::Assistants, cx));
+            window.click(("tool-group", 3usize), cx);
+            window.click(("tool-group", 2usize), cx);
             window.click(("tool-group", 1usize), cx);
             assert!(wisp_tools::enabled("tickets", cx));
+            assert!(wisp_tools::enabled("assistant_intercom", cx));
+            assert!(wisp_tools::enabled("canvas", cx));
             window.render_frame(cx);
         })
         .unwrap();
@@ -620,3 +639,130 @@ fn canvas_ui_preview() {
         shot(&mut cx, "hidden");
     }
 }
+
+/// A Markdown file shown in the canvas, in both appearances, before and after
+/// it changes on disk.
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/markdown-viewer-test"]
+fn markdown_viewer_preview() {
+    use crate::{session::Session, store};
+    let output =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/markdown-viewer-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Viewer preview".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let file = temp.path().join("report.md");
+    std::fs::write(&file, MARKDOWN_FIXTURE).unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        std::fs::write(&file, MARKDOWN_FIXTURE).unwrap();
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(1400.), px(1000.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                view.update(cx, |w, cx| {
+                    let mut record =
+                        store::SessionRecord::new(&project, store::SessionDefaults::default());
+                    record.title = "Report".into();
+                    let session = cx.new(|cx| Session::new(record, cx));
+                    w.sessions.push(session.clone());
+                    w.active = Some(session);
+                    w.settings.active_board = None;
+                    w.settings.canvas_width = Some(design::CANVAS_MAX_WIDTH);
+                });
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        let settle = |cx: &mut HeadlessAppContext| {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.advance_clock(Duration::from_millis(1100));
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+        };
+        cx.update_window(handle.into(), |_, _, cx| {
+            workspace.update(cx, |w, cx| {
+                let scope = project.id.clone();
+                assert!(w.open_markdown(scope.clone(), file.clone(), cx));
+                // Opening it again reuses the tab.
+                assert!(w.open_markdown(scope.clone(), file.clone(), cx));
+                assert_eq!(w.settings.canvas_tabs[&scope].tabs.len(), 1);
+                assert!(w.settings.canvas_open);
+            });
+        })
+        .unwrap();
+        settle(&mut cx);
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("viewer-{appearance}.png")))
+            .unwrap();
+
+        std::fs::write(
+            &file,
+            "# Rewritten\n\nThe agent changed this file: $a^2+b^2=c^2$.\n",
+        )
+        .unwrap();
+        settle(&mut cx);
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("viewer-reloaded-{appearance}.png")))
+            .unwrap();
+    }
+}
+
+const MARKDOWN_FIXTURE: &str = r#"# Quarterly report
+
+Some **bold**, *italic*, ~~struck~~ and `inline code`, a link to https://example.com
+and inline math $e^{i\pi} + 1 = 0$ next to a price of $5 and $10.
+
+- [x] Done task
+- [ ] Open task
+
+| Metric | Q1 | Q2 |
+|:-------|---:|---:|
+| Users  | 10 | 25 |
+| Churn  | 3% | 2% |
+
+```rust
+fn main() {
+    println!("Hello, {}!", "world");
+}
+```
+
+$$
+\int_0^1 x^2\,dx = \frac{1}{3}
+$$
+
+```mermaid
+flowchart LR
+    A[Plan] --> B{Approved?}
+    B -->|Yes| C[Implement]
+    B -->|No| A
+    C --> D[Merge]
+```
+
+```mermaid
+sequenceDiagram
+    Alice->>Bob: Hello Bob
+    Bob-->>Alice: Hi Alice
+```
+
+> A quote with a footnote.[^1]
+
+[^1]: The footnote.
+"#;

@@ -125,9 +125,9 @@ pub struct SessionRecord {
     /// Owning project. Ticket sessions use a worktree; Master uses the project path.
     #[serde(default)]
     pub project_id: Option<String>,
-    /// Persistent agent ownership; agent transcripts remain local.
-    #[serde(default)]
-    pub agent_id: Option<String>,
+    /// Persistent assistant ownership; assistant transcripts remain local.
+    #[serde(default, alias = "agent_id")]
+    pub assistant_id: Option<String>,
     /// The agent CLI; fixed once the conversation has started.
     #[serde(default)]
     pub harness: HarnessKind,
@@ -177,7 +177,7 @@ impl SessionRecord {
             workflow_blocked: false,
             cwd: project.path.clone(),
             project_id: Some(project.id.clone()),
-            agent_id: None,
+            assistant_id: None,
             harness: defaults.harness,
             provider: defaults.provider,
             model: defaults.model,
@@ -237,7 +237,7 @@ pub fn assign_projects(
 ) -> Vec<usize> {
     let mut changed = Vec::new();
     for (ix, session) in sessions.iter_mut().enumerate() {
-        if session.agent_id.is_some() {
+        if session.assistant_id.is_some() {
             continue;
         }
         let known = session
@@ -306,7 +306,7 @@ pub struct Settings {
     /// Dragged canvas width; `None` is the default.
     #[serde(default)]
     pub canvas_width: Option<f32>,
-    /// Open canvas tabs by scope: a project id, or `agent:`/`session:` ids
+    /// Open canvas tabs by scope: a project id, or `assistant:`/`session:` ids
     /// outside a project.
     #[serde(default)]
     pub canvas_tabs: HashMap<String, crate::canvas::CanvasTabs>,
@@ -724,17 +724,27 @@ mod tests {
     }
 
     #[test]
-    fn agent_sessions_remain_independent_of_projects() {
-        let mut agent = session("/r/agent", None);
-        agent.agent_id = Some("agent-1".into());
-        let mut records = vec![agent];
+    fn assistant_sessions_remain_independent_of_projects() {
+        let mut assistant = session("/r/assistant", None);
+        assistant.assistant_id = Some("assistant-1".into());
+        let mut records = vec![assistant];
         let mut projects = Vec::new();
         assert!(assign_projects(&mut projects, &mut records).is_empty());
         assert!(projects.is_empty());
         assert!(records[0].project_id.is_none());
         let restored: SessionRecord =
             serde_json::from_slice(&serde_json::to_vec(&records[0]).unwrap()).unwrap();
-        assert_eq!(restored.agent_id.as_deref(), Some("agent-1"));
+        assert_eq!(restored.assistant_id.as_deref(), Some("assistant-1"));
+    }
+
+    #[test]
+    fn sessions_saved_before_the_assistant_rename_keep_their_assistant() {
+        let mut json = serde_json::to_value(session("/r/assistant", None)).unwrap();
+        let map = json.as_object_mut().unwrap();
+        map.remove("assistant_id");
+        map.insert("agent_id".into(), "old-agent".into());
+        let restored: SessionRecord = serde_json::from_value(json).unwrap();
+        assert_eq!(restored.assistant_id.as_deref(), Some("old-agent"));
     }
 
     #[test]

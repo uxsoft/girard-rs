@@ -1,6 +1,6 @@
 //! The main window: session sidebar, transcript and composer.
 
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{collections::HashMap, path::PathBuf, rc::Rc, sync::Arc};
 
 use agent_core::{HarnessKind, SlashCommand};
 use gpui_kit::assets::IconName as Lucide;
@@ -26,9 +26,9 @@ use gpui_kit::*;
 mod kanban_ui;
 
 use crate::{
-    agent_settings::{AgentSettings, AgentSettingsEvent},
-    agents::{self, AgentConfig, AgentHub, AgentRecord},
     assets::{BrandIcon, app_logo},
+    assistant_settings::{AssistantSettings, AssistantSettingsEvent},
+    assistants::{self, AssistantConfig, AssistantHub, AssistantRecord},
     chat,
     clone_dialog::{CloneDialog, CloneDialogEvent},
     commands::{self, Query},
@@ -117,9 +117,9 @@ impl Completion {
 pub struct Workspace {
     hub: Entity<ProviderHub>,
     mcp: Entity<McpHub>,
-    agents: Entity<AgentHub>,
-    agent_revisions: HashMap<String, (u64, u64, u64)>,
-    pending_agent_defaults: HashMap<String, SessionDefaults>,
+    assistants: Entity<AssistantHub>,
+    assistant_revisions: HashMap<String, (u64, u64, u64)>,
+    pending_assistant_defaults: HashMap<String, SessionDefaults>,
     /// Plan usage popovers of the sidebar's provider logos.
     usage_panels: HashMap<String, Entity<UsagePanel>>,
     /// The context window popover of the active session.
@@ -135,7 +135,9 @@ pub struct Workspace {
     /// Escape hides the popup until the composer text changes.
     completion_dismissed: bool,
     completion_scroll: ScrollHandle,
-    /// Lets agents list and message the other sessions of their project.
+    /// Markdown viewers of open canvas tabs, by tab id.
+    markdown_viewers: HashMap<String, Entity<crate::canvas::markdown_viewer::MarkdownViewer>>,
+    /// Lets project sessions and assistants list and message their peers.
     peers: Option<crate::peers::PeerServer>,
     _subscriptions: Vec<Subscription>,
 }
@@ -144,7 +146,7 @@ impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = cx.new(ProviderHub::new);
         let mcp = cx.new(McpHub::new);
-        let agents = cx.new(AgentHub::new);
+        let assistants = cx.new(AssistantHub::new);
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 12)
@@ -155,11 +157,11 @@ impl Workspace {
         });
         let mut subs = vec![
             cx.observe_in(&mcp, window, |this, _, window, cx| {
-                this.refresh_agents(window, cx);
+                this.refresh_assistants(window, cx);
                 cx.notify();
             }),
-            cx.observe_in(&agents, window, |this, _, window, cx| {
-                this.refresh_agents(window, cx);
+            cx.observe_in(&assistants, window, |this, _, window, cx| {
+                this.refresh_assistants(window, cx);
                 cx.notify();
             }),
             cx.observe_in(&hub, window, |this, _, window, cx| {
@@ -248,9 +250,9 @@ impl Workspace {
         Self {
             hub,
             mcp,
-            agents,
-            agent_revisions: HashMap::new(),
-            pending_agent_defaults: HashMap::new(),
+            assistants,
+            assistant_revisions: HashMap::new(),
+            pending_assistant_defaults: HashMap::new(),
             usage_panels: HashMap::new(),
             context_panel: None,
             projects,
@@ -267,6 +269,7 @@ impl Workspace {
             completion_ix: 0,
             completion_dismissed: false,
             completion_scroll: ScrollHandle::new(),
+            markdown_viewers: HashMap::new(),
             peers: Self::start_peers(cx),
             _subscriptions: subs,
         }
@@ -282,10 +285,11 @@ impl Workspace {
                 this.sync_ticket_effort(&session, cx);
                 let (id, busy) = {
                     let s = session.read(cx);
-                    (s.record.agent_id.clone(), s.is_busy())
+                    (s.record.assistant_id.clone(), s.is_busy())
                 };
                 if let Some(id) = id {
-                    this.agents.update(cx, |h, cx| h.set_busy(&id, busy, cx));
+                    this.assistants
+                        .update(cx, |h, cx| h.set_busy(&id, busy, cx));
                 }
                 cx.notify();
             }),
@@ -315,8 +319,8 @@ impl Workspace {
                     }
                     SessionEvent::TurnFinished => {
                         this.ticket_turn_finished(session, window, cx);
-                        if let Some(id) = session.read(cx).record.agent_id.clone() {
-                            this.agents.update(cx, |h, cx| {
+                        if let Some(id) = session.read(cx).record.assistant_id.clone() {
+                            this.assistants.update(cx, |h, cx| {
                                 h.set_busy(&id, false, cx);
                                 h.request_sync(&id, false, cx);
                             });
@@ -342,12 +346,12 @@ impl Workspace {
                     }
                     SessionEvent::SendQueued => match this.spawn_context(session, cx) {
                         Ok(ctx) => {
-                            this.mark_agent_busy(session, true, cx);
+                            this.mark_assistant_busy(session, true, cx);
                             session.update(cx, |s, cx| s.send_queued(&ctx, cx));
-                            this.mark_agent_busy(session, session.read(cx).is_busy(), cx);
+                            this.mark_assistant_busy(session, session.read(cx).is_busy(), cx);
                         }
                         Err(err) => {
-                            if session.read(cx).record.agent_id.is_none() {
+                            if session.read(cx).record.assistant_id.is_none() {
                                 window.push_notification(err, cx);
                             }
                         }
@@ -438,24 +442,30 @@ impl Render for Workspace {
                 h_flex()
                     .flex_1()
                     .min_h_0()
+                    // Resize handles carry their payload as an `Rc`.
                     .on_drag_move(cx.listener(
-                        |this, event: &DragMoveEvent<sidebar::SidebarResize>, window, cx| {
+                        |this, event: &DragMoveEvent<Rc<sidebar::SidebarResize>>, window, cx| {
                             let pointer = event.event.position.x - event.bounds.left();
                             this.resize_sidebar(f32::from(pointer), window, cx)
                         },
                     ))
-                    .on_drop(
-                        cx.listener(|this, _: &sidebar::SidebarResize, _, _| this.save_settings()),
-                    )
+                    .on_drop(cx.listener(|this, _: &Rc<sidebar::SidebarResize>, _, _| {
+                        this.save_settings()
+                    }))
                     .on_drag_move(cx.listener(
-                        |this, event: &DragMoveEvent<canvas_panel::CanvasResize>, window, cx| {
+                        |this,
+                         event: &DragMoveEvent<Rc<canvas_panel::CanvasResize>>,
+                         window,
+                         cx| {
                             let width = event.bounds.right() - event.event.position.x;
                             this.resize_canvas(f32::from(width), window, cx)
                         },
                     ))
-                    .on_drop(cx.listener(|this, _: &canvas_panel::CanvasResize, _, _| {
-                        this.save_settings()
-                    }))
+                    .on_drop(
+                        cx.listener(|this, _: &Rc<canvas_panel::CanvasResize>, _, _| {
+                            this.save_settings()
+                        }),
+                    )
                     .child(self.render_sidebar(cx))
                     .child(self.render_main(cx))
                     .children(self.render_canvas(cx)),
@@ -499,13 +509,14 @@ impl Workspace {
     }
 }
 
-mod agent_integration;
+mod assistant_integration;
 #[cfg(all(test, target_os = "linux"))]
-mod agent_ui_tests;
+mod assistant_ui_tests;
 mod canvas_panel;
 mod composer;
 mod main_view;
 mod projects;
+mod resize_band;
 mod selection;
 mod sidebar;
 
@@ -517,5 +528,6 @@ mod completion;
 
 mod pickers;
 
+mod peer_assistants;
 mod peer_tickets;
 mod peers;

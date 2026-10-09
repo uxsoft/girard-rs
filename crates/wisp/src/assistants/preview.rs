@@ -29,7 +29,7 @@ pub(crate) fn seed_preview(data: &Path) -> Result<()> {
     }
     git(&checkout, &["config", "user.name", "Wisp UI Test"])?;
     git(&checkout, &["config", "user.email", "ui@example.invalid"])?;
-    let config = AgentConfig {
+    let config = AssistantConfig {
         name: "Archivist".into(),
         harness: HarnessKind::ClaudeCode,
         provider: None,
@@ -38,7 +38,7 @@ pub(crate) fn seed_preview(data: &Path) -> Result<()> {
     };
     initialize_files(&checkout, &config)?;
     store::write_atomic(
-        &checkout.join("agent.json"),
+        &checkout.join("assistant.json"),
         &serde_json::to_vec_pretty(&config)?,
     )?;
     store::write_atomic(&checkout.join("skills/research/SKILL.md"), b"---\nname: research\ndescription: Check primary sources and dates\n---\nRecord useful findings in memory.\n")?;
@@ -61,7 +61,7 @@ pub(crate) fn seed_preview(data: &Path) -> Result<()> {
     session.id = "preview-session".into();
     session.title = config.name;
     session.project_id = None;
-    session.agent_id = Some("preview-agent".into());
+    session.assistant_id = Some("preview-assistant".into());
     session.items = vec![
         store::ChatItem::User {
             presentation: None,
@@ -73,8 +73,8 @@ pub(crate) fn seed_preview(data: &Path) -> Result<()> {
         },
     ];
     store::save_session(&session)?;
-    save_registry(&[AgentRecord {
-        id: "preview-agent".into(),
+    save_registry(&[AssistantRecord {
+        id: "preview-assistant".into(),
         path: checkout,
         session_id: session.id.clone(),
         removed: false,
