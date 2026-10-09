@@ -139,6 +139,23 @@ impl Workspace {
         let _ = window;
     }
 
+    /// Restarts running project sessions (after their turn, if busy) when
+    /// the global MCP servers change, as `refresh_assistants` does for
+    /// assistants. Sessions without a process pick the change up on start.
+    pub(super) fn refresh_project_mcp(&mut self, cx: &mut Context<Self>) {
+        let revision = self.mcp.read(cx).revision();
+        if revision == self.mcp_revision {
+            return;
+        }
+        self.mcp_revision = revision;
+        for session in &self.sessions {
+            let s = session.read(cx);
+            if s.record.assistant_id.is_none() && s.has_process() {
+                session.update(cx, |s, cx| s.configuration_changed(cx));
+            }
+        }
+    }
+
     pub(super) fn open_assistant_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let parent = assistants::checkouts_dir();
         let view = cx.new(|cx| CloneDialog::for_assistant(parent, window, cx));

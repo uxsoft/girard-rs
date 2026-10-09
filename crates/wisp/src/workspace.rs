@@ -120,6 +120,8 @@ pub struct Workspace {
     mcp: Entity<McpHub>,
     assistants: Entity<AssistantHub>,
     assistant_revisions: HashMap<String, (u64, u64, u64)>,
+    /// The global MCP revision project sessions' processes were last restarted for.
+    mcp_revision: u64,
     pending_assistant_defaults: HashMap<String, SessionDefaults>,
     /// Plan usage popovers of the sidebar's provider logos.
     usage_panels: HashMap<String, Entity<UsagePanel>>,
@@ -160,6 +162,7 @@ impl Workspace {
         });
         let mut subs = vec![
             cx.observe_in(&mcp, window, |this, _, window, cx| {
+                this.refresh_project_mcp(cx);
                 this.refresh_assistants(window, cx);
                 cx.notify();
             }),
@@ -271,6 +274,7 @@ impl Workspace {
             mcp,
             assistants,
             assistant_revisions: HashMap::new(),
+            mcp_revision: 0,
             pending_assistant_defaults: HashMap::new(),
             usage_panels: HashMap::new(),
             context_panel: None,

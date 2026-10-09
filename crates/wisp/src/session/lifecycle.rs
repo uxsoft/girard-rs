@@ -117,6 +117,7 @@ impl Session {
         self.restart_after_turn = false;
         self.killing = false;
         self.got_init = false;
+        self.mcp_reported.clear();
         self.stderr_tail.clear();
         self._events = Some(cx.spawn(async move |this, cx| {
             while let Some(event) = events.next().await {
@@ -266,6 +267,26 @@ impl Session {
             self.restart();
         }
         cx.notify();
+    }
+
+    /// The `/restart` command: ends the harness process (after the current
+    /// turn, if one is running) so the next message starts a fresh one,
+    /// resuming the conversation and connecting its MCP servers again.
+    pub fn restart_harness(&mut self, cx: &mut Context<Self>) {
+        if self.read_only() {
+            return;
+        }
+        let label = self.harness_label();
+        let text = if self.busy {
+            self.restart_after_turn = true;
+            format!("{label} will restart after this turn.")
+        } else {
+            self.restart();
+            format!(
+                "Restarted {label}. The next message resumes the conversation and reconnects MCP servers."
+            )
+        };
+        self.info(text, cx);
     }
 
     pub(super) fn restart(&mut self) {
