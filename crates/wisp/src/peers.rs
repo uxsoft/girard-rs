@@ -1,7 +1,7 @@
 //! A loopback MCP server through which agents see the other sessions of
 //! their project, message them, and work with the project's Kanban tickets,
 //! through which assistants see and message each other, and through which
-//! both show files in the canvas.
+//! both show files in the canvas and keep Wisp's global skills.
 //! Each session reaches it at its own URL,
 //! so a call always knows which session made it.
 
@@ -55,7 +55,7 @@ pub struct ToolGroup {
     pub tools: &'static [&'static str],
 }
 
-pub const TOOL_GROUPS: [ToolGroup; 4] = [
+pub const TOOL_GROUPS: [ToolGroup; 5] = [
     ToolGroup {
         id: "intercom",
         name: "Agent Intercom",
@@ -85,6 +85,14 @@ Moving tickets stays with you.",
 viewer.",
         scopes: &[Scope::Project, Scope::Assistants],
         tools: &["open_markdown"],
+    },
+    ToolGroup {
+        id: "skills",
+        name: "Global Skills",
+        description: "Let agents and assistants list the global skills and create or update \
+them. Deleting skills stays with you.",
+        scopes: &[Scope::Project, Scope::Assistants],
+        tools: &["list_skills", "save_skill"],
     },
 ];
 
@@ -178,6 +186,21 @@ plan or document, in Wisp's canvas next to the conversation."
                 .into(),
         );
     }
+    let list = tools.contains(&"list_skills");
+    let save = tools.contains(&"save_skill");
+    if list || save {
+        let mut text = String::from("Wisp keeps global skills that every conversation can use.");
+        if list {
+            text.push_str(" Use list_skills to see them.");
+        }
+        if save {
+            text.push_str(
+                " Use save_skill to create or update one; to make one of your own skills \
+global, pass its description and instructions to save_skill.",
+            );
+        }
+        parts.push(text);
+    }
     parts.join(" ")
 }
 
@@ -206,6 +229,13 @@ pub enum PeerCall {
     /// caller's working directory.
     OpenMarkdown {
         path: String,
+    },
+    ListSkills,
+    /// Creates or replaces a global skill.
+    SaveSkill {
+        name: String,
+        description: String,
+        body: String,
     },
 }
 
@@ -454,6 +484,14 @@ pub fn tool_description(name: &str) -> &'static str {
     fences) and LaTeX math ($…$ inline, $$…$$ blocks), and reloads as the file changes. Use it \
     for reports, plans or documents you wrote for the user."
         }
+        "list_skills" => {
+            "List Wisp's global skills, available in every conversation: their name, \
+    description, whether they are on, and the path of their SKILL.md file."
+        }
+        "save_skill" => {
+            "Create or update a global Wisp skill, available in every conversation. Saving \
+    an existing name replaces that skill. Use it to make one of your own skills global."
+        }
         _ => "",
     }
 }
@@ -519,6 +557,24 @@ fn tool_definition(name: &str) -> Value {
                 },
             },
             "required": ["path"],
+        }),
+        "save_skill" => json!({
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "description": "Lowercase letters, digits and dashes, like `release-notes`.",
+                },
+                "description": {
+                    "type": "string",
+                    "description": "One line saying what the skill does and when to use it.",
+                },
+                "body": {
+                    "type": "string",
+                    "description": "The skill's Markdown instructions, without front matter.",
+                },
+            },
+            "required": ["name", "description", "body"],
         }),
         _ => json!({ "type": "object", "properties": {} }),
     };
@@ -610,6 +666,21 @@ fn parse_call(name: &str, args: &Value) -> Result<PeerCall, String> {
         "open_markdown" => Ok(PeerCall::OpenMarkdown {
             path: text_arg(args, "path", MAX_PATH_CHARS)?.ok_or("`path` is required.")?,
         }),
+        "list_skills" => Ok(PeerCall::ListSkills),
+        "save_skill" => {
+            let name = text_arg(args, "name", crate::skills::MAX_NAME_CHARS)?
+                .ok_or("`name` is required.")?;
+            crate::skills::validate_name(&name).map_err(|e| e.to_string())?;
+            let description = text_arg(args, "description", crate::skills::MAX_DESCRIPTION_CHARS)?
+                .ok_or("`description` is required.")?;
+            let body = text_arg(args, "body", crate::skills::MAX_FILE_BYTES)?
+                .ok_or("`body` is required.")?;
+            Ok(PeerCall::SaveSkill {
+                name,
+                description,
+                body,
+            })
+        }
         _ => Err(format!("Unknown tool: {name}")),
     }
 }
