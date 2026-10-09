@@ -95,6 +95,7 @@ impl Driver {
             cwd: self.cwd.display().to_string(),
             permission_mode: self.mode.clone(),
             tools: Vec::new(),
+            mcp_problems: Vec::new(),
         });
         Ok(())
     }

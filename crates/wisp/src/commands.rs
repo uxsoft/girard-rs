@@ -7,12 +7,17 @@ use crate::provider_hub::ModelChoice;
 
 /// `(name, description, argument hint)` of the commands Wisp handles.
 /// They take precedence over the harness's commands of the same name.
-const LOCAL: [(&str, &str, &str); 2] = [
+const LOCAL: [(&str, &str, &str); 3] = [
     ("model", "Set the AI model for this session", "[model]"),
     (
         "plan",
         "Switch to Plan mode, optionally starting with a task",
         "[task]",
+    ),
+    (
+        "restart",
+        "Restart the agent and reconnect its MCP servers",
+        "",
     ),
 ];
 
@@ -146,7 +151,7 @@ mod tests {
     fn merges_local_over_claude() {
         let all = merged(&[cmd("model"), cmd("compact"), cmd("__internal")]);
         let names: Vec<_> = all.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, ["compact", "model", "plan"]);
+        assert_eq!(names, ["compact", "model", "plan", "restart"]);
         assert_eq!(all[1].argument_hint, "[model]");
     }
 
