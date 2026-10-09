@@ -1,8 +1,11 @@
-use crate::{harnesses, kanban::Ticket, provider_hub::ProviderHub};
+use crate::{
+    harnesses, kanban::Ticket, movable_dialog::MovableDialogExt as _, provider_hub::ProviderHub,
+    store::SessionDefaults,
+};
 use agent_core::HarnessKind;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, WindowExt as _,
-    button::ButtonVariants as _,
+    button::{ButtonVariant, ButtonVariants as _},
     h_flex,
     input::{Input, InputState, Textarea, TextareaState},
     menu::{DropdownMenu as _, PopupMenuItem},
@@ -18,6 +21,8 @@ pub struct TicketDialog {
     hub: Entity<ProviderHub>,
     editing: bool,
     effort_notice: bool,
+    /// The settings the form opened with, to tell whether the user changed any.
+    opened: SessionDefaults,
     _hub_subscription: Subscription,
 }
 pub struct Saved(pub Ticket);
@@ -49,13 +54,19 @@ impl TicketDialog {
                     this.ticket.model.as_deref(),
                 );
                 if caps.is_some() {
+                    // Resetting an unsupported effort is not the user's change.
+                    let untouched = this.ticket.defaults() == this.opened;
                     this.normalize_effort(cx);
+                    if untouched {
+                        this.opened = this.ticket.defaults();
+                    }
                 }
             }
             cx.notify();
         });
         Self {
             effort_notice: false,
+            opened: ticket.defaults(),
             _hub_subscription: subscription,
             ticket,
             title,
@@ -108,6 +119,54 @@ impl TicketDialog {
         self.ticket.title = title;
         self.ticket.prompt = prompt;
         cx.emit(Saved(self.ticket.clone()));
+    }
+    /// Opens `view` in a dialog that saves on Enter and asks before
+    /// discarding unsaved changes.
+    pub fn open(view: Entity<Self>, title: &'static str, window: &mut Window, cx: &mut App) {
+        window.open_movable_dialog(cx, title, move |dialog, _, _| {
+            let submit = view.clone();
+            let cancel = view.clone();
+            dialog
+                .w(crate::design::layout_px(640.))
+                .child(view.clone())
+                // Enter confirms the dialog; save instead of just closing it.
+                // The `Saved` subscription closes it once the ticket is stored.
+                .on_ok(move |_, window, cx| {
+                    submit.update(cx, |dialog, cx| dialog.submit(window, cx));
+                    false
+                })
+                // Esc, the backdrop and the close button.
+                .on_cancel(move |_, window, cx| {
+                    cancel.update(cx, |dialog, cx| dialog.confirm_close(window, cx))
+                })
+        });
+    }
+    pub fn has_unsaved_changes(&self, cx: &App) -> bool {
+        self.title.read(cx).value().trim() != self.ticket.title.trim()
+            || self.prompt.read(cx).value().trim() != self.ticket.prompt.trim()
+            || self.ticket.defaults() != self.opened
+    }
+    /// Whether the dialog may close now. With unsaved changes it stays open
+    /// and asks whether to discard them.
+    fn confirm_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.has_unsaved_changes(cx) {
+            return true;
+        }
+        window.open_movable_alert_dialog(cx, "Discard changes?", |alert, _, _| {
+            alert
+                .description("Your unsaved changes to this ticket will be lost.")
+                .ok_text("Discard")
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text("Keep editing")
+                .show_cancel(true)
+                .on_ok(|_, window, cx| {
+                    // Close this alert and the ticket dialog under it.
+                    window.close_dialog(cx);
+                    window.close_dialog(cx);
+                    false
+                })
+        });
+        false
     }
 }
 impl Render for TicketDialog {
@@ -214,7 +273,184 @@ impl Render for TicketDialog {
             .when(self.effort_notice, |view| view.child(div().text_xs().text_color(cx.theme().muted_foreground).child("Effort reset to Default for this model.")))
             .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Planning always starts in plan mode. Execution settings apply when you move to In Progress."))
             .child(h_flex().gap_2().justify_end()
-                .child(crate::design::button("cancel-ticket").ghost().label("Cancel").on_click(|_,window,cx|window.close_dialog(cx)))
+                .child(crate::design::button("cancel-ticket").ghost().label("Cancel").on_click(cx.listener(|this,_,window,cx| if this.confirm_close(window,cx) { window.close_dialog(cx) })))
                 .child(crate::design::button("save-ticket").primary().label(if self.editing { "Save" } else { "Add" }).on_click(cx.listener(|this,_,window,cx| this.submit(window,cx)))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TicketDialog;
+    use crate::{kanban::Ticket, provider_hub::ProviderHub, store};
+    use agent_core::HarnessKind;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Context, Entity, IntoElement, Modifiers, MouseButton, Render, Styled as _,
+        TestAppContext, VisualTestContext, Window, div, point, px, size,
+    };
+
+    struct Host;
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full()
+        }
+    }
+
+    fn defaults() -> store::SessionDefaults {
+        store::SessionDefaults {
+            harness: HarnessKind::Codex,
+            mode: "auto".into(),
+            ..Default::default()
+        }
+    }
+
+    fn open(
+        cx: &mut TestAppContext,
+        defaults: store::SessionDefaults,
+    ) -> (Entity<TicketDialog>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::design::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| Host);
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        cx.simulate_resize(size(px(1000.), px(800.)));
+        let view = cx.update(|window, cx| {
+            let project = store::ProjectRecord::new("Project".into(), "/tmp".into());
+            let ticket = Ticket::new(&project, "Title".into(), "Prompt".into(), defaults);
+            let hub = cx.new(ProviderHub::empty);
+            let view = cx.new(|cx| TicketDialog::new(ticket, true, hub, window, cx));
+            TicketDialog::open(view.clone(), "Edit ticket", window, cx);
+            view
+        });
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    /// How many dialogs are open: the ticket, and the alert over it.
+    fn dialogs(cx: &mut VisualTestContext) -> usize {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            ["cancel-ticket", "ok"]
+                .into_iter()
+                .filter(|id| window.try_find(*id).is_some())
+                .count()
+        })
+    }
+
+    fn press(cx: &mut VisualTestContext, key: &str) {
+        cx.update(|window, cx| window.press(key, cx));
+        cx.run_until_parked();
+    }
+
+    fn click(cx: &mut VisualTestContext, id: &'static str) {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn edit_title(view: &Entity<TicketDialog>, text: &str, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            let title = view.read(cx).title.clone();
+            title.update(cx, |input, cx| {
+                input.set_value(text.to_string(), window, cx)
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn unchanged_ticket_closes_without_asking(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().into());
+        let (view, cx) = open(cx, defaults());
+        // Whitespace around the text is trimmed on save, so it changes nothing.
+        edit_title(&view, "  Title ", cx);
+        press(cx, "escape");
+        assert_eq!(dialogs(cx), 0);
+    }
+
+    #[gpui_kit::test]
+    fn unsaved_changes_ask_before_closing(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().into());
+        let (view, cx) = open(cx, defaults());
+        edit_title(&view, "Changed", cx);
+
+        press(cx, "escape");
+        assert_eq!(dialogs(cx), 2, "Esc asks instead of closing");
+        click(cx, "cancel");
+        assert_eq!(dialogs(cx), 1, "keep editing returns to the ticket");
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).title.read(cx).value().to_string()),
+            "Changed"
+        );
+
+        click(cx, "cancel-ticket");
+        assert_eq!(dialogs(cx), 2, "the Cancel button asks too");
+        press(cx, "escape");
+        assert_eq!(dialogs(cx), 1);
+
+        let backdrop = point(px(20.), px(700.));
+        cx.simulate_mouse_move(backdrop, None, Modifiers::default());
+        cx.simulate_mouse_down(backdrop, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(backdrop, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(dialogs(cx), 2, "clicking outside asks too");
+
+        click(cx, "ok");
+        assert_eq!(dialogs(cx), 0, "discarding closes both");
+    }
+
+    #[gpui_kit::test]
+    fn settings_count_as_changes(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().into());
+        let (view, cx) = open(cx, defaults());
+        cx.update(|_, cx| {
+            assert!(!view.read(cx).has_unsaved_changes(cx));
+            view.update(cx, |dialog, _| {
+                dialog.ticket.execution_mode = "other".into()
+            });
+            assert!(view.read(cx).has_unsaved_changes(cx));
+            view.update(cx, |dialog, _| dialog.ticket.execution_mode = "auto".into());
+            assert!(!view.read(cx).has_unsaved_changes(cx));
+            view.update(cx, |dialog, cx| {
+                dialog.select_harness(HarnessKind::ClaudeCode, cx)
+            });
+            assert!(view.read(cx).has_unsaved_changes(cx));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn resetting_an_unsupported_effort_is_not_a_change(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().into());
+        let (view, cx) = open(
+            cx,
+            store::SessionDefaults {
+                provider: providers::CHATGPT_ID.into(),
+                model: Some("effort-model".into()),
+                effort: Some("medium".into()),
+                ..defaults()
+            },
+        );
+        cx.update(|_, cx| {
+            let hub = view.read(cx).hub.clone();
+            hub.update(cx, |hub, cx| {
+                hub.seed_effort_preview();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(view.read(cx).ticket.effort, None);
+            assert!(!view.read(cx).has_unsaved_changes(cx));
+        });
     }
 }
