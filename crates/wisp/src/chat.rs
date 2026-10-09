@@ -1,6 +1,6 @@
 //! Rendering of transcript rows.
 
-use gpui_kit::base::TextView;
+use gpui_kit::base::{TextView, TextViewState};
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::{
@@ -13,10 +13,10 @@ use serde_json::Value;
 
 use crate::{
     design, harnesses,
-    markdown::{markdown, plain_text_markdown},
+    markdown::{markdown, markdown_view, plain_text_markdown},
     mcp_card::McpCard,
     question_card::QuestionCard,
-    session::{PermissionChoice, Session, pretty_json, tool_summary},
+    session::{PermissionChoice, Session, TextPart, part_text, tool_summary},
     store::{ChatItem, ChatPresentation, Decision, NoticeKind, SavedAttachment, SavedImage},
 };
 
@@ -54,6 +54,8 @@ impl Render for Session {
                 .into_any_element();
         }
 
+        // Rows report themselves as the list lays them out.
+        self.laid_out.clear();
         let session = cx.entity();
         MessageScroller::new(
             SharedString::from(format!("scroller-{}", self.record.id)),
@@ -69,12 +71,19 @@ impl Render for Session {
             },
         )
         .with_row_style(StyleRefinement::default().pb_0())
+        // Room above the first row for the search box floating over it.
+        .when(self.is_searching(), |scroller| {
+            scroller.with_list_style(StyleRefinement::default().pt(SEARCH_CLEARANCE))
+        })
         .size_full()
         .into_any_element()
     }
 }
 
-const MAX_BLOCK_CHARS: usize = 6000;
+pub(crate) const MAX_BLOCK_CHARS: usize = 6000;
+
+/// Height the transcript's search box takes from the top of the transcript.
+const SEARCH_CLEARANCE: Pixels = px(52.);
 
 /// Largest size a tool's image is shown at; click it for the full picture.
 const THUMBNAIL: Size<f32> = Size {
@@ -149,7 +158,7 @@ pub fn attachment_card(
     }
 }
 
-fn clip(s: &str, max: usize) -> String {
+pub(crate) fn clip(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
     } else {
@@ -179,6 +188,11 @@ fn decision_label(d: Decision) -> &'static str {
 }
 
 pub(crate) fn mono_block(text: String, cx: &App) -> Div {
+    mono_frame(cx).child(text)
+}
+
+/// The muted, monospaced box of [`mono_block`], to fill.
+pub(crate) fn mono_frame(cx: &App) -> Div {
     let theme = cx.theme();
     div()
         .w_full()
@@ -189,7 +203,19 @@ pub(crate) fn mono_block(text: String, cx: &App) -> Div {
         .text_xs()
         .font_family(theme.mono_font_family.clone())
         .text_color(theme.foreground)
-        .child(text)
+}
+
+/// The session's text view of `part` of row `ix`, which search highlights.
+pub(crate) fn part_view(
+    session: &Entity<Session>,
+    ix: usize,
+    part: TextPart,
+    cx: &mut App,
+) -> Option<Entity<TextViewState>> {
+    session.update(cx, |s, cx| {
+        let text = part_text(s.record.items.get(ix)?, part, s.is_busy())?;
+        Some(s.text_view((ix, part), &text.markdown, cx))
+    })
 }
 
 /// Space above transcript row `ix`: tight between consecutive tool calls and
@@ -220,12 +246,12 @@ pub fn render_item(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    session.update(cx, |s, _| s.laid_out.insert(ix));
     let s = session.read(cx);
     let Some(item) = s.record.items.get(ix).cloned() else {
         return div().into_any_element();
     };
     let expanded = s.expanded.contains(&ix);
-    let busy = s.is_busy();
     let sid = s.record.id.clone();
     let cwd = s.record.cwd.clone();
     let theme = cx.theme().clone();
@@ -270,6 +296,9 @@ pub fn render_item(
             } else {
                 &text
             };
+            let body_view = (!body.trim().is_empty())
+                .then(|| part_view(session, ix, TextPart::Body, cx))
+                .flatten();
             v_flex()
                 .group(group.clone())
                 .w_full()
@@ -285,7 +314,7 @@ pub fn render_item(
                             .child(label),
                     )
                 })
-                .when(!body.trim().is_empty(), |row| {
+                .when_some(body_view, |row, view| {
                     row.child(
                         div()
                             .max_w(relative(0.85))
@@ -295,13 +324,7 @@ pub fn render_item(
                             .bg(theme.muted)
                             .text_color(theme.foreground)
                             .text_sm()
-                            .child(
-                                TextView::markdown(
-                                    SharedString::from(format!("user-text-{sid}-{ix}")),
-                                    plain_text_markdown(body),
-                                )
-                                .selectable(true),
-                            ),
+                            .child(TextView::new(&view).selectable(true)),
                     )
                 })
                 .when(!attachments.is_empty(), |row| {
@@ -332,101 +355,103 @@ pub fn render_item(
                 .into_any_element()
         }
 
-        ChatItem::Assistant { text, .. } => v_flex()
+        ChatItem::Assistant { .. } => v_flex()
             .gap_2()
             .w_full()
             .text_sm()
-            .child(markdown(
-                SharedString::from(format!("md-{sid}-{ix}")),
-                crate::plan_text::parse(&text, busy).display,
-                &cwd,
-            ))
+            .children(
+                part_view(session, ix, TextPart::Body, cx).map(|view| markdown_view(&view, &cwd)),
+            )
             .when_some(ticket_plan_action(session, ix, cx), |row, action| {
                 row.child(h_flex().child(action))
             })
             .into_any_element(),
 
-        ChatItem::ImplementationRequest { text } => v_flex()
-            .w_full()
-            .gap_2()
-            .child(
-                h_flex().child(
-                    crate::design::button(("implementation-request", ix))
-                        .ghost()
-                        .small()
-                        .icon(if expanded {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .label("Implementation requested")
-                        .on_click(toggle),
-                ),
-            )
-            .when(expanded, |row| {
-                row.child(
-                    v_flex()
-                        .w_full()
-                        .p_3()
-                        .gap_2()
-                        .rounded(theme.radius)
-                        .bg(theme.muted)
-                        .text_sm()
-                        .child(
-                            TextView::markdown(
-                                SharedString::from(format!("implementation-text-{sid}-{ix}")),
-                                plain_text_markdown(&text),
-                            )
-                            .selectable(true),
-                        )
-                        .child(
-                            h_flex().child(
-                                Clipboard::new(SharedString::from(format!(
-                                    "implementation-copy-{sid}-{ix}"
-                                )))
-                                .tooltip("Copy message")
-                                .value(text),
+        ChatItem::ImplementationRequest { text } => {
+            let body = expanded
+                .then(|| part_view(session, ix, TextPart::Body, cx))
+                .flatten();
+            v_flex()
+                .w_full()
+                .gap_2()
+                .child(
+                    h_flex().child(
+                        crate::design::button(("implementation-request", ix))
+                            .ghost()
+                            .small()
+                            .icon(if expanded {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .label("Implementation requested")
+                            .on_click(toggle),
+                    ),
+                )
+                .when_some(body, |row, body| {
+                    row.child(
+                        v_flex()
+                            .w_full()
+                            .p_3()
+                            .gap_2()
+                            .rounded(theme.radius)
+                            .bg(theme.muted)
+                            .text_sm()
+                            .child(TextView::new(&body).selectable(true))
+                            .child(
+                                h_flex().child(
+                                    Clipboard::new(SharedString::from(format!(
+                                        "implementation-copy-{sid}-{ix}"
+                                    )))
+                                    .tooltip("Copy message")
+                                    .value(text),
+                                ),
                             ),
-                        ),
-                )
-            })
-            .into_any_element(),
-
-        ChatItem::Thinking { text } => v_flex()
-            .w_full()
-            .gap_1()
-            .child(
-                h_flex()
-                    .id(("think", ix))
-                    .gap_1()
-                    .cursor_pointer()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(
-                        Icon::new(if expanded {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .xsmall(),
                     )
-                    .child("Thinking")
-                    .when(!expanded, |d| {
-                        d.child(div().italic().child(one_line(&text, 90)))
-                    })
-                    .on_click(toggle),
-            )
-            .when(expanded, |d| {
-                d.child(
-                    div()
-                        .pl_4()
+                })
+                .into_any_element()
+        }
+
+        ChatItem::Thinking { text } => {
+            let body = expanded
+                .then(|| part_view(session, ix, TextPart::Body, cx))
+                .flatten();
+            v_flex()
+                .w_full()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .id(("think", ix))
+                        .gap_1()
+                        .cursor_pointer()
                         .text_xs()
-                        .italic()
                         .text_color(theme.muted_foreground)
-                        .child(clip(&text, MAX_BLOCK_CHARS)),
+                        .child(
+                            Icon::new(if expanded {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .xsmall(),
+                        )
+                        .child("Thinking")
+                        .when(!expanded, |d| {
+                            d.child(div().italic().child(one_line(&text, 90)))
+                        })
+                        .on_click(toggle),
                 )
-            })
-            .into_any_element(),
+                .when_some(body, |d, body| {
+                    d.child(
+                        div()
+                            .pl_4()
+                            .text_xs()
+                            .italic()
+                            .text_color(theme.muted_foreground)
+                            .child(TextView::new(&body).selectable(true)),
+                    )
+                })
+                .into_any_element()
+        }
 
         ChatItem::Tool {
             name,

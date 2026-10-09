@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use base64::Engine as _;
-use gpui_kit::base::TextView;
+use gpui_kit::base::{TextView, TextViewState};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::*;
 
@@ -15,10 +15,18 @@ mod rich;
 /// A selectable Markdown view whose relative image and file links resolve
 /// against `cwd`.
 pub fn markdown(id: impl Into<ElementId>, text: impl Into<SharedString>, cwd: &Path) -> TextView {
+    rich_view(TextView::markdown(id, text), cwd)
+}
+
+/// [`markdown`] showing a text view state the caller owns and keeps updated.
+pub fn markdown_view(state: &Entity<TextViewState>, cwd: &Path) -> TextView {
+    rich_view(TextView::new(state), cwd)
+}
+
+fn rich_view(view: TextView, cwd: &Path) -> TextView {
     let images = cwd.to_path_buf();
     let links = cwd.to_path_buf();
-    TextView::markdown(id, text)
-        .markdown_extensions(rich::extensions())
+    view.markdown_extensions(rich::extensions())
         .selectable(true)
         .image_source(move |url| image_source(url, &images))
         .code_block_actions(|block, _, _| {

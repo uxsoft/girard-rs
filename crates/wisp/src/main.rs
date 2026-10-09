@@ -55,7 +55,10 @@ actions!(
         NewTicket,
         OpenKanban,
         ToggleSidebar,
-        ToggleCanvas
+        ToggleCanvas,
+        FindInConversation,
+        FindNext,
+        FindPrevious
     ]
 );
 
@@ -73,6 +76,12 @@ pub(crate) const OPEN_KANBAN_KEY: &str = "secondary-k";
 pub(crate) const TOGGLE_SIDEBAR_KEY: &str = "secondary-b";
 /// Shows or hides the canvas (Cmd+Shift+B on macOS, Ctrl+Shift+B elsewhere).
 pub(crate) const TOGGLE_CANVAS_KEY: &str = "secondary-shift-b";
+
+/// Opens the search box over the conversation (Cmd+F on macOS, Ctrl+F elsewhere).
+pub(crate) const FIND_KEY: &str = "secondary-f";
+/// Moves to the next or previous match while the search box is open.
+pub(crate) const FIND_NEXT_KEY: &str = "secondary-g";
+pub(crate) const FIND_PREVIOUS_KEY: &str = "secondary-shift-g";
 
 /// Matches the macOS bundle id and the Linux `.desktop` file, through which
 /// Wayland and X11 desktops find the app's icon.
@@ -153,6 +162,9 @@ fn main() {
                 KeyBinding::new(OPEN_KANBAN_KEY, OpenKanban, None),
                 KeyBinding::new(TOGGLE_SIDEBAR_KEY, ToggleSidebar, None),
                 KeyBinding::new(TOGGLE_CANVAS_KEY, ToggleCanvas, None),
+                KeyBinding::new(FIND_KEY, FindInConversation, None),
+                KeyBinding::new(FIND_NEXT_KEY, FindNext, None),
+                KeyBinding::new(FIND_PREVIOUS_KEY, FindPrevious, None),
             ]);
             cx.set_menus(app_menus());
             cx.on_window_closed(|cx, _| {
@@ -223,6 +235,7 @@ fn main() {
                             workspace.update(cx, |w, cx| w.toggle_sidebar(cx)).ok();
                         }
                     });
+                    workspace::register_find_actions(window, workspace.clone(), cx);
                     cx.on_action({
                         let workspace = workspace.clone();
                         move |_: &ToggleCanvas, cx| {

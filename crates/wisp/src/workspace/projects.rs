@@ -10,6 +10,7 @@ impl Workspace {
         self.settings.active_board = None;
         self.settings.active_session = Some(session.read(cx).id().to_string());
         self.save_settings();
+        self.switch_chat_search(Some(&session), cx);
         self.active = Some(session);
         self.fill_missing_model(cx);
         self.composer.update(cx, |c, cx| c.focus(window, cx));
@@ -202,6 +203,7 @@ impl Workspace {
             self.forget_wakeups(&id, cx);
             self.sessions.retain(|s| s != &session);
             if self.active.as_ref() == Some(&session) {
+                self.switch_chat_search(None, cx);
                 self.active = None;
             }
         }
@@ -342,6 +344,7 @@ impl Workspace {
             self.settings.active_session = None;
         }
         if self.active.as_ref() == Some(&session) {
+            self.switch_chat_search(None, cx);
             self.active = None;
             if let Some(project) = project_id.filter(|p| self.project(p).is_some()) {
                 self.open_board(&project, cx);
