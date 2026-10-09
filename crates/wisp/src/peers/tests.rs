@@ -35,6 +35,12 @@ fn echo() -> PeerSender {
                     description,
                 } => json!({ "id": id, "title": title, "description": description }),
                 PeerCall::OpenMarkdown { path } => json!({ "caller": req.caller, "path": path }),
+                PeerCall::ListSkills => json!({ "caller": req.caller, "call": "list_skills" }),
+                PeerCall::SaveSkill {
+                    name,
+                    description,
+                    body,
+                } => json!({ "name": name, "description": description, "body": body }),
             };
             req.reply.send(Ok(value)).ok();
         }
@@ -110,7 +116,9 @@ async fn answers_mcp_lifecycle_and_tool_listing() {
             "list_tickets",
             "create_ticket",
             "edit_ticket",
-            "open_markdown"
+            "open_markdown",
+            "list_skills",
+            "save_skill"
         ]
     );
 
@@ -249,7 +257,9 @@ async fn leaves_out_disabled_tool_groups() {
             "list_tickets",
             "create_ticket",
             "edit_ticket",
-            "open_markdown"
+            "open_markdown",
+            "list_skills",
+            "save_skill"
         ]
     );
 
@@ -274,7 +284,7 @@ async fn leaves_out_disabled_tool_groups() {
         .unwrap();
     assert!(listed["result"].get("isError").is_none());
 
-    let all_off = disabling(&["intercom", "tickets", "canvas"]);
+    let all_off = disabling(&["intercom", "tickets", "canvas", "skills"]);
     let list = handle_rpc(
         call(5, "tools/list", json!({})),
         "me",
@@ -317,7 +327,7 @@ async fn ticket_tools_turn_off_apart_from_intercom() {
     .unwrap();
     assert_eq!(create["result"]["isError"], true);
 
-    let intercom_off = disabling(&["intercom", "create_ticket", "canvas"]);
+    let intercom_off = disabling(&["intercom", "create_ticket", "canvas", "skills"]);
     let init = handle_rpc(
         call(3, "initialize", json!({})),
         "me",
@@ -420,7 +430,13 @@ async fn assistants_get_only_their_own_tools() {
     let list = rpc(call(1, "tools/list", json!({})), none()).await;
     assert_eq!(
         tool_names(&list),
-        ["list_assistants", "send_assistant_message", "open_markdown"]
+        [
+            "list_assistants",
+            "send_assistant_message",
+            "open_markdown",
+            "list_skills",
+            "save_skill"
+        ]
     );
     let init = rpc(call(2, "initialize", json!({})), none()).await;
     let text = init["result"]["instructions"].as_str().unwrap();
@@ -487,8 +503,11 @@ async fn assistant_intercom_turns_off_apart_from_project_tools() {
     )
     .await
     .unwrap();
-    // The canvas is a group of its own.
-    assert_eq!(tool_names(&assistant_list), ["open_markdown"]);
+    // The canvas and skills are groups of their own.
+    assert_eq!(
+        tool_names(&assistant_list),
+        ["open_markdown", "list_skills", "save_skill"]
+    );
     let project_list = handle_rpc(
         call(2, "tools/list", json!({})),
         "s1",
@@ -498,7 +517,7 @@ async fn assistant_intercom_turns_off_apart_from_project_tools() {
     )
     .await
     .unwrap();
-    assert_eq!(tool_names(&project_list).len(), 6);
+    assert_eq!(tool_names(&project_list).len(), 8);
     let refused = handle_rpc(
         call(3, "tools/call", json!({ "name": "list_assistants" })),
         "a1",
@@ -513,7 +532,7 @@ async fn assistant_intercom_turns_off_apart_from_project_tools() {
         "This tool is turned off in Wisp settings."
     );
 
-    let project_off = disabling(&["intercom", "tickets", "canvas"]);
+    let project_off = disabling(&["intercom", "tickets", "canvas", "skills"]);
     assert_eq!(
         enabled_tools(&project_off.read().unwrap(), Scope::Project),
         Vec::<&str>::new()
@@ -617,6 +636,69 @@ async fn forwards_and_checks_open_markdown() {
     .await
     .unwrap();
     assert!(from_assistant["result"].get("isError").is_none());
+}
+
+#[tokio::test]
+async fn forwards_and_checks_skill_calls() {
+    let tx = echo();
+    for scope in [Scope::Project, Scope::Assistants] {
+        let list = handle_rpc(call(1, "tools/list", json!({})), "me", scope, &tx, &none())
+            .await
+            .unwrap();
+        let names = tool_names(&list);
+        assert!(names.ends_with(&["list_skills", "save_skill"]), "{names:?}");
+        let init = handle_rpc(call(2, "initialize", json!({})), "me", scope, &tx, &none())
+            .await
+            .unwrap();
+        assert!(
+            init["result"]["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("save_skill")
+        );
+    }
+    let rpc = |args: Value| {
+        let tx = tx.clone();
+        async move {
+            handle_rpc(
+                call(
+                    3,
+                    "tools/call",
+                    json!({ "name": "save_skill", "arguments": args }),
+                ),
+                "me",
+                Scope::Project,
+                &tx,
+                &none(),
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let saved =
+        rpc(json!({ "name": "notes", "description": "Write notes", "body": "Do it" })).await;
+    let text = saved["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("\"name\": \"notes\"") && text.contains("Do it"),
+        "{text}"
+    );
+    let bad = rpc(json!({ "name": "../x", "description": "d", "body": "b" })).await;
+    assert_eq!(bad["result"]["isError"], true);
+    let missing = rpc(json!({ "name": "notes", "description": "d" })).await;
+    assert_eq!(
+        missing["result"]["content"][0]["text"],
+        "`body` is required."
+    );
+    let off = handle_rpc(
+        call(4, "tools/list", json!({})),
+        "me",
+        Scope::Project,
+        &tx,
+        &disabling(&["skills"]),
+    )
+    .await
+    .unwrap();
+    assert!(!tool_names(&off).contains(&"save_skill"));
 }
 
 #[test]

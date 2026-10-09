@@ -67,6 +67,38 @@ impl Workspace {
             let visible = self.open_markdown(canvas, path.clone(), cx);
             return Ok(json!({ "opened": path, "visible": visible }));
         }
+        // Global skills are the same for every session.
+        match call {
+            PeerCall::ListSkills => {
+                let hub = crate::skills::hub(cx);
+                hub.update(cx, |hub, cx| hub.reload(cx));
+                let skills = hub.read(cx).skills();
+                return Ok(Value::Array(
+                    skills
+                        .iter()
+                        .map(|s| {
+                            json!({
+                                "name": s.name,
+                                "description": s.description,
+                                "enabled": s.enabled,
+                                "path": s.path,
+                            })
+                        })
+                        .collect(),
+                ));
+            }
+            PeerCall::SaveSkill {
+                name,
+                description,
+                body,
+            } => {
+                let path =
+                    crate::skills::change(cx, || crate::skills::save(&name, &description, &body))
+                        .map_err(|e| format!("{e:#}"))?;
+                return Ok(json!({ "saved": name, "path": path }));
+            }
+            _ => {}
+        }
         if scope == Scope::Assistants {
             return self.assistant_call(&caller_session, call, cx);
         }

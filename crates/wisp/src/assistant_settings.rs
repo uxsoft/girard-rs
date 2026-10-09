@@ -81,6 +81,8 @@ pub struct AssistantSettings {
     error: Option<String>,
     saving: bool,
     show_source: bool,
+    /// "Make global" was pressed for a skill whose name is already global.
+    confirm_promote: bool,
     mcp: Entity<McpSettings>,
     _subscriptions: Vec<Subscription>,
 }
@@ -175,6 +177,7 @@ impl AssistantSettings {
             error: None,
             saving: false,
             show_source: false,
+            confirm_promote: false,
             hub,
             global_mcp,
             id,
@@ -428,6 +431,7 @@ impl AssistantSettings {
         });
         match result {
             Ok(text) => {
+                self.confirm_promote = false;
                 self.file = file;
                 self.original = text.clone();
                 if self.file == "assistant.json"
@@ -524,6 +528,64 @@ impl AssistantSettings {
             .ok();
         })
         .detach();
+        cx.notify();
+    }
+
+    /// The global skill name of the open file, if it is a saved assistant skill.
+    fn promotable_skill(&self, cx: &App) -> Option<String> {
+        let name = self
+            .file
+            .strip_prefix("skills/")?
+            .strip_suffix("/SKILL.md")?;
+        let saved = self
+            .hub
+            .read(cx)
+            .entry_for(&self.id)
+            .is_some_and(|e| e.record.path.join(&self.file).is_file());
+        (saved && !name.contains('/')).then(|| name.to_string())
+    }
+
+    /// Copies the open skill, as saved, to the global skills.
+    fn promote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.promotable_skill(cx) else {
+            return;
+        };
+        if self.has_edits(cx) {
+            self.error = Some("Save your changes before making the skill global.".into());
+            cx.notify();
+            return;
+        }
+        let exists = crate::skills::hub(cx)
+            .read(cx)
+            .skills()
+            .iter()
+            .any(|s| s.name == name);
+        if exists && !self.confirm_promote {
+            self.confirm_promote = true;
+            self.error = Some(format!(
+                "A global skill named {name} exists. Press Replace global skill to overwrite it."
+            ));
+            cx.notify();
+            return;
+        }
+        self.confirm_promote = false;
+        let (_, description, body) = crate::skills::parse(&self.original);
+        let result = crate::skills::change(cx, || {
+            crate::skills::validate_name(&name)?;
+            let description = description
+                .filter(|d| !d.trim().is_empty())
+                .ok_or_else(|| {
+                    anyhow::anyhow!("Add a description to the skill's front matter first.")
+                })?;
+            crate::skills::save(&name, &description, &body)
+        });
+        self.error = result
+            .err()
+            .map(|e| format!("Couldn't make the skill global: {e:#}"));
+        if self.error.is_none() {
+            use gpui_kit::component::WindowExt as _;
+            window.push_notification(format!("{name} is now a global skill."), cx);
+        }
         cx.notify();
     }
 
@@ -814,6 +876,20 @@ impl Render for AssistantSettings {
                         cx.listener(|this, _, window, cx| this.load(this.file.clone(), window, cx)),
                     ),
             )
+            .when(self.promotable_skill(cx).is_some(), |d| {
+                d.child(
+                    crate::design::button("promote-skill")
+                        .label(if self.confirm_promote {
+                            "Replace global skill"
+                        } else {
+                            "Make global"
+                        })
+                        .small()
+                        .secondary()
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, window, cx| this.promote(window, cx))),
+                )
+            })
             .when(
                 (self.file.starts_with("skills/") || self.file.starts_with("memory/"))
                     && self

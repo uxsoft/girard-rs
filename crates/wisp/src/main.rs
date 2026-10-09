@@ -34,6 +34,8 @@ mod session;
 mod settings_dialog;
 mod shell_env;
 mod shortcuts;
+mod skill_settings;
+mod skills;
 mod store;
 mod ticket_dialog;
 mod usage_panel;
@@ -137,6 +139,7 @@ fn main() {
             gpui_kit::init(cx);
             design::init(cx);
             wisp_tools::init(cx);
+            skills::init(cx);
 
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.bind_keys([
