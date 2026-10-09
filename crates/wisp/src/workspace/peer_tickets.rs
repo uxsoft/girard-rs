@@ -73,7 +73,10 @@ impl Workspace {
             | PeerCall::Send { .. }
             | PeerCall::OpenMarkdown { .. }
             | PeerCall::ListSkills
-            | PeerCall::SaveSkill { .. } => Err("Not a ticket tool.".into()),
+            | PeerCall::SaveSkill { .. }
+            | PeerCall::ScheduleWakeup { .. }
+            | PeerCall::ListWakeups
+            | PeerCall::CancelWakeup { .. } => Err("Not a ticket tool.".into()),
         }
     }
 

@@ -39,6 +39,7 @@ mod skills;
 mod store;
 mod ticket_dialog;
 mod usage_panel;
+mod wakeups;
 mod wisp_tools;
 mod workspace;
 

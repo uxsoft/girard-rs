@@ -144,6 +144,10 @@ pub struct Workspace {
     markdown_viewers: HashMap<String, Entity<crate::canvas::markdown_viewer::MarkdownViewer>>,
     /// Lets project sessions and assistants list and message their peers.
     peers: Option<crate::peers::PeerServer>,
+    /// Wake-up calls sessions scheduled for themselves.
+    wakeups: Entity<crate::wakeups::WakeupStore>,
+    /// Failed deliveries, by wake-up call id.
+    wakeup_retries: HashMap<String, wakeups::WakeupRetry>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -152,6 +156,7 @@ impl Workspace {
         let hub = cx.new(ProviderHub::new);
         let mcp = cx.new(McpHub::new);
         let assistants = cx.new(AssistantHub::new);
+        let wakeup_store = cx.new(crate::wakeups::WakeupStore::new);
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 12)
@@ -205,6 +210,8 @@ impl Workspace {
                 },
             ),
         ];
+
+        subs.push(Self::start_wakeups(&wakeup_store, window, cx));
 
         let initialization::Restored {
             settings,
@@ -295,6 +302,8 @@ impl Workspace {
             completion_scroll: ScrollHandle::new(),
             markdown_viewers: HashMap::new(),
             peers: Self::start_peers(cx),
+            wakeups: wakeup_store,
+            wakeup_retries: HashMap::new(),
             _subscriptions: subs,
         }
     }
@@ -552,3 +561,4 @@ mod pickers;
 mod peer_assistants;
 mod peer_tickets;
 mod peers;
+mod wakeups;

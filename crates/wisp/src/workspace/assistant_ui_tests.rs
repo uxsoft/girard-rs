@@ -369,6 +369,7 @@ fn assistant_ui_preview() {
                             AssistantSettings::new(
                                 w.assistants.clone(),
                                 w.mcp.clone(),
+                                w.wakeups.clone(),
                                 id,
                                 window,
                                 cx,
@@ -386,7 +387,7 @@ fn assistant_ui_preview() {
                 });
             })
             .unwrap();
-            for tab in 0..6 {
+            for tab in 0..7 {
                 cx.update_window(handle.into(), |_, window, cx| {
                     settings.update(cx, |s, cx| s.preview_tab(tab, window, cx));
                     window.render_frame(cx);

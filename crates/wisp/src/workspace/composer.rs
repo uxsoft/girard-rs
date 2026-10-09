@@ -246,6 +246,10 @@ impl Workspace {
                                             crate::peers::message_body(&text.text)
                                         )
                                     }
+                                    Some(store::ChatPresentation::WakeupCall) => format!(
+                                        "Wake-up call: {}",
+                                        crate::peers::message_body(&text.text)
+                                    ),
                                     _ => text.text.clone(),
                                 },
                             )),
