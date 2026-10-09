@@ -3,10 +3,12 @@
 
 use std::{path::Path, process::Stdio};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, bail, ensure};
 use futures::channel::mpsc;
 use serde::Deserialize;
 use tokio::io::AsyncReadExt as _;
+
+use crate::git::git;
 
 /// What to clone and the folder name it gets.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -323,6 +325,7 @@ pub async fn clone(
 ) -> Result<()> {
     let git = claude_harness::find_tool("git", "WISP_GIT_PATH").context("git not found")?;
     let mut cmd = tokio::process::Command::new(git);
+    let mut pin = None;
     if let Some(account) = account
         && url.starts_with("https://")
         && let Ok(gh) = claude_harness::find_tool("gh", "WISP_GH_PATH").context("gh")
@@ -336,6 +339,7 @@ pub async fn clone(
                 Path::new(&gh).display()
             ));
         account.apply(&mut cmd, &token);
+        pin = Some(account);
     }
     cmd.arg("clone").arg("--progress");
     if let Some(branch) = options.branch.filter(|b| !b.trim().is_empty()) {
@@ -381,7 +385,135 @@ pub async fn clone(
             .collect();
         bail!("{}", tail[tail.len().saturating_sub(3)..].join("\n"));
     }
+    if let Some(account) = pin {
+        // Later fetches and pushes, also from agents and the terminal, keep this account.
+        let dest = dest.to_path_buf();
+        tokio::task::spawn_blocking(move || pin_account(&dest, &account))
+            .await?
+            .context("Saving the GitHub account in the clone")?;
+    }
     Ok(())
+}
+
+/// Repository config naming the account [`pin_account`] set up.
+const ACCOUNT_KEY: &str = "wisp.githubAccount";
+
+fn shell_safe(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// A git credential helper that answers as `account`, whichever account `gh`
+/// has active.
+fn credential_helper(gh: &Path, account: &Account) -> Result<String> {
+    ensure!(
+        shell_safe(&account.host) && shell_safe(&account.login),
+        "Unsupported GitHub account {}",
+        account.label()
+    );
+    let gh = gh
+        .to_str()
+        .filter(|p| !p.contains('\''))
+        .context("Unsupported gh path")?;
+    let (host, login) = (&account.host, &account.login);
+    let token = if host == "github.com" {
+        "GH_TOKEN"
+    } else {
+        "GH_ENTERPRISE_TOKEN"
+    };
+    Ok(format!(
+        "!f() {{ GH_HOST={host} {token}=\"$('{gh}' auth token --hostname {host} --user {login})\" '{gh}' auth git-credential \"$@\"; }}; f"
+    ))
+}
+
+fn write_pin(repo: &Path, gh: &Path, account: &Account) -> Result<()> {
+    let helper = credential_helper(gh, account)?;
+    let key = format!("credential.https://{}.helper", account.host);
+    // Fails when nothing is set yet.
+    let _ = git(repo, &["config", "--local", "--unset-all", &key]);
+    // The empty entry drops the user's global helpers for this host.
+    git(repo, &["config", "--local", "--add", &key, ""])?;
+    git(repo, &["config", "--local", "--add", &key, &helper])?;
+    git(
+        repo,
+        &[
+            "config",
+            "--local",
+            ACCOUNT_KEY,
+            &format!("{}@{}", account.login, account.host),
+        ],
+    )?;
+    Ok(())
+}
+
+/// Makes every https Git operation in `repo` (and its worktrees) authenticate
+/// as `account`, instead of the account `gh` has active.
+pub fn pin_account(repo: &Path, account: &Account) -> Result<()> {
+    let gh = claude_harness::find_tool("gh", "WISP_GH_PATH").context("gh not found")?;
+    write_pin(repo, &gh, account)
+}
+
+/// GitHub answers "not found" when the signed-in account can't see a private
+/// repository.
+fn auth_failure(error: &anyhow::Error) -> bool {
+    let message = format!("{error:#}");
+    [
+        "Repository not found",
+        "Authentication failed",
+        "could not read Username",
+        "terminal prompts disabled",
+        "returned error: 403",
+    ]
+    .iter()
+    .any(|m| message.contains(m))
+}
+
+/// Runs a remote Git operation. When it fails because Git signed in as an
+/// account that can't see `remote`, pins the signed-in `gh` account that can
+/// and retries once. Blocks on the tokio runtime, so never call it from there.
+pub fn with_account_repair<T>(repo: &Path, remote: &str, op: impl Fn() -> Result<T>) -> Result<T> {
+    match op() {
+        Err(error) if auth_failure(&error) => match repair_account(repo, remote) {
+            Ok(true) => op(),
+            Ok(false) => Err(error),
+            Err(repair) => {
+                tracing::warn!("GitHub account repair failed: {repair:#}");
+                Err(error)
+            }
+        },
+        result => result,
+    }
+}
+
+fn repair_account(repo: &Path, remote: &str) -> Result<bool> {
+    let url = String::from_utf8(git(repo, &["remote", "get-url", remote])?)?
+        .trim()
+        .to_string();
+    if !url.starts_with("https://") || repo_path(&url).is_none() {
+        return Ok(false);
+    }
+    let found = crate::runtime::rt().block_on(async move {
+        let accounts = list_accounts().await?;
+        anyhow::Ok(check_reachable(url, accounts).await)
+    })?;
+    let Reachability::Reachable { via: Some(account) } = found else {
+        return Ok(false);
+    };
+    let pinned = git(repo, &["config", "--local", "--get", ACCOUNT_KEY])
+        .map(|b| String::from_utf8_lossy(&b).trim().to_string())
+        .ok();
+    if pinned == Some(format!("{}@{}", account.login, account.host)) {
+        return Ok(false);
+    }
+    pin_account(repo, &account)?;
+    tracing::info!(
+        "Using GitHub account {} for {}",
+        account.label(),
+        repo.display()
+    );
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -455,6 +587,94 @@ mod tests {
             .map(|a| a.label())
             .collect();
         assert_eq!(logins, ["me", "jdryk@ghe.corp.com", "work"]);
+    }
+
+    fn account(host: &str, login: &str) -> Account {
+        Account {
+            host: host.into(),
+            login: login.into(),
+            active: false,
+        }
+    }
+
+    #[test]
+    fn builds_credential_helpers() {
+        let gh = Path::new("/opt/gh/bin/gh");
+        assert_eq!(
+            credential_helper(gh, &account("github.com", "me_contoso")).unwrap(),
+            "!f() { GH_HOST=github.com GH_TOKEN=\"$('/opt/gh/bin/gh' auth token --hostname github.com --user me_contoso)\" '/opt/gh/bin/gh' auth git-credential \"$@\"; }; f"
+        );
+        assert!(
+            credential_helper(gh, &account("ghe.corp.com", "jdryk"))
+                .unwrap()
+                .contains("GH_ENTERPRISE_TOKEN=")
+        );
+        assert!(credential_helper(gh, &account("github.com", "a;rm -rf")).is_err());
+        assert!(credential_helper(gh, &account("$(x)", "me")).is_err());
+        assert!(credential_helper(Path::new("/it's/gh"), &account("github.com", "me")).is_err());
+    }
+
+    #[test]
+    fn detects_auth_failures() {
+        let failed = |m: &str| auth_failure(&anyhow::anyhow!("git fetch: {m}"));
+        assert!(failed(
+            "remote: Repository not found.\nfatal: repository 'https://github.com/me_contoso/prototype.git/' not found"
+        ));
+        assert!(failed(
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+        ));
+        assert!(failed(
+            "fatal: unable to access 'https://github.com/a/b.git/': The requested URL returned error: 403"
+        ));
+        assert!(!failed("fatal: couldn't find remote ref main"));
+        assert!(!failed("timed out"));
+    }
+
+    #[test]
+    fn pins_account_in_repository_config() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path();
+        git(repo, &["init", "--quiet"]).unwrap();
+        let gh = Path::new("/opt/gh/bin/gh");
+        let helpers = || {
+            String::from_utf8(
+                git(
+                    repo,
+                    &[
+                        "config",
+                        "--local",
+                        "--get-all",
+                        "credential.https://github.com.helper",
+                    ],
+                )
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        write_pin(repo, gh, &account("github.com", "work")).unwrap();
+        write_pin(repo, gh, &account("github.com", "me_contoso")).unwrap();
+        let expected = credential_helper(gh, &account("github.com", "me_contoso")).unwrap();
+        assert_eq!(helpers(), format!("\n{expected}\n"));
+        assert_eq!(
+            git(repo, &["config", "--local", "--get", ACCOUNT_KEY]).unwrap(),
+            b"me_contoso@github.com\n"
+        );
+    }
+
+    #[test]
+    fn repair_leaves_non_github_remotes_alone() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path();
+        git(repo, &["init", "--quiet"]).unwrap();
+        git(repo, &["remote", "add", "origin", "/elsewhere/repo.git"]).unwrap();
+        let calls = std::cell::Cell::new(0);
+        let error = with_account_repair(repo, "origin", || -> Result<()> {
+            calls.set(calls.get() + 1);
+            bail!("remote: Repository not found.")
+        })
+        .unwrap_err();
+        assert_eq!(calls.get(), 1);
+        assert!(error.to_string().contains("Repository not found"));
     }
 
     /// `cargo test -p wisp -- --ignored github`
