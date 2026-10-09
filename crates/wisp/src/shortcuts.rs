@@ -1,8 +1,8 @@
 //! The keyboard shortcuts listed on the Shortcuts tab of the settings dialog.
 
 use crate::{
-    NEW_TICKET_KEY, OPEN_KANBAN_KEY, OPEN_SETTINGS_KEY, QUIT_KEY, TOGGLE_CANVAS_KEY,
-    TOGGLE_SIDEBAR_KEY,
+    FIND_KEY, FIND_NEXT_KEY, FIND_PREVIOUS_KEY, NEW_TICKET_KEY, OPEN_KANBAN_KEY, OPEN_SETTINGS_KEY,
+    QUIT_KEY, TOGGLE_CANVAS_KEY, TOGGLE_SIDEBAR_KEY,
 };
 
 pub(crate) struct Shortcut {
@@ -31,6 +31,15 @@ pub(crate) const GROUPS: &[(&str, &[Shortcut])] = &[
             shortcut(&[OPEN_KANBAN_KEY], "Open the project's Kanban board"),
             shortcut(&[NEW_TICKET_KEY], "New ticket (on a visible board)"),
             shortcut(&["escape"], "Cancel dragging a ticket"),
+        ],
+    ),
+    (
+        "Find in conversation",
+        &[
+            shortcut(&[FIND_KEY], "Search the conversation"),
+            shortcut(&["enter", FIND_NEXT_KEY], "Next match"),
+            shortcut(&["shift-enter", FIND_PREVIOUS_KEY], "Previous match"),
+            shortcut(&["escape"], "Close the search"),
         ],
     ),
     (
@@ -104,7 +113,8 @@ mod tests {
         assert_eq!(search("").len(), GROUPS.len());
         assert_eq!(actions("SIDEBAR"), ["Collapse or expand the sidebar"]);
         assert_eq!(actions("composer"), ["Send message", "New line"]);
-        assert_eq!(actions("shift enter"), ["New line"]);
+        assert_eq!(actions("shift enter"), ["Previous match", "New line"]);
+        assert_eq!(actions("find match"), ["Next match", "Previous match"]);
         assert!(actions("esc").contains(&"Cancel dragging a ticket"));
         assert!(actions("escape").contains(&"Close the dialog"));
         assert!(search("no such shortcut").is_empty());

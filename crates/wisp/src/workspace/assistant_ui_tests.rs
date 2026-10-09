@@ -923,3 +923,152 @@ sequenceDiagram
 
 [^1]: The footnote.
 "#;
+
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/find-ui-test"]
+fn find_ui_preview() {
+    use crate::{
+        session::Session,
+        store::{self, ChatItem},
+    };
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/find-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Find preview".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut record = store::SessionRecord::new(&project, store::SessionDefaults::default());
+        record.title = "Search".into();
+        record.items = vec![
+            ChatItem::User {
+                text: "Why does the parser drop the last token?".into(),
+                presentation: None,
+                attachments: Vec::new(),
+            },
+            ChatItem::Thinking {
+                text: "The parser loop exits before pushing the final token.".into(),
+            },
+            ChatItem::Tool {
+                id: "t1".into(),
+                name: "Bash".into(),
+                input: serde_json::json!({ "command": "grep -n token src/parser.rs" }),
+                result: Some("12: let token = next();\n40: tokens.push(token);".into()),
+                images: Vec::new(),
+                is_error: false,
+                nested: false,
+            },
+            ChatItem::Assistant {
+                text: "The **parser** returns early at line 38, so the final `token` is never \
+                       pushed.\n\n- Move the push before the `break`.\n- Add a test with a \
+                       trailing token."
+                    .into(),
+                presentation: None,
+            },
+        ];
+        let mut parts = None;
+        let handle = cx
+            .open_window(size(px(1000.), px(760.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                view.update(cx, |w, cx| {
+                    let session = cx.new(|cx| Session::new(record, cx));
+                    w._subscriptions
+                        .extend(Workspace::watch_session(&session, window, cx));
+                    w.sessions.push(session.clone());
+                    w.active = Some(session);
+                    w.settings.active_board = None;
+                    w.settings.canvas_open = false;
+                    cx.notify();
+                });
+                parts = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = parts.unwrap();
+        let shot = |cx: &mut HeadlessAppContext, name: &str| {
+            for _ in 0..6 {
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.advance_clock(Duration::from_millis(100));
+            }
+            cx.run_until_parked();
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        };
+        cx.update(|cx| {
+            cx.bind_keys([
+                gpui_kit::KeyBinding::new(crate::FIND_KEY, crate::FindInConversation, None),
+                gpui_kit::KeyBinding::new(crate::FIND_NEXT_KEY, crate::FindNext, None),
+                gpui_kit::KeyBinding::new(crate::FIND_PREVIOUS_KEY, crate::FindPrevious, None),
+            ]);
+            super::register_find_actions(handle.into(), workspace.downgrade(), cx);
+        });
+        let press = |cx: &mut HeadlessAppContext, keys: &str| {
+            for key in keys.split(' ') {
+                cx.update_window(handle.into(), |_, window, cx| {
+                    window.dispatch_keystroke(gpui_kit::Keystroke::parse(key).unwrap(), cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+            }
+        };
+        let status = |cx: &mut HeadlessAppContext| {
+            cx.update(|cx| {
+                let w = workspace.read(cx);
+                (
+                    w.chat_search.is_some(),
+                    w.active.as_ref().unwrap().read(cx).search_status(),
+                )
+            })
+        };
+        // The find key reaches the workspace from the composer.
+        cx.update_window(handle.into(), |_, window, cx| {
+            workspace.update(cx, |w, cx| {
+                w.composer.update(cx, |c, cx| c.focus(window, cx))
+            })
+        })
+        .unwrap();
+        shot(&mut cx, "find-closed");
+        press(&mut cx, crate::FIND_KEY);
+        press(&mut cx, "t o k e n");
+        assert_eq!(status(&mut cx), (true, Some((Some(7), 8))));
+        shot(&mut cx, "find-newest");
+        press(&mut cx, "shift-enter shift-enter shift-enter enter");
+        assert_eq!(status(&mut cx), (true, Some((Some(5), 8))));
+        press(
+            &mut cx,
+            &format!("{} {}", crate::FIND_PREVIOUS_KEY, crate::FIND_PREVIOUS_KEY),
+        );
+        assert_eq!(status(&mut cx), (true, Some((Some(3), 8))));
+        shot(&mut cx, "find-tool");
+        cx.update_window(handle.into(), |_, window, cx| {
+            workspace.update(cx, |w, cx| {
+                let input = w.chat_search.as_ref().unwrap().input.clone();
+                input.update(cx, |i, cx| i.set_value("nothing here", window, cx));
+                w.run_chat_search(cx);
+            })
+        })
+        .unwrap();
+        shot(&mut cx, "find-none");
+        press(&mut cx, "escape");
+        assert_eq!(status(&mut cx), (false, None));
+        cx.update(|cx| {
+            let session = workspace.read(cx).active.clone().unwrap();
+            assert!(session.read(cx).expanded.is_empty());
+        });
+        shot(&mut cx, "find-closed-again");
+    }
+}
