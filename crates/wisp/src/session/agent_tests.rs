@@ -568,7 +568,7 @@ fn kanban_plan_gate_and_read_only_sessions(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn persistent_assistant_context_resume_and_history_work_for_every_harness(cx: &mut TestAppContext) {
+fn persistent_assistant_context_resume_and_clear_work_for_every_harness(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let _data = TestDataDir::new(temp.path().join("data"));
     for kind in HarnessKind::ALL {
@@ -617,16 +617,15 @@ fn persistent_assistant_context_resume_and_history_work_for_every_harness(cx: &m
             s.send_queued(&spawn, cx);
             s.handle_event(result(false), cx);
             s.handle_event(Event::ConversationReset, cx);
-            assert_eq!(
-                s.record
+            assert!(
+                !s.record
                     .items
                     .iter()
-                    .filter(|i| matches!(i, ChatItem::User { .. }))
-                    .count(),
-                2
+                    .any(|i| matches!(i, ChatItem::User { .. }))
             );
-            assert!(s.record.items.iter().any(
-                |i| matches!(i, ChatItem::User { text, .. } if text == "Remember my preference")
+            assert!(matches!(
+                s.record.items.last(),
+                Some(ChatItem::Notice { text, .. }) if text == "Conversation cleared"
             ));
             s.send("/compact".into(), &spawn, cx);
             s.handle_event(result(false), cx);
@@ -640,12 +639,41 @@ fn persistent_assistant_context_resume_and_history_work_for_every_harness(cx: &m
             .find(|r| r.harness == kind)
             .unwrap();
         assert_eq!(restored.assistant_id.as_deref(), Some("assistant"));
+        assert!(
+            !restored
+                .items
+                .iter()
+                .any(|i| matches!(i, ChatItem::User { text, .. } if text != "/compact"))
+        );
         assert_eq!(
             restored.harness_session_id.as_deref(),
             Some("existing-conversation")
         );
         session.update(cx, |s, cx| s.stop(cx));
     }
+}
+
+#[gpui_kit::test]
+fn clearing_a_ticket_session_keeps_its_transcript(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().into());
+    let project = ProjectRecord::new("Project".into(), temp.path().into());
+    let mut record = SessionRecord::new(&project, SessionDefaults::default());
+    record.ticket_stage = Some(crate::kanban::Stage::InProgress);
+    record.items.push(ChatItem::User {
+        text: "Implement it".into(),
+        presentation: None,
+    });
+    let session = cx.new(|cx| Session::new(record, cx));
+    session.update(cx, |s, cx| {
+        s.handle_event(Event::ConversationReset, cx);
+        assert!(
+            s.record
+                .items
+                .iter()
+                .any(|i| matches!(i, ChatItem::User { text, .. } if text == "Implement it"))
+        );
+    });
 }
 
 #[gpui_kit::test]
