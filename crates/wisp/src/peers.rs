@@ -30,7 +30,7 @@ pub const MAX_TITLE_CHARS: usize = 200;
 /// Longest ticket description they accept, in characters.
 pub const MAX_DESCRIPTION_CHARS: usize = 20_000;
 
-const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+pub(crate) const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// A set of tools that settings turn on or off together.
 pub struct ToolGroup {
