@@ -131,6 +131,8 @@ pub struct Workspace {
     workflow: kanban_ui::WorkflowState,
     sessions: Vec<Entity<Session>>,
     active: Option<Entity<Session>>,
+    /// The search box over the active conversation, while open.
+    chat_search: Option<chat_search::ChatSearch>,
     settings: Settings,
     composer: Entity<TextareaState>,
     /// Pictures and files attached to the composer draft.
@@ -296,6 +298,7 @@ impl Workspace {
             },
             sessions,
             active,
+            chat_search: None,
             settings,
             composer,
             composer_attachments: Vec::new(),
@@ -551,6 +554,8 @@ mod assistant_integration;
 mod assistant_ui_tests;
 mod attachments;
 mod canvas_panel;
+mod chat_search;
+pub(crate) use chat_search::register_find_actions;
 mod composer;
 mod main_view;
 mod projects;

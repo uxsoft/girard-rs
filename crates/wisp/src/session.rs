@@ -151,6 +151,11 @@ pub struct Session {
     /// Indices of expanded transcript disclosures.
     pub expanded: HashSet<usize>,
     pub scroller: Entity<MessageScrollerState>,
+    /// Text views of messages, thinking and tool calls, which search reads.
+    pub(crate) text_views: search::TextViews,
+    /// Rows the transcript laid out when it last rendered.
+    pub(crate) laid_out: HashSet<usize>,
+    search: Option<search::TranscriptSearch>,
     touched: Option<usize>,
     plan_ui: Option<(usize, bool, bool)>,
     _events: Option<Task<()>>,
@@ -205,6 +210,9 @@ impl Session {
             stderr_tail: VecDeque::new(),
             expanded: HashSet::new(),
             scroller,
+            text_views: HashMap::new(),
+            laid_out: HashSet::new(),
+            search: None,
             touched: None,
             plan_ui: None,
             _events: None,
@@ -471,6 +479,14 @@ impl Session {
         }
         let count = self.record.items.len();
         let touched = self.touched.take();
+        let listed = self.scroller.read(cx).item_count();
+        let reset = count < listed;
+        let from = if reset {
+            0
+        } else {
+            touched.map_or(listed, |t| t.min(listed))
+        };
+        self.search_items_changed(from..count, reset, cx);
         self.scroller.update(cx, |s, cx| {
             let current = s.item_count();
             if count < current {
@@ -551,5 +567,7 @@ mod decisions;
 mod events;
 mod lifecycle;
 mod queue;
+mod search;
+pub(crate) use search::{TextPart, part_text};
 #[cfg(test)]
 mod tests;
