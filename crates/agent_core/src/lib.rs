@@ -6,8 +6,10 @@
 //! [`route`] decides how a harness reaches a provider; harnesses translate
 //! their wire protocol into the common [`Event`] stream.
 
+mod attachments;
 mod effort;
 mod events;
+pub use attachments::{Attachment, files_note, with_files_note};
 pub use effort::{EffortCapabilities, EffortLevel};
 mod mcp;
 pub mod rpc;
@@ -229,10 +231,10 @@ pub type EventStream = UnboundedReceiver<Event>;
 
 /// A running harness process. Dropping it kills the process.
 pub trait AgentProcess: Send {
-    fn send_user_message(&self, text: &str);
+    fn send_user_message(&self, text: &str, attachments: &[Attachment]);
     /// Adds `text` to the turn in progress without stopping it. Returns false
     /// when the harness can't, and the turn has to be interrupted instead.
-    fn steer(&self, _text: &str) -> bool {
+    fn steer(&self, _text: &str, _attachments: &[Attachment]) -> bool {
         false
     }
     fn respond_permission(&self, request_id: &str, decision: PermissionDecision);

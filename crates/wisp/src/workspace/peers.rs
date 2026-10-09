@@ -262,6 +262,7 @@ pub(super) fn peer_message(from: Sender, body: &str) -> QueuedMessage {
         presentation: Some(ChatPresentation::SessionMessage {
             from: from.name().to_string(),
         }),
+        attachments: Vec::new(),
     }
 }
 

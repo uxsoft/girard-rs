@@ -1,8 +1,13 @@
 use super::*;
 
 impl Session {
-    pub fn send(&mut self, text: String, spawn: &SpawnContext, cx: &mut Context<Self>) {
-        self.send_message(text.into(), spawn, cx);
+    pub fn send(
+        &mut self,
+        message: impl Into<QueuedMessage>,
+        spawn: &SpawnContext,
+        cx: &mut Context<Self>,
+    ) {
+        self.send_message(message.into(), spawn, cx);
     }
 
     pub fn send_merge_instructions(
@@ -15,6 +20,7 @@ impl Session {
             QueuedMessage {
                 text,
                 presentation: Some(ChatPresentation::MergeInstructions),
+                attachments: Vec::new(),
             },
             spawn,
             cx,
@@ -152,11 +158,13 @@ impl Session {
 
     fn steer_running(&mut self, ix: usize, cx: &mut Context<Self>) {
         let text = self.queue.remove(ix);
+        let attachments: Vec<_> = text.attachments.iter().map(|a| a.to_agent()).collect();
         match &self.process {
-            Some(p) if p.steer(&text.text) => {
+            Some(p) if p.steer(&text.text, &attachments) => {
                 self.push(ChatItem::User {
                     text: text.text,
                     presentation: text.presentation,
+                    attachments: text.attachments,
                 });
                 self.changed(cx);
                 self.save();
@@ -181,10 +189,10 @@ impl Session {
     }
 
     /// Takes queued message `ix` out of the queue.
-    pub fn unqueue(&mut self, ix: usize, cx: &mut Context<Self>) -> Option<String> {
-        let text = (ix < self.queue.len()).then(|| self.queue.remove(ix));
+    pub fn unqueue(&mut self, ix: usize, cx: &mut Context<Self>) -> Option<QueuedMessage> {
+        let message = (ix < self.queue.len()).then(|| self.queue.remove(ix));
         self.changed(cx);
-        text.map(|message| message.text)
+        message
     }
 
     pub(super) fn dispatch(
@@ -203,7 +211,11 @@ impl Session {
         spawn: &SpawnContext,
         cx: &mut Context<Self>,
     ) {
-        let QueuedMessage { text, presentation } = message;
+        let QueuedMessage {
+            text,
+            presentation,
+            attachments,
+        } = message;
         if self.read_only() {
             return;
         }
@@ -246,7 +258,11 @@ impl Session {
                 .iter()
                 .all(|i| !matches!(i, ChatItem::User { .. }))
         {
-            let first_line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+            let first_attachment = attachments.first().map(|a| a.name()).unwrap_or_default();
+            let first_line = text
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or(&first_attachment);
             let mut title: String = first_line.trim().chars().take(60).collect();
             if first_line.trim().chars().count() > 60 {
                 title.push('…');
@@ -262,13 +278,18 @@ impl Session {
                 }
                 _ => text.clone(),
             };
-            p.send_user_message(&message);
+            let attachments: Vec<_> = attachments.iter().map(|a| a.to_agent()).collect();
+            p.send_user_message(&message, &attachments);
         }
         self.turn_start = Some(self.record.items.len());
         self.push(if implementation {
             ChatItem::ImplementationRequest { text }
         } else {
-            ChatItem::User { text, presentation }
+            ChatItem::User {
+                text,
+                presentation,
+                attachments,
+            }
         });
         self.busy = true;
         self.turn_serial += 1;

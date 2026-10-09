@@ -6,8 +6,10 @@ pub struct CopilotProcess {
 }
 
 impl AgentProcess for CopilotProcess {
-    fn send_user_message(&self, text: &str) {
-        let _ = self.commands.send(Command::Send(text.to_string()));
+    fn send_user_message(&self, text: &str, attachments: &[Attachment]) {
+        let _ = self
+            .commands
+            .send(Command::Send(text.to_string(), attachments.to_vec()));
     }
 
     fn respond_permission(&self, request_id: &str, decision: PermissionDecision) {
