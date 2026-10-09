@@ -45,7 +45,7 @@ pub fn delete_ticket(project: &ProjectRecord, ticket: &Ticket) -> Result<()> {
             .split('\0')
             .next()
             .and_then(|line| line.strip_prefix("worktree "))
-            .is_some_and(|registered| Path::new(registered) == ticket.worktree)
+            .is_some_and(|registered| same_path(Path::new(registered), &ticket.worktree))
     });
     if let Some(entry) = entry {
         ensure!(
@@ -90,4 +90,14 @@ pub fn delete_ticket(project: &ProjectRecord, ticket: &Ticket) -> Result<()> {
     }
     store::delete_session(&ticket.session_id).context("Deleting ticket session")?;
     remove(&ticket.id)
+}
+
+/// Git reports worktrees by their resolved path (e.g. `/private/var` on macOS),
+/// so symlinked prefixes must not hide a registered worktree.
+fn same_path(a: &Path, b: &Path) -> bool {
+    a == b
+        || match (a.canonicalize(), b.canonicalize()) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
 }
