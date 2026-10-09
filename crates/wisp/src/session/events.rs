@@ -330,9 +330,9 @@ impl Session {
     }
 
     fn conversation_reset(&mut self, cx: &mut Context<Self>) {
-        if self.record.assistant_id.is_some() || self.record.ticket_stage.is_some() {
+        if self.record.ticket_stage.is_some() {
             self.info(
-                "Harness context cleared. Full agent history is retained locally.".into(),
+                "Harness context cleared. Ticket history is retained locally.".into(),
                 cx,
             );
             return;
