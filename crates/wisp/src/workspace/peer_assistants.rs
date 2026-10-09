@@ -62,7 +62,7 @@ impl Workspace {
         self.assistants.read(cx).entry_for(id)?.snapshot.as_ref()
     }
 
-    fn assistant_name(&self, session: &Session, cx: &App) -> String {
+    pub(super) fn assistant_name(&self, session: &Session, cx: &App) -> String {
         self.assistant_snapshot(session, cx)
             .map(|s| s.config.name.clone())
             .unwrap_or_else(|| session.record.title.clone())

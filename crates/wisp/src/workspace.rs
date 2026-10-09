@@ -139,6 +139,8 @@ pub struct Workspace {
     markdown_viewers: HashMap<String, Entity<crate::canvas::markdown_viewer::MarkdownViewer>>,
     /// Lets project sessions and assistants list and message their peers.
     peers: Option<crate::peers::PeerServer>,
+    /// Agents' MCP requests waiting for the user, by request id.
+    pending_mcp: HashMap<String, peer_mcp::PendingMcp>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -271,6 +273,7 @@ impl Workspace {
             completion_scroll: ScrollHandle::new(),
             markdown_viewers: HashMap::new(),
             peers: Self::start_peers(cx),
+            pending_mcp: HashMap::new(),
             _subscriptions: subs,
         }
     }
@@ -344,6 +347,11 @@ impl Workspace {
                         }
                         cx.notify();
                     }
+                    SessionEvent::McpDecision {
+                        request_id,
+                        allow,
+                        values,
+                    } => this.mcp_decided(request_id, *allow, values.clone(), cx),
                     SessionEvent::SendQueued => match this.spawn_context(session, cx) {
                         Ok(ctx) => {
                             this.mark_assistant_busy(session, true, cx);
@@ -529,5 +537,6 @@ mod completion;
 mod pickers;
 
 mod peer_assistants;
+mod peer_mcp;
 mod peer_tickets;
 mod peers;

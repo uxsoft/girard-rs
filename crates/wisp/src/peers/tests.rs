@@ -35,6 +35,7 @@ fn echo() -> PeerSender {
                     description,
                 } => json!({ "id": id, "title": title, "description": description }),
                 PeerCall::OpenMarkdown { path } => json!({ "caller": req.caller, "path": path }),
+                PeerCall::Mcp(call) => json!({ "caller": req.caller, "mcp": format!("{call:?}") }),
             };
             req.reply.send(Ok(value)).ok();
         }
@@ -110,7 +111,13 @@ async fn answers_mcp_lifecycle_and_tool_listing() {
             "list_tickets",
             "create_ticket",
             "edit_ticket",
-            "open_markdown"
+            "open_markdown",
+            "list_mcp_servers",
+            "create_mcp_server",
+            "update_mcp_server",
+            "delete_mcp_server",
+            "request_mcp_secrets",
+            "test_mcp_server",
         ]
     );
 
@@ -249,7 +256,13 @@ async fn leaves_out_disabled_tool_groups() {
             "list_tickets",
             "create_ticket",
             "edit_ticket",
-            "open_markdown"
+            "open_markdown",
+            "list_mcp_servers",
+            "create_mcp_server",
+            "update_mcp_server",
+            "delete_mcp_server",
+            "request_mcp_secrets",
+            "test_mcp_server",
         ]
     );
 
@@ -274,7 +287,7 @@ async fn leaves_out_disabled_tool_groups() {
         .unwrap();
     assert!(listed["result"].get("isError").is_none());
 
-    let all_off = disabling(&["intercom", "tickets", "canvas"]);
+    let all_off = disabling(&["intercom", "tickets", "canvas", "mcp"]);
     let list = handle_rpc(
         call(5, "tools/list", json!({})),
         "me",
@@ -317,7 +330,7 @@ async fn ticket_tools_turn_off_apart_from_intercom() {
     .unwrap();
     assert_eq!(create["result"]["isError"], true);
 
-    let intercom_off = disabling(&["intercom", "create_ticket", "canvas"]);
+    let intercom_off = disabling(&["intercom", "create_ticket", "canvas", "mcp"]);
     let init = handle_rpc(
         call(3, "initialize", json!({})),
         "me",
@@ -419,9 +432,10 @@ async fn assistants_get_only_their_own_tools() {
     };
     let list = rpc(call(1, "tools/list", json!({})), none()).await;
     assert_eq!(
-        tool_names(&list),
+        tool_names(&list)[..3],
         ["list_assistants", "send_assistant_message", "open_markdown"]
     );
+    assert_eq!(tool_names(&list)[3..], *mcp_tools::TOOLS);
     let init = rpc(call(2, "initialize", json!({})), none()).await;
     let text = init["result"]["instructions"].as_str().unwrap();
     assert!(text.contains("persistent assistants") && text.contains("send_assistant_message"));
@@ -487,8 +501,9 @@ async fn assistant_intercom_turns_off_apart_from_project_tools() {
     )
     .await
     .unwrap();
-    // The canvas is a group of its own.
-    assert_eq!(tool_names(&assistant_list), ["open_markdown"]);
+    // The canvas and MCP servers are groups of their own.
+    assert_eq!(tool_names(&assistant_list)[0], "open_markdown");
+    assert_eq!(tool_names(&assistant_list)[1..], *mcp_tools::TOOLS);
     let project_list = handle_rpc(
         call(2, "tools/list", json!({})),
         "s1",
@@ -498,7 +513,7 @@ async fn assistant_intercom_turns_off_apart_from_project_tools() {
     )
     .await
     .unwrap();
-    assert_eq!(tool_names(&project_list).len(), 6);
+    assert_eq!(tool_names(&project_list).len(), 12);
     let refused = handle_rpc(
         call(3, "tools/call", json!({ "name": "list_assistants" })),
         "a1",
@@ -513,7 +528,7 @@ async fn assistant_intercom_turns_off_apart_from_project_tools() {
         "This tool is turned off in Wisp settings."
     );
 
-    let project_off = disabling(&["intercom", "tickets", "canvas"]);
+    let project_off = disabling(&["intercom", "tickets", "canvas", "mcp"]);
     assert_eq!(
         enabled_tools(&project_off.read().unwrap(), Scope::Project),
         Vec::<&str>::new()
@@ -617,6 +632,217 @@ async fn forwards_and_checks_open_markdown() {
     .await
     .unwrap();
     assert!(from_assistant["result"].get("isError").is_none());
+}
+
+async fn call_tool(name: &str, args: Value, scope: Scope, tx: &PeerSender) -> Value {
+    handle_rpc(
+        call(1, "tools/call", json!({ "name": name, "arguments": args })),
+        "me",
+        scope,
+        tx,
+        &none(),
+    )
+    .await
+    .unwrap()["result"]
+        .clone()
+}
+
+#[tokio::test]
+async fn mcp_tools_reach_both_scopes_and_turn_off_together() {
+    let tx = echo();
+    for scope in [Scope::Project, Scope::Assistants] {
+        let list = handle_rpc(call(1, "tools/list", json!({})), "me", scope, &tx, &none())
+            .await
+            .unwrap();
+        assert!(
+            mcp_tools::TOOLS
+                .iter()
+                .all(|t| tool_names(&list).contains(t))
+        );
+        let init = handle_rpc(call(2, "initialize", json!({})), "me", scope, &tx, &none())
+            .await
+            .unwrap();
+        let text = init["result"]["instructions"].as_str().unwrap();
+        assert!(text.contains("request_mcp_secrets") && text.contains("never see the values"));
+
+        let off = disabling(&["mcp"]);
+        let list = handle_rpc(call(3, "tools/list", json!({})), "me", scope, &tx, &off)
+            .await
+            .unwrap();
+        assert!(!tool_names(&list).iter().any(|t| t.contains("mcp")));
+        let refused = handle_rpc(
+            call(4, "tools/call", json!({ "name": "list_mcp_servers" })),
+            "me",
+            scope,
+            &tx,
+            &off,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            refused["result"]["content"][0]["text"],
+            "This tool is turned off in Wisp settings."
+        );
+    }
+    let schema = handle_rpc(
+        call(5, "tools/list", json!({})),
+        "me",
+        Scope::Project,
+        &tx,
+        &none(),
+    )
+    .await
+    .unwrap();
+    let create = schema["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "create_mcp_server")
+        .unwrap();
+    assert_eq!(create["inputSchema"]["required"], json!(["name", "kind"]));
+    assert!(create["inputSchema"]["properties"]["secret_names"].is_object());
+}
+
+#[tokio::test]
+async fn parses_and_checks_mcp_calls() {
+    let tx = echo();
+    let forwarded = |result: &Value| {
+        let text = result["content"][0]["text"].as_str().unwrap();
+        serde_json::from_str::<Value>(text).unwrap()["mcp"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let created = call_tool(
+        "create_mcp_server",
+        json!({ "name": " GitHub ", "kind": "stdio", "command": "npx",
+                "args": ["-y", "github"], "secret_names": ["GITHUB_TOKEN", "GITHUB_TOKEN"] }),
+        Scope::Project,
+        &tx,
+    )
+    .await;
+    assert_eq!(
+        forwarded(&created),
+        format!(
+            "{:?}",
+            McpCall::Create {
+                id: None,
+                change: McpChange {
+                    name: Some("GitHub".into()),
+                    kind: Some(crate::mcp::McpKind::Stdio),
+                    command: Some("npx".into()),
+                    args: Some(vec!["-y".into(), "github".into()]),
+                    secret_names: Some(vec!["GITHUB_TOKEN".into()]),
+                    ..Default::default()
+                },
+            }
+        )
+    );
+    let secrets = call_tool(
+        "request_mcp_secrets",
+        json!({ "id": "github" }),
+        Scope::Assistants,
+        &tx,
+    )
+    .await;
+    assert!(secrets.get("isError").is_none(), "{secrets}");
+
+    for (name, args, error) in [
+        (
+            "create_mcp_server",
+            json!({ "name": "x" }),
+            "`kind` is required",
+        ),
+        (
+            "create_mcp_server",
+            json!({ "name": "x", "kind": "stdio" }),
+            "needs a `command`",
+        ),
+        (
+            "create_mcp_server",
+            json!({ "name": "x", "kind": "http", "url": "ftp://x" }),
+            "must start with https://",
+        ),
+        (
+            "create_mcp_server",
+            json!({ "name": "x", "kind": "sse", "url": "https://x" }),
+            "`kind` must be",
+        ),
+        (
+            "create_mcp_server",
+            json!({ "name": "x", "kind": "stdio", "command": "x",
+                    "secret_names": ["GITHUB_TOKEN=ghp_123"] }),
+            "holds names, not values",
+        ),
+        (
+            "create_mcp_server",
+            json!({ "name": "x", "kind": "stdio", "command": "x", "args": [1] }),
+            "list of text",
+        ),
+        (
+            "create_mcp_server",
+            json!({ "id": "git hub", "name": "x", "kind": "stdio", "command": "x" }),
+            "`id` may only hold",
+        ),
+        (
+            "update_mcp_server",
+            json!({ "id": "x", "reason": "tidy" }),
+            "at least one field",
+        ),
+        ("update_mcp_server", json!({ "enabled": false }), "`id`"),
+        (
+            "update_mcp_server",
+            json!({ "id": "x", "enabled": "no" }),
+            "true or false",
+        ),
+        ("delete_mcp_server", json!({}), "`id`"),
+        (
+            "request_mcp_secrets",
+            json!({ "id": "x", "names": "TOKEN" }),
+            "list of names",
+        ),
+        ("test_mcp_server", json!({ "id": "" }), "cannot be empty"),
+    ] {
+        let result = call_tool(name, args.clone(), Scope::Project, &tx).await;
+        assert_eq!(result["isError"], true, "{name} {args}");
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(error), "{name} {args}: {text}");
+    }
+}
+
+#[tokio::test]
+async fn approval_calls_wait_for_the_answer() {
+    let (tx, mut rx) = mpsc::unbounded::<PeerRequest>();
+    let pending = tokio::spawn(async move {
+        call_tool(
+            "delete_mcp_server",
+            json!({ "id": "github" }),
+            Scope::Project,
+            &tx,
+        )
+        .await
+    });
+    let request = rx.next().await.unwrap();
+    assert_eq!(
+        request.call,
+        PeerCall::Mcp(McpCall::Delete {
+            id: "github".into(),
+            reason: None
+        })
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!pending.is_finished());
+    request
+        .reply
+        .send(Ok(json!({ "status": "approved" })))
+        .unwrap();
+    let result = pending.await.unwrap();
+    assert!(
+        result["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("approved")
+    );
 }
 
 #[test]

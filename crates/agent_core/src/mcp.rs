@@ -9,6 +9,9 @@
 pub struct McpServer {
     pub name: String,
     pub transport: McpTransport,
+    /// How long the harness should wait for one tool call, when longer than
+    /// its default: some tools wait for the user to answer.
+    pub tool_timeout_secs: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -105,6 +108,7 @@ mod tests {
                 url: "https://x".into(),
                 headers: vec![],
             },
+            tool_timeout_secs: None,
         };
         assert_eq!(s("My Server!").key(), "my_server_");
         assert_eq!(

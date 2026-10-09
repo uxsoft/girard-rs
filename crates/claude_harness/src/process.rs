@@ -166,6 +166,16 @@ pub fn mcp_config(servers: &[McpServer]) -> Value {
     json!({ "mcpServers": entries })
 }
 
+/// Claude Code's `MCP_TOOL_TIMEOUT` in milliseconds: the longest tool-call
+/// timeout any of `servers` asks for. Claude Code has one for all servers.
+pub fn mcp_tool_timeout_ms(servers: &[McpServer]) -> Option<u64> {
+    servers
+        .iter()
+        .filter_map(|s| s.tool_timeout_secs)
+        .max()
+        .map(|secs| secs.saturating_mul(1000))
+}
+
 /// Writes `body` to a new file in `dir` only the user can read.
 fn write_private_file(dir: &Path, prefix: &str, body: &Value) -> Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
@@ -258,6 +268,9 @@ impl ClaudeProcess {
         }
         for (ix, server) in opts.mcp_servers.iter().enumerate() {
             cmd.envs(server.secret_env(ix));
+        }
+        if let Some(ms) = mcp_tool_timeout_ms(&opts.mcp_servers) {
+            cmd.env("MCP_TOOL_TIMEOUT", ms.to_string());
         }
 
         let mut child = cmd
@@ -464,6 +477,7 @@ mod tests {
                     args: vec!["-y".into(), "@x/github".into()],
                     env: vec![("GITHUB_TOKEN".into(), "ghp_secret".into())],
                 },
+                tool_timeout_secs: None,
             },
             McpServer {
                 name: "docs".into(),
@@ -471,6 +485,7 @@ mod tests {
                     url: "https://mcp.example.com".into(),
                     headers: vec![("Authorization".into(), "Bearer tok_secret".into())],
                 },
+                tool_timeout_secs: Some(3600),
             },
         ];
         let config = super::mcp_config(&servers);
@@ -484,6 +499,8 @@ mod tests {
             }})
         );
         assert!(!config.to_string().contains("secret"));
+        assert_eq!(super::mcp_tool_timeout_ms(&servers), Some(3_600_000));
+        assert_eq!(super::mcp_tool_timeout_ms(&servers[..1]), None);
         assert_eq!(
             servers[1].secret_env(1),
             [(

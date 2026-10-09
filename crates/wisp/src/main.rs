@@ -19,6 +19,8 @@ mod kanban;
 mod launch;
 mod markdown;
 mod mcp;
+mod mcp_card;
+mod mcp_probe;
 mod mcp_settings;
 mod peers;
 mod plan_text;

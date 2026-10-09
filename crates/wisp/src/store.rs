@@ -87,6 +87,14 @@ pub enum ChatItem {
         answers: Vec<Option<String>>,
         decision: Decision,
     },
+    /// An agent's change to MCP servers, or its request for secret values,
+    /// waiting for the user. `request` is a [`crate::mcp_card::McpRequestView`];
+    /// it holds secret names, never their values.
+    McpRequest {
+        request_id: String,
+        request: Value,
+        decision: Decision,
+    },
     Result {
         is_error: bool,
         duration_ms: u64,
@@ -485,6 +493,7 @@ pub fn load_sessions() -> Vec<SessionRecord> {
                             ChatItem::Permission { decision, .. }
                             | ChatItem::Plan { decision, .. }
                             | ChatItem::Question { decision, .. }
+                            | ChatItem::McpRequest { decision, .. }
                                 if *decision == Decision::Pending =>
                             {
                                 *decision = Decision::Cancelled

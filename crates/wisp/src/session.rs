@@ -72,6 +72,13 @@ pub enum SessionEvent {
     /// The turn ended and the next queued message should be sent.
     SendQueued,
     TurnFinished,
+    /// The user answered an MCP request card. `values` are the secret values
+    /// typed into it, held only in memory on their way to the keychain.
+    McpDecision {
+        request_id: String,
+        allow: bool,
+        values: Vec<(String, String)>,
+    },
 }
 
 /// How [`Session::deliver`] got a message to the agent.
@@ -273,6 +280,9 @@ impl Session {
                     } | ChatItem::Permission {
                         decision: Decision::Pending,
                         ..
+                    } | ChatItem::McpRequest {
+                        decision: Decision::Pending,
+                        ..
                     }
                 )
             })
@@ -383,6 +393,9 @@ impl Session {
                 } | ChatItem::Question {
                     decision: Decision::Pending,
                     ..
+                } | ChatItem::McpRequest {
+                    decision: Decision::Pending,
+                    ..
                 }
             )
         })
@@ -409,7 +422,8 @@ impl Session {
         for (ix, item) in self.record.items.iter_mut().enumerate() {
             if let ChatItem::Permission { decision, .. }
             | ChatItem::Plan { decision, .. }
-            | ChatItem::Question { decision, .. } = item
+            | ChatItem::Question { decision, .. }
+            | ChatItem::McpRequest { decision, .. } = item
                 && *decision == Decision::Pending
             {
                 *decision = Decision::Cancelled;

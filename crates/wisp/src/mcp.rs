@@ -251,50 +251,71 @@ impl McpHub {
             .iter()
             .filter(|s| s.enabled && !excluded.contains(&s.id))
         {
-            let values = match self.values.get(&s.id) {
-                Some(Ok(values)) => values,
-                Some(Err(err)) => {
-                    skipped.push(format!("MCP server {} left out: {err}", s.name));
-                    continue;
-                }
-                None if s.value_names.is_empty() => &Values::new(),
-                None => {
-                    skipped.push(format!(
-                        "MCP server {} left out: its values are still loading from the keychain",
-                        s.name
-                    ));
-                    continue;
-                }
-            };
-            if s.value_names.iter().any(|name| !values.contains_key(name)) {
-                skipped.push(format!(
-                    "MCP server {} left out: enter its secret values in Settings.",
-                    s.name
-                ));
-                continue;
+            match self.resolve(s) {
+                Ok(server) => servers.push(server),
+                Err(why) => skipped.push(format!("MCP server {} left out: {why}", s.name)),
             }
-            let values: Vec<(String, String)> = s
-                .value_names
-                .iter()
-                .map(|name| (name.clone(), values.get(name).cloned().unwrap_or_default()))
-                .collect();
-            let transport = match s.kind {
-                McpKind::Stdio => McpTransport::Stdio {
-                    command: s.command.clone(),
-                    args: s.args.clone(),
-                    env: values,
-                },
-                McpKind::Http => McpTransport::Http {
-                    url: s.url.clone(),
-                    headers: values,
-                },
-            };
-            servers.push(McpServer {
-                name: s.id.clone(),
-                transport,
-            });
         }
         (servers, skipped)
+    }
+
+    /// Server `id` with its secret values, enabled or not, or why it can't
+    /// be started.
+    pub fn resolve_one(&self, id: &str) -> Result<McpServer, String> {
+        let s = self.server(id).ok_or("No such MCP server.")?;
+        self.resolve(s)
+    }
+
+    fn resolve(&self, s: &McpServerConfig) -> Result<McpServer, String> {
+        let values = match self.values.get(&s.id) {
+            Some(Ok(values)) => values,
+            Some(Err(err)) => return Err(err.clone()),
+            None if s.value_names.is_empty() => &Values::new(),
+            None => return Err("its values are still loading from the keychain".into()),
+        };
+        if s.value_names.iter().any(|name| !values.contains_key(name)) {
+            return Err("enter its secret values in Settings.".into());
+        }
+        let values: Vec<(String, String)> = s
+            .value_names
+            .iter()
+            .map(|name| (name.clone(), values.get(name).cloned().unwrap_or_default()))
+            .collect();
+        let transport = match s.kind {
+            McpKind::Stdio => McpTransport::Stdio {
+                command: s.command.clone(),
+                args: s.args.clone(),
+                env: values,
+            },
+            McpKind::Http => McpTransport::Http {
+                url: s.url.clone(),
+                headers: values,
+            },
+        };
+        Ok(McpServer {
+            name: s.id.clone(),
+            transport,
+            tool_timeout_secs: None,
+        })
+    }
+
+    /// Which of server `id`'s value names have a stored value; `None` while
+    /// they are loading or couldn't be read.
+    pub fn stored_names(&self, id: &str) -> Option<Vec<String>> {
+        let values = match self.values.get(id) {
+            Some(Ok(values)) => values,
+            Some(Err(_)) => return None,
+            None if self.loaded => return Some(Vec::new()),
+            None => return None,
+        };
+        Some(
+            self.server(id)?
+                .value_names
+                .iter()
+                .filter(|name| values.contains_key(*name))
+                .cloned()
+                .collect(),
+        )
     }
 
     /// Adds (`id` = `None`) or updates a server. The keychain is written in
@@ -390,7 +411,7 @@ impl McpHub {
             .with_context(|| format!("saving {}", self.path.display()))
     }
 
-    fn new_id(&self, name: &str) -> String {
+    pub(crate) fn new_id(&self, name: &str) -> String {
         let slug = name
             .to_lowercase()
             .split(|c: char| !c.is_ascii_alphanumeric())

@@ -590,7 +590,7 @@ fn persistent_assistant_context_resume_and_history_work_for_every_harness(cx: &m
         record.harness_session_id = Some("existing-conversation".into());
         let session = cx.new(|cx| Session::new(record, cx));
         let spawn = SpawnContext { effort: None, harness: Arc::new(FakeHarness(kind, observed.clone())), binding: Binding::Native, env: Vec::new(),
-            mcp_servers: vec![McpServer { name: "docs".into(), transport: McpTransport::Stdio { command: "docs".into(), args: Vec::new(), env: Vec::new() } }],
+            mcp_servers: vec![McpServer { name: "docs".into(), transport: McpTransport::Stdio { command: "docs".into(), args: Vec::new(), env: Vec::new() }, tool_timeout_secs: None }],
             mcp_skipped: Vec::new(), agent_context: Some("Name: Archivist\nInstructions: Check dates\nSkills: skills/research/SKILL.md\nMemory: memory/index.md".into()) };
         session.update(cx, |s, cx| {
             s.send("Remember my preference".into(), &spawn, cx);

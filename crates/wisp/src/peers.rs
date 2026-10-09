@@ -1,7 +1,7 @@
 //! A loopback MCP server through which agents see the other sessions of
 //! their project, message them, and work with the project's Kanban tickets,
 //! through which assistants see and message each other, and through which
-//! both show files in the canvas.
+//! both show files in the canvas and manage MCP servers.
 //! Each session reaches it at its own URL,
 //! so a call always knows which session made it.
 
@@ -23,6 +23,9 @@ use serde_json::{Value, json};
 
 use crate::kanban::Stage;
 
+mod mcp_tools;
+pub use mcp_tools::{McpCall, McpChange};
+
 /// The MCP server's name, as agents see it in tool names.
 pub const SERVER_NAME: &str = "wisp";
 /// Longest message `send_message` accepts, in characters.
@@ -33,6 +36,13 @@ pub const MAX_TITLE_CHARS: usize = 200;
 pub const MAX_DESCRIPTION_CHARS: usize = 20_000;
 /// Longest path `open_markdown` accepts, in characters.
 pub const MAX_PATH_CHARS: usize = 4096;
+
+/// How long harnesses wait for one of Wisp's tool calls. Some wait for the
+/// user, who gets [`DECISION_TIMEOUT`] to answer.
+pub const TOOL_TIMEOUT_SECS: u64 = 60 * 60;
+/// How long a tool call waits for the user's answer, a little under
+/// [`TOOL_TIMEOUT_SECS`] so the harness gets the outcome.
+pub const DECISION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(55 * 60);
 
 const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -55,7 +65,7 @@ pub struct ToolGroup {
     pub tools: &'static [&'static str],
 }
 
-pub const TOOL_GROUPS: [ToolGroup; 4] = [
+pub const TOOL_GROUPS: [ToolGroup; 5] = [
     ToolGroup {
         id: "intercom",
         name: "Agent Intercom",
@@ -85,6 +95,14 @@ Moving tickets stays with you.",
 viewer.",
         scopes: &[Scope::Project, Scope::Assistants],
         tools: &["open_markdown"],
+    },
+    ToolGroup {
+        id: "mcp",
+        name: "MCP Servers",
+        description: "Let agents add, change, remove and test MCP servers, and ask you for \
+secret values. Every change needs your approval; agents never see secret values.",
+        scopes: &[Scope::Project, Scope::Assistants],
+        tools: mcp_tools::TOOLS,
     },
 ];
 
@@ -178,6 +196,9 @@ plan or document, in Wisp's canvas next to the conversation."
                 .into(),
         );
     }
+    if mcp_tools::TOOLS.iter().any(|t| tools.contains(t)) {
+        parts.push(mcp_tools::INSTRUCTIONS.into());
+    }
     parts.join(" ")
 }
 
@@ -207,6 +228,8 @@ pub enum PeerCall {
     OpenMarkdown {
         path: String,
     },
+    /// One of the MCP Servers tools, for the caller's own MCP servers.
+    Mcp(McpCall),
 }
 
 pub struct PeerRequest {
@@ -264,6 +287,7 @@ impl PeerServer {
                 url: format!("{}/{path}/{session_id}", self.base_url),
                 headers: vec![("Authorization".into(), format!("Bearer {}", self.secret))],
             },
+            tool_timeout_secs: Some(TOOL_TIMEOUT_SECS),
         }
     }
 }
@@ -454,7 +478,7 @@ pub fn tool_description(name: &str) -> &'static str {
     fences) and LaTeX math ($…$ inline, $$…$$ blocks), and reloads as the file changes. Use it \
     for reports, plans or documents you wrote for the user."
         }
-        _ => "",
+        _ => mcp_tools::description(name),
     }
 }
 
@@ -520,7 +544,7 @@ fn tool_definition(name: &str) -> Value {
             },
             "required": ["path"],
         }),
-        _ => json!({ "type": "object", "properties": {} }),
+        _ => mcp_tools::input_schema(name),
     };
     json!({
         "name": name,
@@ -610,7 +634,7 @@ fn parse_call(name: &str, args: &Value) -> Result<PeerCall, String> {
         "open_markdown" => Ok(PeerCall::OpenMarkdown {
             path: text_arg(args, "path", MAX_PATH_CHARS)?.ok_or("`path` is required.")?,
         }),
-        _ => Err(format!("Unknown tool: {name}")),
+        _ => mcp_tools::parse(name, args).map(PeerCall::Mcp),
     }
 }
 
