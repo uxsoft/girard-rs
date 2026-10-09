@@ -41,6 +41,13 @@ fn echo() -> PeerSender {
                     description,
                     body,
                 } => json!({ "name": name, "description": description, "body": body }),
+                PeerCall::ScheduleWakeup {
+                    at,
+                    in_minutes,
+                    message,
+                } => json!({ "at": at, "in_minutes": in_minutes, "message": message }),
+                PeerCall::ListWakeups => json!("list_wakeups"),
+                PeerCall::CancelWakeup { id } => json!({ "cancel": id }),
             };
             req.reply.send(Ok(value)).ok();
         }
@@ -118,7 +125,10 @@ async fn answers_mcp_lifecycle_and_tool_listing() {
             "edit_ticket",
             "open_markdown",
             "list_skills",
-            "save_skill"
+            "save_skill",
+            "schedule_wakeup",
+            "list_wakeups",
+            "cancel_wakeup"
         ]
     );
 
@@ -259,7 +269,10 @@ async fn leaves_out_disabled_tool_groups() {
             "edit_ticket",
             "open_markdown",
             "list_skills",
-            "save_skill"
+            "save_skill",
+            "schedule_wakeup",
+            "list_wakeups",
+            "cancel_wakeup"
         ]
     );
 
@@ -284,7 +297,7 @@ async fn leaves_out_disabled_tool_groups() {
         .unwrap();
     assert!(listed["result"].get("isError").is_none());
 
-    let all_off = disabling(&["intercom", "tickets", "canvas", "skills"]);
+    let all_off = disabling(&["intercom", "tickets", "canvas", "skills", "wakeups"]);
     let list = handle_rpc(
         call(5, "tools/list", json!({})),
         "me",
@@ -327,7 +340,7 @@ async fn ticket_tools_turn_off_apart_from_intercom() {
     .unwrap();
     assert_eq!(create["result"]["isError"], true);
 
-    let intercom_off = disabling(&["intercom", "create_ticket", "canvas", "skills"]);
+    let intercom_off = disabling(&["intercom", "create_ticket", "canvas", "skills", "wakeups"]);
     let init = handle_rpc(
         call(3, "initialize", json!({})),
         "me",
@@ -435,7 +448,10 @@ async fn assistants_get_only_their_own_tools() {
             "send_assistant_message",
             "open_markdown",
             "list_skills",
-            "save_skill"
+            "save_skill",
+            "schedule_wakeup",
+            "list_wakeups",
+            "cancel_wakeup"
         ]
     );
     let init = rpc(call(2, "initialize", json!({})), none()).await;
@@ -503,10 +519,17 @@ async fn assistant_intercom_turns_off_apart_from_project_tools() {
     )
     .await
     .unwrap();
-    // The canvas and skills are groups of their own.
+    // The canvas, skills and wake-up calls are groups of their own.
     assert_eq!(
         tool_names(&assistant_list),
-        ["open_markdown", "list_skills", "save_skill"]
+        [
+            "open_markdown",
+            "list_skills",
+            "save_skill",
+            "schedule_wakeup",
+            "list_wakeups",
+            "cancel_wakeup"
+        ]
     );
     let project_list = handle_rpc(
         call(2, "tools/list", json!({})),
@@ -517,7 +540,7 @@ async fn assistant_intercom_turns_off_apart_from_project_tools() {
     )
     .await
     .unwrap();
-    assert_eq!(tool_names(&project_list).len(), 8);
+    assert_eq!(tool_names(&project_list).len(), 11);
     let refused = handle_rpc(
         call(3, "tools/call", json!({ "name": "list_assistants" })),
         "a1",
@@ -532,7 +555,7 @@ async fn assistant_intercom_turns_off_apart_from_project_tools() {
         "This tool is turned off in Wisp settings."
     );
 
-    let project_off = disabling(&["intercom", "tickets", "canvas", "skills"]);
+    let project_off = disabling(&["intercom", "tickets", "canvas", "skills", "wakeups"]);
     assert_eq!(
         enabled_tools(&project_off.read().unwrap(), Scope::Project),
         Vec::<&str>::new()
@@ -646,7 +669,10 @@ async fn forwards_and_checks_skill_calls() {
             .await
             .unwrap();
         let names = tool_names(&list);
-        assert!(names.ends_with(&["list_skills", "save_skill"]), "{names:?}");
+        assert!(
+            names.windows(2).any(|w| w == ["list_skills", "save_skill"]),
+            "{names:?}"
+        );
         let init = handle_rpc(call(2, "initialize", json!({})), "me", scope, &tx, &none())
             .await
             .unwrap();
@@ -719,6 +745,111 @@ fn strips_only_the_wisp_header() {
     );
     assert_eq!(message_body(&format!("{from_assistant}\nHello")), "Hello");
     assert_eq!(message_header(Sender::Wisp), "[Wisp message from Wisp]");
+    let wakeup = format!("{}\nCheck HR.", message_header(Sender::Wakeup));
+    assert_eq!(message_body(&wakeup), "Check HR.");
     assert_eq!(excerpt("abcdef", 3), "abc…");
     assert_eq!(excerpt(" ab ", 3), "ab");
+}
+
+#[tokio::test]
+async fn forwards_and_checks_wakeup_calls() {
+    let tx = echo();
+    let tool = |name: &str, args: Value, scope: Scope, disabled: DisabledTools| {
+        let tx = tx.clone();
+        let message = call(1, "tools/call", json!({ "name": name, "arguments": args }));
+        async move {
+            handle_rpc(message, "me", scope, &tx, &disabled)
+                .await
+                .unwrap()
+        }
+    };
+    let text = |reply: &Value| {
+        serde_json::from_str::<Value>(reply["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap()
+    };
+
+    let at = tool(
+        "schedule_wakeup",
+        json!({ "at": " 2026-10-10T09:00 ", "message": " Check HR. " }),
+        Scope::Project,
+        none(),
+    )
+    .await;
+    assert_eq!(
+        text(&at),
+        json!({ "at": "2026-10-10T09:00", "in_minutes": null, "message": "Check HR." })
+    );
+    let later = tool(
+        "schedule_wakeup",
+        json!({ "in_minutes": 90, "message": "Later" }),
+        Scope::Project,
+        none(),
+    )
+    .await;
+    assert_eq!(text(&later)["in_minutes"], 90);
+    let listed = tool("list_wakeups", json!({}), Scope::Project, none()).await;
+    assert_eq!(text(&listed), json!("list_wakeups"));
+    let cancelled = tool(
+        "cancel_wakeup",
+        json!({ "id": "w1" }),
+        Scope::Project,
+        none(),
+    )
+    .await;
+    assert_eq!(text(&cancelled), json!({ "cancel": "w1" }));
+
+    // Assistants have them too.
+    let from_assistant = tool(
+        "schedule_wakeup",
+        json!({ "in_minutes": 5, "message": "Hi" }),
+        Scope::Assistants,
+        none(),
+    )
+    .await;
+    assert!(from_assistant["result"].get("isError").is_none());
+
+    for args in [
+        json!({ "message": "No time" }),
+        json!({ "at": "2026-10-10T09:00", "in_minutes": 5, "message": "Both" }),
+        json!({ "in_minutes": 0, "message": "Now" }),
+        json!({ "in_minutes": -5, "message": "Past" }),
+        json!({ "in_minutes": "5", "message": "Text" }),
+        json!({ "in_minutes": 5 }),
+        json!({ "in_minutes": 5, "message": "  " }),
+        json!({ "in_minutes": 5, "message": "x".repeat(MAX_MESSAGE_CHARS + 1) }),
+    ] {
+        let bad = tool("schedule_wakeup", args.clone(), Scope::Project, none()).await;
+        assert_eq!(bad["result"]["isError"], true, "{args}");
+    }
+    let no_id = tool("cancel_wakeup", json!({}), Scope::Project, none()).await;
+    assert_eq!(no_id["result"]["isError"], true);
+
+    let off = tool(
+        "list_wakeups",
+        json!({}),
+        Scope::Assistants,
+        disabling(&["wakeups"]),
+    )
+    .await;
+    assert_eq!(
+        off["result"]["content"][0]["text"],
+        "This tool is turned off in Wisp settings."
+    );
+    let init = handle_rpc(
+        call(2, "initialize", json!({})),
+        "me",
+        Scope::Assistants,
+        &tx,
+        &disabling(&["assistant_intercom", "canvas", "skills"]),
+    )
+    .await
+    .unwrap();
+    let instructions = init["result"]["instructions"].as_str().unwrap();
+    assert!(
+        instructions.starts_with("Use schedule_wakeup to have Wisp message you again")
+            && instructions.contains("list_wakeups")
+            && instructions.contains("cancel_wakeup")
+            && instructions.contains("in the user's time zone"),
+        "{instructions}"
+    );
 }

@@ -36,6 +36,8 @@ pub enum ChatPresentation {
     SessionMessage {
         from: String,
     },
+    /// A wake-up call the session scheduled for itself.
+    WakeupCall,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
