@@ -7,6 +7,7 @@ use gpui_kit::component::{
     button::ButtonVariants as _,
     h_flex,
     input::{Input, InputEvent, InputState},
+    spinner::Spinner,
     switch::Switch,
     v_flex,
 };
@@ -14,7 +15,7 @@ use gpui_kit::component::{Disableable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::mcp::{McpDraft, McpHub, McpKind, McpServerConfig};
+use crate::mcp::{McpCheck, McpDraft, McpHub, McpKind, McpServerConfig};
 
 /// A warning when secrets only last until reboot: Linux without a Secret
 /// Service (GNOME Keyring, or KWallet with its Secret Service enabled) or
@@ -45,6 +46,56 @@ pub fn keychain_warning(theme: &Theme) -> Option<AnyElement> {
             ))
             .into_any_element(),
     )
+}
+
+/// Whether server `s` works, as far as Wisp can tell.
+pub fn status_line(hub: &McpHub, s: &McpServerConfig, theme: &Theme, cx: &App) -> AnyElement {
+    let muted = theme.muted_foreground;
+    let (label, color): (SharedString, _) = if !s.enabled {
+        ("Not started · disabled".into(), muted)
+    } else if !hub.ready() && !s.value_names.is_empty() {
+        ("Waiting for keychain…".into(), muted)
+    } else if let Some(problem) = hub.problem(&s.id) {
+        (format!("Not started · {problem}").into(), theme.danger)
+    } else {
+        match hub.check(s, cx) {
+            // Not checked yet: a check starts on the next frame.
+            None | Some(McpCheck::Checking) => {
+                return h_flex()
+                    .gap_1p5()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(Spinner::new().xsmall())
+                    .child("Checking…")
+                    .into_any_element();
+            }
+            Some(McpCheck::Connected { tools: 1 }) => ("Connected · 1 tool".into(), theme.success),
+            Some(McpCheck::Connected { tools }) => {
+                (format!("Connected · {tools} tools").into(), theme.success)
+            }
+            Some(McpCheck::NeedsAuth) => (
+                "Needs sign-in — Wisp can't check servers that use OAuth".into(),
+                theme.warning,
+            ),
+            Some(McpCheck::Failed(err)) => (format!("Failed · {err}").into(), theme.danger),
+        }
+    };
+    h_flex()
+        .gap_1p5()
+        .items_start()
+        .text_xs()
+        .text_color(color)
+        // Level with the first line when the text wraps.
+        .child(
+            div()
+                .mt(px(5.))
+                .size_1p5()
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(color),
+        )
+        .child(div().min_w_0().whitespace_normal().child(label))
+        .into_any_element()
 }
 
 /// One env var (stdio) or header (HTTP) in the form.
@@ -85,11 +136,13 @@ pub struct McpSettings {
 impl McpSettings {
     pub fn new(hub: Entity<McpHub>, cx: &mut Context<Self>) -> Self {
         let observe = cx.observe(&hub, |_, _, cx| cx.notify());
+        let checks = hub.read(cx).checks().clone();
+        let observe_checks = cx.observe(&checks, |_, _, cx| cx.notify());
         Self {
             hub,
             form: None,
             read_only: false,
-            _subscriptions: vec![observe],
+            _subscriptions: vec![observe, observe_checks],
         }
     }
 
@@ -341,8 +394,11 @@ impl McpSettings {
     ) -> AnyElement {
         let id = s.id.clone();
         let btn = |suffix: &str| SharedString::from(format!("mcp-{suffix}-{id}"));
-        let problem = self.hub.read(cx).problem(&s.id);
-        let (toggle_id, edit_id, remove_id) = (id.clone(), id.clone(), id.clone());
+        let hub = self.hub.read(cx);
+        let status = status_line(hub, s, theme, cx);
+        let checking = hub.check(s, cx) == Some(McpCheck::Checking);
+        let (toggle_id, recheck_id, edit_id, remove_id) =
+            (id.clone(), id.clone(), id.clone(), id.clone());
         h_flex()
             .gap_3()
             .p_3()
@@ -380,9 +436,7 @@ impl McpSettings {
                                 .child(s.value_names.join(", ")),
                         )
                     })
-                    .when_some(problem, |d, problem| {
-                        d.child(div().text_xs().text_color(theme.danger).child(problem))
-                    }),
+                    .child(status),
             )
             .child(
                 h_flex()
@@ -398,6 +452,19 @@ impl McpSettings {
                                     .update(cx, |h, cx| h.set_enabled(&toggle_id, *checked, cx))
                             })),
                     )
+                    .when(s.enabled, |d| {
+                        d.child(
+                            crate::design::compact_button(btn("recheck"))
+                                .icon(IconName::RefreshCw)
+                                .xsmall()
+                                .ghost()
+                                .tooltip("Check again")
+                                .disabled(busy || checking)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.hub.update(cx, |h, cx| h.recheck(&recheck_id, cx))
+                                })),
+                        )
+                    })
                     .child(
                         crate::design::compact_button(btn("edit"))
                             .label("Edit")
@@ -582,13 +649,18 @@ impl McpSettings {
 impl Render for McpSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        if self.hub.read(cx).has_unchecked(cx) {
+            let hub = self.hub.clone();
+            cx.defer(move |cx| hub.update(cx, |h, cx| h.check_unchecked(cx)));
+        }
         let servers = self.hub.read(cx).servers().to_vec();
         let form = self.form.take();
         let mut list = v_flex()
             .gap_2()
             .child(div().text_sm().text_color(theme.muted_foreground).child(
                 "MCP servers give the agents extra tools. Enabled servers are passed to \
-                     Claude Code, Codex and Copilot CLI when a session starts. Environment \
+                     Claude Code, Codex and Copilot CLI when a session starts. Wisp checks each \
+                     enabled server by starting it briefly and listing its tools. Environment \
                      variable and header values are kept in the system keychain.",
             ))
             .children(keychain_warning(&theme));

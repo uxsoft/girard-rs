@@ -146,12 +146,14 @@ impl AssistantSettings {
             .unwrap_or_default();
         let mcp_hub = assistant.mcp.clone();
         let mcp = cx.new(|cx| McpSettings::new(mcp_hub.clone(), cx));
+        let global_checks = global_mcp.read(cx).checks().clone();
         let subscriptions = vec![
             cx.observe(&hub, |this, _, cx| {
                 this.watch_icon_turn(cx);
                 cx.notify()
             }),
             cx.observe(&global_mcp, |_, _, cx| cx.notify()),
+            cx.observe(&global_checks, |_, _, cx| cx.notify()),
             cx.observe(&mcp_hub, |_, _, cx| cx.notify()),
         ];
         let mut this = Self {
@@ -650,26 +652,35 @@ impl Render for AssistantSettings {
                 .as_ref()
                 .map(|s| s.mcp.servers.iter().map(|s| s.id.clone()).collect())
                 .unwrap_or_default();
+            if self.global_mcp.read(cx).has_unchecked(cx) {
+                let global = self.global_mcp.clone();
+                cx.defer(move |cx| global.update(cx, |h, cx| h.check_unchecked(cx)));
+            }
             content = content.child(div().text_xs().text_color(theme.muted_foreground).child("Global servers are inherited. An assistant server with the same ID replaces the global definition, including when disabled. Secret values are stored separately for this assistant."));
             for server in self.global_mcp.read(cx).servers().to_vec() {
                 let override_server = server.clone();
                 let disable_server = server.clone();
                 let overridden = own.contains(&server.id);
+                let status = if overridden || !server.enabled {
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(if overridden {
+                            "Overridden"
+                        } else {
+                            "Global disabled"
+                        })
+                        .into_any_element()
+                } else {
+                    crate::mcp_settings::status_line(self.global_mcp.read(cx), &server, &theme, cx)
+                };
                 content =
                     content.child(
                         h_flex()
                             .gap_2()
                             .text_sm()
                             .child(div().flex_1().child(server.name.clone()))
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(
-                                if own.contains(&server.id) {
-                                    "Overridden"
-                                } else if server.enabled {
-                                    "Inherited"
-                                } else {
-                                    "Global disabled"
-                                },
-                            ))
+                            .child(div().min_w_0().child(status))
                             .when(!overridden, |d| {
                                 d.child(
                                     crate::design::compact_button(SharedString::from(format!(
