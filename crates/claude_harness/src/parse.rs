@@ -39,6 +39,24 @@ fn content_images(v: &Value) -> Vec<ImageData> {
         .collect()
 }
 
+/// The `init` message's MCP servers that failed or wait for a sign-in.
+/// Claude Code connects once per process and doesn't retry.
+fn mcp_problems(servers: &Value) -> Vec<(String, String)> {
+    servers
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|server| {
+            let why = match server["status"].as_str()? {
+                "failed" => "failed to connect",
+                "needs-auth" => "needs authentication",
+                _ => return None,
+            };
+            Some((s(&server["name"])?, why.to_string()))
+        })
+        .collect()
+}
+
 /// Outcome of parsing one stdout line.
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum Parsed {
@@ -64,6 +82,7 @@ pub(crate) fn parse_line(line: &str) -> Option<Parsed> {
                 .as_array()
                 .map(|t| t.iter().filter_map(s).collect())
                 .unwrap_or_default(),
+            mcp_problems: mcp_problems(&v["mcp_servers"]),
         }),
         "system" => Parsed::Event(Event::System {
             subtype: s(&v["subtype"]).unwrap_or_default(),
@@ -308,6 +327,23 @@ mod tests {
             Some(Parsed::Event(e)) => e,
             _ => panic!("no event for {line}"),
         }
+    }
+
+    #[test]
+    fn reports_unusable_mcp_servers_from_init() {
+        let e = event(
+            r#"{"type":"system","subtype":"init","session_id":"s","mcp_servers":[{"name":"a","status":"connected"},{"name":"b","status":"failed"},{"name":"c","status":"needs-auth"},{"name":"d","status":"pending"}]}"#,
+        );
+        let Event::Init { mcp_problems, .. } = e else {
+            panic!("expected Init");
+        };
+        assert_eq!(
+            mcp_problems,
+            [
+                ("b".to_string(), "failed to connect".to_string()),
+                ("c".to_string(), "needs authentication".to_string())
+            ]
+        );
     }
 
     #[test]

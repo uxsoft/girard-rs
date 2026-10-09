@@ -98,7 +98,7 @@ On Linux without a Secret Service (no GNOME Keyring, or KWallet without its Secr
 - **Multi-session sidebar** with live status (working / needs input / error), transcripts persisted as JSON, and conversations resumed across restarts.
 - **Canvas** – a collapsible right-hand panel (**⌘⇧B** / **Ctrl+Shift+B**) with per-project tabs for tools such as diff, files, markdown and browser. The **Markdown viewer** shows files agents and assistants open with the `wisp` MCP tool `open_markdown` (Settings → Wisp tools → Canvas): GitHub-flavoured Markdown, tables, highlighted code, Mermaid diagrams and LaTeX math, reloaded as the file changes. The other tools are still placeholders.
 - Streaming markdown with Mermaid diagrams (```` ```mermaid ````) and LaTeX math (`$…$`, `$$…$$`), collapsible thinking and tool-call rows, question cards, per-turn time/turns/tokens footer.
-- **macOS dictation** – every text field accepts system dictation (the dictation shortcut or *Edit → Start Dictation…*) and *Edit → Emoji & Symbols*.
+- **macOS dictation** – every text field accepts system dictation (the dictation shortcut or *Edit → Start Dictation…*) and *Edit → Emoji & Symbols*. Dictation only works in an app bundle, so a bare binary (`cargo run`, `target/*/wisp`) relaunches itself from `Wisp Dev.app`, which it creates next to itself.
 
 ## Architecture
 
@@ -164,7 +164,7 @@ WISP_DATA_DIR="$PWD/target/assistant-ui-test" cargo test -p wisp assistant_ui_pr
 
 The icon's source is `crates/wisp/assets/app/icon.svg`. `mise run icons` (needs `rsvg-convert` and ImageMagick) renders it into the committed files in `crates/wisp/resources/`. Each platform picks the icon up differently:
 
-- **macOS**: `mise run bundle` builds `Wisp.app` with `AppIcon.icns`, made from `icon-macos-1024.png`. A plain `cargo run` shows the generic icon.
+- **macOS**: `mise run bundle` builds `Wisp.app` with `AppIcon.icns`, made from `icon-macos-1024.png`. A plain `cargo run` runs from the generated `target/<profile>/Wisp Dev.app`, which has no icon, so it shows the generic one.
 - **Windows**: `build.rs` embeds `icon.ico` in the executable. That covers Explorer, the taskbar and the window.
 - **Linux**: the window's app id is `dev.uxsoft.Wisp`, and desktops look the icon up through the matching `.desktop` file. `scripts/install-files.sh <prefix> <binary>` lays out the binary, desktop entry, AppStream metainfo and icons. The packages and `wisp-git` use it, and `mise run install-linux` uses it to install under `~/.local`. After that, dev builds get the icon too. X11 also receives the icon directly from the window.
 

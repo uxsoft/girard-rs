@@ -17,9 +17,10 @@ impl Session {
                 session_id,
                 model,
                 permission_mode,
+                mcp_problems,
                 ..
             } => {
-                return self.initialized(session_id, model, permission_mode, cx);
+                return self.initialized(session_id, model, permission_mode, mcp_problems, cx);
             }
             Event::ModeChanged { mode } => {
                 return self.mode_changed(mode, cx);
@@ -101,6 +102,7 @@ impl Session {
         session_id: String,
         model: String,
         permission_mode: String,
+        mcp_problems: Vec<(String, String)>,
         cx: &mut Context<Self>,
     ) {
         tracing::info!(
@@ -121,6 +123,18 @@ impl Session {
             self.save();
             self.changed(cx);
             return;
+        }
+        // Harnesses connect to MCP servers once per process; init repeats
+        // every turn, so each failure is reported once.
+        for (name, why) in mcp_problems {
+            if self.mcp_reported.insert(name.clone()) {
+                self.notice(
+                    NoticeKind::Error,
+                    format!(
+                        "MCP server {name} is unavailable: {why}. Run /restart once it's reachable."
+                    ),
+                );
+            }
         }
         // The harness may refuse or override the requested mode
         // (e.g. auto mode unavailable); show the one actually in use.

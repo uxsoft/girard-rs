@@ -42,15 +42,16 @@ pub(super) fn launch_command(
 
 /// `servers` as ACP `McpServer`s. Values travel over the stdin pipe, so they
 /// never reach the command line or disk. HTTP servers are dropped unless the
-/// agent says it supports them.
-pub(super) fn acp_mcp_servers(servers: &[McpServer], http: bool) -> Vec<Value> {
+/// agent says it supports them; their names come second.
+pub(super) fn acp_mcp_servers(servers: &[McpServer], http: bool) -> (Vec<Value>, Vec<String>) {
     let pairs = |values: &[(String, String)]| -> Vec<Value> {
         values
             .iter()
             .map(|(name, value)| json!({"name": name, "value": value}))
             .collect()
     };
-    servers
+    let mut dropped = Vec::new();
+    let servers = servers
         .iter()
         .zip(unique_keys(servers))
         .filter_map(|(server, name)| match &server.transport {
@@ -68,8 +69,10 @@ pub(super) fn acp_mcp_servers(servers: &[McpServer], http: bool) -> Vec<Value> {
             })),
             McpTransport::Http { .. } => {
                 tracing::warn!("Copilot CLI doesn't support HTTP MCP servers; skipping {name}");
+                dropped.push(name);
                 None
             }
         })
-        .collect()
+        .collect();
+    (servers, dropped)
 }
