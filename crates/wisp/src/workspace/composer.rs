@@ -73,6 +73,8 @@ impl Workspace {
         } else if r.ticket_stage == Some(crate::kanban::Stage::Merge) {
             ctx.agent_context = Some(crate::kanban::MERGE_INSTRUCTIONS.into());
         }
+        ctx.agent_context =
+            crate::skills::with_context(ctx.agent_context, &crate::skills::context(cx));
         if r.ticket_stage.is_some() && r.harness_session_id.is_none() && !r.items.is_empty() {
             let history = r
                 .items
