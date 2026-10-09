@@ -197,7 +197,9 @@ impl Workspace {
         }
         for session in self.project_sessions(project_id, cx) {
             session.update(cx, |s, cx| s.stop(cx));
-            let _ = store::delete_session(session.read(cx).id());
+            let id = session.read(cx).id().to_string();
+            let _ = store::delete_session(&id);
+            self.forget_wakeups(&id, cx);
             self.sessions.retain(|s| s != &session);
             if self.active.as_ref() == Some(&session) {
                 self.active = None;
@@ -334,6 +336,7 @@ impl Workspace {
             return;
         }
         self.sessions.retain(|s| s != &session);
+        self.forget_wakeups(&id, cx);
         self.forget_canvas_tabs(&format!("session:{id}"));
         if self.settings.active_session.as_deref() == Some(&id) {
             self.settings.active_session = None;

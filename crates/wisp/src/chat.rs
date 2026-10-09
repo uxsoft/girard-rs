@@ -204,7 +204,8 @@ pub fn gap_before(session: &Entity<Session>, ix: usize, cx: &App) -> Pixels {
     match items.get(ix) {
         _ if ix == 0 => px(0.),
         Some(ChatItem::User {
-            presentation: None | Some(ChatPresentation::SessionMessage { .. }),
+            presentation:
+                None | Some(ChatPresentation::SessionMessage { .. } | ChatPresentation::WakeupCall),
             ..
         }) => crate::design::layout_px(32.),
         item if compact(item) && compact(items.get(ix - 1)) => px(4.4),
@@ -253,7 +254,14 @@ pub fn render_item(
         } => {
             let group = SharedString::from(format!("user-{sid}-{ix}"));
             let from = match presentation {
-                Some(ChatPresentation::SessionMessage { from }) => Some(from),
+                Some(ChatPresentation::SessionMessage { from }) => Some((
+                    gpui_kit::assets::IconName::Inbox,
+                    format!("Message from {from}"),
+                )),
+                Some(ChatPresentation::WakeupCall) => Some((
+                    gpui_kit::assets::IconName::AlarmClock,
+                    "Wake-up call".to_string(),
+                )),
                 _ => None,
             };
             let body = if from.is_some() {
@@ -266,14 +274,14 @@ pub fn render_item(
                 .w_full()
                 .items_end()
                 .gap_1()
-                .when_some(from, |row, from| {
+                .when_some(from, |row, (icon, label)| {
                     row.child(
                         h_flex()
                             .gap_1()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(Icon::new(gpui_kit::assets::IconName::Inbox).xsmall())
-                            .child(format!("Message from {from}")),
+                            .child(Icon::new(icon).xsmall())
+                            .child(label),
                     )
                 })
                 .when(!body.trim().is_empty(), |row| {

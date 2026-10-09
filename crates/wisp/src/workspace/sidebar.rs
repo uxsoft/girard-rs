@@ -10,6 +10,8 @@ struct AssistantRow {
     status: Status,
     has_error: bool,
     detail: String,
+    /// When the next wake-up call is, as tooltips show it.
+    wakeup: Option<String>,
 }
 
 /// The payload a sidebar edge drag carries; the handle itself is the
@@ -119,6 +121,7 @@ impl Workspace {
                         .clone()
                         .or_else(|| snapshot.and_then(|s| s.icon_error.clone()))
                         .unwrap_or_else(|| e.sync_status.clone()),
+                    wakeup: self.next_wakeup_label(&e.record.session_id, cx),
                     session,
                 }
             })
@@ -224,10 +227,15 @@ impl Workspace {
             status,
             has_error,
             detail,
+            wakeup: _,
         } in entries
         {
             let settings_id = id.clone();
             let assistant_tooltip = format!("{name} · {detail}");
+            let wakeups = session
+                .as_ref()
+                .map(|s| s.read(cx).id().to_string())
+                .and_then(|session_id| self.wakeup_indicator(&session_id, cx));
             list = list.child(
                 h_flex()
                     .id(SharedString::from(format!("assistant-{id}")))
@@ -263,6 +271,7 @@ impl Workspace {
                                 d.child(div().text_xs().text_color(theme.danger).child("Error"))
                             }),
                     )
+                    .children(wakeups)
                     .child(
                         crate::design::compact_button(SharedString::from(format!("settings-{id}")))
                             .icon(IconName::Settings)
@@ -402,7 +411,10 @@ impl Workspace {
             list = list.child(
                 tile(
                     SharedString::from(format!("rail-assistant-{}", row.id)),
-                    format!("{} · {}", row.name, row.detail),
+                    match &row.wakeup {
+                        Some(wakeup) => format!("{} · {} · {wakeup}", row.name, row.detail),
+                        None => format!("{} · {}", row.name, row.detail),
+                    },
                     row.active,
                 )
                 .child(assistant_icon(row.icon))
@@ -665,6 +677,9 @@ impl Workspace {
             Status::Idle => div().size(px(7.)).into_any_element(),
         };
         let needs_input = status == Status::NeedsInput;
+        let id = s.id().to_string();
+        let wakeups = self.wakeup_indicator(&id, cx);
+        let s = session.read(cx);
         let title = s.record.title.clone();
         let age = ago(s.record.updated_at);
         let key = session.entity_id().as_u64();
@@ -714,6 +729,7 @@ impl Workspace {
                     .overflow_hidden()
                     .child(title),
             )
+            .children(wakeups)
             // Swap the age for a delete button on hover. Toggle visibility, not
             // display: GPUI resolves hover styles only at paint time, so a
             // display change would paint children that were never prepainted.
