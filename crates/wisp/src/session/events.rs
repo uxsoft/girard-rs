@@ -316,7 +316,8 @@ impl Session {
         self.changed(cx);
     }
 
-    fn permission_cancelled(&mut self, request_id: String, cx: &mut Context<Self>) {
+    /// Marks the pending request `request_id` as cancelled.
+    pub(crate) fn permission_cancelled(&mut self, request_id: String, cx: &mut Context<Self>) {
         for (ix, item) in self.record.items.iter_mut().enumerate() {
             if let ChatItem::Permission {
                 request_id: id,
@@ -329,6 +330,11 @@ impl Session {
                 ..
             }
             | ChatItem::Question {
+                request_id: id,
+                decision,
+                ..
+            }
+            | ChatItem::McpRequest {
                 request_id: id,
                 decision,
                 ..

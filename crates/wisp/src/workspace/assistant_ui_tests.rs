@@ -469,16 +469,25 @@ fn wisp_tools_ui_preview() {
             assert!(wisp_tools::any_enabled(Scope::Assistants, cx));
             window.click(("tool-group", 2usize), cx);
             assert!(wisp_tools::any_enabled(Scope::Assistants, cx));
-            // The canvas serves both.
+            // The canvas serves both, like the groups below the fold.
             window.click(("tool-group", 3usize), cx);
+            assert!(wisp_tools::any_enabled(Scope::Assistants, cx));
+            let below = ["skills", "wakeups", "mcp"];
+            for id in below {
+                wisp_tools::set_enabled(id, false, window, cx);
+            }
             assert!(!wisp_tools::any_enabled(Scope::Project, cx));
             assert!(!wisp_tools::any_enabled(Scope::Assistants, cx));
+            for id in below {
+                wisp_tools::set_enabled(id, true, window, cx);
+            }
             window.click(("tool-group", 3usize), cx);
             window.click(("tool-group", 2usize), cx);
             window.click(("tool-group", 1usize), cx);
             assert!(wisp_tools::enabled("tickets", cx));
             assert!(wisp_tools::enabled("assistant_intercom", cx));
             assert!(wisp_tools::enabled("canvas", cx));
+            assert!(wisp_tools::enabled("mcp", cx));
             window.render_frame(cx);
         })
         .unwrap();
@@ -502,6 +511,153 @@ fn wisp_tools_ui_preview() {
             assert!(wisp_tools::enabled("intercom", cx));
         })
         .unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/mcp-card-ui-test"]
+fn mcp_card_ui_preview() {
+    use super::peer_mcp::PeerReply;
+    use crate::{
+        mcp::McpKind,
+        peers::{McpCall, McpChange},
+        session::{Session, Status},
+        store::{self, ChatItem, Decision},
+    };
+    use futures::FutureExt as _;
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/mcp-card-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("MCP preview".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut parts = None;
+        let handle = cx
+            .open_window(size(px(1000.), px(760.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                let session = view.update(cx, |w, cx| {
+                    let mut record =
+                        store::SessionRecord::new(&project, store::SessionDefaults::default());
+                    record.project_master = true;
+                    record.title = "Master".into();
+                    let session = cx.new(|cx| Session::new(record, cx));
+                    w._subscriptions
+                        .extend(Workspace::watch_session(&session, window, cx));
+                    w.sessions.push(session.clone());
+                    w.active = Some(session.clone());
+                    w.settings.active_board = None;
+                    w.settings.canvas_open = false;
+                    cx.notify();
+                    session
+                });
+                parts = Some((view.clone(), session));
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let (workspace, session) = parts.unwrap();
+        let shot = |cx: &mut HeadlessAppContext, name: &str| {
+            for _ in 0..6 {
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.advance_clock(Duration::from_millis(100));
+            }
+            cx.run_until_parked();
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        };
+        let create = || McpCall::Create {
+            id: None,
+            change: McpChange {
+                name: Some("GitHub".into()),
+                kind: Some(McpKind::Stdio),
+                command: Some("npx".into()),
+                args: Some(vec![
+                    "-y".into(),
+                    "@modelcontextprotocol/server-github".into(),
+                ]),
+                secret_names: Some(vec!["GITHUB_PERSONAL_ACCESS_TOKEN".into()]),
+                reason: Some("To read this repository's issues and pull requests.".into()),
+                ..Default::default()
+            },
+        };
+        let ask = |cx: &mut HeadlessAppContext| {
+            let reply = cx
+                .update_window(handle.into(), |_, _, cx| {
+                    workspace.update(cx, |w, cx| w.mcp_call(&session, create(), cx))
+                })
+                .unwrap();
+            let PeerReply::Later(answer) = reply else {
+                panic!("an approval request answers later");
+            };
+            cx.run_until_parked();
+            answer
+        };
+        let last = |cx: &mut HeadlessAppContext| {
+            cx.update(|cx| {
+                let s = session.read(cx);
+                (
+                    s.status(),
+                    s.record.items.len() - 1,
+                    s.record.items.last().cloned(),
+                )
+            })
+        };
+
+        // The request waits for the user in a card, naming the secret.
+        let mut answer = ask(&mut cx);
+        let (status, ix, item) = last(&mut cx);
+        assert_eq!(status, Status::NeedsInput);
+        let Some(ChatItem::McpRequest {
+            request, decision, ..
+        }) = item
+        else {
+            panic!("expected an MCP request card");
+        };
+        assert_eq!(decision, Decision::Pending);
+        assert_eq!(
+            request["secrets"],
+            serde_json::json!(["GITHUB_PERSONAL_ACCESS_TOKEN"])
+        );
+        assert_eq!(request["id"], "github");
+        assert!((&mut answer).now_or_never().is_none());
+        shot(&mut cx, "mcp-create");
+
+        // Denying answers the agent and changes nothing.
+        cx.update(|cx| session.update(cx, |s, cx| s.decide_mcp_request(ix, false, Vec::new(), cx)));
+        cx.run_until_parked();
+        let denied = (&mut answer).now_or_never().unwrap().unwrap();
+        assert_eq!(denied["status"], "denied");
+        assert!(cx.update(|cx| workspace.read(cx).mcp.read(cx).servers().is_empty()));
+        assert_ne!(last(&mut cx).0, Status::NeedsInput);
+        shot(&mut cx, "mcp-denied");
+
+        // A call the harness gives up on cancels its card.
+        drop(ask(&mut cx));
+        cx.run_until_parked();
+        let (status, _, item) = last(&mut cx);
+        assert!(matches!(
+            item,
+            Some(ChatItem::McpRequest {
+                decision: Decision::Cancelled,
+                ..
+            })
+        ));
+        assert_ne!(status, Status::NeedsInput);
+        assert!(cx.update(|cx| workspace.read(cx).pending_mcp.is_empty()));
     }
 }
 

@@ -90,7 +90,20 @@ A **provider** is where models come from; a **harness** is the agent CLI that do
 
 Secrets live in the system keychain (macOS Keychain, Windows Credential Manager, the Secret Service on Linux): the GitHub token under `dev.uxsoft.wisp.github`, endpoint API keys under `dev.uxsoft.wisp.provider.<id>`, and MCP environment variable and header values under `dev.uxsoft.wisp.mcp.<id>` (`mcp.json` only holds their names). Entries saved under the old `dev.zedpilot.*` names are moved to the new ones the first time they are read. Subscription sign-ins are owned by the CLIs themselves.
 
-Secrets reach the harnesses through the process environment or stdin, never the command line: Claude Code gets an `--mcp-config` file of `${ZP_MCP_…}` references it expands from its environment, Codex gets `-c` overrides naming variables (`env_vars`, `env_http_headers`), and Copilot CLI gets the servers over ACP.
+Secrets reach the harnesses through the process environment or stdin, never the command line: Claude Code gets an `--mcp-config` file of `${ZP_MCP_…}` references it expands from its environment, Codex gets `-c` overrides naming variables (`env_vars`, `env_http_headers`), and Copilot CLI gets the servers over ACP. Because the values sit in the harness's environment, an agent's shell tool can still read them. Keep that in mind for agents you don't trust.
+
+### Agent-managed MCP servers
+
+With **MCP Servers** on (Settings → Wisp tools), agents and assistants set up MCP servers through `wisp` MCP tools. Project sessions manage the global servers every session gets. Assistants manage the servers in their own repository's `mcp.json` and see the global ones as inherited. They can't change those, but can override one by creating a server with the same id.
+
+| Tool | What it does |
+|---|---|
+| `list_mcp_servers` | Servers with their command or URL, which secret names have values (never the values), and any problem. |
+| `create_mcp_server`, `update_mcp_server`, `delete_mcp_server` | Propose a change. Nothing changes until you click **Allow** on the card in the chat. |
+| `request_mcp_secrets` | Asks you for secret values in masked inputs. **Save** stores them in the keychain. |
+| `test_mcp_server` | Starts the server with its secrets and lists its tools. On failure it returns the error and the end of the server's error output, with secret values replaced by `[secret NAME]`. |
+
+Agents name secrets (`GITHUB_TOKEN`, `Authorization`); you type the values into the card. They go straight to the keychain and are never written to the transcript or returned to the agent, which only learns which names are set. Change cards show what would change, including the command or URL the secrets will be sent to. The agent's tool call waits for your answer for up to 55 minutes (Wisp raises Claude Code's and Codex's MCP tool timeouts to an hour; Copilot CLI has no setting for it, so a long wait there may time out). After an approved change, the session's harness restarts after its turn, so the server's tools arrive from its next turn.
 
 On Linux without a Secret Service (no GNOME Keyring, or KWallet without its Secret Service enabled), secrets fall back to the kernel keyring: in memory only, forgotten on reboot. Settings shows a warning when that happens. Keys saved by versions before the Secret Service switch were in the kernel keyring and need to be entered again.
 

@@ -148,6 +148,8 @@ pub struct Workspace {
     wakeups: Entity<crate::wakeups::WakeupStore>,
     /// Failed deliveries, by wake-up call id.
     wakeup_retries: HashMap<String, wakeups::WakeupRetry>,
+    /// Agents' MCP requests waiting for the user, by request id.
+    pending_mcp: HashMap<String, peer_mcp::PendingMcp>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -304,6 +306,7 @@ impl Workspace {
             peers: Self::start_peers(cx),
             wakeups: wakeup_store,
             wakeup_retries: HashMap::new(),
+            pending_mcp: HashMap::new(),
             _subscriptions: subs,
         }
     }
@@ -376,6 +379,11 @@ impl Workspace {
                         }
                         cx.notify();
                     }
+                    SessionEvent::McpDecision {
+                        request_id,
+                        allow,
+                        values,
+                    } => this.mcp_decided(request_id, *allow, values.clone(), cx),
                     SessionEvent::SendQueued => match this.spawn_context(session, cx) {
                         Ok(ctx) => {
                             this.mark_assistant_busy(session, true, cx);
@@ -559,6 +567,7 @@ mod completion;
 mod pickers;
 
 mod peer_assistants;
+mod peer_mcp;
 mod peer_tickets;
 mod peers;
 mod wakeups;
