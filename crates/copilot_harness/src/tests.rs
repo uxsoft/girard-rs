@@ -87,6 +87,7 @@ fn passes_mcp_servers_over_acp() {
                 args: vec!["-y".into()],
                 env: vec![("GITHUB_TOKEN".into(), "ghp_x".into())],
             },
+            tool_timeout_secs: None,
         },
         McpServer {
             name: "docs".into(),
@@ -94,6 +95,7 @@ fn passes_mcp_servers_over_acp() {
                 url: "https://mcp.example.com".into(),
                 headers: vec![("Authorization".into(), "Bearer t".into())],
             },
+            tool_timeout_secs: None,
         },
     ];
     assert_eq!(

@@ -14,6 +14,7 @@ use serde_json::Value;
 use crate::{
     design, harnesses,
     markdown::{markdown, plain_text_markdown},
+    mcp_card::McpCard,
     question_card::QuestionCard,
     session::{PermissionChoice, Session, pretty_json, tool_summary},
     store::{ChatItem, ChatPresentation, Decision, NoticeKind, SavedAttachment, SavedImage},
@@ -177,7 +178,7 @@ fn decision_label(d: Decision) -> &'static str {
     }
 }
 
-fn mono_block(text: String, cx: &App) -> Div {
+pub(crate) fn mono_block(text: String, cx: &App) -> Div {
     let theme = cx.theme();
     div()
         .w_full()
@@ -523,6 +524,16 @@ pub fn render_item(
             window
                 .use_keyed_state(key, cx, |window, cx| {
                     QuestionCard::new(session, ix, &input, window, cx)
+                })
+                .into_any_element()
+        }
+
+        ChatItem::McpRequest { request, .. } => {
+            let session = session.clone();
+            let key = SharedString::from(format!("mcp-request-{sid}-{ix}"));
+            window
+                .use_keyed_state(key, cx, |window, cx| {
+                    McpCard::new(session, ix, &request, window, cx)
                 })
                 .into_any_element()
         }

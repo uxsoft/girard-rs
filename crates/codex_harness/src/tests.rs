@@ -205,6 +205,7 @@ fn mcp_overrides_keep_secrets_off_the_command_line() {
                 args: vec!["-y".into(), "@x/github".into()],
                 env: vec![("GITHUB_TOKEN".into(), "ghp_secret".into())],
             },
+            tool_timeout_secs: None,
         },
         McpServer {
             name: "docs".into(),
@@ -212,6 +213,7 @@ fn mcp_overrides_keep_secrets_off_the_command_line() {
                 url: "https://mcp.example.com".into(),
                 headers: vec![("Authorization".into(), "Bearer tok_secret".into())],
             },
+            tool_timeout_secs: Some(3600),
         },
     ];
     let (config, env) = super::mcp_overrides(&servers);
@@ -223,6 +225,7 @@ fn mcp_overrides_keep_secrets_off_the_command_line() {
             r#"mcp_servers.github.env_vars=["GITHUB_TOKEN"]"#,
             r#"mcp_servers.docs.url="https://mcp.example.com""#,
             r#"mcp_servers.docs.env_http_headers={ "Authorization" = "ZP_MCP_1_AUTHORIZATION" }"#,
+            "mcp_servers.docs.tool_timeout_sec=3600",
         ]
     );
     assert!(config.iter().all(|c| !c.contains("secret")));

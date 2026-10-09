@@ -1,10 +1,11 @@
 //! Answers the session messaging server: which sessions share a project,
 //! and delivering messages between them. Assistants are answered in
-//! `peer_assistants`.
+//! `peer_assistants`, the MCP Servers tools in `peer_mcp`.
 
 use futures::StreamExt as _;
 use serde_json::{Value, json};
 
+use super::peer_mcp::PeerReply;
 use super::*;
 use crate::{
     kanban::{self, Stage},
@@ -34,8 +35,29 @@ impl Workspace {
             {
                 let result = this
                     .update(cx, |this, cx| this.peer_call(&caller, scope, call, cx))
-                    .unwrap_or_else(|_| Err("Wisp is closing.".into()));
-                reply.send(result).ok();
+                    .unwrap_or_else(|_| PeerReply::Now(Err("Wisp is closing.".into())));
+                match result {
+                    PeerReply::Now(result) => {
+                        reply.send(result).ok();
+                    }
+                    // Answered once the user or a probe has, unless the
+                    // harness gives up on the call first; dropping the
+                    // future then tells whoever waits on it.
+                    PeerReply::Later(answer) => cx
+                        .background_executor()
+                        .spawn(async move {
+                            let mut reply = reply;
+                            let outcome =
+                                match futures::future::select(reply.cancellation(), answer).await {
+                                    futures::future::Either::Left(_) => None,
+                                    futures::future::Either::Right((result, _)) => Some(result),
+                                };
+                            if let Some(result) = outcome {
+                                reply.send(result).ok();
+                            }
+                        })
+                        .detach(),
+                }
             }
         })
         .detach();
@@ -48,24 +70,43 @@ impl Workspace {
         scope: Scope,
         call: PeerCall,
         cx: &mut Context<Self>,
-    ) -> Result<Value, String> {
-        let caller_session = self
+    ) -> PeerReply {
+        let Some(caller_session) = self
             .sessions
             .iter()
             .find(|s| s.read(cx).id() == caller)
             .cloned()
-            .ok_or("Your session is no longer open in Wisp.")?;
-        let caller_record = &caller_session.read(cx).record;
-        match (scope, caller_record.assistant_id.is_some()) {
+        else {
+            return PeerReply::Now(Err("Your session is no longer open in Wisp.".into()));
+        };
+        let assistant = caller_session.read(cx).record.assistant_id.is_some();
+        match (scope, assistant) {
             (Scope::Assistants, true) | (Scope::Project, false) => {}
-            _ => return Err("This tool is not available to your session.".into()),
+            _ => {
+                return PeerReply::Now(Err("This tool is not available to your session.".into()));
+            }
         }
+        match call {
+            PeerCall::Mcp(call) => self.mcp_call(&caller_session, call, cx),
+            call => PeerReply::Now(self.peer_call_now(&caller_session, caller, scope, call, cx)),
+        }
+    }
+
+    fn peer_call_now(
+        &mut self,
+        caller_session: &Entity<Session>,
+        caller: &str,
+        scope: Scope,
+        call: PeerCall,
+        cx: &mut Context<Self>,
+    ) -> Result<Value, String> {
         if matches!(
             call,
             PeerCall::ScheduleWakeup { .. } | PeerCall::ListWakeups | PeerCall::CancelWakeup { .. }
         ) {
-            return self.wakeup_call(&caller_session, call, cx);
+            return self.wakeup_call(caller_session, call, cx);
         }
+        let caller_record = &caller_session.read(cx).record;
         // Projects and assistants each have a canvas of their own.
         if let PeerCall::OpenMarkdown { path } = call {
             let path = markdown_file(&path, &caller_record.cwd)?;
@@ -106,7 +147,7 @@ impl Workspace {
             _ => {}
         }
         if scope == Scope::Assistants {
-            return self.assistant_call(&caller_session, call, cx);
+            return self.assistant_call(caller_session, call, cx);
         }
         let project_id = caller_record
             .project_id

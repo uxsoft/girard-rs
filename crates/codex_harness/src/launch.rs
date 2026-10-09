@@ -50,6 +50,9 @@ pub(super) fn mcp_overrides(servers: &[McpServer]) -> (Vec<String>, Vec<(String,
                 env.extend(server.secret_env(ix));
             }
         }
+        if let Some(secs) = server.tool_timeout_secs {
+            config.push(format!("{p}.tool_timeout_sec={secs}"));
+        }
     }
     (config, env)
 }
