@@ -1,6 +1,7 @@
 // Release builds on Windows are GUI apps: no console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app_bundle;
 mod assets;
 mod assistant_settings;
 mod assistants;
@@ -119,7 +120,9 @@ fn main() {
                 .unwrap_or_else(|_| "info,wisp=debug".into()),
         )
         .init();
-    // Before any other thread exists: this changes the process environment.
+    // Before any other thread exists: these may replace the process and
+    // change its environment.
+    app_bundle::ensure();
     shell_env::load_login_env();
     crash::install();
     // Start the IO runtime before any window exists.
