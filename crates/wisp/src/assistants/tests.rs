@@ -1,10 +1,14 @@
 use super::{
-    AssistantConfig, Snapshot, Worker, dirty_fingerprint, git, initialize_files,
-    migrate_repository, read_snapshot_in, render_icon, safe_file, scan, synchronize, validate_edit,
+    AssistantConfig, IDLE_SYNC, Snapshot, SyncConflict, Worker, dirty_fingerprint, git,
+    has_unpushed, initialize_files, migrate_repository, read_snapshot_in, rebase_in_progress,
+    render_icon, safe_file, scan, sync_due, synchronize, validate_edit,
 };
 use crate::store;
 use agent_core::HarnessKind;
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 struct Repos {
     _temp: tempfile::TempDir,
@@ -178,9 +182,9 @@ fn initialization_preserves_existing_identity_and_instructions() {
 fn commits_pushes_memory_deletions_and_skips_empty_commits() {
     let r = Repos::new();
     write(&r.checkout, "memory/notes.md", "I prefer Rust.");
-    synchronize(&r.checkout, true).unwrap();
+    synchronize(&r.checkout).unwrap();
     let head = git(&r.checkout, &["rev-parse", "HEAD"]).unwrap();
-    synchronize(&r.checkout, true).unwrap();
+    synchronize(&r.checkout).unwrap();
     assert_eq!(git(&r.checkout, &["rev-parse", "HEAD"]).unwrap(), head);
     let other = r.other();
     assert_eq!(
@@ -188,7 +192,7 @@ fn commits_pushes_memory_deletions_and_skips_empty_commits() {
         "I prefer Rust."
     );
     std::fs::remove_file(r.checkout.join("memory/notes.md")).unwrap();
-    synchronize(&r.checkout, false).unwrap();
+    synchronize(&r.checkout).unwrap();
     git(&other, &["pull", "--ff-only"]).unwrap();
     assert!(!other.join("memory/notes.md").exists());
     assert!(dirty_fingerprint(&r.checkout).unwrap().is_none());
@@ -197,7 +201,7 @@ fn commits_pushes_memory_deletions_and_skips_empty_commits() {
 #[test]
 fn clean_startup_fast_forwards_remote_configuration() {
     let r = Repos::new();
-    synchronize(&r.checkout, true).unwrap();
+    synchronize(&r.checkout).unwrap();
     let other = r.other();
     let mut renamed = config();
     renamed.name = "Archivist".into();
@@ -206,8 +210,8 @@ fn clean_startup_fast_forwards_remote_configuration() {
         "assistant.json",
         &serde_json::to_string(&renamed).unwrap(),
     );
-    synchronize(&other, false).unwrap();
-    synchronize(&r.checkout, true).unwrap();
+    synchronize(&other).unwrap();
+    synchronize(&r.checkout).unwrap();
     assert_eq!(r.snapshot().config.name, "Archivist");
     assert_eq!(
         git(&other, &["rev-parse", "HEAD"]).unwrap(),
@@ -219,11 +223,11 @@ fn clean_startup_fast_forwards_remote_configuration() {
 fn repositories_from_before_the_rename_get_assistant_json() {
     let r = Repos::new();
     let _data = store::TestDataDir::new(r.root.join("app-data"));
-    synchronize(&r.checkout, true).unwrap();
+    synchronize(&r.checkout).unwrap();
     // A machine still running the old version pushes `agent.json`.
     let other = r.other();
     git(&other, &["mv", "assistant.json", "agent.json"]).unwrap();
-    synchronize(&other, false).unwrap();
+    synchronize(&other).unwrap();
 
     // Cloning such a repository renames the file instead of adding a second one.
     let clone = r.root.join("clone");
@@ -243,7 +247,8 @@ fn repositories_from_before_the_rename_get_assistant_json() {
     );
 
     // The startup scan fast-forwards, renames, then commits and pushes the rename.
-    let scanned = scan(&r.checkout, &mut Worker::default(), false, true);
+    let now = Instant::now();
+    let scanned = scan(&r.checkout, &mut Worker::default(), false, true, now, now);
     assert_eq!(scanned.snapshot.unwrap().config.name, "Researcher");
     assert_eq!(scanned.status, "Synced");
     assert!(!r.checkout.join("agent.json").exists());
@@ -262,28 +267,177 @@ fn repositories_from_before_the_rename_get_assistant_json() {
 }
 
 #[test]
-fn divergence_never_merges_or_force_pushes() {
+fn divergence_rebases_non_conflicting_commits() {
     let r = Repos::new();
-    synchronize(&r.checkout, true).unwrap();
+    synchronize(&r.checkout).unwrap();
     let other = r.other();
     write(&other, "memory/remote.md", "Remote change");
-    synchronize(&other, false).unwrap();
+    synchronize(&other).unwrap();
     let remote_head = git(&other, &["rev-parse", "HEAD"]).unwrap();
     write(&r.checkout, "memory/local.md", "Local change");
-    assert!(synchronize(&r.checkout, true).is_err());
+    synchronize(&r.checkout).unwrap();
+    let head = git(&r.checkout, &["rev-parse", "HEAD"]).unwrap();
+    assert_eq!(git(&r.remote, &["rev-parse", "main"]).unwrap(), head);
+    // Linear: the local commit sits directly on the remote one.
+    assert_eq!(
+        git(&r.checkout, &["rev-parse", "HEAD~1"]).unwrap(),
+        remote_head
+    );
+    assert!(r.checkout.join("memory/remote.md").exists());
     assert!(r.checkout.join("memory/local.md").exists());
-    assert!(
-        dirty_fingerprint(&r.checkout).unwrap().is_none(),
-        "local edits must still be committed"
+    assert!(!r.checkout.join(".git/MERGE_HEAD").exists());
+}
+
+/// Edits the same memory file on both sides, so rebasing conflicts.
+fn conflicting_divergence(r: &Repos) -> (PathBuf, Vec<u8>) {
+    synchronize(&r.checkout).unwrap();
+    let other = r.other();
+    write(&other, "memory/shared.md", "Remote version");
+    synchronize(&other).unwrap();
+    let remote_head = git(&other, &["rev-parse", "HEAD"]).unwrap();
+    write(&r.checkout, "memory/shared.md", "Local version");
+    (other, remote_head)
+}
+
+#[test]
+fn conflicting_divergence_aborts_rebase_and_reports_conflict() {
+    let r = Repos::new();
+    let _data = store::TestDataDir::new(r.root.join("app-data"));
+    let (_other, remote_head) = conflicting_divergence(&r);
+    let error = synchronize(&r.checkout).unwrap_err();
+    let conflict = error.downcast_ref::<SyncConflict>().unwrap();
+    assert_eq!(conflict.branch, "main");
+    assert!(!rebase_in_progress(&r.checkout).unwrap());
+    assert!(dirty_fingerprint(&r.checkout).unwrap().is_none());
+    assert_eq!(
+        std::fs::read_to_string(r.checkout.join("memory/shared.md")).unwrap(),
+        "Local version"
     );
     assert_eq!(git(&r.remote, &["rev-parse", "main"]).unwrap(), remote_head);
-    assert!(!r.checkout.join(".git/MERGE_HEAD").exists());
+
+    // The assistant is asked once per remote head; Retry sync asks again.
+    let mut worker = Worker::default();
+    let now = Instant::now();
+    let first = scan(&r.checkout, &mut worker, false, true, now, now);
+    assert_eq!(first.conflict.as_deref(), Some("main"));
+    assert!(first.status.starts_with("Sync failed:"));
+    let later = now + IDLE_SYNC * 2;
+    let again = scan(&r.checkout, &mut worker, false, false, now, later);
+    assert!(again.status.starts_with("Sync failed:"));
+    assert!(again.conflict.is_none());
+    let retry = scan(&r.checkout, &mut worker, true, true, now, later);
+    assert_eq!(retry.conflict.as_deref(), Some("main"));
+}
+
+#[test]
+fn scan_refuses_while_rebase_in_progress() {
+    let r = Repos::new();
+    let _data = store::TestDataDir::new(r.root.join("app-data"));
+    conflicting_divergence(&r);
+    assert!(synchronize(&r.checkout).is_err());
+    // The assistant starts resolving and leaves the rebase open.
+    assert!(git(&r.checkout, &["rebase", "origin/main"]).is_err());
+    assert!(rebase_in_progress(&r.checkout).unwrap());
+    let status = git(&r.checkout, &["status", "--porcelain=v1"]).unwrap();
+    let head = git(&r.checkout, &["rev-parse", "HEAD"]).unwrap();
+    let now = Instant::now();
+    let scanned = scan(&r.checkout, &mut Worker::default(), true, true, now, now);
+    assert!(scanned.status.starts_with("Rebase in progress"));
+    assert!(scanned.conflict.is_none());
+    assert_eq!(git(&r.checkout, &["rev-parse", "HEAD"]).unwrap(), head);
+    assert_eq!(
+        git(&r.checkout, &["status", "--porcelain=v1"]).unwrap(),
+        status
+    );
+    assert!(synchronize(&r.checkout).is_err());
+}
+
+#[test]
+fn push_after_remote_advanced_fetches_first() {
+    let r = Repos::new();
+    synchronize(&r.checkout).unwrap();
+    let other = r.other();
+    write(&other, "memory/remote.md", "Remote change");
+    synchronize(&other).unwrap();
+    // No fetch since: the local remote-tracking ref is stale.
+    write(&r.checkout, "memory/local.md", "Local change");
+    synchronize(&r.checkout).unwrap();
+    assert_eq!(
+        git(&r.remote, &["rev-parse", "main"]).unwrap(),
+        git(&r.checkout, &["rev-parse", "HEAD"]).unwrap()
+    );
+    assert!(!has_unpushed(&r.checkout).unwrap());
+}
+
+#[test]
+fn idle_sync_waits_for_quiet_work() {
+    let start = Instant::now();
+    let quiet = |turn: Instant, edit: Option<Instant>, attempt: Option<Instant>| {
+        [Some(turn), edit, attempt]
+    };
+    let soon = start + IDLE_SYNC - Duration::from_secs(1);
+    let later = start + IDLE_SYNC;
+    assert!(!sync_due(false, true, quiet(start, None, None), soon));
+    assert!(sync_due(false, true, quiet(start, None, None), later));
+    assert!(!sync_due(false, false, quiet(start, None, None), later));
+    assert!(sync_due(true, false, quiet(start, None, None), start));
+    // A later edit or failed attempt restarts the wait.
+    assert!(!sync_due(
+        false,
+        true,
+        quiet(start, Some(soon), None),
+        later
+    ));
+    assert!(!sync_due(
+        false,
+        true,
+        quiet(start, None, Some(soon)),
+        later
+    ));
+    assert!(sync_due(
+        false,
+        true,
+        quiet(start, None, Some(start)),
+        start + IDLE_SYNC * 2
+    ));
+}
+
+#[test]
+fn scan_defers_turn_edits_until_idle() {
+    let r = Repos::new();
+    let _data = store::TestDataDir::new(r.root.join("app-data"));
+    synchronize(&r.checkout).unwrap();
+    let mut worker = Worker::default();
+    let turn_end = Instant::now();
+    write(&r.checkout, "memory/turn.md", "Learned something");
+    let pending = scan(&r.checkout, &mut worker, false, false, turn_end, turn_end);
+    assert_eq!(pending.status, "Changes pending · syncs after 10 min idle");
+    assert!(dirty_fingerprint(&r.checkout).unwrap().is_some());
+    let idle = turn_end + IDLE_SYNC;
+    assert_eq!(
+        scan(&r.checkout, &mut worker, false, false, turn_end, idle).status,
+        "Synced"
+    );
+    assert!(dirty_fingerprint(&r.checkout).unwrap().is_none());
+    assert!(!has_unpushed(&r.checkout).unwrap());
+}
+
+#[test]
+fn quit_sync_pushes_unpushed_work() {
+    let r = Repos::new();
+    synchronize(&r.checkout).unwrap();
+    write(&r.checkout, "memory/late.md", "Before quitting");
+    super::sync_before_quit(&r.checkout, &mut Worker::default()).unwrap();
+    assert_eq!(
+        git(&r.remote, &["rev-parse", "main"]).unwrap(),
+        git(&r.checkout, &["rev-parse", "HEAD"]).unwrap()
+    );
 }
 
 #[test]
 fn offline_sync_keeps_local_commit_and_retry_pushes_it() {
     let r = Repos::new();
-    synchronize(&r.checkout, true).unwrap();
+    synchronize(&r.checkout).unwrap();
     git(
         &r.checkout,
         &[
@@ -295,7 +449,7 @@ fn offline_sync_keeps_local_commit_and_retry_pushes_it() {
     )
     .unwrap();
     write(&r.checkout, "memory/offline.md", "Offline memory");
-    assert!(synchronize(&r.checkout, true).is_err());
+    assert!(synchronize(&r.checkout).is_err());
     assert!(dirty_fingerprint(&r.checkout).unwrap().is_none());
     let local_head = git(&r.checkout, &["rev-parse", "HEAD"]).unwrap();
     git(
@@ -303,7 +457,7 @@ fn offline_sync_keeps_local_commit_and_retry_pushes_it() {
         &["remote", "set-url", "origin", r.remote.to_str().unwrap()],
     )
     .unwrap();
-    synchronize(&r.checkout, true).unwrap();
+    synchronize(&r.checkout).unwrap();
     assert_eq!(git(&r.remote, &["rev-parse", "main"]).unwrap(), local_head);
 }
 
@@ -311,7 +465,7 @@ fn offline_sync_keeps_local_commit_and_retry_pushes_it() {
 fn idle_scan_retains_actionable_sync_failure_until_retry() {
     let repos = Repos::new();
     let _data = store::TestDataDir::new(repos.root.join("app-data"));
-    synchronize(&repos.checkout, true).unwrap();
+    synchronize(&repos.checkout).unwrap();
     git(
         &repos.checkout,
         &[
@@ -324,9 +478,10 @@ fn idle_scan_retains_actionable_sync_failure_until_retry() {
     .unwrap();
     write(&repos.checkout, "memory/offline.md", "Offline memory");
     let mut worker = super::Worker::default();
-    let first = super::scan(&repos.checkout, &mut worker, true, true);
+    let now = Instant::now();
+    let first = super::scan(&repos.checkout, &mut worker, true, true, now, now);
     assert!(first.status.starts_with("Sync failed:"));
-    let idle = super::scan(&repos.checkout, &mut worker, false, false);
+    let idle = super::scan(&repos.checkout, &mut worker, false, false, now, now);
     assert_eq!(idle.status, first.status);
     git(
         &repos.checkout,
@@ -339,7 +494,7 @@ fn idle_scan_retains_actionable_sync_failure_until_retry() {
     )
     .unwrap();
     assert_eq!(
-        super::scan(&repos.checkout, &mut worker, true, true).status,
+        super::scan(&repos.checkout, &mut worker, true, true, now, now).status,
         "Synced"
     );
 }
