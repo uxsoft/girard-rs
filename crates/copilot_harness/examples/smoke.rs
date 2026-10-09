@@ -17,7 +17,7 @@ async fn turn(
             Event::Init { session_id, .. } if session.is_none() => {
                 println!("{ev:?}");
                 session = Some(session_id.clone());
-                proc.send_user_message(prompt);
+                proc.send_user_message(prompt, &[]);
             }
             Event::TextDelta { .. } | Event::ThinkingDelta { .. } => {}
             Event::PermissionRequest(req) => {

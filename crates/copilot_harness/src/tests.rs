@@ -135,3 +135,39 @@ fn reads_acp_usage_update() {
     assert_eq!((usage.used, usage.limit), (53_000, Some(128_000)));
     assert!(events::context_usage(&serde_json::json!({"sessionUpdate": "usage_update"})).is_none());
 }
+
+#[test]
+fn prompts_carry_images_only_when_supported() {
+    let dir = std::env::temp_dir().join(format!("copilot-att-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("shot.png");
+    std::fs::write(&png, b"abc").unwrap();
+    let attachments = [
+        Attachment::Image {
+            path: png.clone(),
+            media_type: "image/png".into(),
+        },
+        Attachment::File {
+            path: "/tmp/notes.pdf".into(),
+        },
+    ];
+    assert_eq!(
+        prompt_blocks("Look", &attachments, true),
+        json!([
+            {"type": "text", "text": "Look\n\nAttached files:\n- /tmp/notes.pdf"},
+            {"type": "image", "mimeType": "image/png", "data": "YWJj"},
+        ])
+    );
+    assert_eq!(
+        prompt_blocks("", &attachments, false),
+        json!([{
+            "type": "text",
+            "text": format!("Attached files:\n- {}\n- /tmp/notes.pdf", png.display()),
+        }])
+    );
+    assert_eq!(
+        prompt_blocks("", &attachments[..1], true),
+        json!([{"type": "image", "mimeType": "image/png", "data": "YWJj"}])
+    );
+    std::fs::remove_dir_all(dir).ok();
+}

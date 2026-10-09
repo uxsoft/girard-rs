@@ -18,7 +18,10 @@ use tokio::{
     sync::mpsc,
 };
 
-use agent_core::{Event, McpServer, McpTransport, PermissionDecision, secret_var, unique_keys};
+use agent_core::{
+    Attachment, Event, McpServer, McpTransport, PermissionDecision, secret_var, unique_keys,
+    with_files_note,
+};
 
 use crate::parse::{Parsed, context_usage, parse_line};
 
@@ -370,13 +373,8 @@ impl ClaudeProcess {
         id
     }
 
-    pub fn send_user_message(&self, text: &str) {
-        self.send(json!({
-            "type": "user",
-            "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
-            "parent_tool_use_id": null,
-            "session_id": "",
-        }));
+    pub fn send_user_message(&self, text: &str, attachments: &[Attachment]) {
+        self.send(user_message(text, attachments));
     }
 
     pub fn respond_permission(&self, request_id: &str, decision: PermissionDecision) {
@@ -431,6 +429,37 @@ impl ClaudeProcess {
     }
 }
 
+/// A stream-json user message: attached pictures first, then the text with
+/// any other attachments listed by path.
+fn user_message(text: &str, attachments: &[Attachment]) -> Value {
+    let mut content = Vec::new();
+    let mut paths = Vec::new();
+    for attachment in attachments {
+        match attachment.read_image() {
+            Ok(image) => content.push(json!({
+                "type": "image",
+                "source": { "type": "base64", "media_type": image.media_type, "data": image.data },
+            })),
+            Err(e) => {
+                if matches!(attachment, Attachment::Image { .. }) {
+                    tracing::warn!("sending image as a path instead: {e:#}");
+                }
+                paths.push(attachment.path());
+            }
+        }
+    }
+    let text = with_files_note(text, &paths);
+    if !text.is_empty() || content.is_empty() {
+        content.push(json!({ "type": "text", "text": text }));
+    }
+    json!({
+        "type": "user",
+        "message": { "role": "user", "content": content },
+        "parent_tool_use_id": null,
+        "session_id": "",
+    })
+}
+
 /// The event for a `get_context_usage` reply.
 fn context_event(error: Option<String>, response: &Value) -> Event {
     match (error, context_usage(response)) {
@@ -451,6 +480,50 @@ impl Drop for ClaudeProcess {
 #[cfg(test)]
 mod tests {
     use super::PermissionMode;
+
+    #[test]
+    fn user_messages_carry_images_and_paths() {
+        use agent_core::Attachment;
+        use serde_json::json;
+        let dir = std::env::temp_dir().join(format!("claude-att-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("shot.png");
+        std::fs::write(&png, b"abc").unwrap();
+        let image = Attachment::Image {
+            path: png,
+            media_type: "image/png".into(),
+        };
+        let file = Attachment::File {
+            path: "/tmp/notes.pdf".into(),
+        };
+        let missing = Attachment::Image {
+            path: dir.join("gone.png"),
+            media_type: "image/png".into(),
+        };
+        let message = super::user_message("Look", &[image.clone(), file]);
+        assert_eq!(
+            message["message"]["content"],
+            json!([
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "YWJj"}},
+                {"type": "text", "text": "Look\n\nAttached files:\n- /tmp/notes.pdf"},
+            ])
+        );
+        let only_image = super::user_message("", std::slice::from_ref(&image));
+        assert_eq!(
+            only_image["message"]["content"].as_array().unwrap().len(),
+            1
+        );
+        let fallback = super::user_message("", std::slice::from_ref(&missing));
+        assert_eq!(
+            fallback["message"]["content"][0]["text"],
+            format!("Attached files:\n- {}", missing.path().display())
+        );
+        assert_eq!(
+            super::user_message("hi", &[])["message"]["content"],
+            json!([{"type": "text", "text": "hi"}])
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
 
     #[test]
     fn mcp_config_holds_only_placeholders() {

@@ -80,7 +80,7 @@ async fn main() -> Result<()> {
         mcp_servers: vec![],
         extra_args: vec![],
     })?;
-    proc.send_user_message(&prompt);
+    proc.send_user_message(&prompt, &[]);
 
     let mut deltas = 0;
     let timeout = tokio::time::sleep(std::time::Duration::from_secs(180));
