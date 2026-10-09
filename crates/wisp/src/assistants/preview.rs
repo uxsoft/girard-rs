@@ -66,6 +66,7 @@ pub(crate) fn seed_preview(data: &Path) -> Result<()> {
         store::ChatItem::User {
             presentation: None,
             text: "Remember that I prefer Rust and concise answers.".into(),
+            attachments: Vec::new(),
         },
         store::ChatItem::Assistant {
             presentation: None,

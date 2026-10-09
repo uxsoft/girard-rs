@@ -13,7 +13,7 @@ async fn effort_is_sent_in_plan_and_execution_and_default_clears_override() {
         .await;
     for mode in ["plan", "auto"] {
         driver.mode = mode.into();
-        driver.send("Continue".into()).await;
+        driver.send("Continue".into(), Vec::new()).await;
         let req = captured_request(&mut incoming).await;
         assert_eq!(req["params"]["effort"], "high");
         assert_eq!(
@@ -24,7 +24,7 @@ async fn effort_is_sent_in_plan_and_execution_and_default_clears_override() {
     driver
         .command(Command::Effort(None, Some("medium".into())))
         .await;
-    driver.send("Use default".into()).await;
+    driver.send("Use default".into(), Vec::new()).await;
     let req = captured_request(&mut incoming).await;
     assert_eq!(req["params"]["effort"], "medium");
     assert_eq!(
@@ -125,7 +125,7 @@ async fn clear_starts_a_fresh_thread_and_followups_use_it() {
     driver.last_text = Some("old response".into());
     driver.usage.input_tokens = 123;
 
-    driver.send(" /clear\n".into()).await;
+    driver.send(" /clear\n".into(), Vec::new()).await;
     let request = captured_request(&mut incoming).await;
     assert_eq!(request["method"], "thread/start");
     assert_eq!(request["params"]["cwd"], "/workspace/project");
@@ -167,7 +167,7 @@ async fn clear_starts_a_fresh_thread_and_followups_use_it() {
         &json!({"threadId": "old-thread", "turn": {"id": "old-turn"}}),
     );
     assert!(driver.turn_id.is_none());
-    driver.send("new question".into()).await;
+    driver.send("new question".into(), Vec::new()).await;
     let followup = captured_request(&mut incoming).await;
     assert_eq!(followup["method"], "turn/start");
     assert_eq!(followup["params"]["threadId"], "fresh-thread");
@@ -181,7 +181,7 @@ async fn failed_clear_preserves_the_existing_thread() {
         r#"read -r line; echo '{"id":1,"error":{"code":-1,"message":"cannot start thread"}}'"#;
     let (mut driver, mut events, _) = test_driver(script);
     driver.last_text = Some("keep this response".into());
-    driver.send("/clear".into()).await;
+    driver.send("/clear".into(), Vec::new()).await;
     assert_eq!(driver.thread_id, "old-thread");
     assert_eq!(driver.last_text.as_deref(), Some("keep this response"));
     match events.next().await.unwrap() {
@@ -273,4 +273,28 @@ fn reads_context_window_from_token_usage() {
     let usage =
         events::context_usage(&json!({"last": {"inputTokens": 10, "outputTokens": 5}})).unwrap();
     assert_eq!((usage.used, usage.limit), (15, None));
+}
+
+#[test]
+fn turn_input_lists_files_and_local_images() {
+    let attachments = [
+        Attachment::Image {
+            path: "/tmp/shot.png".into(),
+            media_type: "image/png".into(),
+        },
+        Attachment::File {
+            path: "/tmp/notes.pdf".into(),
+        },
+    ];
+    assert_eq!(
+        user_input("Look", &attachments),
+        json!([
+            {"type": "text", "text": "Look\n\nAttached files:\n- /tmp/notes.pdf", "text_elements": []},
+            {"type": "localImage", "path": "/tmp/shot.png"},
+        ])
+    );
+    assert_eq!(
+        user_input("", &attachments[..1]),
+        json!([{"type": "localImage", "path": "/tmp/shot.png"}])
+    );
 }

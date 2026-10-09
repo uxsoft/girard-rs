@@ -131,6 +131,8 @@ pub struct Workspace {
     active: Option<Entity<Session>>,
     settings: Settings,
     composer: Entity<TextareaState>,
+    /// Pictures and files attached to the composer draft.
+    composer_attachments: Vec<store::SavedAttachment>,
     /// Highlighted row of the slash-command popup.
     completion_ix: usize,
     /// Escape hides the popup until the composer text changes.
@@ -283,6 +285,7 @@ impl Workspace {
             active,
             settings,
             composer,
+            composer_attachments: Vec::new(),
             completion_ix: 0,
             completion_dismissed: false,
             completion_scroll: ScrollHandle::new(),
@@ -525,6 +528,7 @@ impl Workspace {
 mod assistant_integration;
 #[cfg(all(test, target_os = "linux"))]
 mod assistant_ui_tests;
+mod attachments;
 mod canvas_panel;
 mod composer;
 mod main_view;

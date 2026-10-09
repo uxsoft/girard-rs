@@ -76,3 +76,25 @@ pub(super) fn map_tool(call: &Value) -> (String, Value) {
     }
     (name.to_string(), input)
 }
+
+/// A `session/prompt` prompt: the text with non-image attachments (and
+/// pictures, when the agent can't take them) listed by path, then the images.
+pub(super) fn prompt_blocks(text: &str, attachments: &[Attachment], images: bool) -> Value {
+    let mut blocks = Vec::new();
+    let mut paths = Vec::new();
+    for attachment in attachments {
+        match images.then(|| attachment.read_image().ok()).flatten() {
+            Some(image) => blocks.push(json!({
+                "type": "image",
+                "mimeType": image.media_type,
+                "data": image.data,
+            })),
+            None => paths.push(attachment.path()),
+        }
+    }
+    let text = agent_core::with_files_note(text, &paths);
+    if !text.is_empty() || blocks.is_empty() {
+        blocks.insert(0, json!({"type": "text", "text": text}));
+    }
+    Value::Array(blocks)
+}

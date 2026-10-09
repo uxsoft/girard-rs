@@ -498,6 +498,7 @@ fn migration_preserves_history_and_uncommitted_files() {
     old.items.push(ChatItem::User {
         presentation: None,
         text: "task".into(),
+        attachments: Vec::new(),
     });
     old.harness_session_id = Some("old-resume".into());
     let recent = SessionRecord::new(&r.project, SessionDefaults::default());
