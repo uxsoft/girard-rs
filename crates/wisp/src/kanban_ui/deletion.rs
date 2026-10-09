@@ -130,10 +130,11 @@ impl Workspace {
             return;
         }
         let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
+        let title = format!("Delete “{}”?", ticket.title);
+        window.open_movable_alert_dialog(cx, title, move |dialog, _, _| {
             let this = this.clone();
             let id = ticket.id.clone();
-            dialog.title(format!("Delete “{}”?", ticket.title))
+            dialog
                 .description(format!("Permanently deletes this ticket, its session and chat history, and all worktree files, including uncommitted, untracked, and ignored files. Deletes local branch {}. This cannot be undone.\n\nWorktree: {}", ticket.branch, ticket.worktree.display()))
                 .ok_text(if ticket.deletion_pending { "Retry deletion" } else { "Delete" })
                 .ok_variant(ButtonVariant::Danger).show_cancel(true)

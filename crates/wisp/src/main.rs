@@ -21,6 +21,7 @@ mod markdown;
 mod mcp;
 mod mcp_probe;
 mod mcp_settings;
+mod movable_dialog;
 mod peers;
 mod plan_text;
 mod provider_hub;

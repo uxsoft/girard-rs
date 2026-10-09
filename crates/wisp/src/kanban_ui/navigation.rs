@@ -150,10 +150,10 @@ impl Workspace {
                 cx.notify();
             },
         ));
-        window.open_dialog(cx, move |dialog, _, _| {
+        let title = if editing { "Edit ticket" } else { "New ticket" };
+        window.open_movable_dialog(cx, title, move |dialog, _, _| {
             let submit = view.clone();
             dialog
-                .title(if editing { "Edit ticket" } else { "New ticket" })
                 .w(crate::design::layout_px(640.))
                 .child(view.clone())
                 // Enter confirms the dialog; save instead of just closing it.
@@ -192,13 +192,12 @@ impl Workspace {
         });
         let remote = cx.new(|cx| InputState::new(window, cx).default_value(project.remote.clone()));
         let weak = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_movable_dialog(cx, "Repository settings", move |dialog, _, _| {
             let branch = branch.clone();
             let remote = remote.clone();
             let weak = weak.clone();
             let id = project_id.clone();
             dialog
-                .title("Repository settings")
                 .w(crate::design::layout_px(440.))
                 .child(
                     v_flex()

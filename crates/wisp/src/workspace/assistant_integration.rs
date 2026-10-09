@@ -149,11 +149,11 @@ impl Workspace {
                 this.add_assistant(name.clone(), path.clone(), window, cx);
             }),
         );
-        window.open_dialog(cx, move |d, _, _| {
-            d.title("New assistant · choose a repository")
-                .w(crate::design::layout_px(600.))
-                .child(view.clone())
-        });
+        window.open_movable_dialog(
+            cx,
+            "New assistant · choose a repository",
+            move |d, _, _| d.w(crate::design::layout_px(600.)).child(view.clone()),
+        );
     }
 
     pub(super) fn add_assistant(
@@ -328,10 +328,8 @@ impl Workspace {
                 cx.notify();
             },
         ));
-        window.open_dialog(cx, move |d, _, _| {
-            d.title("Assistant settings")
-                .w(crate::design::layout_px(760.))
-                .child(view.clone())
+        window.open_movable_dialog(cx, "Assistant settings", move |d, _, _| {
+            d.w(crate::design::layout_px(760.)).child(view.clone())
         });
     }
 }
