@@ -189,18 +189,7 @@ impl Workspace {
             },
         ));
         let title = if editing { "Edit ticket" } else { "New ticket" };
-        window.open_movable_dialog(cx, title, move |dialog, _, _| {
-            let submit = view.clone();
-            dialog
-                .w(crate::design::layout_px(640.))
-                .child(view.clone())
-                // Enter confirms the dialog; save instead of just closing it.
-                // The `Saved` subscription closes it once the ticket is stored.
-                .on_ok(move |_, window, cx| {
-                    submit.update(cx, |dialog, cx| dialog.submit(window, cx));
-                    false
-                })
-        });
+        TicketDialog::open(view, title, window, cx);
     }
     pub(in crate::workspace) fn repository_settings(
         &mut self,
