@@ -164,6 +164,28 @@ pub struct SessionDefaults {
     pub mode: String,
 }
 
+/// The settings the user last created a ticket with.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TicketPreferences {
+    pub harness: HarnessKind,
+    pub provider: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub mode: String,
+}
+
+impl From<SessionDefaults> for TicketPreferences {
+    fn from(d: SessionDefaults) -> Self {
+        Self {
+            harness: d.harness,
+            provider: d.provider,
+            model: d.model,
+            effort: d.effort,
+            mode: d.mode,
+        }
+    }
+}
+
 impl SessionRecord {
     pub fn new(project: &ProjectRecord, defaults: SessionDefaults) -> Self {
         let now = Utc::now();
@@ -291,6 +313,10 @@ pub struct Settings {
     pub last_modes: HashMap<HarnessKind, String>,
     #[serde(default, skip_serializing)]
     last_mode: Option<String>,
+    /// Harness, provider, model, effort and execution mode of the last ticket
+    /// created, offered for the next one.
+    #[serde(default)]
+    pub last_ticket: Option<TicketPreferences>,
     pub active_session: Option<String>,
     #[serde(default)]
     pub active_board: Option<String>,
@@ -625,6 +651,27 @@ mod tests {
         let loaded = load_settings();
         assert!(loaded.sidebar_collapsed);
         assert_eq!(loaded.sidebar_width, Some(320.));
+    }
+
+    #[test]
+    fn last_ticket_persists_and_defaults_to_none() {
+        let legacy: Settings = serde_json::from_str(r#"{"last_model":null}"#).unwrap();
+        assert_eq!(legacy.last_ticket, None);
+        let prefs = TicketPreferences {
+            harness: HarnessKind::ClaudeCode,
+            provider: "claude".into(),
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            mode: "default".into(),
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let _data = TestDataDir::new(temp.path().to_path_buf());
+        save_settings(&Settings {
+            last_ticket: Some(prefs.clone()),
+            ..Settings::default()
+        })
+        .unwrap();
+        assert_eq!(load_settings().last_ticket, Some(prefs));
     }
 
     #[test]
