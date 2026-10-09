@@ -95,8 +95,19 @@ impl Workspace {
         body: &str,
         cx: &mut Context<Self>,
     ) -> Result<Delivery, String> {
+        if self.assistant_waiting(target, cx) {
+            let message = peer_message(from, body);
+            target.update(cx, |s, cx| s.enqueue(message, cx));
+            return Ok(Delivery::Queued);
+        }
+        self.deliver_peer_message(target, from, body, cx)
+    }
+
+    /// Whether an idle assistant can't start a turn yet because its
+    /// repository is syncing or its secrets are loading.
+    pub(super) fn assistant_waiting(&self, target: &Entity<Session>, cx: &App) -> bool {
         let s = target.read(cx);
-        let waiting = !s.is_busy()
+        !s.is_busy()
             && (!self.mcp.read(cx).ready()
                 || s.record
                     .assistant_id
@@ -106,13 +117,7 @@ impl Workspace {
                         e.syncing
                             || !e.mcp.read(cx).ready()
                             || (e.snapshot.is_none() && e.error.is_none())
-                    }));
-        if waiting {
-            let message = peer_message(from, body);
-            target.update(cx, |s, cx| s.enqueue(message, cx));
-            return Ok(Delivery::Queued);
-        }
-        self.deliver_peer_message(target, from, body, cx)
+                    }))
     }
 
     /// Asks an assistant to rebase its repository after Wisp's own rebase hit conflicts.

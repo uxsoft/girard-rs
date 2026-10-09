@@ -60,6 +60,12 @@ impl Workspace {
             (Scope::Assistants, true) | (Scope::Project, false) => {}
             _ => return Err("This tool is not available to your session.".into()),
         }
+        if matches!(
+            call,
+            PeerCall::ScheduleWakeup { .. } | PeerCall::ListWakeups | PeerCall::CancelWakeup { .. }
+        ) {
+            return self.wakeup_call(&caller_session, call, cx);
+        }
         // Projects and assistants each have a canvas of their own.
         if let PeerCall::OpenMarkdown { path } = call {
             let path = markdown_file(&path, &caller_record.cwd)?;
@@ -136,7 +142,7 @@ impl Workspace {
         let (caller, assistants) = match from {
             Sender::Session { id, .. } => (id, false),
             Sender::Assistant { id, .. } => (id, true),
-            Sender::Wisp => ("", false),
+            Sender::Wisp | Sender::Wakeup => ("", false),
         };
         let targets: Vec<(String, Option<Entity<Session>>)> = if to.iter().any(|id| id == "all") {
             peers
@@ -291,8 +297,11 @@ fn rebase_targets<'a>(
 pub(super) fn peer_message(from: Sender, body: &str) -> QueuedMessage {
     QueuedMessage {
         text: format!("{}\n{body}", peers::message_header(from)),
-        presentation: Some(ChatPresentation::SessionMessage {
-            from: from.name().to_string(),
+        presentation: Some(match from {
+            Sender::Wakeup => ChatPresentation::WakeupCall,
+            from => ChatPresentation::SessionMessage {
+                from: from.name().to_string(),
+            },
         }),
         attachments: Vec::new(),
     }

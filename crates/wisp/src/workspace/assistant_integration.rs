@@ -283,6 +283,7 @@ impl Workspace {
             AssistantSettings::new(
                 self.assistants.clone(),
                 self.mcp.clone(),
+                self.wakeups.clone(),
                 id.clone(),
                 window,
                 cx,
@@ -317,6 +318,9 @@ impl Workspace {
                             view.update(cx, |v, cx| v.icon_failed(message, cx));
                         }
                     }
+                    AssistantSettingsEvent::CancelWakeup(wakeup) => {
+                        this.cancel_wakeup(wakeup, true, cx);
+                    }
                     AssistantSettingsEvent::Remove => {
                         if let Some(s) = session {
                             s.update(cx, |s, cx| s.stop(cx));
@@ -328,6 +332,8 @@ impl Workspace {
                                 return;
                             }
                             window.close_dialog(cx);
+                            let session_id = s.read(cx).id().to_string();
+                            this.forget_wakeups(&session_id, cx);
                             this.sessions.retain(|candidate| candidate != &s);
                             this.forget_canvas_tabs(&format!("assistant:{id}"));
                             if this.active.as_ref() == Some(&s) {
