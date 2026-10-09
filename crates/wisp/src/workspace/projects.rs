@@ -138,10 +138,9 @@ impl Workspace {
             },
         );
         self._subscriptions.push(sub);
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_movable_dialog(cx, "Rename project", move |dialog, _, _| {
             let submit = submit.clone();
             dialog
-                .title("Rename project")
                 .w(crate::design::layout_px(420.))
                 .child(Input::new(&input))
                 .on_ok(move |_, window, cx| {
@@ -163,11 +162,10 @@ impl Workspace {
         };
         let count = self.project_sessions(&project_id, cx).len();
         let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_movable_alert_dialog(cx, format!("Remove “{name}”?"), move |alert, _, _| {
             let this = this.clone();
             let project_id = project_id.clone();
             alert
-                .title(format!("Remove “{name}”?"))
                 .description(format!(
                     "Removes the project and its {count} session{} from Wisp. Files on disk are not touched.",
                     if count == 1 { "" } else { "s" }
@@ -248,11 +246,8 @@ impl Workspace {
             }
         });
         self._subscriptions.push(sub);
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .title("Clone from GitHub")
-                .w(crate::design::layout_px(600.))
-                .child(view.clone())
+        window.open_movable_dialog(cx, "Clone from GitHub", move |dialog, _, _| {
+            dialog.w(crate::design::layout_px(600.)).child(view.clone())
         });
     }
 
@@ -283,13 +278,12 @@ impl Workspace {
             );
             return;
         }
-        let title = session.read(cx).record.title.clone();
+        let title = format!("Delete “{}”?", session.read(cx).record.title);
         let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
+        window.open_movable_alert_dialog(cx, title, move |dialog, _, _| {
             let this = this.clone();
             let session = session.clone();
             dialog
-                .title(format!("Delete “{title}”?"))
                 .description(
                     "Permanently deletes this session and its chat history. This cannot be undone.",
                 )

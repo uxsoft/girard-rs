@@ -35,6 +35,7 @@ use crate::{
     context_panel::ContextPanel,
     design, harnesses,
     mcp::McpHub,
+    movable_dialog::MovableDialogExt as _,
     provider_hub::{HubEvent, ModelChoice, ProviderHub},
     send_button::SendButton,
     session::{Session, SessionEvent, SpawnContext, Status},
@@ -398,11 +399,8 @@ impl Workspace {
 
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.new(|cx| SettingsDialog::new(self.hub.clone(), self.mcp.clone(), window, cx));
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .title("Settings")
-                .w(crate::design::layout_px(760.))
-                .child(view.clone())
+        window.open_movable_dialog(cx, "Settings", move |dialog, _, _| {
+            dialog.w(crate::design::layout_px(760.)).child(view.clone())
         });
     }
 }
