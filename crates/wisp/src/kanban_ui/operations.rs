@@ -245,6 +245,7 @@ impl Workspace {
             session.update(cx, |s, cx| s.detach_for_deletion(cx));
             let active = self.active.as_ref() == Some(&session);
             self.sessions.retain(|s| s != &session);
+            self.forget_wakeups(&ticket.session_id, cx);
             if active {
                 self.open_board(&ticket.project_id, cx);
             }

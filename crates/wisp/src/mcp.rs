@@ -10,7 +10,7 @@ use anyhow::{Context as _, Result};
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
-use crate::store;
+use crate::{mcp_probe, runtime, store};
 
 const SECRET_ACCOUNT: &str = "values";
 
@@ -83,6 +83,56 @@ pub struct McpDraft {
 /// Secret values of one server, as loaded from the keychain.
 type Values = BTreeMap<String, String>;
 
+/// Whether Wisp could talk to a server (see [`crate::mcp_probe`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum McpCheck {
+    Checking,
+    Connected {
+        tools: usize,
+    },
+    /// The server turned the request away (HTTP 401 or 403).
+    NeedsAuth,
+    Failed(String),
+}
+
+/// The latest check of each server. Kept apart from [`McpHub`], whose
+/// observers sync agents and refresh sessions on every change.
+#[derive(Default)]
+pub struct McpChecks {
+    /// By server id: the config that was checked, and how it went.
+    results: HashMap<String, (McpServer, McpCheck)>,
+}
+
+impl McpChecks {
+    fn start(&mut self, id: String, server: McpServer, cx: &mut Context<Self>) {
+        self.results
+            .insert(id.clone(), (server.clone(), McpCheck::Checking));
+        cx.spawn(async move |this, cx| {
+            let probed = server.clone();
+            let check = runtime::on_tokio(async move { Ok(mcp_probe::probe(server).await) })
+                .await
+                .unwrap_or_else(|err| McpCheck::Failed(format!("{err:#}")));
+            this.update(cx, |this, cx| {
+                // A newer check of a changed config may have replaced this one.
+                if let Some(entry) = this.results.get_mut(&id)
+                    && entry.0 == probed
+                {
+                    entry.1 = check;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+/// The user saved, toggled, or removed a server, as opposed to a reload from disk.
+pub struct McpSaved;
+
+impl EventEmitter<McpSaved> for McpHub {}
+
 pub struct McpHub {
     path: PathBuf,
     namespace: String,
@@ -96,6 +146,7 @@ pub struct McpHub {
     loaded: bool,
     revision: u64,
     load_generation: u64,
+    checks: Entity<McpChecks>,
 }
 
 impl McpHub {
@@ -153,6 +204,7 @@ impl McpHub {
             loaded: false,
             revision: 0,
             load_generation: 0,
+            checks: cx.new(|_| McpChecks::default()),
         }
     }
 
@@ -174,6 +226,11 @@ impl McpHub {
         let generation = self.load_generation;
         self.values
             .retain(|id, _| self.servers.iter().any(|s| &s.id == id));
+        let servers = &self.servers;
+        self.checks.update(cx, |c, _| {
+            c.results
+                .retain(|id, _| servers.iter().any(|s| &s.id == id))
+        });
         let ids: Vec<_> = self.servers.iter().map(|s| s.id.clone()).collect();
         let namespace = self.namespace.clone();
         let legacy = self.legacy_namespace.clone();
@@ -253,7 +310,7 @@ impl McpHub {
         {
             match self.resolve(s) {
                 Ok(server) => servers.push(server),
-                Err(why) => skipped.push(format!("MCP server {} left out: {why}", s.name)),
+                Err(note) => skipped.push(note),
             }
         }
         (servers, skipped)
@@ -266,15 +323,25 @@ impl McpHub {
         self.resolve(s)
     }
 
+    /// `s` with its secret values, or a note on why it has to be left out.
     fn resolve(&self, s: &McpServerConfig) -> Result<McpServer, String> {
+        let none = Values::new();
         let values = match self.values.get(&s.id) {
             Some(Ok(values)) => values,
-            Some(Err(err)) => return Err(err.clone()),
-            None if s.value_names.is_empty() => &Values::new(),
-            None => return Err("its values are still loading from the keychain".into()),
+            Some(Err(err)) => return Err(format!("MCP server {} left out: {err}", s.name)),
+            None if s.value_names.is_empty() => &none,
+            None => {
+                return Err(format!(
+                    "MCP server {} left out: its values are still loading from the keychain",
+                    s.name
+                ));
+            }
         };
         if s.value_names.iter().any(|name| !values.contains_key(name)) {
-            return Err("enter its secret values in Settings.".into());
+            return Err(format!(
+                "MCP server {} left out: enter its secret values in Settings.",
+                s.name
+            ));
         }
         let values: Vec<(String, String)> = s
             .value_names
@@ -316,6 +383,61 @@ impl McpHub {
                 .cloned()
                 .collect(),
         )
+    }
+
+    pub fn checks(&self) -> &Entity<McpChecks> {
+        &self.checks
+    }
+
+    /// The latest check of `s`, unless its config changed since.
+    pub fn check(&self, s: &McpServerConfig, cx: &App) -> Option<McpCheck> {
+        let (checked, check) = self.checks.read(cx).results.get(&s.id)?;
+        let current = self.resolve(s).ok().filter(|_| s.enabled)?;
+        (*checked == current).then(|| check.clone())
+    }
+
+    /// Enabled servers that can start but haven't been checked as they are.
+    fn unchecked(&self, cx: &App) -> Vec<(String, McpServer)> {
+        let results = &self.checks.read(cx).results;
+        self.servers
+            .iter()
+            .filter(|s| s.enabled)
+            .filter_map(|s| {
+                let server = self.resolve(s).ok()?;
+                let current = results.get(&s.id).is_some_and(|(c, _)| *c == server);
+                (!current).then(|| (s.id.clone(), server))
+            })
+            .collect()
+    }
+
+    pub fn has_unchecked(&self, cx: &App) -> bool {
+        !self.unchecked(cx).is_empty()
+    }
+
+    /// Checks every server that [`Self::has_unchecked`] counts.
+    pub fn check_unchecked(&self, cx: &mut App) {
+        let todo = self.unchecked(cx);
+        if !todo.is_empty() {
+            self.checks.update(cx, |c, cx| {
+                for (id, server) in todo {
+                    c.start(id, server, cx);
+                }
+            });
+        }
+    }
+
+    /// Checks server `id` again, unless a check is running.
+    pub fn recheck(&self, id: &str, cx: &mut App) {
+        let Some(s) = self.server(id) else {
+            return;
+        };
+        if !s.enabled || self.check(s, cx) == Some(McpCheck::Checking) {
+            return;
+        }
+        if let Ok(server) = self.resolve(s) {
+            self.checks
+                .update(cx, |c, cx| c.start(id.to_string(), server, cx));
+        }
     }
 
     /// Adds (`id` = `None`) or updates a server. The keychain is written in
@@ -364,7 +486,9 @@ impl McpHub {
                 this.values.insert(id, Ok(values));
                 this.revision += 1;
                 cx.notify();
-                this.write()
+                this.write()?;
+                cx.emit(McpSaved);
+                Ok(())
             })?
         })
     }
@@ -373,8 +497,9 @@ impl McpHub {
         if let Some(s) = self.servers.iter_mut().find(|s| s.id == id) {
             s.enabled = enabled;
             self.revision += 1;
-            if let Err(err) = self.write() {
-                tracing::warn!("{err:#}");
+            match self.write() {
+                Ok(()) => cx.emit(McpSaved),
+                Err(err) => tracing::warn!("{err:#}"),
             }
             cx.notify();
         }
@@ -383,9 +508,11 @@ impl McpHub {
     pub fn remove(&mut self, id: &str, cx: &mut Context<Self>) {
         self.servers.retain(|s| s.id != id);
         self.values.remove(id);
+        self.checks.update(cx, |c, _| c.results.remove(id));
         self.revision += 1;
-        if let Err(err) = self.write() {
-            tracing::warn!("{err:#}");
+        match self.write() {
+            Ok(()) => cx.emit(McpSaved),
+            Err(err) => tracing::warn!("{err:#}"),
         }
         let ids: Vec<String> = std::iter::once(&self.namespace)
             .chain(&self.legacy_namespace)
@@ -528,7 +655,11 @@ fn save_values(id: &str, values: &Values) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{McpFile, McpHub, McpKind, McpServerConfig, Values, scoped_id, validate_file};
+    use super::{
+        McpCheck, McpChecks, McpFile, McpHub, McpKind, McpServerConfig, Values, scoped_id,
+        validate_file,
+    };
+    use gpui_kit::{AppContext as _, TestAppContext};
     use std::{collections::HashMap, path::PathBuf};
 
     fn server(id: &str, enabled: bool) -> McpServerConfig {
@@ -543,7 +674,7 @@ mod tests {
             value_names: Vec::new(),
         }
     }
-    fn hub(servers: Vec<McpServerConfig>) -> McpHub {
+    fn hub(servers: Vec<McpServerConfig>, cx: &mut TestAppContext) -> McpHub {
         McpHub {
             path: PathBuf::new(),
             namespace: String::new(),
@@ -553,13 +684,14 @@ mod tests {
             loaded: true,
             revision: 0,
             load_generation: 0,
+            checks: cx.new(|_| McpChecks::default()),
         }
     }
 
-    #[test]
-    fn own_disabled_server_excludes_inherited_server() {
-        let global = hub(vec![server("docs", true), server("search", true)]);
-        let own = hub(vec![server("docs", false)]);
+    #[gpui_kit::test]
+    fn own_disabled_server_excludes_inherited_server(cx: &mut TestAppContext) {
+        let global = hub(vec![server("docs", true), server("search", true)], cx);
+        let own = hub(vec![server("docs", false)], cx);
         let excluded = own.servers.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
         let (inherited, skipped) = global.resolved_excluding(&excluded);
         assert!(skipped.is_empty());
@@ -568,11 +700,11 @@ mod tests {
         assert!(own.resolved().0.is_empty());
     }
 
-    #[test]
-    fn missing_secret_is_reported_without_passing_empty_values() {
+    #[gpui_kit::test]
+    fn missing_secret_is_reported_without_passing_empty_values(cx: &mut TestAppContext) {
         let mut config = server("docs", true);
         config.value_names = vec!["TOKEN".into()];
-        let mut hub = hub(vec![config]);
+        let mut hub = hub(vec![config], cx);
         hub.values.insert("docs".into(), Ok(Values::new()));
         let (servers, skipped) = hub.resolved();
         assert!(servers.is_empty());
@@ -580,6 +712,28 @@ mod tests {
         let values = Values::from([("TOKEN".into(), "local-value".into())]);
         hub.values.insert("docs".into(), Ok(values));
         assert_eq!(hub.resolved().0[0].values()[0].1, "local-value");
+    }
+
+    #[gpui_kit::test]
+    fn check_goes_stale_when_the_config_changes(cx: &mut TestAppContext) {
+        let mut hub = hub(vec![server("docs", true), server("off", false)], cx);
+        cx.update(|cx| {
+            assert!(hub.has_unchecked(cx));
+            let resolved = hub.resolve(&hub.servers[0]).unwrap();
+            let connected = McpCheck::Connected { tools: 3 };
+            hub.checks.update(cx, |c, _| {
+                c.results
+                    .insert("docs".into(), (resolved, connected.clone()))
+            });
+            assert!(!hub.has_unchecked(cx), "disabled servers aren't checked");
+            assert_eq!(hub.check(&hub.servers[0], cx), Some(connected));
+
+            hub.servers[0].args = vec!["--verbose".into()];
+            assert_eq!(hub.check(&hub.servers[0], cx), None);
+            assert!(hub.has_unchecked(cx));
+            hub.servers[0].enabled = false;
+            assert_eq!(hub.check(&hub.servers[0], cx), None);
+        });
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! A loopback MCP server through which agents see the other sessions of
 //! their project, message them, and work with the project's Kanban tickets,
 //! through which assistants see and message each other, and through which
-//! both show files in the canvas and manage MCP servers.
+//! both show files in the canvas, keep Wisp's global skills, schedule
+//! wake-up calls and manage MCP servers.
 //! Each session reaches it at its own URL,
 //! so a call always knows which session made it.
 
@@ -44,7 +45,7 @@ pub const TOOL_TIMEOUT_SECS: u64 = 60 * 60;
 /// [`TOOL_TIMEOUT_SECS`] so the harness gets the outcome.
 pub const DECISION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(55 * 60);
 
-const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+pub(crate) const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// Which sessions a set of tools is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,7 +66,7 @@ pub struct ToolGroup {
     pub tools: &'static [&'static str],
 }
 
-pub const TOOL_GROUPS: [ToolGroup; 5] = [
+pub const TOOL_GROUPS: [ToolGroup; 7] = [
     ToolGroup {
         id: "intercom",
         name: "Agent Intercom",
@@ -95,6 +96,22 @@ Moving tickets stays with you.",
 viewer.",
         scopes: &[Scope::Project, Scope::Assistants],
         tools: &["open_markdown"],
+    },
+    ToolGroup {
+        id: "skills",
+        name: "Global Skills",
+        description: "Let agents and assistants list the global skills and create or update \
+them. Deleting skills stays with you.",
+        scopes: &[Scope::Project, Scope::Assistants],
+        tools: &["list_skills", "save_skill"],
+    },
+    ToolGroup {
+        id: "wakeups",
+        name: "Wake-up Calls",
+        description: "Let agents and assistants schedule a message to themselves for later, to \
+continue work after waiting — for example until a new hire appears in HR systems.",
+        scopes: &[Scope::Project, Scope::Assistants],
+        tools: &["schedule_wakeup", "list_wakeups", "cancel_wakeup"],
     },
     ToolGroup {
         id: "mcp",
@@ -196,6 +213,46 @@ plan or document, in Wisp's canvas next to the conversation."
                 .into(),
         );
     }
+    let list = tools.contains(&"list_skills");
+    let save = tools.contains(&"save_skill");
+    if list || save {
+        let mut text = String::from("Wisp keeps global skills that every conversation can use.");
+        if list {
+            text.push_str(" Use list_skills to see them.");
+        }
+        if save {
+            text.push_str(
+                " Use save_skill to create or update one; to make one of your own skills \
+global, pass its description and instructions to save_skill.",
+            );
+        }
+        parts.push(text);
+    }
+    let uses: Vec<&str> = [
+        (
+            "schedule_wakeup",
+            "schedule_wakeup to have Wisp message you again at a later time, for example the \
+next day once something you wait for has happened",
+        ),
+        ("list_wakeups", "list_wakeups to see the ones you scheduled"),
+        ("cancel_wakeup", "cancel_wakeup to cancel one"),
+    ]
+    .into_iter()
+    .filter(|(tool, _)| tools.contains(tool))
+    .map(|(_, use_)| use_)
+    .collect();
+    if let Some((last, rest)) = uses.split_last() {
+        let uses = if rest.is_empty() {
+            last.to_string()
+        } else {
+            format!("{} and {last}", rest.join(", "))
+        };
+        parts.push(format!(
+            "Use {uses}. Wake-up calls survive Wisp restarts; one that falls due while Wisp is \
+closed arrives when it starts again. It is now {} in the user's time zone.",
+            crate::wakeups::now_description()
+        ));
+    }
     if mcp_tools::TOOLS.iter().any(|t| tools.contains(t)) {
         parts.push(mcp_tools::INSTRUCTIONS.into());
     }
@@ -227,6 +284,23 @@ pub enum PeerCall {
     /// caller's working directory.
     OpenMarkdown {
         path: String,
+    },
+    ListSkills,
+    /// Creates or replaces a global skill.
+    SaveSkill {
+        name: String,
+        description: String,
+        body: String,
+    },
+    /// Due at `at` or in `in_minutes`; exactly one is set.
+    ScheduleWakeup {
+        at: Option<String>,
+        in_minutes: Option<u64>,
+        message: String,
+    },
+    ListWakeups,
+    CancelWakeup {
+        id: String,
     },
     /// One of the MCP Servers tools, for the caller's own MCP servers.
     Mcp(McpCall),
@@ -478,6 +552,26 @@ pub fn tool_description(name: &str) -> &'static str {
     fences) and LaTeX math ($…$ inline, $$…$$ blocks), and reloads as the file changes. Use it \
     for reports, plans or documents you wrote for the user."
         }
+        "list_skills" => {
+            "List Wisp's global skills, available in every conversation: their name, \
+    description, whether they are on, and the path of their SKILL.md file."
+        }
+        "save_skill" => {
+            "Create or update a global Wisp skill, available in every conversation. Saving \
+    an existing name replaces that skill. Use it to make one of your own skills global."
+        }
+        "schedule_wakeup" => {
+            "Schedule a wake-up call: at the given time Wisp sends your note back to you as a \
+    message, starting a turn, so you can continue work that had to wait (for example until a new \
+    hire appears in the HR systems). Give `at` or `in_minutes`. Write the note for your future self: \
+    what you were waiting for and how to continue. Wake-up calls survive Wisp restarts; one that \
+    falls due while Wisp is closed arrives when it starts again. To wait again, schedule another."
+        }
+        "list_wakeups" => {
+            "List the wake-up calls you scheduled that haven't arrived yet: their id, when they \
+    are due and your note, with the current time."
+        }
+        "cancel_wakeup" => "Cancel a wake-up call you scheduled, by its id from list_wakeups.",
         _ => mcp_tools::description(name),
     }
 }
@@ -543,6 +637,52 @@ fn tool_definition(name: &str) -> Value {
                 },
             },
             "required": ["path"],
+        }),
+        "save_skill" => json!({
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "description": "Lowercase letters, digits and dashes, like `release-notes`.",
+                },
+                "description": {
+                    "type": "string",
+                    "description": "One line saying what the skill does and when to use it.",
+                },
+                "body": {
+                    "type": "string",
+                    "description": "The skill's Markdown instructions, without front matter.",
+                },
+            },
+            "required": ["name", "description", "body"],
+        }),
+        "schedule_wakeup" => json!({
+            "type": "object",
+            "properties": {
+                "at": {
+                    "type": "string",
+                    "description": "When to wake up: a date and time in the user's time zone, \
+        like 2026-10-10T09:00, or with an offset, like 2026-10-10T09:00+02:00.",
+                },
+                "in_minutes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Or: how many minutes from now.",
+                },
+                "message": {
+                    "type": "string",
+                    "description": "Your note to your future self, sent back verbatim: what you \
+        were waiting for and how to continue.",
+                },
+            },
+            "required": ["message"],
+        }),
+        "cancel_wakeup" => json!({
+            "type": "object",
+            "properties": {
+                "id": { "type": "string", "description": "A wake-up call id from list_wakeups." },
+            },
+            "required": ["id"],
         }),
         _ => mcp_tools::input_schema(name),
     };
@@ -634,6 +774,51 @@ fn parse_call(name: &str, args: &Value) -> Result<PeerCall, String> {
         "open_markdown" => Ok(PeerCall::OpenMarkdown {
             path: text_arg(args, "path", MAX_PATH_CHARS)?.ok_or("`path` is required.")?,
         }),
+        "list_skills" => Ok(PeerCall::ListSkills),
+        "save_skill" => {
+            let name = text_arg(args, "name", crate::skills::MAX_NAME_CHARS)?
+                .ok_or("`name` is required.")?;
+            crate::skills::validate_name(&name).map_err(|e| e.to_string())?;
+            let description = text_arg(args, "description", crate::skills::MAX_DESCRIPTION_CHARS)?
+                .ok_or("`description` is required.")?;
+            let body = text_arg(args, "body", crate::skills::MAX_FILE_BYTES)?
+                .ok_or("`body` is required.")?;
+            Ok(PeerCall::SaveSkill {
+                name,
+                description,
+                body,
+            })
+        }
+        "schedule_wakeup" => {
+            let at = text_arg(args, "at", 100)?;
+            let in_minutes = match args.get("in_minutes") {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(
+                    value
+                        .as_u64()
+                        .filter(|m| *m > 0)
+                        .ok_or("`in_minutes` must be a whole number of minutes, at least 1.")?,
+                ),
+            };
+            match (&at, in_minutes) {
+                (Some(_), Some(_)) => {
+                    return Err("Give either `at` or `in_minutes`, not both.".into());
+                }
+                (None, None) => return Err("Give `at` or `in_minutes`.".into()),
+                _ => {}
+            }
+            Ok(PeerCall::ScheduleWakeup {
+                at,
+                in_minutes,
+                message: text_arg(args, "message", MAX_MESSAGE_CHARS)?
+                    .ok_or("`message` is required.")?,
+            })
+        }
+        "list_wakeups" => Ok(PeerCall::ListWakeups),
+        "cancel_wakeup" => Ok(PeerCall::CancelWakeup {
+            id: text_arg(args, "id", 100)?
+                .ok_or("`id` needs a wake-up call id from list_wakeups.")?,
+        }),
         _ => mcp_tools::parse(name, args).map(PeerCall::Mcp),
     }
 }
@@ -699,9 +884,17 @@ fn error(id: Value, code: i64, message: &str) -> Value {
 /// Who a delivered message is from.
 #[derive(Clone, Copy, Debug)]
 pub enum Sender<'a> {
-    Session { name: &'a str, id: &'a str },
-    Assistant { name: &'a str, id: &'a str },
+    Session {
+        name: &'a str,
+        id: &'a str,
+    },
+    Assistant {
+        name: &'a str,
+        id: &'a str,
+    },
     Wisp,
+    /// A wake-up call the receiving session scheduled itself.
+    Wakeup,
 }
 
 impl Sender<'_> {
@@ -710,6 +903,7 @@ impl Sender<'_> {
         match self {
             Sender::Session { name, .. } | Sender::Assistant { name, .. } => name,
             Sender::Wisp => "Wisp",
+            Sender::Wakeup => "Wake-up call",
         }
     }
 }
@@ -726,6 +920,7 @@ send_message tool if a response is needed.]"
 send_assistant_message tool if a response is needed.]"
         ),
         Sender::Wisp => "[Wisp message from Wisp]".into(),
+        Sender::Wakeup => "[Wisp message from your scheduled wake-up call]".into(),
     }
 }
 

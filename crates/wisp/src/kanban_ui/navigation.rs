@@ -72,9 +72,43 @@ impl Workspace {
             .find(|s| s.read(cx).id() == ticket.session_id)
             .cloned()
     }
-    /// The settings a new ticket starts with: the workspace defaults, never in
-    /// plan mode since planning always starts there anyway.
+    /// The settings a new ticket starts with: those of the last ticket created
+    /// while still available, else the workspace defaults; never plan mode
+    /// since planning always starts there anyway.
     pub(in crate::workspace) fn new_ticket_defaults(&self, cx: &App) -> SessionDefaults {
+        if let Some(last) = &self.settings.last_ticket {
+            let hub = self.hub.read(cx);
+            let h = harnesses::get(last.harness);
+            if harnesses::binary(last.harness).is_some() && hub.harness_usable(last.harness) {
+                let (provider, model) = match hub.default_choice(
+                    last.harness,
+                    Some(&last.provider),
+                    last.model.as_deref(),
+                ) {
+                    Some(c) => (c.provider_id, Some(c.model.id)),
+                    None => (last.provider.clone(), None),
+                };
+                let mode = if h.modes().iter().any(|m| m.id == last.mode)
+                    && Some(last.mode.clone()) != h.plan_mode()
+                {
+                    last.mode.clone()
+                } else {
+                    h.default_mode()
+                };
+                let caps = hub.effort_capabilities(last.harness, &provider, model.as_deref());
+                let effort = last
+                    .effort
+                    .clone()
+                    .filter(|e| caps.as_ref().is_some_and(|c| c.supports(e)));
+                return SessionDefaults {
+                    effort,
+                    harness: last.harness,
+                    provider,
+                    model,
+                    mode,
+                };
+            }
+        }
         let mut defaults = self.defaults(cx);
         if Some(defaults.mode.clone()) == harnesses::get(defaults.harness).plan_mode() {
             defaults.mode = harnesses::get(defaults.harness).default_mode();
@@ -135,6 +169,10 @@ impl Workspace {
                     window.push_notification(format!("Could not save ticket: {error:#}"), cx);
                     return;
                 }
+                if !editing {
+                    this.settings.last_ticket = Some(saved.0.defaults().into());
+                    this.save_settings();
+                }
                 if let Some(t) = this
                     .workflow
                     .tickets
@@ -150,19 +188,8 @@ impl Workspace {
                 cx.notify();
             },
         ));
-        window.open_dialog(cx, move |dialog, _, _| {
-            let submit = view.clone();
-            dialog
-                .title(if editing { "Edit ticket" } else { "New ticket" })
-                .w(crate::design::layout_px(640.))
-                .child(view.clone())
-                // Enter confirms the dialog; save instead of just closing it.
-                // The `Saved` subscription closes it once the ticket is stored.
-                .on_ok(move |_, window, cx| {
-                    submit.update(cx, |dialog, cx| dialog.submit(window, cx));
-                    false
-                })
-        });
+        let title = if editing { "Edit ticket" } else { "New ticket" };
+        TicketDialog::open(view, title, window, cx);
     }
     pub(in crate::workspace) fn repository_settings(
         &mut self,
@@ -192,13 +219,12 @@ impl Workspace {
         });
         let remote = cx.new(|cx| InputState::new(window, cx).default_value(project.remote.clone()));
         let weak = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_movable_dialog(cx, "Repository settings", move |dialog, _, _| {
             let branch = branch.clone();
             let remote = remote.clone();
             let weak = weak.clone();
             let id = project_id.clone();
             dialog
-                .title("Repository settings")
                 .w(crate::design::layout_px(440.))
                 .child(
                     v_flex()

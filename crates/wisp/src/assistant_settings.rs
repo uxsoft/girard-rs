@@ -18,21 +18,27 @@ use crate::{
     assistants::{self, AssistantConfig, AssistantHub},
     mcp::{McpHub, McpServerConfig},
     mcp_settings::McpSettings,
+    wakeups::{self, WakeupStore},
 };
 
-const TABS: [&str; 6] = [
+const TABS: [&str; 7] = [
     "Identity",
     "Instructions",
     "Skills",
     "MCP",
     "Memory",
     "Repository",
+    "Wake-ups",
 ];
+/// The index of the "Wake-ups" tab.
+const WAKEUPS_TAB: usize = 6;
 
 pub enum AssistantSettingsEvent {
     /// Ask the assistant for icon options (see [`icon_request`]).
     GenerateIcon(String),
     Remove,
+    /// Cancel the wake-up call with this id.
+    CancelWakeup(String),
 }
 
 /// Where the assistant writes icon options, inside its repository. Kept out of
@@ -68,6 +74,7 @@ enum IconGen {
 pub struct AssistantSettings {
     hub: Entity<AssistantHub>,
     global_mcp: Entity<McpHub>,
+    wakeups: Entity<WakeupStore>,
     id: String,
     tab: usize,
     name: Entity<InputState>,
@@ -81,6 +88,8 @@ pub struct AssistantSettings {
     error: Option<String>,
     saving: bool,
     show_source: bool,
+    /// "Make global" was pressed for a skill whose name is already global.
+    confirm_promote: bool,
     mcp: Entity<McpSettings>,
     _subscriptions: Vec<Subscription>,
 }
@@ -131,6 +140,7 @@ impl AssistantSettings {
     pub fn new(
         hub: Entity<AssistantHub>,
         global_mcp: Entity<McpHub>,
+        wakeups: Entity<WakeupStore>,
         id: String,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -146,13 +156,16 @@ impl AssistantSettings {
             .unwrap_or_default();
         let mcp_hub = assistant.mcp.clone();
         let mcp = cx.new(|cx| McpSettings::new(mcp_hub.clone(), cx));
+        let global_checks = global_mcp.read(cx).checks().clone();
         let subscriptions = vec![
             cx.observe(&hub, |this, _, cx| {
                 this.watch_icon_turn(cx);
                 cx.notify()
             }),
             cx.observe(&global_mcp, |_, _, cx| cx.notify()),
+            cx.observe(&global_checks, |_, _, cx| cx.notify()),
             cx.observe(&mcp_hub, |_, _, cx| cx.notify()),
+            cx.observe(&wakeups, |_, _, cx| cx.notify()),
         ];
         let mut this = Self {
             name: cx.new(|cx| InputState::new(window, cx).default_value(name)),
@@ -173,8 +186,10 @@ impl AssistantSettings {
             error: None,
             saving: false,
             show_source: false,
+            confirm_promote: false,
             hub,
             global_mcp,
+            wakeups,
             id,
             tab: 0,
             mcp,
@@ -426,6 +441,7 @@ impl AssistantSettings {
         });
         match result {
             Ok(text) => {
+                self.confirm_promote = false;
                 self.file = file;
                 self.original = text.clone();
                 if self.file == "assistant.json"
@@ -522,6 +538,64 @@ impl AssistantSettings {
             .ok();
         })
         .detach();
+        cx.notify();
+    }
+
+    /// The global skill name of the open file, if it is a saved assistant skill.
+    fn promotable_skill(&self, cx: &App) -> Option<String> {
+        let name = self
+            .file
+            .strip_prefix("skills/")?
+            .strip_suffix("/SKILL.md")?;
+        let saved = self
+            .hub
+            .read(cx)
+            .entry_for(&self.id)
+            .is_some_and(|e| e.record.path.join(&self.file).is_file());
+        (saved && !name.contains('/')).then(|| name.to_string())
+    }
+
+    /// Copies the open skill, as saved, to the global skills.
+    fn promote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.promotable_skill(cx) else {
+            return;
+        };
+        if self.has_edits(cx) {
+            self.error = Some("Save your changes before making the skill global.".into());
+            cx.notify();
+            return;
+        }
+        let exists = crate::skills::hub(cx)
+            .read(cx)
+            .skills()
+            .iter()
+            .any(|s| s.name == name);
+        if exists && !self.confirm_promote {
+            self.confirm_promote = true;
+            self.error = Some(format!(
+                "A global skill named {name} exists. Press Replace global skill to overwrite it."
+            ));
+            cx.notify();
+            return;
+        }
+        self.confirm_promote = false;
+        let (_, description, body) = crate::skills::parse(&self.original);
+        let result = crate::skills::change(cx, || {
+            crate::skills::validate_name(&name)?;
+            let description = description
+                .filter(|d| !d.trim().is_empty())
+                .ok_or_else(|| {
+                    anyhow::anyhow!("Add a description to the skill's front matter first.")
+                })?;
+            crate::skills::save(&name, &description, &body)
+        });
+        self.error = result
+            .err()
+            .map(|e| format!("Couldn't make the skill global: {e:#}"));
+        if self.error.is_none() {
+            use gpui_kit::component::WindowExt as _;
+            window.push_notification(format!("{name} is now a global skill."), cx);
+        }
         cx.notify();
     }
 
@@ -631,6 +705,7 @@ impl Render for AssistantSettings {
             return div().child("Assistant removed").into_any_element();
         };
         let path = assistant.record.path.clone();
+        let session_id = assistant.record.session_id.clone();
         let busy = assistant.busy || assistant.syncing || self.saving;
         let editing_busy = assistant.busy || self.saving;
         let snapshot = assistant.snapshot.clone();
@@ -650,26 +725,35 @@ impl Render for AssistantSettings {
                 .as_ref()
                 .map(|s| s.mcp.servers.iter().map(|s| s.id.clone()).collect())
                 .unwrap_or_default();
+            if self.global_mcp.read(cx).has_unchecked(cx) {
+                let global = self.global_mcp.clone();
+                cx.defer(move |cx| global.update(cx, |h, cx| h.check_unchecked(cx)));
+            }
             content = content.child(div().text_xs().text_color(theme.muted_foreground).child("Global servers are inherited. An assistant server with the same ID replaces the global definition, including when disabled. Secret values are stored separately for this assistant."));
             for server in self.global_mcp.read(cx).servers().to_vec() {
                 let override_server = server.clone();
                 let disable_server = server.clone();
                 let overridden = own.contains(&server.id);
+                let status = if overridden || !server.enabled {
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(if overridden {
+                            "Overridden"
+                        } else {
+                            "Global disabled"
+                        })
+                        .into_any_element()
+                } else {
+                    crate::mcp_settings::status_line(self.global_mcp.read(cx), &server, &theme, cx)
+                };
                 content =
                     content.child(
                         h_flex()
                             .gap_2()
                             .text_sm()
                             .child(div().flex_1().child(server.name.clone()))
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(
-                                if own.contains(&server.id) {
-                                    "Overridden"
-                                } else if server.enabled {
-                                    "Inherited"
-                                } else {
-                                    "Global disabled"
-                                },
-                            ))
+                            .child(div().min_w_0().child(status))
                             .when(!overridden, |d| {
                                 d.child(
                                     crate::design::compact_button(SharedString::from(format!(
@@ -712,6 +796,58 @@ impl Render for AssistantSettings {
                     })),
             );
             content = content.child(self.mcp.clone());
+        } else if self.tab == WAKEUPS_TAB {
+            let pending = self.wakeups.read(cx).for_session(&session_id);
+            content = content.child(div().text_xs().text_color(theme.muted_foreground).child(
+                "The assistant schedules wake-up calls with the schedule_wakeup tool to \
+continue work later. Each arrives in its chat at the scheduled time, or when Wisp next starts if \
+it was closed then.",
+            ));
+            if pending.is_empty() {
+                content = content.child(div().text_sm().child("No wake-up calls."));
+            }
+            for wakeup in pending {
+                let id = wakeup.id.clone();
+                content =
+                    content.child(
+                        v_flex()
+                            .gap_1()
+                            .p_2()
+                            .border_1()
+                            .border_color(theme.border)
+                            .rounded(theme.radius)
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .child(wakeups::format_local(wakeup.due_at)),
+                                    )
+                                    .child(
+                                        crate::design::compact_button(SharedString::from(format!(
+                                            "cancel-wakeup-{id}"
+                                        )))
+                                        .label("Cancel")
+                                        .xsmall()
+                                        .ghost()
+                                        .on_click(
+                                            cx.listener(move |_, _, _, cx| {
+                                                cx.emit(AssistantSettingsEvent::CancelWakeup(
+                                                    id.clone(),
+                                                ))
+                                            }),
+                                        ),
+                                    ),
+                            )
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                                format!("Scheduled {}", wakeups::format_local(wakeup.created_at)),
+                            ))
+                            .child(div().text_sm().child(wakeup.message)),
+                    );
+            }
         } else if self.tab == 5 {
             content = content.child(div().text_sm().child(path.display().to_string()))
                 .child(div().text_sm().child(status))
@@ -803,6 +939,20 @@ impl Render for AssistantSettings {
                         cx.listener(|this, _, window, cx| this.load(this.file.clone(), window, cx)),
                     ),
             )
+            .when(self.promotable_skill(cx).is_some(), |d| {
+                d.child(
+                    crate::design::button("promote-skill")
+                        .label(if self.confirm_promote {
+                            "Replace global skill"
+                        } else {
+                            "Make global"
+                        })
+                        .small()
+                        .secondary()
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, window, cx| this.promote(window, cx))),
+                )
+            })
             .when(
                 (self.file.starts_with("skills/") || self.file.starts_with("memory/"))
                     && self
@@ -919,8 +1069,9 @@ mod tests {
 
         let mut settings = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
+            let wakeups = cx.new(crate::wakeups::WakeupStore::new);
             let view = cx.new(|cx| {
-                AssistantSettings::new(hub.clone(), mcp.clone(), "fox".into(), window, cx)
+                AssistantSettings::new(hub.clone(), mcp.clone(), wakeups, "fox".into(), window, cx)
             });
             settings = Some(view.clone());
             gpui_kit::base::Root::new(view, window, cx)

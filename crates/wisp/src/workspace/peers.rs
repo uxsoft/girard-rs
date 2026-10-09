@@ -100,6 +100,12 @@ impl Workspace {
         call: PeerCall,
         cx: &mut Context<Self>,
     ) -> Result<Value, String> {
+        if matches!(
+            call,
+            PeerCall::ScheduleWakeup { .. } | PeerCall::ListWakeups | PeerCall::CancelWakeup { .. }
+        ) {
+            return self.wakeup_call(caller_session, call, cx);
+        }
         let caller_record = &caller_session.read(cx).record;
         // Projects and assistants each have a canvas of their own.
         if let PeerCall::OpenMarkdown { path } = call {
@@ -107,6 +113,38 @@ impl Workspace {
             let canvas = super::canvas_panel::session_canvas_scope(caller_record);
             let visible = self.open_markdown(canvas, path.clone(), cx);
             return Ok(json!({ "opened": path, "visible": visible }));
+        }
+        // Global skills are the same for every session.
+        match call {
+            PeerCall::ListSkills => {
+                let hub = crate::skills::hub(cx);
+                hub.update(cx, |hub, cx| hub.reload(cx));
+                let skills = hub.read(cx).skills();
+                return Ok(Value::Array(
+                    skills
+                        .iter()
+                        .map(|s| {
+                            json!({
+                                "name": s.name,
+                                "description": s.description,
+                                "enabled": s.enabled,
+                                "path": s.path,
+                            })
+                        })
+                        .collect(),
+                ));
+            }
+            PeerCall::SaveSkill {
+                name,
+                description,
+                body,
+            } => {
+                let path =
+                    crate::skills::change(cx, || crate::skills::save(&name, &description, &body))
+                        .map_err(|e| format!("{e:#}"))?;
+                return Ok(json!({ "saved": name, "path": path }));
+            }
+            _ => {}
         }
         if scope == Scope::Assistants {
             return self.assistant_call(caller_session, call, cx);
@@ -145,7 +183,7 @@ impl Workspace {
         let (caller, assistants) = match from {
             Sender::Session { id, .. } => (id, false),
             Sender::Assistant { id, .. } => (id, true),
-            Sender::Wisp => ("", false),
+            Sender::Wisp | Sender::Wakeup => ("", false),
         };
         let targets: Vec<(String, Option<Entity<Session>>)> = if to.iter().any(|id| id == "all") {
             peers
@@ -300,9 +338,13 @@ fn rebase_targets<'a>(
 pub(super) fn peer_message(from: Sender, body: &str) -> QueuedMessage {
     QueuedMessage {
         text: format!("{}\n{body}", peers::message_header(from)),
-        presentation: Some(ChatPresentation::SessionMessage {
-            from: from.name().to_string(),
+        presentation: Some(match from {
+            Sender::Wakeup => ChatPresentation::WakeupCall,
+            from => ChatPresentation::SessionMessage {
+                from: from.name().to_string(),
+            },
         }),
+        attachments: Vec::new(),
     }
 }
 

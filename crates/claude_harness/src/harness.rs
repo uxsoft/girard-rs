@@ -3,8 +3,8 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use agent_core::{
-    AgentProcess, Binding, EventStream, Harness, HarnessKind, ModeInfo, PermissionDecision,
-    SpawnRequest, WireApi,
+    AgentProcess, Attachment, Binding, EventStream, Harness, HarnessKind, ModeInfo,
+    PermissionDecision, SpawnRequest, WireApi,
 };
 use anyhow::{Result, bail};
 
@@ -134,8 +134,8 @@ fn model_env(model: Option<&str>, small: Option<&str>) -> BTreeMap<String, Strin
 }
 
 impl AgentProcess for ClaudeProcess {
-    fn send_user_message(&self, text: &str) {
-        ClaudeProcess::send_user_message(self, text);
+    fn send_user_message(&self, text: &str, attachments: &[Attachment]) {
+        ClaudeProcess::send_user_message(self, text, attachments);
     }
 
     fn respond_permission(&self, request_id: &str, decision: PermissionDecision) {

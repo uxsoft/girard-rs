@@ -1,5 +1,6 @@
 //! The settings dialog: providers to sign in to, the installed harnesses, MCP
-//! servers, the tools Wisp itself gives agents, and general preferences.
+//! servers, global skills, the tools Wisp itself gives agents, and general
+//! preferences.
 
 use std::collections::HashSet;
 
@@ -26,10 +27,11 @@ use crate::{
     provider_hub::{self, ProviderHub, ProviderStatus},
 };
 
-const TABS: [&str; 6] = [
+const TABS: [&str; 7] = [
     "Providers",
     "Harnesses",
     "MCP servers",
+    "Skills",
     "Wisp tools",
     "General",
     "Shortcuts",
@@ -50,6 +52,7 @@ struct EndpointForm {
 pub struct SettingsDialog {
     hub: Entity<ProviderHub>,
     mcp: Entity<McpSettings>,
+    skills: Entity<crate::skill_settings::SkillSettings>,
     tab: usize,
     form: Option<EndpointForm>,
     /// Providers whose model list is shown.
@@ -63,12 +66,12 @@ pub struct SettingsDialog {
 impl SettingsDialog {
     #[cfg(test)]
     pub(crate) fn preview_general(&mut self) {
-        self.tab = 4;
+        self.tab = 5;
     }
 
     #[cfg(test)]
     pub(crate) fn preview_wisp_tools(&mut self, open: &[usize]) {
-        self.tab = 3;
+        self.tab = 4;
         self.tools_open = open.iter().copied().collect();
     }
 
@@ -79,7 +82,7 @@ impl SettingsDialog {
 
     #[cfg(test)]
     pub(crate) fn preview_shortcuts(&mut self, query: &str, window: &mut Window, cx: &mut App) {
-        self.tab = 5;
+        self.tab = 6;
         let query = query.to_owned();
         self.shortcut_search
             .update(cx, |input, cx| input.set_value(query, window, cx));
@@ -107,6 +110,7 @@ impl SettingsDialog {
         Self {
             hub,
             mcp: cx.new(|cx| McpSettings::new(mcp, cx)),
+            skills: cx.new(crate::skill_settings::SkillSettings::new),
             tab,
             form: None,
             expanded: HashSet::new(),
@@ -213,8 +217,9 @@ impl Render for SettingsDialog {
             0 => self.render_providers(&theme, cx),
             1 => self.render_harnesses(&theme, cx),
             2 => self.mcp.clone().into_any_element(),
-            3 => self.render_wisp_tools(&theme, cx),
-            4 => self.render_general(&theme, cx),
+            3 => self.skills.clone().into_any_element(),
+            4 => self.render_wisp_tools(&theme, cx),
+            5 => self.render_general(&theme, cx),
             _ => self.render_shortcuts(&theme, cx),
         };
         v_flex()

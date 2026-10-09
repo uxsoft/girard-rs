@@ -1,4 +1,5 @@
 use super::*;
+use crate::github::with_account_repair;
 
 pub(super) fn text(path: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(git(path, args)?)?.trim().to_string())
@@ -40,7 +41,9 @@ pub fn prepare(project: &ProjectRecord, ticket: &mut Ticket) -> Result<()> {
     if ticket.base.is_none() {
         let branch = target(project)?;
         // Fetch before recording the immutable starting point.
-        git(&project.path, &["fetch", &project.remote, &branch])?;
+        with_account_repair(&project.path, &project.remote, || {
+            git(&project.path, &["fetch", &project.remote, &branch])
+        })?;
         ticket.base = Some(text(&project.path, &["rev-parse", "FETCH_HEAD"])?);
         ticket.save()?;
     }
@@ -151,7 +154,10 @@ fn integrate(
         clean(path)?,
         "Commit ticket changes before retrying the merge"
     );
-    git(path, &["fetch", &project.remote, branch])?;
+    // Ticket worktrees share the repository config the repair writes.
+    with_account_repair(&project.path, &project.remote, || {
+        git(path, &["fetch", &project.remote, branch])
+    })?;
     let remote_head = text(path, &["rev-parse", "FETCH_HEAD"])?;
     // Preserve locally committed Master work without rewriting it.
     ensure!(
@@ -230,14 +236,10 @@ fn push(project: &ProjectRecord, ticket: &mut Ticket, path: &Path, branch: &str)
         .integration
         .as_deref()
         .context("Missing integration commit")?;
-    if let Err(error) = git(
-        path,
-        &[
-            "push",
-            &project.remote,
-            &format!("{commit}:refs/heads/{branch}"),
-        ],
-    ) {
+    let refspec = format!("{commit}:refs/heads/{branch}");
+    if let Err(error) = with_account_repair(&project.path, &project.remote, || {
+        git(path, &["push", &project.remote, &refspec])
+    }) {
         checkpoint(ticket, MergeStep::Integrate)?;
         return Err(error);
     }
@@ -247,10 +249,12 @@ fn push(project: &ProjectRecord, ticket: &mut Ticket, path: &Path, branch: &str)
 
 fn update_master(project: &ProjectRecord, ticket: &mut Ticket, branch: &str) -> Result<()> {
     master_ready(project, branch)?;
-    git(
-        &project.path,
-        &["pull", "--ff-only", &project.remote, branch],
-    )?;
+    with_account_repair(&project.path, &project.remote, || {
+        git(
+            &project.path,
+            &["pull", "--ff-only", &project.remote, branch],
+        )
+    })?;
     ensure!(
         git(
             &project.path,

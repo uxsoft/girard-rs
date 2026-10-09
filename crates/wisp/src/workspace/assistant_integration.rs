@@ -139,6 +139,23 @@ impl Workspace {
         let _ = window;
     }
 
+    /// Restarts running project sessions (after their turn, if busy) when
+    /// the global MCP servers change, as `refresh_assistants` does for
+    /// assistants. Sessions without a process pick the change up on start.
+    pub(super) fn refresh_project_mcp(&mut self, cx: &mut Context<Self>) {
+        let revision = self.mcp.read(cx).revision();
+        if revision == self.mcp_revision {
+            return;
+        }
+        self.mcp_revision = revision;
+        for session in &self.sessions {
+            let s = session.read(cx);
+            if s.record.assistant_id.is_none() && s.has_process() {
+                session.update(cx, |s, cx| s.configuration_changed(cx));
+            }
+        }
+    }
+
     pub(super) fn open_assistant_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let parent = assistants::checkouts_dir();
         let view = cx.new(|cx| CloneDialog::for_assistant(parent, window, cx));
@@ -149,11 +166,11 @@ impl Workspace {
                 this.add_assistant(name.clone(), path.clone(), window, cx);
             }),
         );
-        window.open_dialog(cx, move |d, _, _| {
-            d.title("New assistant · choose a repository")
-                .w(crate::design::layout_px(600.))
-                .child(view.clone())
-        });
+        window.open_movable_dialog(
+            cx,
+            "New assistant · choose a repository",
+            move |d, _, _| d.w(crate::design::layout_px(600.)).child(view.clone()),
+        );
     }
 
     pub(super) fn add_assistant(
@@ -266,6 +283,7 @@ impl Workspace {
             AssistantSettings::new(
                 self.assistants.clone(),
                 self.mcp.clone(),
+                self.wakeups.clone(),
                 id.clone(),
                 window,
                 cx,
@@ -300,6 +318,9 @@ impl Workspace {
                             view.update(cx, |v, cx| v.icon_failed(message, cx));
                         }
                     }
+                    AssistantSettingsEvent::CancelWakeup(wakeup) => {
+                        this.cancel_wakeup(wakeup, true, cx);
+                    }
                     AssistantSettingsEvent::Remove => {
                         if let Some(s) = session {
                             s.update(cx, |s, cx| s.stop(cx));
@@ -311,6 +332,8 @@ impl Workspace {
                                 return;
                             }
                             window.close_dialog(cx);
+                            let session_id = s.read(cx).id().to_string();
+                            this.forget_wakeups(&session_id, cx);
                             this.sessions.retain(|candidate| candidate != &s);
                             this.forget_canvas_tabs(&format!("assistant:{id}"));
                             if this.active.as_ref() == Some(&s) {
@@ -328,10 +351,8 @@ impl Workspace {
                 cx.notify();
             },
         ));
-        window.open_dialog(cx, move |d, _, _| {
-            d.title("Assistant settings")
-                .w(crate::design::layout_px(760.))
-                .child(view.clone())
+        window.open_movable_dialog(cx, "Assistant settings", move |d, _, _| {
+            d.w(crate::design::layout_px(760.)).child(view.clone())
         });
     }
 }

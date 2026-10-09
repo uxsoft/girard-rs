@@ -97,6 +97,7 @@ pub enum Delivery {
 pub struct QueuedMessage {
     pub text: String,
     pub presentation: Option<ChatPresentation>,
+    pub attachments: Vec<crate::store::SavedAttachment>,
 }
 
 impl From<String> for QueuedMessage {
@@ -104,6 +105,7 @@ impl From<String> for QueuedMessage {
         Self {
             text,
             presentation: None,
+            attachments: Vec::new(),
         }
     }
 }
@@ -137,6 +139,8 @@ pub struct Session {
     steering: bool,
     killing: bool,
     got_init: bool,
+    /// MCP servers already reported unavailable by the running process.
+    mcp_reported: HashSet<String>,
     last_error: Option<String>,
     /// First item of the dispatched turn, excluding previously saved history.
     turn_start: Option<usize>,
@@ -192,6 +196,7 @@ impl Session {
             steering: false,
             killing: false,
             got_init: false,
+            mcp_reported: HashSet::new(),
             last_error: None,
             turn_start: None,
             streaming_text: None,

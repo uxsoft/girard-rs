@@ -95,14 +95,15 @@ impl Driver {
             cwd: self.cwd.display().to_string(),
             permission_mode: self.mode.clone(),
             tools: Vec::new(),
+            mcp_problems: Vec::new(),
         });
         Ok(())
     }
 
     pub(super) async fn command(&mut self, cmd: Command) {
         match cmd {
-            Command::Send(text) => self.send(text).await,
-            Command::Steer(text) => self.steer(text).await,
+            Command::Send(text, attachments) => self.send(text, attachments).await,
+            Command::Steer(text, attachments) => self.steer(text, attachments).await,
             Command::Permission(id, decision) => self.respond(&id, decision),
             Command::Interrupt => {
                 if let Some(turn) = &self.turn_id {
@@ -118,7 +119,7 @@ impl Driver {
                     self.emit(Event::ImplementationRequest {
                         text: IMPLEMENT_PLAN.into(),
                     });
-                    self.send(IMPLEMENT_PLAN.into()).await;
+                    self.send(IMPLEMENT_PLAN.into(), Vec::new()).await;
                 }
             }
             Command::Model(m) => self.model = Some(m),
@@ -130,7 +131,7 @@ impl Driver {
     }
 
     /// Adds `text` to the running turn, or starts one if it just ended.
-    pub(super) async fn steer(&mut self, text: String) {
+    pub(super) async fn steer(&mut self, text: String, attachments: Vec<Attachment>) {
         // Slash commands are client actions, never input to a running model.
         if text.trim() == "/clear" && self.turn_id.is_some() {
             self.emit(Event::ControlError {
@@ -140,20 +141,20 @@ impl Driver {
             return;
         }
         let Some(turn) = self.turn_id.clone() else {
-            return self.send(text).await;
+            return self.send(text, attachments).await;
         };
         let params = json!({
             "threadId": self.thread_id,
             "expectedTurnId": turn,
-            "input": [{"type": "text", "text": text, "text_elements": []}],
+            "input": user_input(&text, &attachments),
         });
         if let Err(e) = self.rpc.request("turn/steer", params).await {
             tracing::debug!("codex: steer failed, sending instead: {e:#}");
-            self.send(text).await;
+            self.send(text, attachments).await;
         }
     }
 
-    pub(super) async fn send(&mut self, text: String) {
+    pub(super) async fn send(&mut self, text: String, attachments: Vec<Attachment>) {
         if self.thread_id.is_empty() {
             return;
         }
@@ -177,7 +178,7 @@ impl Driver {
         let effort = self.effort.as_ref().or(self.default_effort.as_ref());
         let mut params = json!({
             "threadId": self.thread_id,
-            "input": [{"type": "text", "text": text, "text_elements": []}],
+            "input": user_input(&text, &attachments),
             "effort": effort,
             "model": self.model,
             "approvalPolicy": m.approval,

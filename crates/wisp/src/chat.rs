@@ -17,7 +17,7 @@ use crate::{
     mcp_card::McpCard,
     question_card::QuestionCard,
     session::{PermissionChoice, Session, pretty_json, tool_summary},
-    store::{ChatItem, ChatPresentation, Decision, NoticeKind, SavedImage},
+    store::{ChatItem, ChatPresentation, Decision, NoticeKind, SavedAttachment, SavedImage},
 };
 
 /// A bounded viewport allows GPUI to cache the transcript's layout and paint.
@@ -103,6 +103,52 @@ fn thumbnail(id: SharedString, image: &SavedImage, cx: &App) -> impl IntoElement
         })
 }
 
+/// A card for an attached picture or file that opens it when clicked. A
+/// `tile` shows a picture as a square preview without its name.
+pub fn attachment_card(
+    id: ElementId,
+    attachment: &SavedAttachment,
+    tile: bool,
+) -> gpui_kit::component::attachment::Attachment {
+    use gpui_kit::component::attachment::{
+        Attachment, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle,
+    };
+    let path = attachment.path().to_path_buf();
+    let card = Attachment::new()
+        .id(id)
+        .small()
+        .tooltip(path.display().to_string())
+        .on_click({
+            let path = path.clone();
+            move |_, _, _| crate::launch::open_url(&path)
+        });
+    let title = AttachmentContent::new().title(AttachmentTitle::new(attachment.name()));
+    match attachment {
+        SavedAttachment::Image(image) if tile => card
+            .axis(Axis::Vertical)
+            .media(AttachmentMedia::new().src(image.path.clone())),
+        SavedAttachment::Image(image) => card
+            .media(AttachmentMedia::new().src(image.path.clone()))
+            .content(title.description(AttachmentDescription::new(format!(
+                "{} × {}",
+                image.width, image.height
+            )))),
+        SavedAttachment::File { path } => {
+            let icon = if path.is_dir() {
+                gpui_kit::assets::IconName::Folder
+            } else {
+                gpui_kit::assets::IconName::File
+            };
+            let folder = path
+                .parent()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            card.media(AttachmentMedia::new().child(Icon::new(icon)))
+                .content(title.description(AttachmentDescription::new(folder)))
+        }
+    }
+}
+
 fn clip(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
@@ -159,7 +205,8 @@ pub fn gap_before(session: &Entity<Session>, ix: usize, cx: &App) -> Pixels {
     match items.get(ix) {
         _ if ix == 0 => px(0.),
         Some(ChatItem::User {
-            presentation: None | Some(ChatPresentation::SessionMessage { .. }),
+            presentation:
+                None | Some(ChatPresentation::SessionMessage { .. } | ChatPresentation::WakeupCall),
             ..
         }) => crate::design::layout_px(32.),
         item if compact(item) && compact(items.get(ix - 1)) => px(4.4),
@@ -195,15 +242,27 @@ pub fn render_item(
         ChatItem::User {
             text,
             presentation: Some(ChatPresentation::MergeInstructions),
+            ..
         } => merge_message(session, ix, text, ChatPresentation::MergeInstructions, cx),
         ChatItem::Assistant {
             text,
             presentation: Some(ChatPresentation::MergeReady),
         } => merge_message(session, ix, text, ChatPresentation::MergeReady, cx),
-        ChatItem::User { text, presentation } => {
+        ChatItem::User {
+            text,
+            presentation,
+            attachments,
+        } => {
             let group = SharedString::from(format!("user-{sid}-{ix}"));
             let from = match presentation {
-                Some(ChatPresentation::SessionMessage { from }) => Some(from),
+                Some(ChatPresentation::SessionMessage { from }) => Some((
+                    gpui_kit::assets::IconName::Inbox,
+                    format!("Message from {from}"),
+                )),
+                Some(ChatPresentation::WakeupCall) => Some((
+                    gpui_kit::assets::IconName::AlarmClock,
+                    "Wake-up call".to_string(),
+                )),
                 _ => None,
             };
             let body = if from.is_some() {
@@ -216,33 +275,49 @@ pub fn render_item(
                 .w_full()
                 .items_end()
                 .gap_1()
-                .when_some(from, |row, from| {
+                .when_some(from, |row, (icon, label)| {
                     row.child(
                         h_flex()
                             .gap_1()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(Icon::new(gpui_kit::assets::IconName::Inbox).xsmall())
-                            .child(format!("Message from {from}")),
+                            .child(Icon::new(icon).xsmall())
+                            .child(label),
                     )
                 })
-                .child(
-                    div()
-                        .max_w(relative(0.85))
-                        .px_3()
-                        .py_2()
-                        .rounded(theme.radius_lg)
-                        .bg(theme.muted)
-                        .text_color(theme.foreground)
-                        .text_sm()
-                        .child(
-                            TextView::markdown(
-                                SharedString::from(format!("user-text-{sid}-{ix}")),
-                                plain_text_markdown(body),
-                            )
-                            .selectable(true),
-                        ),
-                )
+                .when(!body.trim().is_empty(), |row| {
+                    row.child(
+                        div()
+                            .max_w(relative(0.85))
+                            .px_3()
+                            .py_2()
+                            .rounded(theme.radius_lg)
+                            .bg(theme.muted)
+                            .text_color(theme.foreground)
+                            .text_sm()
+                            .child(
+                                TextView::markdown(
+                                    SharedString::from(format!("user-text-{sid}-{ix}")),
+                                    plain_text_markdown(body),
+                                )
+                                .selectable(true),
+                            ),
+                    )
+                })
+                .when(!attachments.is_empty(), |row| {
+                    row.child(
+                        h_flex()
+                            .max_w(relative(0.85))
+                            .flex_wrap()
+                            .justify_end()
+                            .gap_2()
+                            .children(attachments.iter().enumerate().map(|(n, attachment)| {
+                                let id =
+                                    SharedString::from(format!("user-attachment-{sid}-{ix}-{n}"));
+                                attachment_card(id.into(), attachment, true)
+                            })),
+                    )
+                })
                 // Shown while the pointer is over the message.
                 .child(
                     div()

@@ -121,6 +121,8 @@ pub enum Event {
         cwd: String,
         permission_mode: String,
         tools: Vec<String>,
+        /// MCP servers the harness couldn't use: (server name, why).
+        mcp_problems: Vec<(String, String)>,
     },
     /// A complete assistant message (or one content block of it).
     Assistant {

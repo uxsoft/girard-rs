@@ -1,19 +1,59 @@
 use super::*;
+use crate::github::with_account_repair;
 
-pub(super) fn scan(path: &Path, worker: &mut Worker, requested: bool, fetch: bool) -> Scan {
+/// How long an assistant stays idle, with no new edits, before its work is synced.
+pub(super) const IDLE_SYNC: Duration = Duration::from_secs(600);
+
+/// Local commits and the remote branch changed the same lines. The aborted
+/// rebase leaves the local commits in place for the assistant to rebase.
+#[derive(Debug)]
+pub struct SyncConflict {
+    pub branch: String,
+    pub remote: String,
+}
+
+impl std::fmt::Display for SyncConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "local commits conflict with origin/{}. Resolve them in the assistant chat.",
+            self.branch
+        )
+    }
+}
+
+impl std::error::Error for SyncConflict {}
+
+/// `quiet_since` is when the assistant last started or finished a turn.
+pub(super) fn scan(
+    path: &Path,
+    worker: &mut Worker,
+    requested: bool,
+    fetch: bool,
+    quiet_since: Instant,
+    now: Instant,
+) -> Scan {
+    if requested {
+        worker.conflict_prompted = None;
+    }
+    // The assistant is resolving conflicts; committing now would corrupt its rebase.
+    if rebase_in_progress(path).unwrap_or(false) {
+        return Scan {
+            snapshot: read_snapshot(path).map_err(|e| format!("{e:#}")),
+            status: "Rebase in progress. Finish it in the assistant chat, then Retry sync.".into(),
+            conflict: None,
+        };
+    }
     // Startup fetch must run even if local configuration is invalid. A remote
     // repair can recover a clean checkout without the user editing files.
-    let fetch_error = if fetch {
-        let result = git(path, &["fetch", "origin"]).and_then(|_| {
-            if dirty_fingerprint(path)?.is_none() {
-                fast_forward(path)?;
-            }
-            Ok(())
-        });
-        result.err()
-    } else {
-        None
-    };
+    // Fetch failures and diverged history surface from the sync below.
+    if fetch
+        && fetch_origin(path).is_ok()
+        && matches!(dirty_fingerprint(path), Ok(None))
+        && let Err(error) = fast_forward(path)
+    {
+        tracing::info!("Startup fast-forward skipped: {error:#}");
+    }
     // After the fast-forward, so a repository migrated elsewhere is not renamed twice.
     if let Err(error) = migrate_repository(path) {
         tracing::warn!("{error:#}");
@@ -23,37 +63,48 @@ pub(super) fn scan(path: &Path, worker: &mut Worker, requested: bool, fetch: boo
         return Scan {
             status: format!("Configuration error: {error}"),
             snapshot,
+            conflict: None,
         };
     }
     let result = (|| -> Result<String> {
         let dirty = dirty_fingerprint(path)?;
-        let stable = dirty.is_some() && worker.dirty == dirty;
-        worker.dirty = dirty;
-        if requested || fetch || stable {
-            let result = synchronize(path, false);
+        if worker.dirty != dirty {
+            worker.dirty = dirty;
+            worker.changed_at = Some(now);
+        }
+        let work = dirty.is_some() || worker.pending_push || has_unpushed(path)?;
+        let quiet = [Some(quiet_since), worker.changed_at, worker.last_attempt];
+        if sync_due(requested || fetch, work, quiet, now) {
+            worker.last_attempt = Some(now);
+            let result = synchronize(path);
             worker.pending_push = result.is_err();
             result?;
             worker.dirty = None;
             worker.last_error = None;
-            if let Some(error) = fetch_error {
-                worker.pending_push = true;
-                return Err(error);
-            }
+            worker.conflict_prompted = None;
             Ok("Synced".into())
-        } else if dirty.is_some() {
-            Ok("Changes pending".into())
         } else if worker.pending_push {
             Ok(worker
                 .last_error
                 .clone()
                 .unwrap_or_else(|| "Push pending. Retry sync.".into()))
+        } else if work {
+            Ok("Changes pending · syncs after 10 min idle".into())
         } else {
             Ok("Synced".into())
         }
     })();
+    let mut conflict = None;
     let status = match result {
         Ok(status) => status,
         Err(error) => {
+            // Ask the assistant once per remote head; Retry sync asks again.
+            if let Some(c) = error.downcast_ref::<SyncConflict>()
+                && worker.conflict_prompted.as_ref() != Some(&c.remote)
+            {
+                worker.conflict_prompted = Some(c.remote.clone());
+                conflict = Some(c.branch.clone());
+            }
             let status = format!("Sync failed: {error:#}");
             worker.last_error = Some(status.clone());
             status
@@ -63,7 +114,33 @@ pub(super) fn scan(path: &Path, worker: &mut Worker, requested: bool, fetch: boo
     Scan {
         snapshot: read_snapshot(path).map_err(|e| format!("{e:#}")),
         status,
+        conflict,
     }
+}
+
+/// Whether to sync now: on request, or once work has been quiet for [`IDLE_SYNC`].
+/// `quiet` holds the times of the last turn change, edit and sync attempt.
+pub(super) fn sync_due(
+    forced: bool,
+    work: bool,
+    quiet: [Option<Instant>; 3],
+    now: Instant,
+) -> bool {
+    if forced {
+        return true;
+    }
+    let last = quiet.into_iter().flatten().max();
+    work && last.is_none_or(|last| now.saturating_duration_since(last) >= IDLE_SYNC)
+}
+
+/// Commits and pushes on quit, if there is anything to push.
+pub(super) fn sync_before_quit(path: &Path, worker: &mut Worker) -> Result<()> {
+    let dirty = !git(path, &["status", "--porcelain=v1", "-z"])?.is_empty();
+    if dirty || worker.pending_push || has_unpushed(path)? {
+        synchronize(path)?;
+        worker.pending_push = false;
+    }
+    Ok(())
 }
 
 pub(super) fn dirty_fingerprint(path: &Path) -> Result<Option<u64>> {
@@ -94,13 +171,13 @@ pub(super) fn dirty_fingerprint(path: &Path) -> Result<Option<u64>> {
     Ok(Some(hash.finish()))
 }
 
-/// Fast-forward only. Dirty work is committed locally even when fetch/push fails.
-pub fn synchronize(path: &Path, fetch: bool) -> Result<()> {
-    let fetch_result = if fetch {
-        git(path, &["fetch", "origin"]).map(|_| ())
-    } else {
-        Ok(())
-    };
+/// Commit, fetch, rebase onto origin, push. Dirty work is committed locally
+/// even when fetch, rebase, or push fails. Never force-pushes.
+pub fn synchronize(path: &Path) -> Result<()> {
+    ensure!(
+        !rebase_in_progress(path)?,
+        "A rebase is in progress. Finish it in the assistant chat, then Retry sync."
+    );
     let dirty = !git(path, &["status", "--porcelain=v1", "-z"])?.is_empty();
     if dirty {
         git(path, &["add", "--all"])?;
@@ -109,18 +186,55 @@ pub fn synchronize(path: &Path, fetch: bool) -> Result<()> {
             &["commit", "-m", "Update assistant configuration and memory"],
         )?;
     }
-    fetch_result?;
-    fast_forward(path)?;
+    fetch_origin(path)?;
     let branch = current_branch(path)?;
     let remote_ref = format!("refs/remotes/origin/{branch}");
     if git(path, &["show-ref", "--verify", &remote_ref]).is_ok() {
+        if git(path, &["rebase", &remote_ref]).is_err() {
+            let _ = git(path, &["rebase", "--abort"]);
+            let remote = String::from_utf8(git(path, &["rev-parse", &remote_ref])?)?;
+            return Err(SyncConflict {
+                branch,
+                remote: remote.trim().to_string(),
+            }
+            .into());
+        }
         let range = format!("{remote_ref}..HEAD");
         if String::from_utf8(git(path, &["rev-list", "--count", &range])?)?.trim() == "0" {
             return Ok(());
         }
     }
-    git(path, &["push", "--set-upstream", "origin", &branch])?;
+    with_account_repair(path, "origin", || {
+        git(path, &["push", "--set-upstream", "origin", &branch])
+    })?;
     Ok(())
+}
+
+fn fetch_origin(path: &Path) -> Result<()> {
+    with_account_repair(path, "origin", || git(path, &["fetch", "origin"])).map(|_| ())
+}
+
+/// Local commits not yet on origin, judged from the last fetch.
+pub(super) fn has_unpushed(path: &Path) -> Result<bool> {
+    if git(path, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() {
+        return Ok(false);
+    }
+    let remote_ref = format!("refs/remotes/origin/{}", current_branch(path)?);
+    if git(path, &["show-ref", "--verify", &remote_ref]).is_err() {
+        return Ok(true);
+    }
+    let range = format!("{remote_ref}..HEAD");
+    Ok(String::from_utf8(git(path, &["rev-list", "--count", &range])?)?.trim() != "0")
+}
+
+pub(super) fn rebase_in_progress(path: &Path) -> Result<bool> {
+    for state in ["rebase-merge", "rebase-apply"] {
+        let dir = String::from_utf8(git(path, &["rev-parse", "--git-path", state])?)?;
+        if path.join(dir.trim()).exists() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(super) fn current_branch(path: &Path) -> Result<String> {

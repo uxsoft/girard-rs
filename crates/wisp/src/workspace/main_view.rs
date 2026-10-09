@@ -195,7 +195,10 @@ impl Workspace {
             .completion(cx)
             .map(|c| self.render_completion(c, &theme, cx));
         let queued = self.render_queue(&queue, &theme, cx);
-        let has_draft = !self.composer.read(cx).value().trim().is_empty();
+        let has_draft = !self.composer.read(cx).value().trim().is_empty()
+            || !self.composer_attachments.is_empty();
+        let draft_attachments = self.render_draft_attachments(cx);
+        let workspace = cx.entity().downgrade();
         let composer = div()
             .w_full()
             .flex()
@@ -219,6 +222,12 @@ impl Workspace {
                             .border_1()
                             .border_color(theme.border)
                             .bg(theme.background)
+                            .drag_over::<ExternalPaths>(|style, _, _, cx| {
+                                style.border_color(cx.theme().ring)
+                            })
+                            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                                this.add_attachment_paths(paths.paths().to_vec(), window, cx)
+                            }))
                             // While the slash-command popup is open it owns these keys.
                             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
                                 if this.move_completion(-1, cx) {
@@ -248,18 +257,29 @@ impl Workspace {
                                 }
                             }))
                             .when_some(completion, |d, popup| d.child(popup))
-                            .child(Textarea::new(&self.composer).appearance(false).token(
-                                |token, _, cx| {
-                                    let brand = design::brand(cx);
-                                    InputToken::new(token)
-                                        .font_family(cx.theme().mono_font_family.clone())
-                                        .when(!token.is_selected(), |t| {
-                                            t.text_color(brand.accent_text)
-                                                .bg(brand.accent_soft)
-                                                .border_color(brand.accent_soft)
-                                        })
-                                },
-                            ))
+                            .children(draft_attachments)
+                            .child(
+                                Textarea::new(&self.composer)
+                                    .appearance(false)
+                                    .token(|token, _, cx| {
+                                        let brand = design::brand(cx);
+                                        InputToken::new(token)
+                                            .font_family(cx.theme().mono_font_family.clone())
+                                            .when(!token.is_selected(), |t| {
+                                                t.text_color(brand.accent_text)
+                                                    .bg(brand.accent_soft)
+                                                    .border_color(brand.accent_soft)
+                                            })
+                                    })
+                                    // Files and pictures become attachments, not text.
+                                    .on_paste(move |item, window, cx| {
+                                        workspace
+                                            .update(cx, |this, cx| {
+                                                this.paste_attachments(item, window, cx)
+                                            })
+                                            .unwrap_or(false)
+                                    }),
+                            )
                             .child(
                                 h_flex()
                                     .gap_1()
@@ -270,6 +290,18 @@ impl Workspace {
                                             .min_w_0()
                                             .flex_wrap()
                                             .gap_1()
+                                            .child(
+                                                crate::design::button("attach")
+                                                    .icon(Lucide::Plus)
+                                                    .ghost()
+                                                    .accessibility_label("Attach files")
+                                                    .tooltip("Attach files")
+                                                    .on_click(cx.listener(
+                                                        |this, _, window, cx| {
+                                                            this.pick_attachments(window, cx)
+                                                        },
+                                                    )),
+                                            )
                                             .children(self.render_pickers(cx)),
                                     )
                                     .child(
