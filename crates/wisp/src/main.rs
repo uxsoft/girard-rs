@@ -39,6 +39,7 @@ mod usage_panel;
 mod wisp_tools;
 mod workspace;
 
+use gpui_kit::component::input;
 use gpui_kit::*;
 
 actions!(
@@ -81,6 +82,36 @@ fn window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
         .map(|icon| std::sync::Arc::new(icon.into_rgba8()))
 }
 
+fn app_menus() -> Vec<Menu> {
+    vec![
+        Menu {
+            name: "Wisp".into(),
+            items: vec![
+                MenuItem::action("Settings…", OpenSettings),
+                MenuItem::separator(),
+                MenuItem::action("Quit Wisp", Quit),
+            ],
+            disabled: false,
+        },
+        // macOS adds Start Dictation… and Emoji & Symbols to the menu titled
+        // exactly "Edit"; without it the dictation shortcut does nothing.
+        Menu {
+            name: "Edit".into(),
+            items: vec![
+                MenuItem::os_action("Undo", input::Undo, OsAction::Undo),
+                MenuItem::os_action("Redo", input::Redo, OsAction::Redo),
+                MenuItem::separator(),
+                MenuItem::os_action("Cut", input::Cut, OsAction::Cut),
+                MenuItem::os_action("Copy", input::Copy, OsAction::Copy),
+                MenuItem::os_action("Paste", input::Paste, OsAction::Paste),
+                MenuItem::separator(),
+                MenuItem::os_action("Select All", input::SelectAll, OsAction::SelectAll),
+            ],
+            disabled: false,
+        },
+    ]
+}
+
 fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -115,15 +146,7 @@ fn main() {
                 KeyBinding::new(TOGGLE_SIDEBAR_KEY, ToggleSidebar, None),
                 KeyBinding::new(TOGGLE_CANVAS_KEY, ToggleCanvas, None),
             ]);
-            cx.set_menus(vec![Menu {
-                name: "Wisp".into(),
-                items: vec![
-                    MenuItem::action("Settings…", OpenSettings),
-                    MenuItem::separator(),
-                    MenuItem::action("Quit Wisp", Quit),
-                ],
-                disabled: false,
-            }]);
+            cx.set_menus(app_menus());
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -216,4 +239,30 @@ fn main() {
             }
             cx.activate(true);
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MenuItem, app_menus};
+
+    #[test]
+    fn app_menus_include_edit_menu() {
+        let menus = app_menus();
+        let edit = menus
+            .iter()
+            .find(|menu| menu.name.as_ref() == "Edit")
+            .expect("macOS only offers dictation in a menu titled \"Edit\"");
+        let names: Vec<&str> = edit
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action { name, .. } => Some(name.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            names.contains(&"Copy") && names.contains(&"Paste"),
+            "{names:?}"
+        );
+    }
 }
