@@ -3,6 +3,7 @@
 //! sent until Submit.
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::SelectableText;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _,
     button::ButtonVariants as _,
@@ -225,28 +226,27 @@ impl QuestionCard {
     /// What was answered, once the card is no longer pending.
     fn render_summary(
         &self,
+        key: &str,
         answers: &[Option<String>],
         theme: &gpui_kit::component::Theme,
     ) -> impl IntoElement {
-        v_flex().gap_1().children(
-            self.questions
-                .iter()
-                .zip(answers)
-                .map(|(question, answer)| {
+        v_flex()
+            .gap_1()
+            .children(self.questions.iter().zip(answers).enumerate().map(
+                |(q, (question, answer))| {
                     v_flex()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(question.text.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .child(answer.clone().unwrap_or_else(|| "—".into())),
-                        )
-                }),
-        )
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(
+                            SelectableText::new(
+                                SharedString::from(format!("question-text-{key}-{q}")),
+                                question.text.clone(),
+                            ),
+                        ))
+                        .child(div().text_sm().child(SelectableText::new(
+                            SharedString::from(format!("question-answer-{key}-{q}")),
+                            answer.clone().unwrap_or_else(|| "—".into()),
+                        )))
+                },
+            ))
     }
 }
 
@@ -255,6 +255,7 @@ impl Render for QuestionCard {
         let theme = cx.theme().clone();
         let s = self.session.read(cx);
         let harness = s.record.harness;
+        let key = format!("{}-{}", s.record.id, self.ix);
         let (answers, decision) = match s.record.items.get(self.ix) {
             Some(ChatItem::Question {
                 answers, decision, ..
@@ -274,7 +275,7 @@ impl Render for QuestionCard {
         if !pending || self.questions.is_empty() {
             return card(&theme, false)
                 .child(header)
-                .child(self.render_summary(&answers, &theme))
+                .child(self.render_summary(&key, &answers, &theme))
                 .child(decided(&theme, decision));
         }
 
@@ -306,7 +307,10 @@ impl Render for QuestionCard {
                         .child(question.header.to_uppercase()),
                 )
             })
-            .child(div().text_sm().child(question.text.clone()))
+            .child(div().text_sm().child(SelectableText::new(
+                SharedString::from(format!("question-text-{key}-{q}")),
+                question.text.clone(),
+            )))
             .when(question.multi, |d| {
                 d.child(
                     div()
