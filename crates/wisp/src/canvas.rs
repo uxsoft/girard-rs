@@ -1,10 +1,11 @@
 //! The canvas: tool tabs in the collapsible right-hand panel, kept per
-//! project. Markdown tabs show a file; the other tools are placeholders for
-//! now.
+//! project. Markdown tabs show a file and Terminal tabs run a shell; the other
+//! tools are placeholders for now.
 
 use std::path::{Path, PathBuf};
 
 pub mod markdown_viewer;
+pub mod terminal;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{ActiveTheme as _, Icon, StyledExt as _, v_flex};
@@ -18,10 +19,17 @@ pub enum CanvasTool {
     Files,
     Markdown,
     Browser,
+    Terminal,
 }
 
 impl CanvasTool {
-    pub const ALL: [Self; 4] = [Self::Diff, Self::Files, Self::Markdown, Self::Browser];
+    pub const ALL: [Self; 5] = [
+        Self::Diff,
+        Self::Files,
+        Self::Markdown,
+        Self::Browser,
+        Self::Terminal,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -29,6 +37,7 @@ impl CanvasTool {
             Self::Files => "Files",
             Self::Markdown => "Markdown",
             Self::Browser => "Browser",
+            Self::Terminal => "Terminal",
         }
     }
 
@@ -38,6 +47,7 @@ impl CanvasTool {
             Self::Files => Lucide::FolderTree,
             Self::Markdown => Lucide::FileText,
             Self::Browser => Lucide::Globe,
+            Self::Terminal => Lucide::SquareTerminal,
         })
     }
 }
@@ -46,7 +56,7 @@ impl CanvasTool {
 pub struct CanvasTab {
     pub id: String,
     pub tool: CanvasTool,
-    /// The file the tab shows, for tools that show one.
+    /// The file the tab shows, or the directory a terminal starts in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<PathBuf>,
 }
@@ -65,7 +75,8 @@ impl CanvasTab {
 /// The open tabs of one scope (a project, or a session outside one).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CanvasTabs {
-    #[serde(default)]
+    /// Terminal tabs are left out when saved: their shells end with the app.
+    #[serde(default, serialize_with = "serialize_persisted")]
     pub tabs: Vec<CanvasTab>,
     #[serde(default)]
     pub active: Option<String>,
@@ -81,6 +92,15 @@ impl CanvasTabs {
             path: None,
         });
         self.active = Some(id.clone());
+        id
+    }
+
+    /// Appends a terminal tab starting in `cwd` and activates it.
+    pub fn add_terminal(&mut self, cwd: PathBuf) -> String {
+        let id = self.add(CanvasTool::Terminal);
+        if let Some(tab) = self.tabs.last_mut() {
+            tab.path = Some(cwd);
+        }
         id
     }
 
@@ -132,6 +152,14 @@ impl CanvasTabs {
             .and_then(|id| self.tabs.iter().find(|t| t.id == id))
             .or(self.tabs.first())
     }
+}
+
+/// Writes the tabs that outlive the app.
+fn serialize_persisted<S: serde::Serializer>(
+    tabs: &[CanvasTab],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(tabs.iter().filter(|t| t.tool != CanvasTool::Terminal))
 }
 
 /// Stands in for a tool until it's implemented, or for a Markdown tab
@@ -230,6 +258,22 @@ mod tests {
         assert_eq!(tab.path, None);
         let json = serde_json::to_string(&tab).unwrap();
         assert!(!json.contains("path"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn terminal_tabs_are_not_saved() {
+        let (mut tabs, ids) = tabs(1);
+        let terminal = tabs.add_terminal(PathBuf::from("/r"));
+        assert_eq!(tabs.active.as_deref(), Some(terminal.as_str()));
+        assert_eq!(tabs.tabs[1].path.as_deref(), Some(Path::new("/r")));
+        assert_eq!(tabs.tabs[1].label(), "r");
+        let saved: CanvasTabs =
+            serde_json::from_str(&serde_json::to_string(&tabs).unwrap()).unwrap();
+        assert_eq!(saved.tabs.len(), 1);
+        assert_eq!(saved.tabs[0].id, ids[0]);
+        // The stored active id is gone, so the first tab shows.
+        assert_eq!(saved.active_tab().unwrap().id, ids[0]);
+        assert!(CanvasTool::ALL.contains(&CanvasTool::Terminal));
     }
 
     #[::core::prelude::v1::test]

@@ -1,5 +1,6 @@
 //! The keyboard shortcuts listed on the Shortcuts tab of the settings dialog.
 
+use crate::canvas::terminal::{COPY_KEY, PASTE_KEY};
 use crate::{
     FIND_KEY, FIND_NEXT_KEY, FIND_PREVIOUS_KEY, NEW_TICKET_KEY, OPEN_KANBAN_KEY, OPEN_SETTINGS_KEY,
     QUIT_KEY, TOGGLE_CANVAS_KEY, TOGGLE_SIDEBAR_KEY,
@@ -40,6 +41,17 @@ pub(crate) const GROUPS: &[(&str, &[Shortcut])] = &[
             shortcut(&["enter", FIND_NEXT_KEY], "Next match"),
             shortcut(&["shift-enter", FIND_PREVIOUS_KEY], "Previous match"),
             shortcut(&["escape"], "Close the search"),
+        ],
+    ),
+    (
+        "Terminal",
+        &[
+            shortcut(&[COPY_KEY], "Copy the selection"),
+            shortcut(&[PASTE_KEY], "Paste"),
+            shortcut(
+                &["shift-pageup", "shift-pagedown"],
+                "Scroll through the output",
+            ),
         ],
     ),
     (
