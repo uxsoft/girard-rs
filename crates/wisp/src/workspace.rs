@@ -144,6 +144,8 @@ pub struct Workspace {
     completion_scroll: ScrollHandle,
     /// Markdown viewers of open canvas tabs, by tab id.
     markdown_viewers: HashMap<String, Entity<crate::canvas::markdown_viewer::MarkdownViewer>>,
+    /// Shells of open terminal tabs, by tab id; dropping one ends its shell.
+    terminals: HashMap<String, canvas_panel::TerminalTab>,
     /// Lets project sessions and assistants list and message their peers.
     peers: Option<crate::peers::PeerServer>,
     /// Wake-up calls sessions scheduled for themselves.
@@ -306,6 +308,7 @@ impl Workspace {
             completion_dismissed: false,
             completion_scroll: ScrollHandle::new(),
             markdown_viewers: HashMap::new(),
+            terminals: HashMap::new(),
             peers: Self::start_peers(cx),
             wakeups: wakeup_store,
             wakeup_retries: HashMap::new(),

@@ -797,6 +797,161 @@ fn canvas_ui_preview() {
     }
 }
 
+/// A terminal tab running the user's shell, in both appearances. Typed keys
+/// reach the shell, including Ctrl chords Wisp otherwise binds.
+#[test]
+#[ignore = "requires Vulkan; starts a shell and writes screenshots under target/terminal-test"]
+fn terminal_preview() {
+    use crate::{canvas::CanvasTool, session::Session, store};
+    use gpui_kit::{KeyBinding, Keystroke, Modifiers};
+    use std::{cell::Cell, rc::Rc};
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/terminal-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let checkout = temp.path().join("checkout");
+    std::fs::create_dir_all(&checkout).unwrap();
+    let project = store::ProjectRecord::new("Terminal preview".into(), checkout.clone());
+    // A plain shell, not the user's prompt setup. SAFETY: this ignored test
+    // runs alone, before any shell thread starts.
+    unsafe { std::env::set_var("SHELL", "/bin/sh") };
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        let sidebar_toggled = Rc::new(Cell::new(false));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+            cx.bind_keys([KeyBinding::new(
+                crate::TOGGLE_SIDEBAR_KEY,
+                crate::ToggleSidebar,
+                None,
+            )]);
+            crate::canvas::terminal::init(cx, &[crate::TOGGLE_SIDEBAR_KEY]);
+            let toggled = sidebar_toggled.clone();
+            cx.on_action(move |_: &crate::ToggleSidebar, _| toggled.set(true));
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(1240.), px(820.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                view.update(cx, |w, cx| {
+                    let mut record =
+                        store::SessionRecord::new(&project, store::SessionDefaults::default());
+                    record.project_master = true;
+                    record.title = "Master".into();
+                    let session = cx.new(|cx| Session::new(record, cx));
+                    w.sessions.push(session.clone());
+                    w.active = Some(session);
+                    w.settings.active_board = None;
+                    w.settings.canvas_tabs.clear();
+                    w.settings.canvas_open = true;
+                    w.settings.canvas_width = Some(620.);
+                    cx.notify();
+                });
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        // The shell runs on real threads: give it wall-clock time.
+        let settle = |cx: &mut HeadlessAppContext, rounds: usize| {
+            for _ in 0..rounds {
+                std::thread::sleep(Duration::from_millis(100));
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.advance_clock(Duration::from_millis(100));
+            }
+        };
+        let type_keys = |cx: &mut HeadlessAppContext, keys: &[(&str, Option<&str>, bool)]| {
+            cx.update_window(handle.into(), |_, window, cx| {
+                for (key, key_char, control) in keys {
+                    window.dispatch_keystroke(
+                        Keystroke {
+                            modifiers: Modifiers {
+                                control: *control,
+                                ..Default::default()
+                            },
+                            key: (*key).into(),
+                            key_char: key_char.map(Into::into),
+                        },
+                        cx,
+                    );
+                }
+            })
+            .unwrap();
+        };
+        let screen = |cx: &mut HeadlessAppContext| {
+            cx.update(|cx| {
+                let w = workspace.read(cx);
+                let terminal = w.terminals.values().next().expect("a terminal is open");
+                terminal.view.read(cx).screen_text()
+            })
+        };
+
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("canvas-empty-Terminal", cx);
+        })
+        .unwrap();
+        settle(&mut cx, 30);
+        let tabs = cx.update(|cx| workspace.read(cx).settings.canvas_tabs[&project.id].clone());
+        assert_eq!(tabs.active_tab().unwrap().tool, CanvasTool::Terminal);
+        assert_eq!(
+            tabs.active_tab().unwrap().path.as_deref(),
+            Some(checkout.as_path())
+        );
+
+        let mut keys: Vec<(&str, Option<&str>, bool)> = Vec::new();
+        for word in ["echo", "wisp", "ok"] {
+            if !keys.is_empty() {
+                keys.push(("space", Some(" "), false));
+            }
+            keys.extend(
+                word.split("")
+                    .filter(|c| !c.is_empty())
+                    .map(|c| (c, Some(c), false)),
+            );
+        }
+        keys.push(("enter", None, false));
+        type_keys(&mut cx, &keys);
+        // Ctrl+B is Wisp's sidebar shortcut, but the focused shell gets it.
+        type_keys(&mut cx, &[("b", None, true)]);
+        type_keys(&mut cx, &[("c", None, true)]);
+        settle(&mut cx, 20);
+        assert!(
+            !sidebar_toggled.get(),
+            "Ctrl+B reached the sidebar shortcut"
+        );
+        let text = screen(&mut cx);
+        assert!(text.matches("wisp ok").count() >= 2, "{text}");
+        cx.update(|cx| {
+            let w = workspace.read(cx);
+            let terminal = w.terminals.values().next().unwrap();
+            terminal.view.read(cx).type_text(concat!(
+                "clear; printf '",
+                r"\033[31mred \033[1;32mbold-green\033[0m \033[4munderline\033[0m ",
+                r"\033[7minverse\033[0m \033[2mdim\033[0m \033[9mstrike\033[0m\n",
+                r"\033[38;5;208m256-orange \033[38;2;80;160;255mtruecolor \033[44;37m blue-bg \033[0m\n",
+                r"see https://example.com/docs and \033]8;;https://wisp.dev\033\\a link\033]8;;\033\\\n",
+                r"wide: 日本語 ok\n",
+                "'\r"
+            ));
+        });
+        settle(&mut cx, 15);
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("terminal-{appearance}.png")))
+            .unwrap();
+    }
+}
+
 /// A Markdown file shown in the canvas, in both appearances, before and after
 /// it changes on disk.
 #[test]
