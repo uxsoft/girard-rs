@@ -2,6 +2,7 @@
 //! or secret values to enter. Secret values are typed into masked inputs
 //! here and leave only with the user's answer, on their way to the keychain.
 
+use gpui_kit::base::SelectableText;
 use gpui_kit::component::{
     ActiveTheme as _, IconName, Sizable as _,
     button::ButtonVariants as _,
@@ -202,6 +203,7 @@ impl Render for McpCard {
             _ => Decision::Cancelled,
         };
         let pending = decision == Decision::Pending;
+        let key = format!("{}-{}", self.session.read(cx).record.id, self.ix);
         let Some(view) = self.view.clone() else {
             return card(&theme, false)
                 .child(div().text_sm().child("An MCP request Wisp can't show."))
@@ -229,11 +231,12 @@ impl Render for McpCard {
             McpKind::Stdio => "Command",
             McpKind::Http => "URL",
         };
-        let changes = view.changes.iter().map(|c| {
+        let changes = view.changes.iter().enumerate().map(|(n, c)| {
             v_flex()
                 .gap_0p5()
                 .child(muted(c.field.clone()))
                 .child(mono_block(
+                    SharedString::from(format!("mcp-change-{key}-{n}")),
                     format!("{}\n→ {}", empty_dash(&c.before), empty_dash(&c.after)),
                     cx,
                 ))
@@ -244,9 +247,11 @@ impl Render for McpCard {
             view.id
         )));
         if view.changes.is_empty() || view.action != McpAction::Update {
-            body = body
-                .child(muted(kind.into()))
-                .child(mono_block(crate::peers::excerpt(&view.target, 2000), cx));
+            body = body.child(muted(kind.into())).child(mono_block(
+                SharedString::from(format!("mcp-target-{key}")),
+                crate::peers::excerpt(&view.target, 2000),
+                cx,
+            ));
         }
         body = body
             .children(changes)
@@ -258,7 +263,10 @@ impl Render for McpCard {
                 )
             })
             .when_some(view.reason.clone(), |d, reason| {
-                d.child(div().text_sm().child(reason))
+                d.child(div().text_sm().child(SelectableText::new(
+                    SharedString::from(format!("mcp-reason-{key}")),
+                    reason,
+                )))
             });
         if !pending {
             return body

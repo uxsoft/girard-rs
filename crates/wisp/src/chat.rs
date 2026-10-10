@@ -1,6 +1,6 @@
 //! Rendering of transcript rows.
 
-use gpui_kit::base::{TextView, TextViewState};
+use gpui_kit::base::{SelectableText, TextView, TextViewState};
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::{
@@ -187,8 +187,9 @@ fn decision_label(d: Decision) -> &'static str {
     }
 }
 
-pub(crate) fn mono_block(text: String, cx: &App) -> Div {
-    mono_frame(cx).child(text)
+/// Selectable monospaced text in a muted box.
+pub(crate) fn mono_block(id: impl Into<ElementId>, text: String, cx: &App) -> Div {
+    mono_frame(cx).child(SelectableText::new(id, text))
 }
 
 /// The muted, monospaced box of [`mono_block`], to fill.
@@ -499,11 +500,17 @@ pub fn render_item(
                         .child(div().font_semibold().child(format!("Allow {tool_name}?"))),
                 )
                 .child(mono_block(
+                    SharedString::from(format!("permission-input-{sid}-{ix}")),
                     clip(&tool_summary(&tool_name, &input), 2000),
                     cx,
                 ))
                 .when_some(reason, |d, r| {
-                    d.child(div().text_xs().text_color(theme.muted_foreground).child(r))
+                    d.child(div().text_xs().text_color(theme.muted_foreground).child(
+                        SelectableText::new(
+                            SharedString::from(format!("permission-reason-{sid}-{ix}")),
+                            r,
+                        ),
+                    ))
                 })
                 .child(if pending {
                     h_flex()
@@ -613,7 +620,10 @@ pub fn render_item(
                 .bg(color.opacity(0.08))
                 .text_xs()
                 .text_color(theme.foreground)
-                .child(clip(text.trim(), MAX_BLOCK_CHARS))
+                .child(SelectableText::new(
+                    SharedString::from(format!("notice-{sid}-{ix}")),
+                    clip(text.trim(), MAX_BLOCK_CHARS),
+                ))
                 .into_any_element()
         }
     }
