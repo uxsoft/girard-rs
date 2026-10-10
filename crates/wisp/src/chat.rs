@@ -13,7 +13,8 @@ use serde_json::Value;
 
 use crate::{
     design, harnesses,
-    markdown::{markdown, markdown_view, plain_text_markdown},
+    image_viewer::ImageKey,
+    markdown::{conversation_markdown, markdown_view, plain_text_markdown},
     mcp_card::McpCard,
     question_card::QuestionCard,
     session::{PermissionChoice, Session, TextPart, part_text, tool_summary},
@@ -91,15 +92,25 @@ const THUMBNAIL: Size<f32> = Size {
     height: 352.,
 };
 
-/// A tool's image at most [`THUMBNAIL`] big, opening in the system viewer.
-fn thumbnail(id: SharedString, image: &SavedImage, cx: &App) -> impl IntoElement {
+/// A tool's image at most [`THUMBNAIL`] big, opening in the image viewer.
+fn thumbnail(
+    session: &Entity<Session>,
+    (row, n): (usize, usize),
+    image: &SavedImage,
+    cx: &App,
+) -> impl IntoElement {
     let theme = cx.theme();
     let (w, h) = (image.width.max(1) as f32, image.height.max(1) as f32);
     let scale = (THUMBNAIL.width / w).min(THUMBNAIL.height / h).min(1.);
-    let path = image.path.clone();
-    div()
-        .id(id)
-        .flex_shrink_0()
+    let id = SharedString::from(format!(
+        "tool-image-{}-{row}-{n}",
+        session.read(cx).record.id
+    ));
+    let session = session.clone();
+    let tile = div().id(id);
+    #[cfg(test)]
+    let tile = tile.test_support();
+    tile.flex_shrink_0()
         .rounded(theme.radius)
         .border_1()
         .border_color(theme.border)
@@ -107,8 +118,8 @@ fn thumbnail(id: SharedString, image: &SavedImage, cx: &App) -> impl IntoElement
         .cursor_pointer()
         .hover(|s| s.border_color(theme.ring))
         .child(img(image.path.clone()).w(px(w * scale)).h(px(h * scale)))
-        .on_click(move |_, _, _| {
-            crate::launch::open_url(&path);
+        .on_click(move |_, window, cx| {
+            open_image(&session, ImageKey::Item { row, n }, window, cx);
         })
 }
 
@@ -338,7 +349,16 @@ pub fn render_item(
                             .children(attachments.iter().enumerate().map(|(n, attachment)| {
                                 let id =
                                     SharedString::from(format!("user-attachment-{sid}-{ix}-{n}"));
-                                attachment_card(id.into(), attachment, true)
+                                let card = attachment_card(id.into(), attachment, true);
+                                if matches!(attachment, SavedAttachment::Image(_)) {
+                                    let session = session.clone();
+                                    card.on_click(move |_, window, cx| {
+                                        let key = ImageKey::Item { row: ix, n };
+                                        open_image(&session, key, window, cx);
+                                    })
+                                } else {
+                                    card
+                                }
                             })),
                     )
                 })
@@ -361,7 +381,8 @@ pub fn render_item(
             .w_full()
             .text_sm()
             .children(
-                part_view(session, ix, TextPart::Body, cx).map(|view| markdown_view(&view, &cwd)),
+                part_view(session, ix, TextPart::Body, cx)
+                    .map(|view| markdown_view(&view, &cwd, &session.read(cx).markdown_extensions)),
             )
             .when_some(ticket_plan_action(session, ix, cx), |row, action| {
                 row.child(h_flex().child(action))
@@ -718,6 +739,8 @@ mod tests;
 #[cfg(all(test, target_os = "linux"))]
 mod merge_preview;
 
+mod gallery;
+pub use gallery::open_image;
 mod plan;
 mod tool;
 use tool::ToolRow;

@@ -6,27 +6,46 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use base64::Engine as _;
-use gpui_kit::base::{TextView, TextViewState};
+use gpui_kit::base::{MarkdownExtensions, TextView, TextViewState};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::*;
 
+use crate::image_viewer::{self, GalleryImage, ImageKey, OpenTarget};
+
 mod rich;
+
+pub(crate) use rich::{Conversation, conversation_extensions, gallery_images};
 
 /// A selectable Markdown view whose relative image and file links resolve
 /// against `cwd`.
 pub fn markdown(id: impl Into<ElementId>, text: impl Into<SharedString>, cwd: &Path) -> TextView {
-    rich_view(TextView::markdown(id, text), cwd)
+    rich_view(TextView::markdown(id, text), cwd, rich::extensions())
 }
 
-/// [`markdown`] showing a text view state the caller owns and keeps updated.
-pub fn markdown_view(state: &Entity<TextViewState>, cwd: &Path) -> TextView {
-    rich_view(TextView::new(state), cwd)
+/// [`markdown`] with a conversation's [`conversation_extensions`].
+pub fn conversation_markdown(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    cwd: &Path,
+    extensions: &MarkdownExtensions,
+) -> TextView {
+    rich_view(TextView::markdown(id, text), cwd, extensions.clone())
 }
 
-fn rich_view(view: TextView, cwd: &Path) -> TextView {
+/// A conversation's Markdown in a text view state the caller owns and keeps
+/// updated.
+pub fn markdown_view(
+    state: &Entity<TextViewState>,
+    cwd: &Path,
+    extensions: &MarkdownExtensions,
+) -> TextView {
+    rich_view(TextView::new(state), cwd, extensions.clone())
+}
+
+fn rich_view(view: TextView, cwd: &Path, extensions: MarkdownExtensions) -> TextView {
     let images = cwd.to_path_buf();
     let links = cwd.to_path_buf();
-    view.markdown_extensions(rich::extensions())
+    view.markdown_extensions(extensions)
         .selectable(true)
         .image_source(move |url| image_source(url, &images))
         .code_block_actions(|block, _, _| {
@@ -95,6 +114,53 @@ fn image_source(url: &SharedUri, cwd: &Path) -> ImageSource {
     match local_path(url, cwd) {
         Some(path) => ImageSource::Resource(Resource::Path(path.into())),
         None => ImageSource::Resource(Resource::Uri(url.clone())),
+    }
+}
+
+/// What identifies the image at `url` in the image viewer: its file, or the
+/// URL itself.
+fn image_key(url: &str, cwd: &Path) -> SharedString {
+    match local_path(url, cwd) {
+        Some(path) => path.display().to_string().into(),
+        None => url.to_string().into(),
+    }
+}
+
+/// The Markdown image `![alt](url)` for the image viewer.
+fn gallery_image(url: &str, alt: &str, cwd: &Path) -> GalleryImage {
+    let source = image_source(&SharedUri::from(url.to_string()), cwd);
+    let key = ImageKey::Markdown(image_key(url, cwd));
+    let path = local_path(url, cwd);
+    let (size, vector) = match (&path, &source) {
+        (Some(path), _) => (image_viewer::file_size(path), image_viewer::is_svg(path)),
+        (None, ImageSource::Image(image)) => (
+            image_viewer::bytes_size(image.bytes()),
+            image.format() == ImageFormat::Svg,
+        ),
+        // Fetched by GPUI, which keeps the size to itself.
+        (None, _) => (None, url.to_ascii_lowercase().ends_with(".svg")),
+    };
+    let label = if !alt.trim().is_empty() {
+        alt.trim().into()
+    } else if let Some(path) = &path {
+        image_viewer::file_label(path)
+    } else if url.starts_with("data:") {
+        "Image".into()
+    } else {
+        url.to_string().into()
+    };
+    let open = match path {
+        Some(path) => Some(OpenTarget::Path(path)),
+        None if !url.starts_with("data:") => Some(OpenTarget::Url(url.to_string().into())),
+        None => None,
+    };
+    GalleryImage {
+        source,
+        key,
+        label,
+        size,
+        open,
+        vector,
     }
 }
 

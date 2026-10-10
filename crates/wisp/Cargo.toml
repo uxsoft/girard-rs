@@ -12,6 +12,8 @@ anyhow.workspace = true
 axum = "0.8"
 base64 = "0.22"
 imagesize = "0.13"
+# The Markdown parser gpui-kit uses, to find a conversation's images.
+markdown = "1.0.0"
 resvg = "0.46"
 secrets.workspace = true
 shlex = "1.3"
