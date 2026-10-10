@@ -83,6 +83,110 @@ impl Render for TypingFixture {
     }
 }
 
+struct TranscriptFixture {
+    session: Entity<Session>,
+}
+
+impl Render for TranscriptFixture {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        v_flex().size_full().child(transcript(&self.session))
+    }
+}
+
+/// Presses at `from`, drags to `to` and releases, as a mouse would.
+fn drag(window: &mut Window, cx: &mut App, from: Point<Pixels>, to: Point<Pixels>) {
+    use gpui_kit::test::TestWindowExt as _;
+    window.dispatch_event(
+        MouseDownEvent {
+            button: MouseButton::Left,
+            position: from,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }
+        .to_platform_input(),
+        cx,
+    );
+    window.render_frame(cx);
+    window.dispatch_event(
+        MouseMoveEvent {
+            position: to,
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        }
+        .to_platform_input(),
+        cx,
+    );
+    window.render_frame(cx);
+    window.dispatch_event(
+        MouseUpEvent {
+            button: MouseButton::Left,
+            position: to,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        }
+        .to_platform_input(),
+        cx,
+    );
+    window.render_frame(cx);
+}
+
+#[gpui_kit::test]
+fn card_and_notice_text_is_selectable(cx: &mut TestAppContext) {
+    use gpui_kit::base::TextSelection;
+    use gpui_kit::test::TestWindowExt as _;
+    cx.update(gpui_kit::init);
+    let project = ProjectRecord::new("Test".into(), "/tmp".into());
+    let mut record = SessionRecord::new(&project, SessionDefaults::default());
+    record.items.push(ChatItem::Notice {
+        kind: NoticeKind::Info,
+        text: "A notice worth copying".into(),
+    });
+    record.items.push(ChatItem::Permission {
+        request_id: "1".into(),
+        tool_name: "Bash".into(),
+        input: serde_json::json!({ "command": "ls" }),
+        reason: Some("A reason worth copying".into()),
+        suggestions: Value::Null,
+        decision: Decision::Pending,
+    });
+    let window = cx.add_window(|window, cx| {
+        let session = cx.new(|cx| Session::new(record, cx));
+        let view = cx.new(|_| TranscriptFixture { session });
+        gpui_kit::base::Root::new(view, window, cx)
+    });
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    cx.run_until_parked();
+    // Drag across every line of the transcript, collecting what each selects.
+    let selections = cx.update(|window, cx| {
+        window.render_frame(cx);
+        // Rows are centered at most CONTENT_WIDTH wide, inside px_4.
+        let width = f32::from(window.viewport_size().width);
+        let left = 16. + ((width - 32. - design::CONTENT_WIDTH) / 2.).max(0.);
+        (0..300)
+            .step_by(4)
+            .map(|y| {
+                TextSelection::clear(window, cx);
+                let y = px(y as f32);
+                drag(
+                    window,
+                    cx,
+                    point(px(left + 20.), y),
+                    point(px(left + 400.), y),
+                );
+                TextSelection::selected_text(window, cx)
+            })
+            .collect::<Vec<_>>()
+    });
+    // Each drag starts just inside its line, so match the words after.
+    for wanted in ["notice worth copying", "ls", "reason worth copying"] {
+        assert!(
+            selections.iter().any(|s| s.contains(wanted)),
+            "no drag selected {wanted:?}: {selections:?}"
+        );
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires Vulkan; writes isolated screenshots under target/plan-ui-test"]
