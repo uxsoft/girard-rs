@@ -9850,6 +9850,7 @@ dependencies = [
  "image",
  "imagesize 0.13.0",
  "latex-rust",
+ "markdown",
  "merman",
  "open",
  "providers",

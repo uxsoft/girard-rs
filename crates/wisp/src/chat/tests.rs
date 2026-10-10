@@ -400,3 +400,107 @@ fn typing_reuses_transcript_but_session_and_viewport_changes_refresh_it(cx: &mut
         assert!(RENDERS.get() > before, "viewport changes must redraw");
     }
 }
+
+/// A tool's picture opens the image viewer over the whole conversation's
+/// images, which the arrow keys step through.
+#[gpui_kit::test]
+fn clicking_a_tool_image_opens_the_conversation_gallery(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::test::TestWindowExt as _;
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::design::init(cx);
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let picture = |name: &str| {
+        let path = dir.path().join(name);
+        image::RgbImage::new(1200, 800).save(&path).unwrap();
+        SavedImage {
+            path,
+            width: 1200,
+            height: 800,
+        }
+    };
+    let project = ProjectRecord::new("Test".into(), dir.path().to_path_buf());
+    let mut record = SessionRecord::new(&project, SessionDefaults::default());
+    record.cwd = dir.path().to_path_buf();
+    record.items.push(ChatItem::User {
+        text: "Look".into(),
+        presentation: None,
+        attachments: vec![
+            SavedAttachment::File {
+                path: dir.path().join("notes.txt"),
+            },
+            SavedAttachment::Image(picture("pasted.png")),
+        ],
+    });
+    record.items.push(ChatItem::Tool {
+        id: "t1".into(),
+        name: "screenshot".into(),
+        input: serde_json::json!({}),
+        result: Some("ok".into()),
+        images: vec![picture("first.png"), picture("second.png")],
+        is_error: false,
+        nested: false,
+    });
+    record.items.push(ChatItem::Assistant {
+        text: "Here:\n\n![chart](chart.png)\n\n```mermaid\nflowchart TD\n  A --> B\n```\n".into(),
+        presentation: None,
+    });
+    let mut session = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| Session::new(record, cx));
+        session = Some(view.clone());
+        let fixture = cx.new(|_| TranscriptFixture { session: view });
+        gpui_kit::base::Root::new(fixture, window, cx)
+    });
+    let session = session.unwrap();
+    cx.simulate_resize(size(px(1000.), px(900.)));
+    cx.update(|window, cx| {
+        let keys: Vec<_> = gallery::gallery(session.read(cx), cx)
+            .into_iter()
+            .map(|image| image.key)
+            .collect();
+        let chart = dir.path().join("chart.png").display().to_string();
+        assert_eq!(
+            keys,
+            [
+                ImageKey::Item { row: 0, n: 1 },
+                ImageKey::Item { row: 1, n: 0 },
+                ImageKey::Item { row: 1, n: 1 },
+                ImageKey::Markdown(chart.into()),
+                ImageKey::Mermaid("flowchart TD\n  A --> B".into()),
+            ]
+        );
+
+        window.render_frame(cx);
+        assert!(!window.has_active_dialog(cx));
+        let sid = session.read(cx).record.id.clone();
+        window.click(SharedString::from(format!("tool-image-{sid}-1-1")), cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.has_active_dialog(cx));
+        // The third of five, so both ways are open.
+        assert!(window.try_find("image-previous").is_some());
+        assert!(window.try_find("image-next").is_some());
+        // A 1200px picture is shrunk to fit; "1" shows it at its own size.
+        assert_ne!(window.find("image-zoom-level").label(), Some("100%"));
+        window.press("1", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("image-zoom-level").label(), Some("100%"));
+        // The Markdown image's file is missing, so its size is unknown and
+        // it can only be fitted.
+        window.press("right", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("image-zoom-level").label(), Some("Fit"));
+        // The Mermaid diagram is drawn as a vector, enlarged to fit.
+        window.press("right", cx);
+        window.render_frame(cx);
+        let zoom = window.find("image-zoom-level").label().unwrap().to_string();
+        let percent: f32 = zoom.trim_end_matches('%').parse().unwrap();
+        assert!(percent > 100., "{zoom}");
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!window.has_active_dialog(cx));
+    });
+}

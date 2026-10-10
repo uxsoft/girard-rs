@@ -1037,6 +1037,134 @@ fn markdown_viewer_preview() {
     }
 }
 
+/// A conversation's pictures and diagrams in the image viewer, opened from a
+/// Markdown image, zoomed, and stepped to a Mermaid diagram, in both
+/// appearances.
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/image-viewer-test"]
+fn image_viewer_preview() {
+    use crate::{session::Session, store};
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/image-viewer-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Viewer preview".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let gradient = |name: &str, width: u32, height: u32| {
+        let path = temp.path().join(name);
+        image::RgbImage::from_fn(width, height, |x, y| {
+            let checker = ((x / 80) + (y / 80)) % 2 == 0;
+            let shade = if checker { 40 } else { 0 };
+            image::Rgb([
+                (x * 255 / width) as u8,
+                (y * 255 / height) as u8,
+                180u8.saturating_sub(shade),
+            ])
+        })
+        .save(&path)
+        .unwrap();
+        store::SavedImage {
+            path,
+            width,
+            height,
+        }
+    };
+    let screenshot = gradient("screenshot.png", 1600, 1000);
+    gradient("chart.png", 900, 500);
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let handle = cx
+            .open_window(size(px(1400.), px(1000.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                view.update(cx, |w, cx| {
+                    let mut record =
+                        store::SessionRecord::new(&project, store::SessionDefaults::default());
+                    record.title = "Pictures".into();
+                    record.items.push(store::ChatItem::Tool {
+                        id: "t1".into(),
+                        name: "screenshot".into(),
+                        input: serde_json::json!({}),
+                        result: Some("ok".into()),
+                        images: vec![screenshot.clone()],
+                        is_error: false,
+                        nested: false,
+                    });
+                    record.items.push(store::ChatItem::Assistant {
+                        text: format!("Here is the chart:\n\n![Revenue chart](chart.png)\n\nAnd the flow:\n\n{}",
+                            "```mermaid\nflowchart LR\n    A[Plan] --> B{Approved?}\n    B -->|Yes| C[Implement]\n    B -->|No| A\n```\n"),
+                        presentation: None,
+                    });
+                    let session = cx.new(|cx| Session::new(record, cx));
+                    w.sessions.push(session.clone());
+                    w.active = Some(session);
+                    w.settings.active_board = None;
+                    w.settings.canvas_open = false;
+                });
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let settle = |cx: &mut HeadlessAppContext| {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.advance_clock(Duration::from_millis(1100));
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+        };
+        let shot = |cx: &mut HeadlessAppContext, name: &str| {
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        };
+        settle(&mut cx);
+        shot(&mut cx, "transcript");
+        cx.update_window(handle.into(), |_, window, cx| {
+            let chart = gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .filter_map(|snapshot| snapshot.path().last().cloned())
+                .find(|id| matches!(id, gpui_kit::ElementId::Name(name) if name.starts_with("markdown-image-")))
+                .expect("the Markdown image is clickable");
+            window.click(chart, cx);
+            assert!(window.has_active_dialog(cx));
+        })
+        .unwrap();
+        settle(&mut cx);
+        // The text view the image sits in must not keep focus, or the
+        // viewer's keys would go nowhere.
+        cx.update_window(handle.into(), |_, window, _| {
+            assert_eq!(window.find("image-viewer").focused(), Some(true));
+        })
+        .unwrap();
+        shot(&mut cx, "viewer-chart");
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.press("left", cx);
+            window.render_frame(cx);
+            window.double_click("image-stage", cx);
+        })
+        .unwrap();
+        settle(&mut cx);
+        shot(&mut cx, "viewer-screenshot-actual-size");
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.press("right", cx);
+            window.press("right", cx);
+        })
+        .unwrap();
+        settle(&mut cx);
+        shot(&mut cx, "viewer-mermaid");
+    }
+}
+
 const MARKDOWN_FIXTURE: &str = r#"# Quarterly report
 
 Some **bold**, *italic*, ~~struck~~ and `inline code`, a link to https://example.com

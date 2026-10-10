@@ -71,6 +71,16 @@ pub(crate) const GROUPS: &[(&str, &[Shortcut])] = &[
         ],
     ),
     (
+        "Image viewer",
+        &[
+            shortcut(&["left", "right"], "Previous or next image"),
+            shortcut(&["=", "-"], "Zoom in or out"),
+            shortcut(&["0"], "Fit to window"),
+            shortcut(&["1"], "Actual size"),
+            shortcut(&["escape"], "Close the viewer"),
+        ],
+    ),
+    (
         "Dialogs & forms",
         &[
             shortcut(&["enter"], "Submit the form"),
