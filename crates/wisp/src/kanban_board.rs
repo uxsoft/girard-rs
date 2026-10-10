@@ -651,7 +651,14 @@ impl Render for Board {
                     workspace.update(cx, |w, cx| w.toggle_canvas(cx)).ok();
                 })
             });
-        let mut columns = h_flex().h_full().items_start().gap_3().p_4();
+        // Sized to its columns so the horizontal scroll container measures their width.
+        let mut columns = h_flex()
+            .h_full()
+            .min_w_full()
+            .flex_shrink_0()
+            .items_start()
+            .gap_3()
+            .p_4();
         for stage in Stage::ALL {
             let index = stage.index();
             let count = self.model.columns[index].len();
@@ -816,7 +823,10 @@ impl Render for Board {
             .child(header)
             .when_some(self.model.error.clone(), |d, error| d.child(div().p_3().text_sm().text_color(theme.danger)
                 .child(format!("{error}. Project sessions are locked to preserve existing data. Repair the metadata and restart Wisp."))))
-            .child(div().id("kanban-scroll").relative().flex_1().min_h_0().overflow_x_scroll().track_scroll(&self.scroll).horizontal_scrollbar(&self.scroll)
+            // A flex row, so the columns keep their content width. Vertical wheel
+            // stays with the column lists instead of sliding the board sideways.
+            .child(div().id("kanban-scroll").relative().flex().flex_1().min_h_0().overflow_x_scroll().restrict_scroll_to_axis()
+                .track_scroll(&self.scroll).horizontal_scrollbar(&self.scroll)
                 .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DragTicket>, window, cx| {
                     this.drag_moved(event.drag(cx).clone(), window, cx);
                 }))
@@ -846,9 +856,9 @@ impl Render for Board {
 mod tests {
     use super::*;
 
-    fn model(stage: Stage) -> (BoardModel, DragTicket) {
-        let card = Arc::new(CardPresentation {
-            id: "ticket".into(),
+    fn card(id: &str, stage: Stage) -> Arc<CardPresentation> {
+        Arc::new(CardPresentation {
+            id: id.into(),
             title: "Example".into(),
             metadata: "Codex".into(),
             stage,
@@ -862,7 +872,11 @@ mod tests {
             delete_blocked: None,
             move_blocked: None,
             actions: vec![],
-        });
+        })
+    }
+
+    fn model(stage: Stage) -> (BoardModel, DragTicket) {
+        let card = card("ticket", stage);
         let mut model = BoardModel {
             project: "project".into(),
             name: "Test".into(),
@@ -914,5 +928,67 @@ mod tests {
         assert!(model.drop_blocked(&drag, Stage::InProgress).is_some());
         model.columns[1].clear();
         assert!(model.drop_blocked(&drag, Stage::Planning).is_some());
+    }
+
+    // A separate module: the glob import above shadows `#[test]`.
+    mod scrolling {
+        use super::super::Board;
+        use super::{card, model};
+        use crate::kanban::Stage;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AppContext as _, ScrollDelta, WeakEntity, point, px, size};
+
+        /// The regression: the columns row was stretched to the viewport, so the
+        /// board never measured overflow and couldn't scroll sideways.
+        #[gpui_kit::test]
+        fn narrow_board_scrolls_sideways_and_long_columns_scroll_down(
+            cx: &mut gpui_kit::TestAppContext,
+        ) {
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                crate::design::init(cx);
+            });
+            let (mut model, _) = model(Stage::Todo);
+            model.columns[Stage::Todo.index()] = (0..30)
+                .map(|ix| card(&format!("ticket-{ix}"), Stage::Todo))
+                .collect();
+            let mut board = None;
+            let (_, cx) = cx.add_window_view(|window, cx| {
+                let view = cx.new(|cx| Board::new(model, WeakEntity::new_invalid(), cx));
+                board = Some(view.clone());
+                gpui_kit::base::Root::new(view, window, cx)
+            });
+            let board = board.unwrap();
+            cx.simulate_resize(size(px(700.), px(500.)));
+            cx.update(|window, cx| window.render_frame(cx));
+            cx.update(|window, cx| {
+                assert!(board.read(cx).scroll.max_offset().x > px(0.));
+                assert!(board.read(cx).lists[0].max_offset_for_scrollbar().y > px(0.));
+                // A vertical wheel scrolls only the column under the pointer.
+                let before = board.read(cx).test_scroll_position();
+                window.scroll(
+                    "column-To Do",
+                    ScrollDelta::Pixels(point(px(0.), px(-200.))),
+                    cx,
+                );
+                window.render_frame(cx);
+                let after = board.read(cx).test_scroll_position();
+                assert!(after.1[0] > before.1[0], "{before:?} -> {after:?}");
+                assert_eq!(after.0.x, px(0.));
+                // A horizontal wheel scrolls the board.
+                window.scroll(
+                    "column-Planning",
+                    ScrollDelta::Pixels(point(px(-200.), px(0.))),
+                    cx,
+                );
+                window.render_frame(cx);
+                assert!(board.read(cx).test_scroll_position().0.x < px(0.));
+            });
+            cx.simulate_resize(size(px(1900.), px(500.)));
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                assert_eq!(board.read(cx).scroll.max_offset().x, px(0.));
+            });
+        }
     }
 }
