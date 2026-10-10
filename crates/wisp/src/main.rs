@@ -166,6 +166,18 @@ fn main() {
                 KeyBinding::new(FIND_NEXT_KEY, FindNext, None),
                 KeyBinding::new(FIND_PREVIOUS_KEY, FindPrevious, None),
             ]);
+            // After the app's keys: a context-free binding ties with the
+            // terminal's context, and the later binding wins.
+            canvas::terminal::init(
+                cx,
+                &[
+                    TOGGLE_SIDEBAR_KEY,
+                    FIND_KEY,
+                    FIND_NEXT_KEY,
+                    OPEN_KANBAN_KEY,
+                    NEW_TICKET_KEY,
+                ],
+            );
             cx.set_menus(app_menus());
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
