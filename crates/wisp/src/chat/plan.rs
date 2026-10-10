@@ -1,5 +1,20 @@
 use super::*;
 
+/// The Markdown a plan card shows for row `ix`.
+pub(super) fn plan_markdown(s: &Session, ix: usize, input: &Value) -> String {
+    let plan = input
+        .get("plan")
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty())
+        .or_else(|| {
+            (s.plan_approval_item() == Some(ix))
+                .then_some(s.record.final_plan.as_deref())
+                .flatten()
+        })
+        .unwrap_or("");
+    crate::plan_text::parse(plan, false).display
+}
+
 pub(super) fn render(
     session: &Entity<Session>,
     ix: usize,
@@ -14,17 +29,7 @@ pub(super) fn render(
     let harness = s.record.harness;
     let cwd = s.record.cwd.clone();
     let pending = decision == Decision::Pending;
-    let plan = input
-        .get("plan")
-        .and_then(Value::as_str)
-        .filter(|text| !text.trim().is_empty())
-        .or_else(|| {
-            (s.plan_approval_item() == Some(ix))
-                .then_some(s.record.final_plan.as_deref())
-                .flatten()
-        })
-        .unwrap_or("")
-        .to_string();
+    let plan = plan_markdown(s, ix, &input);
     let respond = |mode: Option<String>| {
         let session = session.clone();
         move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
@@ -44,10 +49,11 @@ pub(super) fn render(
                     },
                 )),
         )
-        .child(div().text_sm().child(markdown(
+        .child(div().text_sm().child(conversation_markdown(
             SharedString::from(format!("plan-{sid}-{ix}")),
-            crate::plan_text::parse(&plan, false).display,
+            plan,
             &cwd,
+            &s.markdown_extensions,
         )))
         .child(if pending {
             // Most autonomous first; the plan mode itself is what

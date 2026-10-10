@@ -22,6 +22,7 @@ pub(super) fn merge_message(
     let s = session.read(cx);
     let sid = &s.record.id;
     let cwd = &s.record.cwd;
+    let extensions = s.markdown_extensions.clone();
     let expanded = s.expanded.contains(&ix);
     let label = match presentation {
         ChatPresentation::MergeInstructions => "Merge instructions",
@@ -76,10 +77,11 @@ pub(super) fn merge_message(
                             .selectable(true)
                             .into_any_element()
                         } else {
-                            markdown(
+                            conversation_markdown(
                                 SharedString::from(format!("merge-text-{sid}-{ix}")),
                                 body.to_owned(),
                                 cwd,
+                                &extensions,
                             )
                             .into_any_element()
                         })
