@@ -1227,3 +1227,135 @@ fn find_ui_preview() {
         shot(&mut cx, "find-closed-again");
     }
 }
+
+/// A Diff tab on a checkout with staged, unstaged and untracked changes, in
+/// both appearances; an edit shows up on the next poll.
+#[test]
+#[ignore = "requires Vulkan; runs git and writes screenshots under target/diff-test"]
+fn diff_preview() {
+    use crate::{canvas::CanvasTool, git::git, session::Session, store};
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/diff-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let checkout = temp.path().join("checkout");
+    std::fs::create_dir_all(checkout.join("src")).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.email", "t@example.com"],
+        &["config", "user.name", "T"],
+        &["config", "commit.gpgsign", "false"],
+    ] {
+        git(&checkout, args).unwrap();
+    }
+    let main_rs: String = (1..=40)
+        .map(|n| format!("fn step_{n}() -> u32 {{\n    {n}\n}}\n"))
+        .collect();
+    std::fs::write(checkout.join("src/main.rs"), &main_rs).unwrap();
+    std::fs::write(checkout.join("old.txt"), "going away\n").unwrap();
+    std::fs::write(checkout.join("README.md"), "# Preview\n\nSome text.\n").unwrap();
+    git(&checkout, &["add", "."]).unwrap();
+    git(&checkout, &["commit", "-q", "-m", "init"]).unwrap();
+    std::fs::write(
+        checkout.join("src/main.rs"),
+        main_rs
+            .replace(
+                "fn step_2() -> u32 {\n    2",
+                "fn step_2() -> u32 {\n    // Doubled.\n    4",
+            )
+            .replace("    30\n", "    \"thirty\".len() as u32\n"),
+    )
+    .unwrap();
+    std::fs::remove_file(checkout.join("old.txt")).unwrap();
+    std::fs::write(checkout.join("src/lib.rs"), "pub mod staged;\n").unwrap();
+    git(&checkout, &["add", "src/lib.rs"]).unwrap();
+    std::fs::write(checkout.join("notes.md"), "# New\n\n- untracked\n").unwrap();
+    std::fs::write(checkout.join("logo.bin"), [0u8, 1, 2, 3]).unwrap();
+
+    let project = store::ProjectRecord::new("Diff preview".into(), checkout.clone());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(1240.), px(820.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                view.update(cx, |w, cx| {
+                    let mut record =
+                        store::SessionRecord::new(&project, store::SessionDefaults::default());
+                    record.project_master = true;
+                    record.title = "Master".into();
+                    let session = cx.new(|cx| Session::new(record, cx));
+                    w.sessions.push(session.clone());
+                    w.active = Some(session);
+                    w.settings.active_board = None;
+                    w.settings.canvas_tabs.clear();
+                    w.settings.canvas_open = true;
+                    w.settings.canvas_width = Some(620.);
+                    cx.notify();
+                });
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        // git runs on real threads: give it wall-clock time.
+        let settle = |cx: &mut HeadlessAppContext, rounds: usize| {
+            for _ in 0..rounds {
+                std::thread::sleep(Duration::from_millis(50));
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.advance_clock(Duration::from_millis(150));
+            }
+        };
+        let files = |cx: &mut HeadlessAppContext| {
+            cx.update(|cx| {
+                let w = workspace.read(cx);
+                let viewer = w.diff_viewers.values().next().expect("a diff is open");
+                viewer.read(cx).file_paths()
+            })
+        };
+
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("canvas-empty-Diff", cx);
+        })
+        .unwrap();
+        settle(&mut cx, 20);
+        let tabs = cx.update(|cx| workspace.read(cx).settings.canvas_tabs[&project.id].clone());
+        assert_eq!(tabs.active_tab().unwrap().tool, CanvasTool::Diff);
+        assert_eq!(
+            tabs.active_tab().unwrap().path.as_deref(),
+            Some(checkout.as_path())
+        );
+        assert_eq!(
+            files(&mut cx),
+            [
+                "logo.bin",
+                "notes.md",
+                "old.txt",
+                "src/lib.rs",
+                "src/main.rs"
+            ]
+        );
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("diff-{appearance}.png")))
+            .unwrap();
+
+        std::fs::write(checkout.join("later.txt"), "added while shown\n").unwrap();
+        settle(&mut cx, 30);
+        assert!(files(&mut cx).contains(&"later.txt".to_string()));
+        std::fs::remove_file(checkout.join("later.txt")).unwrap();
+    }
+}
