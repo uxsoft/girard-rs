@@ -153,6 +153,8 @@ pub struct Session {
     pub scroller: Entity<MessageScrollerState>,
     /// Text views of messages, thinking and tool calls, which search reads.
     pub(crate) text_views: search::TextViews,
+    /// The conversation's Markdown plugins, whose images open in the viewer.
+    pub(crate) markdown_extensions: gpui_kit::base::MarkdownExtensions,
     /// Rows the transcript laid out when it last rendered.
     pub(crate) laid_out: HashSet<usize>,
     search: Option<search::TranscriptSearch>,
@@ -186,6 +188,11 @@ impl Session {
         let scroller = cx.new(|cx| MessageScrollerState::new(count, cx));
         // Scroll/jump state also invalidates the cached transcript view.
         let scroller_subscription = cx.observe(&scroller, |_, _, cx| cx.notify());
+        let markdown_extensions =
+            crate::markdown::conversation_extensions(crate::markdown::Conversation {
+                cwd: record.cwd.clone(),
+                session: cx.weak_entity(),
+            });
         let mut session = Self {
             record,
             commands: Vec::new(),
@@ -211,6 +218,7 @@ impl Session {
             expanded: HashSet::new(),
             scroller,
             text_views: HashMap::new(),
+            markdown_extensions,
             laid_out: HashSet::new(),
             search: None,
             touched: None,

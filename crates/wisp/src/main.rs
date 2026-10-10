@@ -17,6 +17,7 @@ mod git;
 mod github;
 mod harnesses;
 mod http;
+mod image_viewer;
 mod kanban;
 mod launch;
 mod markdown;

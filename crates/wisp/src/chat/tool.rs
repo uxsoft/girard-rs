@@ -15,7 +15,6 @@ pub(super) fn render(
     cx: &mut App,
 ) -> AnyElement {
     let s = session.read(cx);
-    let sid = s.record.id.clone();
     let theme = cx.theme().clone();
     let ToolRow {
         name,
@@ -93,13 +92,12 @@ pub(super) fn render(
         )
         .when(!images.is_empty(), |d| {
             d.child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .pl_2()
-                    .children(images.iter().enumerate().map(|(i, image)| {
-                        thumbnail(format!("tool-image-{sid}-{ix}-{i}").into(), image, cx)
-                    })),
+                h_flex().flex_wrap().gap_2().pl_2().children(
+                    images
+                        .iter()
+                        .enumerate()
+                        .map(|(i, image)| thumbnail(session, (ix, i), image, cx)),
+                ),
             )
         })
         .when(expanded, |d| {
