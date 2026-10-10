@@ -10,6 +10,7 @@ use std::path::Path;
 use super::*;
 use crate::canvas::{
     self, CanvasTab, CanvasTabs, CanvasTool,
+    diff_viewer::DiffViewer,
     markdown_viewer::MarkdownViewer,
     terminal::view::{TerminalEvent, TerminalView},
 };
@@ -79,8 +80,9 @@ impl Workspace {
         Some(session_canvas_scope(&self.active.as_ref()?.read(cx).record))
     }
 
-    /// Where a new terminal starts: the visible board's project, else the
-    /// session's working directory (a ticket's worktree, Master's checkout).
+    /// Where a new terminal starts and what a new diff shows: the visible
+    /// board's project, else the session's working directory (a ticket's
+    /// worktree, Master's checkout).
     fn canvas_cwd(&self, cx: &App) -> Option<PathBuf> {
         if let Some(project) = self
             .settings
@@ -149,9 +151,19 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Opens a tab for `tool` in the current scope. A terminal starts in
-    /// [`Self::canvas_cwd`] and takes focus.
+    /// Opens a tab for `tool` in the current scope. A diff shows
+    /// [`Self::canvas_cwd`]; a terminal starts there and takes focus.
     fn add_canvas_tab(&mut self, tool: CanvasTool, window: &mut Window, cx: &mut Context<Self>) {
+        if tool == CanvasTool::Diff {
+            let cwd = self.canvas_cwd(cx);
+            self.update_canvas_tabs(cx, |tabs| {
+                match cwd {
+                    Some(cwd) => tabs.add_at(tool, cwd),
+                    None => tabs.add(tool),
+                };
+            });
+            return;
+        }
         if tool != CanvasTool::Terminal {
             self.update_canvas_tabs(cx, |tabs| {
                 tabs.add(tool);
@@ -264,6 +276,7 @@ impl Workspace {
                 .any(|t| t.tabs.iter().any(|tab| &tab.id == id))
         };
         self.markdown_viewers.retain(|id, _| open(id));
+        self.diff_viewers.retain(|id, _| open(id));
         self.terminals.retain(|id, _| open(id));
     }
 
@@ -278,6 +291,16 @@ impl Workspace {
                     .clone();
                 viewer.into_any_element()
             }
+            // Diff tabs saved before they had a checkout show the current one.
+            (CanvasTool::Diff, path) => match path.clone().or_else(|| self.canvas_cwd(cx)) {
+                Some(dir) => self
+                    .diff_viewers
+                    .entry(tab.id.clone())
+                    .or_insert_with(|| cx.new(|cx| DiffViewer::new(dir, cx)))
+                    .clone()
+                    .into_any_element(),
+                None => canvas::placeholder(CanvasTool::Diff, cx),
+            },
             (CanvasTool::Terminal, cwd) => self
                 .terminal_view(&tab.id, cwd.as_deref(), cx)
                 .into_any_element(),
