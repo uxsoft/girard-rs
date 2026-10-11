@@ -106,49 +106,16 @@ impl Workspace {
         let Some(name) = self.project(&project_id).map(|p| p.name.clone()) else {
             return;
         };
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
-        input.update(cx, |i, cx| i.focus(window, cx));
         let this = cx.entity().downgrade();
-        let submit = {
-            let input = input.clone();
-            move |window: &mut Window, cx: &mut App| -> bool {
-                let name = input.read(cx).value().trim().to_string();
-                if name.is_empty() {
-                    return false;
+        open_rename_dialog(window, cx, "Rename project", name, move |name, _, cx| {
+            this.update(cx, |this, cx| {
+                if let Some(p) = this.projects.iter_mut().find(|p| p.id == project_id) {
+                    p.name = name;
+                    this.save_projects();
+                    cx.notify();
                 }
-                this.update(cx, |this, cx| {
-                    if let Some(p) = this.projects.iter_mut().find(|p| p.id == project_id) {
-                        p.name = name;
-                        this.save_projects();
-                        cx.notify();
-                    }
-                })
-                .ok();
-                window.close_dialog(cx);
-                true
-            }
-        };
-        let on_enter = submit.clone();
-        let sub = cx.subscribe_in(
-            &input,
-            window,
-            move |_, _, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    on_enter(window, cx);
-                }
-            },
-        );
-        self._subscriptions.push(sub);
-        window.open_movable_dialog(cx, "Rename project", move |dialog, _, _| {
-            let submit = submit.clone();
-            dialog
-                .w(crate::design::layout_px(420.))
-                .child(Input::new(&input))
-                .on_ok(move |_, window, cx| {
-                    submit(window, cx);
-                    // `submit` closes the dialog itself when the name is valid.
-                    false
-                })
+            })
+            .ok();
         });
     }
 
@@ -354,5 +321,130 @@ impl Workspace {
         }
         self.save_settings();
         cx.notify();
+    }
+}
+
+/// Opens a dialog that edits `current`; Enter or OK calls `on_rename` with the
+/// trimmed, non-empty name and closes it.
+///
+/// Enter in the input propagates to the dialog's Confirm binding, so `on_ok`
+/// handles it; no input subscription is needed. Subscribing the opener would
+/// run the callback while the opener is being updated, and `on_rename` updating
+/// it again panics with a double lease.
+pub(super) fn open_rename_dialog(
+    window: &mut Window,
+    cx: &mut App,
+    title: &'static str,
+    current: String,
+    on_rename: impl Fn(String, &mut Window, &mut App) + 'static,
+) {
+    let input = cx.new(|cx| InputState::new(window, cx).default_value(current));
+    let on_rename = Rc::new(on_rename);
+    window.open_movable_dialog(cx, title, {
+        let input = input.clone();
+        move |dialog, _, _| {
+            let input = input.clone();
+            let on_rename = on_rename.clone();
+            dialog
+                .w(crate::design::layout_px(420.))
+                .child(Input::new(&input))
+                .on_ok(move |_, window, cx| {
+                    let name = input.read(cx).value().trim().to_string();
+                    if name.is_empty() {
+                        window.push_notification("Enter a name.", cx);
+                        return false;
+                    }
+                    on_rename(name, window, cx);
+                    true
+                })
+        }
+    });
+    // Opening the dialog focuses the dialog itself; type into the name instead.
+    input.update(cx, |i, cx| i.focus(window, cx));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::open_rename_dialog;
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Context, Entity, IntoElement, Render, TestAppContext, VisualTestContext,
+        Window, div,
+    };
+    use std::{cell::Cell, rc::Rc};
+
+    struct Host {
+        name: String,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    /// Opens the dialog from inside an update of `host`, as `rename_project`
+    /// does from inside a Workspace update.
+    fn open(host: &Entity<Host>, calls: &Rc<Cell<usize>>, cx: &mut VisualTestContext) {
+        let calls = calls.clone();
+        host.update_in(cx, |host, window, cx| {
+            let this = cx.entity().downgrade();
+            open_rename_dialog(
+                window,
+                cx,
+                "Rename",
+                host.name.clone(),
+                move |name, _, cx| {
+                    calls.set(calls.get() + 1);
+                    this.update(cx, |host, cx| {
+                        host.name = name;
+                        cx.notify();
+                    })
+                    .ok();
+                },
+            );
+        });
+        cx.run_until_parked();
+    }
+
+    /// Deletes the name; the cursor starts at its beginning.
+    fn clear(cx: &mut VisualTestContext, len: usize) {
+        for _ in 0..len {
+            cx.simulate_keystrokes("delete");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn enter_renames_once_and_closes(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::design::init(cx);
+        });
+        let mut host = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| Host { name: "Old".into() });
+            host = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let host = host.unwrap();
+        let calls = Rc::new(Cell::new(0));
+
+        open(&host, &calls, cx);
+        clear(cx, "Old".len());
+        cx.simulate_input("Renamed");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(host.read_with(cx, |h, _| h.name.clone()), "Renamed");
+        assert_eq!(calls.get(), 1);
+        assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
+
+        // An empty name keeps the dialog open and renames nothing.
+        open(&host, &calls, cx);
+        clear(cx, "Renamed".len());
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(host.read_with(cx, |h, _| h.name.clone()), "Renamed");
+        assert_eq!(calls.get(), 1);
+        assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
     }
 }
