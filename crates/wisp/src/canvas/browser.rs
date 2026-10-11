@@ -91,7 +91,6 @@ pub enum Owner {
 #[derive(Debug, Default)]
 pub struct Owners {
     targets: HashMap<String, Owner>,
-
 }
 
 impl Owners {

@@ -102,14 +102,26 @@ impl BrowserHub {
     }
 
     /// Opens a page at `url` in `scope`'s profile, for `owner`.
-    pub fn open(&mut self, scope: &str, url: &str, owner: Owner, cx: &mut Context<Self>) -> Entity<WebView> {
+    pub fn open(
+        &mut self,
+        scope: &str,
+        url: &str,
+        owner: Owner,
+        cx: &mut Context<Self>,
+    ) -> Entity<WebView> {
         let profile = self.profile(scope);
         let page = cx.new(|cx| WebView::new(&profile, url, cx));
         self.adopt(scope.to_string(), page.clone(), owner, cx);
         page
     }
 
-    fn adopt(&mut self, scope: String, page: Entity<WebView>, owner: Owner, cx: &mut Context<Self>) {
+    fn adopt(
+        &mut self,
+        scope: String,
+        page: Entity<WebView>,
+        owner: Owner,
+        cx: &mut Context<Self>,
+    ) {
         let events = cx.subscribe(&page, Self::page_event);
         self.pages.push(Entry {
             page,
@@ -138,7 +150,8 @@ impl BrowserHub {
             }
             WebViewEvent::NewWindow { popup, url, .. } => {
                 // Popups belong to whoever owns the page that opened them.
-                let Some((scope, owner)) = self.entry(id).map(|e| (e.scope.clone(), e.owner.clone()))
+                let Some((scope, owner)) =
+                    self.entry(id).map(|e| (e.scope.clone(), e.owner.clone()))
                 else {
                     return;
                 };
@@ -181,12 +194,18 @@ impl BrowserHub {
     }
 
     /// Resolves to `page`'s DevTools target once it has one.
-    pub fn ready(&self, page: &Entity<WebView>, cx: &mut Context<Self>) -> Task<Result<String, String>> {
+    pub fn ready(
+        &self,
+        page: &Entity<WebView>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<String, String>> {
         let page = page.downgrade();
         cx.spawn(async move |_, cx| {
             let deadline = std::time::Instant::now() + READY_TIMEOUT;
             loop {
-                let state = page.read_with(cx, |page, _| (page.target_id(), page.error().map(str::to_string)));
+                let state = page.read_with(cx, |page, _| {
+                    (page.target_id(), page.error().map(str::to_string))
+                });
                 match state {
                     Ok((Some(target), _)) => return Ok(target),
                     Ok((None, Some(error))) => return Err(error),
@@ -194,7 +213,9 @@ impl BrowserHub {
                     Ok(_) => return Err("The page didn't open in time.".into()),
                     Err(_) => return Err("The page closed.".into()),
                 }
-                cx.background_executor().timer(Duration::from_millis(50)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
             }
         })
     }
@@ -267,16 +288,12 @@ pub fn remove_forgotten_profiles() {
     std::fs::remove_file(list).ok();
 }
 
-#[cfg(unix)]
-async fn connect(_cx: &mut AsyncApp) -> Result<Cdp, String> {
-    let (read, write) = gpui_web::take_devtools_pipe()
-        .ok_or_else(|| "The browser's DevTools pipe isn't available.".to_string())?;
-    Ok(Cdp::from_pipes(read, write))
-}
-
-#[cfg(not(unix))]
+/// Chromium's DevTools: the pipe Wisp reserved at start, else the port
+/// Chromium writes into its directory once it runs.
 async fn connect(cx: &mut AsyncApp) -> Result<Cdp, String> {
-    // Chromium writes its port once it has started.
+    if let Some((read, write)) = gpui_web::take_devtools_pipe() {
+        return Ok(Cdp::from_pipes(read, write));
+    }
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let url = loop {
         if let Some(url) = gpui_web::devtools_url(&super::cef_dir()) {
@@ -285,7 +302,9 @@ async fn connect(cx: &mut AsyncApp) -> Result<Cdp, String> {
         if std::time::Instant::now() > deadline {
             return Err("The browser didn't start its DevTools server.".into());
         }
-        cx.background_executor().timer(Duration::from_millis(100)).await;
+        cx.background_executor()
+            .timer(Duration::from_millis(100))
+            .await;
     };
     crate::runtime::on_tokio(async move { Cdp::connect_websocket(&url).await })
         .await

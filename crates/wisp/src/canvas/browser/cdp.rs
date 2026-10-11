@@ -127,8 +127,6 @@ impl Cdp {
     }
 
     /// Connects to a browser's DevTools websocket. Runs on the tokio runtime.
-    /// Browsers on Unix use pipes instead.
-    #[cfg_attr(unix, allow(dead_code))]
     pub async fn connect_websocket(url: &str) -> Result<Self> {
         use tokio_tungstenite::tungstenite::Message;
         let (socket, _) = tokio_tungstenite::connect_async(url)

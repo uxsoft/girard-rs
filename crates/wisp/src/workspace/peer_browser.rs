@@ -91,7 +91,9 @@ impl Workspace {
             .into_iter()
             .flat_map(|t| &t.tabs)
             .filter(|tab| tab.tool == CanvasTool::Browser && tab.owner.as_deref() == Some(session))
-            .filter(|tab| !self.browsers.contains_key(&tab.id) && !self.browser_targets.contains_key(&tab.id))
+            .filter(|tab| {
+                !self.browsers.contains_key(&tab.id) && !self.browser_targets.contains_key(&tab.id)
+            })
             .map(|tab| {
                 (
                     tab.id.clone(),
@@ -112,14 +114,20 @@ impl Workspace {
 
     /// An agent's `Target.createTarget`: a new tab of its session's scope.
     pub(super) fn agent_open_page(&mut self, request: OpenPage, cx: &mut Context<Self>) {
-        let OpenPage { session, url, reply } = request;
+        let OpenPage {
+            session,
+            url,
+            reply,
+        } = request;
         let Some(record) = self
             .sessions
             .iter()
             .find(|s| s.read(cx).id() == session)
             .map(|s| s.read(cx).record.clone())
         else {
-            reply.send(Err("Your session is no longer open in Wisp.".into())).ok();
+            reply
+                .send(Err("Your session is no longer open in Wisp.".into()))
+                .ok();
             return;
         };
         let scope = canvas_panel::session_canvas_scope(&record);

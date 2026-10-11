@@ -203,9 +203,8 @@ impl Workspace {
                     .read(cx)
                     .sync_on_quit(std::time::Duration::from_secs(10));
                 // Pages save their cookies as they close.
-                crate::canvas::browser::hub::hub(cx).update(cx, |hub, _| {
-                    hub.shutdown(std::time::Duration::from_secs(3))
-                });
+                crate::canvas::browser::hub::hub(cx)
+                    .update(cx, |hub, _| hub.shutdown(std::time::Duration::from_secs(3)));
                 async {}
             }),
             cx.subscribe_in(&browser_hub, window, |this, _, event, window, cx| {

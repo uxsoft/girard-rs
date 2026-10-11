@@ -93,6 +93,8 @@ pub struct ProxyState {
     /// and the method.
     pending: HashMap<u64, (Value, String)>,
     held: VecDeque<(Instant, Arc<Value>)>,
+    /// Pages the client asked for that haven't opened yet.
+    creating: usize,
 }
 
 impl ProxyState {
@@ -104,6 +106,7 @@ impl ProxyState {
             announced: HashSet::new(),
             pending: HashMap::new(),
             held: VecDeque::new(),
+            creating: 0,
         }
     }
 
@@ -162,6 +165,7 @@ impl ProxyState {
                 .filter(|url| !url.is_empty())
                 .unwrap_or("about:blank")
                 .to_string();
+            self.creating += 1;
             return FromClient::CreatePage { client_id, url };
         }
         if TARGETED.contains(&method.as_str()) {
@@ -192,6 +196,11 @@ impl ProxyState {
             client_id,
             method,
         }
+    }
+
+    /// A page the client asked for opened (or failed to).
+    pub fn created(&mut self) {
+        self.creating = self.creating.saturating_sub(1);
     }
 
     /// Records a command forwarded under `id`.
@@ -300,6 +309,7 @@ impl ProxyState {
                     Visibility::Hidden => Vec::new(),
                     Visibility::Visible => {
                         self.announced.insert(target);
+                        as_page(&mut event);
                         vec![Action::ToClient(event)]
                     }
                 }
@@ -327,6 +337,7 @@ impl ProxyState {
                     Visibility::Visible => {
                         self.sessions.insert(child);
                         self.announced.insert(target);
+                        as_page(&mut event);
                         vec![Action::ToClient(event)]
                     }
                     Visibility::Hidden => {
@@ -370,6 +381,13 @@ impl ProxyState {
             .unwrap_or_default();
         match kind {
             "browser" => Visibility::Visible,
+            // An embedded page starts out as "other" and turns into a page.
+            "other" => match owners.get(id) {
+                Some(Owner::Session(s)) if *s == self.me => Visibility::Visible,
+                Some(_) => Visibility::Hidden,
+                None if self.creating > 0 && age < HOLD_LIMIT => Visibility::Unknown,
+                None => Visibility::Hidden,
+            },
             "page" => {
                 let opener = info.get("openerId").and_then(Value::as_str);
                 match owners.resolve(id, opener) {
@@ -389,6 +407,15 @@ impl ProxyState {
         {
             object.remove("sessionId");
         }
+    }
+}
+
+/// Shows a client's own page that Chromium still calls "other" as a page.
+fn as_page(event: &mut Value) {
+    if let Some(kind) = event.pointer_mut("/params/targetInfo/type")
+        && kind == "other"
+    {
+        *kind = json!("page");
     }
 }
 
@@ -419,6 +446,7 @@ pub async fn run(
         }
     };
     let mut state = ProxyState::new(me.clone(), browser_session.clone());
+    let (created_tx, mut created) = mpsc::unbounded::<()>();
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     let send = |actions: Vec<Action>| {
         for action in actions {
@@ -447,6 +475,7 @@ pub async fn run(
                     FromClient::CreatePage { client_id, url } => {
                         let open = host.open_page(&me, &url);
                         let outgoing = outgoing.clone();
+                        let created_tx = created_tx.clone();
                         tokio::spawn(async move {
                             let reply = match open.await {
                                 Ok(target) => json!({ "id": client_id, "result": { "targetId": target } }),
@@ -456,6 +485,7 @@ pub async fn run(
                                 }),
                             };
                             outgoing.unbounded_send(reply.to_string()).ok();
+                            created_tx.unbounded_send(()).ok();
                         });
                     }
                     FromClient::Forward { message, client_id, method } => {
@@ -469,6 +499,11 @@ pub async fn run(
             message = from_browser.next() => {
                 let Some(message) = message else { break };
                 let actions = state.browser_message(message, &mut host.owners(), Instant::now());
+                send(actions);
+            }
+            Some(()) = created.next() => {
+                state.created();
+                let actions = state.drain(&mut host.owners(), Instant::now());
                 send(actions);
             }
             _ = tick.tick(), if state.holding() => {

@@ -96,11 +96,15 @@ impl BrowserView {
             crashed: false,
             page_bounds: None,
             _subscriptions: vec![
-                cx.subscribe_in(&url_input, window, |this, _, event: &InputEvent, window, cx| {
-                    if let InputEvent::PressEnter { .. } = event {
-                        this.submit_url(window, cx);
-                    }
-                }),
+                cx.subscribe_in(
+                    &url_input,
+                    window,
+                    |this, _, event: &InputEvent, window, cx| {
+                        if let InputEvent::PressEnter { .. } = event {
+                            this.submit_url(window, cx);
+                        }
+                    },
+                ),
                 cx.subscribe_in(&page, window, Self::page_event),
             ],
         };
@@ -165,7 +169,11 @@ impl BrowserView {
         self.url = url.clone();
         let editing = self.url_input.read(cx).focus_handle(cx).is_focused(window);
         if !editing {
-            let shown = if url == "about:blank" { String::new() } else { url };
+            let shown = if url == "about:blank" {
+                String::new()
+            } else {
+                url
+            };
             self.url_input
                 .update(cx, |input, cx| input.set_value(shown, window, cx));
         }
@@ -192,7 +200,10 @@ impl BrowserView {
         let Some(dialog) = self.dialog.take() else {
             return;
         };
-        let text = dialog.prompt.as_ref().map(|p| p.read(cx).value().to_string());
+        let text = dialog
+            .prompt
+            .as_ref()
+            .map(|p| p.read(cx).value().to_string());
         self.page
             .update(cx, |page, _| page.answer_dialog(accept, text.as_deref()));
         cx.notify();
@@ -245,22 +256,30 @@ impl BrowserView {
         let popup = PopupMenu::build(window, cx, move |popup, _, _| {
             let act = |label: &'static str, enabled: bool, f: fn(&WebView)| {
                 let page = page.clone();
-                PopupMenuItem::new(label).disabled(!enabled).on_click(move |_, _, cx| {
-                    page.update(cx, |page, _| f(page)).ok();
-                })
+                PopupMenuItem::new(label)
+                    .disabled(!enabled)
+                    .on_click(move |_, _, cx| {
+                        page.update(cx, |page, _| f(page)).ok();
+                    })
             };
             let mut popup = popup;
             if let Some(link) = menu.link_url.clone() {
                 let view = view.clone();
                 let open = link.clone();
                 popup = popup
-                    .item(PopupMenuItem::new("Open link in new tab").on_click(move |_, window, cx| {
-                        view.update(cx, |view, cx| view.open_in_new_tab(open.clone(), window, cx))
+                    .item(PopupMenuItem::new("Open link in new tab").on_click(
+                        move |_, window, cx| {
+                            view.update(cx, |view, cx| {
+                                view.open_in_new_tab(open.clone(), window, cx)
+                            })
                             .ok();
-                    }))
-                    .item(PopupMenuItem::new("Copy link address").on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
-                    }))
+                        },
+                    ))
+                    .item(
+                        PopupMenuItem::new("Copy link address").on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
+                        }),
+                    )
                     .separator();
             }
             if menu.editable {
@@ -516,16 +535,20 @@ impl Render for BrowserView {
                 .on_action(cx.listener(|this, _: &input::Paste, _, cx| this.page.read(cx).paste()))
                 .on_action(cx.listener(|this, _: &input::Undo, _, cx| this.page.read(cx).undo()))
                 .on_action(cx.listener(|this, _: &input::Redo, _, cx| this.page.read(cx).redo()))
-                .on_action(cx.listener(|this, _: &input::SelectAll, _, cx| {
-                    this.page.read(cx).select_all()
-                }))
+                .on_action(
+                    cx.listener(|this, _: &input::SelectAll, _, cx| {
+                        this.page.read(cx).select_all()
+                    }),
+                )
                 .on_action(cx.listener(|this, _: &BrowserBack, _, cx| this.page.read(cx).go_back()))
-                .on_action(cx.listener(|this, _: &BrowserForward, _, cx| {
-                    this.page.read(cx).go_forward()
-                }))
+                .on_action(
+                    cx.listener(|this, _: &BrowserForward, _, cx| this.page.read(cx).go_forward()),
+                )
                 .child(
                     canvas(
-                        move |bounds, _, cx| entity.update(cx, |view, _| view.page_bounds = Some(bounds)),
+                        move |bounds, _, cx| {
+                            entity.update(cx, |view, _| view.page_bounds = Some(bounds))
+                        },
                         |_, _, _, _| {},
                     )
                     .absolute()
