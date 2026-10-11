@@ -148,6 +148,12 @@ pub enum Event {
     MessageStart {
         parent_tool_use_id: Option<String>,
     },
+    /// Output tokens of model responses that finished since the previous
+    /// report, as the provider counted them.
+    OutputTokens {
+        parent_tool_use_id: Option<String>,
+        tokens: u64,
+    },
     PermissionRequest(PermissionRequest),
     PermissionCancelled {
         request_id: String,
