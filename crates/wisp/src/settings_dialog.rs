@@ -1,6 +1,6 @@
 //! The settings dialog: providers to sign in to, the installed harnesses, MCP
 //! servers, global skills, the tools Wisp itself gives agents, and general
-//! preferences.
+//! preferences (appearance and the terminal font).
 
 use std::collections::HashSet;
 
@@ -60,6 +60,7 @@ pub struct SettingsDialog {
     shortcut_search: Entity<InputState>,
     /// Wisp tool groups whose tools are shown, by index in `TOOL_GROUPS`.
     tools_open: HashSet<usize>,
+    terminal: terminal_rows::TerminalFontForm,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -116,6 +117,7 @@ impl SettingsDialog {
             expanded: HashSet::new(),
             shortcut_search,
             tools_open: HashSet::new(),
+            terminal: terminal_rows::TerminalFontForm::new(window, cx),
             _subscriptions: vec![observe, search],
         }
     }
@@ -124,7 +126,7 @@ impl SettingsDialog {
 
     fn render_general(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         use crate::design::{self, Appearance};
-        v_flex()
+        let appearance = v_flex()
             .gap_3()
             .child(div().text_sm().font_medium().child("Appearance"))
             .child(
@@ -154,7 +156,11 @@ impl SettingsDialog {
                             }))
                     }),
                 ),
-            )
+            );
+        v_flex()
+            .gap_6()
+            .child(appearance)
+            .child(self.render_terminal_font(theme, cx))
             .into_any_element()
     }
 
@@ -250,4 +256,5 @@ impl Render for SettingsDialog {
 mod endpoints;
 mod harness_rows;
 mod provider_rows;
+mod terminal_rows;
 mod tool_rows;

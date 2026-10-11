@@ -18,6 +18,7 @@ use gpui_kit::component::{ActiveTheme as _, input, v_flex};
 use gpui_kit::*;
 
 use super::colors::{self, Palette};
+use super::font;
 use super::links::{self, Link};
 use super::mouse::{self, MouseAction};
 use super::{
@@ -58,6 +59,8 @@ pub struct TerminalView {
     hovered_link: Option<Link>,
     mouse_position: Option<Point<Pixels>>,
     _events: Task<()>,
+    /// Redraws when the font setting changes.
+    _font: Subscription,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -90,6 +93,7 @@ impl TerminalView {
             hovered_link: None,
             mouse_position: None,
             _events: events,
+            _font: cx.observe_global::<font::TerminalFont>(|_, cx| cx.notify()),
         }
     }
 
@@ -119,6 +123,12 @@ impl TerminalView {
             Column(term.columns() - 1),
         );
         term.bounds_to_string(GridPoint::new(Line(0), Column(0)), last)
+    }
+
+    /// The grid as last drawn, in columns and rows.
+    #[cfg(test)]
+    pub fn grid_size(&self) -> Option<(usize, usize)> {
+        self.layout.map(|layout| (layout.cols, layout.rows))
     }
 
     /// Handles the emulator's events in batches, redrawing once per batch.
@@ -426,15 +436,16 @@ impl TerminalView {
     /// The grid, measured and laid out on every frame.
     fn grid(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
+        let (family, font_size) = font::resolved(cx);
         let style = FrameStyle {
             font: Font {
-                family: theme.mono_font_family.clone(),
+                family,
                 features: FontFeatures::disable_ligatures(),
                 fallbacks: None,
                 weight: FontWeight::NORMAL,
                 style: FontStyle::Normal,
             },
-            font_size: theme.mono_font_size,
+            font_size,
             palette: self.palette.clone(),
             selection: theme.selection,
             focused: self.focus_handle.is_focused(window),
