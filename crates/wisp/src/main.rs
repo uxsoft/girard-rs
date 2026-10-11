@@ -128,6 +128,12 @@ fn app_menus() -> Vec<Menu> {
 }
 
 fn main() {
+    // Chromium's renderer, GPU and utility processes run this executable
+    // too. In Wisp's own process this takes fds 3 and 4 for the canvas
+    // browser's DevTools pipe, before anything else opens files.
+    if let Some(code) = gpui_web::handle_subprocess(true) {
+        std::process::exit(code);
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -180,6 +186,24 @@ fn main() {
                 ],
             );
             canvas::browser::init(cx);
+            canvas::browser::remove_old_files();
+            canvas::browser::hub::remove_forgotten_profiles();
+            gpui_web::init(
+                gpui_web::RuntimeOptions {
+                    root_cache_dir: canvas::browser::cef_dir(),
+                    download_dir: dirs::download_dir(),
+                    remote_debugging: if cfg!(unix) {
+                        gpui_web::RemoteDebugging::Pipe
+                    } else {
+                        gpui_web::RemoteDebugging::Port
+                    },
+                    log_level: gpui_web::LogLevel::Warning,
+                    log_file: Some(canvas::browser::cef_dir().join("chromium.log")),
+                    user_agent_product: Some(format!("Wisp/{}", env!("CARGO_PKG_VERSION"))),
+                    subprocess_path: None,
+                },
+                cx,
+            );
             cx.set_menus(app_menus());
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
@@ -201,12 +225,24 @@ fn main() {
                 window_min_size: Some(size(px(760.), px(480.))),
                 app_id: Some(APP_ID.into()),
                 icon: window_icon(),
+                // Transparent where the canvas browser's pages show through
+                // from under the window.
+                window_background: gpui_web::window_background(),
                 ..Default::default()
             };
             match gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| workspace::Workspace::new(window, cx))
             }) {
                 Ok((window, workspace)) => {
+                    // gpui-component's root paints the theme background over
+                    // the whole window; the workspace's HoleBackground paints
+                    // it instead, around the pages.
+                    if let Some(root) = window.downcast::<gpui_kit::base::Root>() {
+                        root.update(cx, |root, _, _| {
+                            root.style().background = Some(gpui_kit::transparent_black().into());
+                        })
+                        .ok();
+                    }
                     window
                         .update(cx, |_, window, _| design::follow_system_appearance(window))
                         .ok();

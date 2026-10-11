@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Builds target/<profile>/Wisp.app around the wisp binary. Signs it with
-# $APPLE_SIGNING_IDENTITY (Developer ID, hardened runtime) when set, and
-# ad hoc otherwise.
+# Builds target/<profile>/Wisp.app around the wisp binary, with Chromium
+# (the Chromium Embedded Framework and its helper apps, which run the same
+# binary). Signs it with $APPLE_SIGNING_IDENTITY (Developer ID, hardened
+# runtime) when set, and ad hoc otherwise.
 set -euo pipefail
 profile="${1:-release}"
 cd "$(dirname "$0")/.."
@@ -11,6 +12,37 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "target/$profile/wisp" "$app/Contents/MacOS/wisp"
+
+# Chromium: the framework, and one helper app per process kind. CEF finds
+# "<executable> Helper.app" and its " (GPU)", " (Renderer)" and " (Plugin)"
+# variants next to the framework.
+cef=$(scripts/cef-dir.sh "$profile")
+frameworks="$app/Contents/Frameworks"
+mkdir -p "$frameworks"
+cp -R "$cef/Chromium Embedded Framework.framework" "$frameworks/"
+for kind in "" " (GPU)" " (Renderer)" " (Plugin)"; do
+  helper="$frameworks/wisp Helper$kind.app"
+  suffix=$(echo "$kind" | tr -d ' ()' | tr '[:upper:]' '[:lower:]')
+  mkdir -p "$helper/Contents/MacOS"
+  cp "target/$profile/wisp" "$helper/Contents/MacOS/wisp Helper$kind"
+  cat > "$helper/Contents/Info.plist" <<HELPER
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>wisp Helper$kind</string>
+  <key>CFBundleExecutable</key><string>wisp Helper$kind</string>
+  <key>CFBundleIdentifier</key><string>dev.uxsoft.Wisp.helper${suffix:+.$suffix}</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>${version}</string>
+  <key>CFBundleVersion</key><string>${version}</string>
+  <key>LSMinimumSystemVersion</key><string>12.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+HELPER
+done
 
 # AppIcon.icns from the pre-rendered tile (scripts/gen-icons.sh).
 tile=crates/wisp/resources/icon-macos-1024.png
@@ -41,9 +73,22 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
-  codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$app"
-else
-  codesign --force --sign - "$app" >/dev/null 2>&1 || true
-fi
+# Inside out: the framework, the helpers, then the app.
+entitlements=crates/wisp/resources/entitlements.plist
+sign() {
+  if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
+    codesign --force --options runtime --timestamp --entitlements "$entitlements" \
+      --sign "$APPLE_SIGNING_IDENTITY" "$1"
+  else
+    codesign --force --entitlements "$entitlements" --sign - "$1" >/dev/null 2>&1 || true
+  fi
+}
+for lib in "$frameworks/Chromium Embedded Framework.framework/Libraries/"*.dylib; do
+  if [[ -e "$lib" ]]; then sign "$lib"; fi
+done
+sign "$frameworks/Chromium Embedded Framework.framework"
+for helper in "$frameworks/"*Helper*.app; do
+  sign "$helper"
+done
+sign "$app"
 echo "$app"

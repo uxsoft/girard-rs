@@ -40,6 +40,7 @@ impl std::fmt::Display for CdpError {
 impl std::error::Error for CdpError {}
 
 /// Delivered messages: every event, and the replies to forwarded commands.
+#[cfg(test)]
 pub type Messages = mpsc::UnboundedReceiver<Arc<Value>>;
 pub type MessageSender = mpsc::UnboundedSender<Arc<Value>>;
 
@@ -126,8 +127,6 @@ impl Cdp {
     }
 
     /// Connects to a browser's DevTools websocket. Runs on the tokio runtime.
-    /// Browsers on Unix use pipes instead.
-    #[cfg_attr(unix, allow(dead_code))]
     pub async fn connect_websocket(url: &str) -> Result<Self> {
         use tokio_tungstenite::tungstenite::Message;
         let (socket, _) = tokio_tungstenite::connect_async(url)
@@ -166,6 +165,7 @@ impl Cdp {
     }
 
     /// Every message without an id (events), from now on.
+    #[cfg(test)]
     pub fn subscribe(&self) -> Messages {
         let (tx, rx) = mpsc::unbounded();
         self.subscribe_into(tx);
