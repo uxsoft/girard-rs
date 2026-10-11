@@ -109,4 +109,27 @@ compositor-preferred modifier, which NVIDIA can render to).
 
 ## S2: Windows hole-punch (`spike_windows_hole`): to run on Windows
 
-## S3: macOS CEF bootstrap (`spike_macos_cef`): to run on macOS
+`cargo run -p gpui_web --example spike_windows_hole`. A solid red child window
+sits in a hole of a transparent GPUI window, under a GPUI popover. Check that
+the red shows through the hole and the desktop never does (A3), that the
+popover and its translucent strip draw over the red, and that clicking the
+strip counts clicks: the child window is made transparent to the mouse
+(`WM_NCHITTEST` → `HTTRANSPARENT`), as Chromium's windows are, so GPUI
+hit-tests its overlays. If the desktop shows through, check the window's
+redirection bitmap and style flags. With `GPUI_DISABLE_DIRECT_COMPOSITION`
+set the runtime switches to CPU frames instead.
+
+## S3: macOS bootstrap: to run on macOS
+
+`mise run bundle` (or `cargo run -p wisp`, which runs from `Wisp Dev.app`
+with the framework and helper apps linked in), then open a Browser tab.
+Check that CEF starts inside GPUI's `NSApplication` (the log says "CEF
+started"; `CefAppProtocol` is added at run time, A4) and that pages show.
+
+The design changed here: GPUI's `surface` element (`gpui-pre 0.3.8`,
+`metal_renderer.rs`) asserts 4:2:0 YCbCr (`420YpCbCr8BiPlanarFullRange`)
+pixel buffers, so BGRA frames would panic, and converting to 4:2:0 would blur
+colored text. Pages are composited the way GPUI's own blur view is: a
+layer-backed `NSView` added under GPUI's view in the content view
+(`NSWindowBelow`), whose layer shows a pool of IOSurfaces each frame is
+blitted into with Metal; the window is transparent where the page is.
