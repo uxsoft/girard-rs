@@ -40,6 +40,7 @@ impl std::fmt::Display for CdpError {
 impl std::error::Error for CdpError {}
 
 /// Delivered messages: every event, and the replies to forwarded commands.
+#[cfg(test)]
 pub type Messages = mpsc::UnboundedReceiver<Arc<Value>>;
 pub type MessageSender = mpsc::UnboundedSender<Arc<Value>>;
 
@@ -166,6 +167,7 @@ impl Cdp {
     }
 
     /// Every message without an id (events), from now on.
+    #[cfg(test)]
     pub fn subscribe(&self) -> Messages {
         let (tx, rx) = mpsc::unbounded();
         self.subscribe_into(tx);
