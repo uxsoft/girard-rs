@@ -9,7 +9,7 @@ repository = "https://github.com/uxsoft/wisp"
 
 [dependencies]
 anyhow.workspace = true
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 imagesize = "0.13"
 # The Markdown parser gpui-kit uses, to find a conversation's images.
@@ -67,6 +67,14 @@ alacritty_terminal = "0.26"
 chrono = { version = "0.4", features = ["serde"] }
 # Same major as GPUI's, for the window icon.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
+# The canvas browser: unpacking a downloaded Chrome for Testing, and talking
+# CDP over a websocket where pipes aren't used.
+zip = { version = "2", default-features = false, features = ["deflate"] }
+tokio-tungstenite = "0.29"
+
+[target.'cfg(unix)'.dependencies]
+# Hands the canvas browser its DevTools pipes (fds 3 and 4).
+libc = "0.2"
 
 [build-dependencies]
 # Embeds the icon in Windows builds (see build.rs); unused elsewhere.

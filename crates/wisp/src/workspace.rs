@@ -147,6 +147,11 @@ pub struct Workspace {
     diff_viewers: HashMap<String, Entity<crate::canvas::diff_viewer::DiffViewer>>,
     /// Shells of open terminal tabs, by tab id; dropping one ends its shell.
     terminals: HashMap<String, canvas_panel::TerminalTab>,
+    /// Browser tabs on screen, by tab id; dropping one closes its page.
+    browsers: HashMap<String, canvas_panel::BrowserTab>,
+    /// Pages opened for browser tabs not drawn yet, by tab id: their scope
+    /// and target.
+    browser_targets: HashMap<String, (String, String)>,
     /// Lets project sessions and assistants list and message their peers.
     peers: Option<crate::peers::PeerServer>,
     /// Wake-up calls sessions scheduled for themselves.
@@ -172,6 +177,7 @@ impl Workspace {
                 )
                 .submit_on_enter(true)
         });
+        let browser_hub = crate::canvas::browser::hub::hub(cx);
         let mut subs = vec![
             cx.observe_in(&mcp, window, |this, _, window, cx| {
                 this.refresh_project_mcp(cx);
@@ -196,7 +202,14 @@ impl Workspace {
                 this.assistants
                     .read(cx)
                     .sync_on_quit(std::time::Duration::from_secs(10));
+                // Browsers save their cookies as they quit.
+                crate::canvas::browser::hub::hub(cx).update(cx, |hub, _| {
+                    hub.shutdown_all(std::time::Duration::from_secs(3))
+                });
                 async {}
+            }),
+            cx.subscribe_in(&browser_hub, window, |this, _, event, window, cx| {
+                this.browser_hub_event(event, window, cx)
             }),
             cx.observe_in(&hub, window, |this, _, window, cx| {
                 this.fill_missing_model(cx);
@@ -267,6 +280,13 @@ impl Workspace {
             });
         }
 
+        let peers = Self::start_peers(cx);
+        if let Some(peers) = &peers {
+            Self::serve_browser_connections(peers, cx);
+        }
+        crate::canvas::browser::hub::hub(cx)
+            .update(cx, |hub, _| hub.set_scale(window.scale_factor()));
+
         let board_orders = projects
             .iter()
             .map(|project| {
@@ -311,7 +331,9 @@ impl Workspace {
             markdown_viewers: HashMap::new(),
             diff_viewers: HashMap::new(),
             terminals: HashMap::new(),
-            peers: Self::start_peers(cx),
+            browsers: HashMap::new(),
+            browser_targets: HashMap::new(),
+            peers,
             wakeups: wakeup_store,
             wakeup_retries: HashMap::new(),
             pending_mcp: HashMap::new(),
@@ -453,7 +475,7 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_ticket_delete_reasons(cx);
         let theme = cx.theme().clone();
         let root = div()
@@ -513,7 +535,7 @@ impl Render for Workspace {
                     )
                     .child(self.render_sidebar(cx))
                     .child(self.render_main(cx))
-                    .children(self.render_canvas(cx)),
+                    .children(self.render_canvas(window, cx)),
             ),
         )
     }
@@ -577,6 +599,7 @@ mod completion;
 mod pickers;
 
 mod peer_assistants;
+mod peer_browser;
 mod peer_mcp;
 mod peer_tickets;
 mod peers;
