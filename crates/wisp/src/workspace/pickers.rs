@@ -200,15 +200,6 @@ impl Workspace {
                     })
                     .into_any_element(),
             );
-            if busy {
-                pickers.push(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Applies to next turn")
-                        .into_any_element(),
-                );
-            }
         }
         pickers.push(mode_button.into_any_element());
         pickers
