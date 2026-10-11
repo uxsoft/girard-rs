@@ -104,7 +104,53 @@ fn dev_bundle(exe: &Path) -> anyhow::Result<PathBuf> {
         fs::rename(&staged, &bundled)
             .with_context(|| format!("replacing {}", bundled.display()))?;
     }
+    if let Err(err) = dev_chromium(&app, exe, &name.to_string_lossy()) {
+        tracing::warn!("the canvas browser won't start: {err:#}");
+    }
     Ok(bundled)
+}
+
+/// Puts Chromium in the development bundle: the framework the build
+/// downloaded, and helper apps running this build's executable.
+#[cfg(target_os = "macos")]
+fn dev_chromium(app: &Path, exe: &Path, name: &str) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    use std::fs;
+
+    let dir = exe.parent().context("executable has no directory")?;
+    let framework_name = "Chromium Embedded Framework.framework";
+    let cef = fs::read_dir(dir.join("build"))?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().starts_with("cef-dll-sys-"))
+        .filter_map(|e| fs::read_dir(e.path().join("out")).ok())
+        .flatten()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.join(framework_name).is_dir())
+        .max_by_key(|p| fs::metadata(p).and_then(|m| m.modified()).ok())
+        .context("no CEF distribution in the build directory")?;
+    let frameworks = app.join("Contents/Frameworks");
+    fs::create_dir_all(&frameworks)?;
+    let framework = frameworks.join(framework_name);
+    let source = cef.join(framework_name);
+    if fs::read_link(&framework).ok().as_deref() != Some(source.as_path()) {
+        let _ = fs::remove_file(&framework);
+        std::os::unix::fs::symlink(&source, &framework)?;
+    }
+    for kind in ["", " (GPU)", " (Renderer)", " (Plugin)"] {
+        let helper_name = format!("{name} Helper{kind}");
+        let helper = frameworks.join(format!("{helper_name}.app"));
+        let macos = helper.join("Contents/MacOS");
+        fs::create_dir_all(&macos)?;
+        let plist = info_plist(&helper_name, &format!("{}.helper", crate::APP_ID));
+        fs::write(helper.join("Contents/Info.plist"), plist)?;
+        let bundled = macos.join(&helper_name);
+        let _ = fs::remove_file(&bundled);
+        if fs::hard_link(exe, &bundled).is_err() {
+            fs::copy(exe, &bundled)?;
+        }
+    }
+    Ok(())
 }
 
 /// Unique per build directory, so a debug and a release build running side
