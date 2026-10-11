@@ -3490,6 +3490,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "cef",
+ "core-foundation 0.10.1",
  "core-video",
  "futures",
  "glow",

@@ -37,7 +37,11 @@ impl Drop for ClientGuard {
 }
 
 impl BrowserHost {
-    pub fn new(cdp: Cdp, owners: Arc<Mutex<Owners>>, open_page: mpsc::UnboundedSender<OpenPage>) -> Self {
+    pub fn new(
+        cdp: Cdp,
+        owners: Arc<Mutex<Owners>>,
+        open_page: mpsc::UnboundedSender<OpenPage>,
+    ) -> Self {
         Self {
             cdp,
             owners,
@@ -48,7 +52,11 @@ impl BrowserHost {
 
     /// Opens a page at `url` for agent `session`, in a canvas tab of its
     /// scope; resolves to the page's target id.
-    pub fn open_page(&self, session: &str, url: &str) -> impl Future<Output = Result<String>> + Send + 'static {
+    pub fn open_page(
+        &self,
+        session: &str,
+        url: &str,
+    ) -> impl Future<Output = Result<String>> + Send + 'static {
         let (reply, answer) = oneshot::channel();
         let sent = self.open_page.unbounded_send(OpenPage {
             session: session.to_string(),
