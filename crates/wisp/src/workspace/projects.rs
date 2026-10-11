@@ -228,7 +228,7 @@ impl Workspace {
             self.settings.active_board = None;
             self.save_settings();
         }
-        self.forget_canvas_tabs(project_id);
+        self.forget_canvas_tabs(project_id, cx);
         self.projects.retain(|p| p.id != project_id);
         self.save_projects();
         cx.notify();
@@ -339,7 +339,7 @@ impl Workspace {
         }
         self.sessions.retain(|s| s != &session);
         self.forget_wakeups(&id, cx);
-        self.forget_canvas_tabs(&format!("session:{id}"));
+        self.forget_canvas_tabs(&format!("session:{id}"), cx);
         if self.settings.active_session.as_deref() == Some(&id) {
             self.settings.active_session = None;
         }

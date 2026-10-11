@@ -360,6 +360,7 @@ async fn ticket_tools_turn_off_apart_from_intercom() {
         "skills",
         "wakeups",
         "mcp",
+        "browser",
     ]);
     let init = handle_rpc(
         call(3, "initialize", json!({})),
@@ -872,7 +873,7 @@ async fn forwards_and_checks_wakeup_calls() {
         "me",
         Scope::Assistants,
         &tx,
-        &disabling(&["assistant_intercom", "canvas", "skills"]),
+        &disabling(&["assistant_intercom", "canvas", "skills", "browser"]),
     )
     .await
     .unwrap();
@@ -1095,4 +1096,80 @@ async fn approval_calls_wait_for_the_answer() {
             .unwrap()
             .contains("approved")
     );
+}
+
+#[::core::prelude::v1::test]
+fn browser_tools_reach_their_sessions_endpoint_with_its_own_token() {
+    let server = PeerServer::start(echo(), none()).unwrap();
+    let npx = std::path::Path::new("/usr/bin/npx");
+    let first = server.browser_mcp_server("s1", npx);
+    let McpTransport::Stdio { command, args, env } = &first.transport else {
+        panic!("stdio server");
+    };
+    assert_eq!(first.name, BROWSER_SERVER_NAME);
+    assert_eq!(command, "/usr/bin/npx");
+    assert_eq!(args[1], CHROME_DEVTOOLS_MCP);
+    let endpoint = &args[args.iter().position(|a| a == "--wsEndpoint").unwrap() + 1];
+    assert_eq!(
+        endpoint,
+        &format!("{}/cdp/s1", server.base_url.replace("http://", "ws://"))
+    );
+    assert!(args.contains(&"--no-usage-statistics".to_string()));
+    assert!(
+        env.iter()
+            .any(|(k, _)| k == "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS")
+    );
+    let headers = |server: &McpServer| {
+        let McpTransport::Stdio { args, .. } = &server.transport else {
+            panic!()
+        };
+        args[args.iter().position(|a| a == "--wsHeaders").unwrap() + 1].clone()
+    };
+    // The same session keeps its token; another gets its own.
+    assert_eq!(
+        headers(&first),
+        headers(&server.browser_mcp_server("s1", npx))
+    );
+    assert_ne!(
+        headers(&first),
+        headers(&server.browser_mcp_server("s2", npx))
+    );
+    let token: Value = serde_json::from_str(&headers(&first)).unwrap();
+    assert!(
+        token["Authorization"]
+            .as_str()
+            .unwrap()
+            .starts_with("Bearer zp-cdp-")
+    );
+}
+
+#[tokio::test]
+async fn browser_connections_need_their_sessions_token() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+    let server = PeerServer::start(echo(), none()).unwrap();
+    let npx = std::path::Path::new("npx");
+    let McpTransport::Stdio { args, .. } = server.browser_mcp_server("s1", npx).transport else {
+        panic!()
+    };
+    server.browser_mcp_server("s2", npx);
+    let endpoint = format!("{}/cdp/s2", server.base_url.replace("http://", "ws://"));
+    let header: Value =
+        serde_json::from_str(&args[args.iter().position(|a| a == "--wsHeaders").unwrap() + 1])
+            .unwrap();
+    let mut request = endpoint.into_client_request().unwrap();
+    request.headers_mut().insert(
+        "Authorization",
+        header["Authorization"].as_str().unwrap().parse().unwrap(),
+    );
+    // s1's token doesn't open s2's connection.
+    let refused = tokio_tungstenite::connect_async(request).await.unwrap_err();
+    assert!(refused.to_string().contains("401"), "{refused}");
+}
+
+#[::core::prelude::v1::test]
+fn browser_instructions_follow_the_browser_tools() {
+    assert!(instructions(&[], true).contains("`browser` MCP tools"));
+    assert!(!instructions(&["open_markdown"], false).contains("browser"));
+    let off = BTreeSet::from([BROWSER_GROUP.to_string()]);
+    assert!(!browser_tools_on(&off));
 }

@@ -17,8 +17,13 @@ name="wisp-$version-linux-$arch"
 stage="target/stage/$name"
 rm -rf "$stage"
 scripts/install-files.sh "$stage/usr" target/release/wisp
+strip --strip-unneeded "$stage/usr/lib/wisp/wisp"
 tar -C target/stage -czf "$dist/$name.tar.gz" "$name"
 echo "$dist/$name.tar.gz"
+
+# The .deb packs the same tree (see [package.metadata.deb]).
+rm -rf target/stage/deb
+cp -a "$stage" target/stage/deb
 
 # .deb, from [package.metadata.deb] in crates/wisp/Cargo.toml.
 case "$arch" in x86_64) deb_arch=amd64 ;; aarch64) deb_arch=arm64 ;; *) deb_arch=$arch ;; esac
@@ -46,7 +51,7 @@ if command -v appstreamcli >/dev/null; then
 fi
 APPIMAGE_EXTRACT_AND_RUN=1 NO_APPSTREAM=1 LDAI_OUTPUT="$dist/Wisp-$version-$arch.AppImage" \
   "$linuxdeploy" --appdir "$appdir" \
-  --executable "$appdir/usr/bin/wisp" \
+  --executable "$appdir/usr/lib/wisp/wisp" \
   --desktop-file "$appdir/usr/share/applications/$id.desktop" \
   --icon-file "$icon" \
   --output appimage
