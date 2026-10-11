@@ -64,6 +64,8 @@ merman = { version = "0.8", default-features = false, features = ["all-diagrams"
 # LaTeX math in Markdown, laid out and rendered to SVG.
 latex-rust = "2.1"
 open = "5"
+# The canvas file explorer's "Move to Trash".
+trash = "5"
 # Terminal emulation and PTY for the canvas terminal (the engine Zed uses).
 alacritty_terminal = "0.26"
 chrono = { version = "0.4", features = ["serde"] }

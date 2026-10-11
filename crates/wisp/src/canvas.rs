@@ -1,13 +1,15 @@
 //! The canvas: tool tabs in the collapsible right-hand panel, kept per
-//! project. Diff tabs show a checkout's uncommitted changes, Markdown tabs show
-//! a file, Browser tabs show web pages and Terminal tabs run a shell; Files is
-//! a placeholder for now.
+//! project. Diff tabs show a checkout's uncommitted changes, Files tabs browse
+//! its folder, Markdown tabs show a file, Browser tabs show web pages and
+//! Terminal tabs run a shell.
 
 use std::path::{Path, PathBuf};
 
 pub mod browser;
 pub mod diff;
 pub mod diff_viewer;
+pub mod file_explorer;
+pub mod files;
 pub mod markdown_viewer;
 pub mod terminal;
 
@@ -60,8 +62,8 @@ impl CanvasTool {
 pub struct CanvasTab {
     pub id: String,
     pub tool: CanvasTool,
-    /// The file the tab shows, the checkout a diff shows, or the directory a
-    /// terminal starts in.
+    /// The file the tab shows, the checkout a diff shows, the folder a file
+    /// explorer shows, or the directory a terminal starts in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<PathBuf>,
     /// The page a browser tab shows, reopened after a restart.
@@ -74,9 +76,9 @@ pub struct CanvasTab {
 
 impl CanvasTab {
     /// The file's name, a page's host, else the tool's; a diff is always
-    /// called "Diff".
+    /// called "Diff", and a file explorer "Files".
     pub fn label(&self) -> SharedString {
-        if self.tool == CanvasTool::Diff {
+        if matches!(self.tool, CanvasTool::Diff | CanvasTool::Files) {
             return self.tool.label().into();
         }
         if self.tool == CanvasTool::Browser {
@@ -203,15 +205,16 @@ fn serialize_persisted<S: serde::Serializer>(
     serializer.collect_seq(tabs.iter().filter(|t| t.tool != CanvasTool::Terminal))
 }
 
-/// Stands in for a tool until it's implemented, for a Markdown tab without a
-/// file, or for a diff with no checkout to show.
+/// Stands in for a Markdown tab without a file, or for a tool with no
+/// session or board to show.
 pub fn placeholder(tool: CanvasTool, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let note = match tool {
         CanvasTool::Markdown => "Agents open Markdown files here",
         CanvasTool::Diff => "Open a session or board to see its changes",
+        CanvasTool::Files => "Open a session or board to see its files",
         CanvasTool::Browser => "Open a session or board to browse",
-        _ => "Coming soon",
+        CanvasTool::Terminal => "Open a session or board to start a shell",
     };
     v_flex()
         .flex_1()
@@ -327,6 +330,21 @@ mod tests {
         let saved: CanvasTabs =
             serde_json::from_str(&serde_json::to_string(&tabs).unwrap()).unwrap();
         assert_eq!(saved.active_tab().unwrap().id, id);
+        assert_eq!(
+            saved.tabs[0].path.as_deref(),
+            Some(Path::new("/r/worktree"))
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn files_tabs_are_saved_with_their_folder() {
+        let mut tabs = CanvasTabs::default();
+        let id = tabs.add_at(CanvasTool::Files, PathBuf::from("/r/worktree"));
+        assert_eq!(tabs.tabs[0].label(), "Files");
+        let saved: CanvasTabs =
+            serde_json::from_str(&serde_json::to_string(&tabs).unwrap()).unwrap();
+        assert_eq!(saved.active_tab().unwrap().id, id);
+        assert_eq!(saved.tabs[0].tool, CanvasTool::Files);
         assert_eq!(
             saved.tabs[0].path.as_deref(),
             Some(Path::new("/r/worktree"))
