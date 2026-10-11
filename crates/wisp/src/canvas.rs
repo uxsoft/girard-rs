@@ -1,10 +1,14 @@
 //! The canvas: tool tabs in the collapsible right-hand panel, kept per
-//! project. Markdown tabs show a file; the other tools are placeholders for
+//! project. Diff tabs show a checkout's uncommitted changes, Markdown tabs show
+//! a file and Terminal tabs run a shell; the other tools are placeholders for
 //! now.
 
 use std::path::{Path, PathBuf};
 
+pub mod diff;
+pub mod diff_viewer;
 pub mod markdown_viewer;
+pub mod terminal;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{ActiveTheme as _, Icon, StyledExt as _, v_flex};
@@ -18,10 +22,17 @@ pub enum CanvasTool {
     Files,
     Markdown,
     Browser,
+    Terminal,
 }
 
 impl CanvasTool {
-    pub const ALL: [Self; 4] = [Self::Diff, Self::Files, Self::Markdown, Self::Browser];
+    pub const ALL: [Self; 5] = [
+        Self::Diff,
+        Self::Files,
+        Self::Markdown,
+        Self::Browser,
+        Self::Terminal,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -29,6 +40,7 @@ impl CanvasTool {
             Self::Files => "Files",
             Self::Markdown => "Markdown",
             Self::Browser => "Browser",
+            Self::Terminal => "Terminal",
         }
     }
 
@@ -38,6 +50,7 @@ impl CanvasTool {
             Self::Files => Lucide::FolderTree,
             Self::Markdown => Lucide::FileText,
             Self::Browser => Lucide::Globe,
+            Self::Terminal => Lucide::SquareTerminal,
         })
     }
 }
@@ -46,14 +59,18 @@ impl CanvasTool {
 pub struct CanvasTab {
     pub id: String,
     pub tool: CanvasTool,
-    /// The file the tab shows, for tools that show one.
+    /// The file the tab shows, the checkout a diff shows, or the directory a
+    /// terminal starts in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<PathBuf>,
 }
 
 impl CanvasTab {
-    /// The file's name, else the tool's.
+    /// The file's name, else the tool's; a diff is always called "Diff".
     pub fn label(&self) -> SharedString {
+        if self.tool == CanvasTool::Diff {
+            return self.tool.label().into();
+        }
         self.path
             .as_deref()
             .and_then(Path::file_name)
@@ -65,7 +82,8 @@ impl CanvasTab {
 /// The open tabs of one scope (a project, or a session outside one).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CanvasTabs {
-    #[serde(default)]
+    /// Terminal tabs are left out when saved: their shells end with the app.
+    #[serde(default, serialize_with = "serialize_persisted")]
     pub tabs: Vec<CanvasTab>,
     #[serde(default)]
     pub active: Option<String>,
@@ -84,6 +102,20 @@ impl CanvasTabs {
         id
     }
 
+    /// Appends a tab for `tool` showing `path` and activates it.
+    pub fn add_at(&mut self, tool: CanvasTool, path: PathBuf) -> String {
+        let id = self.add(tool);
+        if let Some(tab) = self.tabs.last_mut() {
+            tab.path = Some(path);
+        }
+        id
+    }
+
+    /// Appends a terminal tab starting in `cwd` and activates it.
+    pub fn add_terminal(&mut self, cwd: PathBuf) -> String {
+        self.add_at(CanvasTool::Terminal, cwd)
+    }
+
     /// Activates the tab showing `path` in `tool`, appending one if there is
     /// none.
     pub fn open_file(&mut self, tool: CanvasTool, path: PathBuf) -> String {
@@ -96,11 +128,7 @@ impl CanvasTabs {
             self.active = Some(id.clone());
             return id;
         }
-        let id = self.add(tool);
-        if let Some(tab) = self.tabs.last_mut() {
-            tab.path = Some(path);
-        }
-        id
+        self.add_at(tool, path)
     }
 
     pub fn select(&mut self, id: &str) {
@@ -134,12 +162,21 @@ impl CanvasTabs {
     }
 }
 
-/// Stands in for a tool until it's implemented, or for a Markdown tab
-/// without a file.
+/// Writes the tabs that outlive the app.
+fn serialize_persisted<S: serde::Serializer>(
+    tabs: &[CanvasTab],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(tabs.iter().filter(|t| t.tool != CanvasTool::Terminal))
+}
+
+/// Stands in for a tool until it's implemented, for a Markdown tab without a
+/// file, or for a diff with no checkout to show.
 pub fn placeholder(tool: CanvasTool, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let note = match tool {
         CanvasTool::Markdown => "Agents open Markdown files here",
+        CanvasTool::Diff => "Open a session or board to see its changes",
         _ => "Coming soon",
     };
     v_flex()
@@ -230,6 +267,36 @@ mod tests {
         assert_eq!(tab.path, None);
         let json = serde_json::to_string(&tab).unwrap();
         assert!(!json.contains("path"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn terminal_tabs_are_not_saved() {
+        let (mut tabs, ids) = tabs(1);
+        let terminal = tabs.add_terminal(PathBuf::from("/r"));
+        assert_eq!(tabs.active.as_deref(), Some(terminal.as_str()));
+        assert_eq!(tabs.tabs[1].path.as_deref(), Some(Path::new("/r")));
+        assert_eq!(tabs.tabs[1].label(), "r");
+        let saved: CanvasTabs =
+            serde_json::from_str(&serde_json::to_string(&tabs).unwrap()).unwrap();
+        assert_eq!(saved.tabs.len(), 1);
+        assert_eq!(saved.tabs[0].id, ids[0]);
+        // The stored active id is gone, so the first tab shows.
+        assert_eq!(saved.active_tab().unwrap().id, ids[0]);
+        assert!(CanvasTool::ALL.contains(&CanvasTool::Terminal));
+    }
+
+    #[::core::prelude::v1::test]
+    fn diff_tabs_are_saved_with_their_checkout() {
+        let mut tabs = CanvasTabs::default();
+        let id = tabs.add_at(CanvasTool::Diff, PathBuf::from("/r/worktree"));
+        assert_eq!(tabs.tabs[0].label(), "Diff");
+        let saved: CanvasTabs =
+            serde_json::from_str(&serde_json::to_string(&tabs).unwrap()).unwrap();
+        assert_eq!(saved.active_tab().unwrap().id, id);
+        assert_eq!(
+            saved.tabs[0].path.as_deref(),
+            Some(Path::new("/r/worktree"))
+        );
     }
 
     #[::core::prelude::v1::test]

@@ -5,9 +5,22 @@ use gpui_kit::component::{
     tab::{Tab, TabBar},
 };
 
+use std::path::Path;
+
 use super::*;
-use crate::canvas::{self, CanvasTab, CanvasTabs, CanvasTool, markdown_viewer::MarkdownViewer};
+use crate::canvas::{
+    self, CanvasTab, CanvasTabs, CanvasTool,
+    diff_viewer::DiffViewer,
+    markdown_viewer::MarkdownViewer,
+    terminal::view::{TerminalEvent, TerminalView},
+};
 use crate::store::SessionRecord;
+
+/// A terminal tab's shell, alive while the tab is open in any scope.
+pub(super) struct TerminalTab {
+    pub(super) view: Entity<TerminalView>,
+    _events: Subscription,
+}
 
 /// The payload a canvas edge drag carries; the handle itself is the
 /// affordance, so it draws nothing.
@@ -67,6 +80,21 @@ impl Workspace {
         Some(session_canvas_scope(&self.active.as_ref()?.read(cx).record))
     }
 
+    /// Where a new terminal starts and what a new diff shows: the visible
+    /// board's project, else the session's working directory (a ticket's
+    /// worktree, Master's checkout).
+    fn canvas_cwd(&self, cx: &App) -> Option<PathBuf> {
+        if let Some(project) = self
+            .settings
+            .active_board
+            .as_ref()
+            .and_then(|id| self.project(id))
+        {
+            return Some(project.path.clone());
+        }
+        Some(self.active.as_ref()?.read(cx).record.cwd.clone())
+    }
+
     fn canvas_width(&self) -> f32 {
         self.settings
             .canvas_width
@@ -123,6 +151,92 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Opens a tab for `tool` in the current scope. A diff shows
+    /// [`Self::canvas_cwd`]; a terminal starts there and takes focus.
+    fn add_canvas_tab(&mut self, tool: CanvasTool, window: &mut Window, cx: &mut Context<Self>) {
+        if tool == CanvasTool::Diff {
+            let cwd = self.canvas_cwd(cx);
+            self.update_canvas_tabs(cx, |tabs| {
+                match cwd {
+                    Some(cwd) => tabs.add_at(tool, cwd),
+                    None => tabs.add(tool),
+                };
+            });
+            return;
+        }
+        if tool != CanvasTool::Terminal {
+            self.update_canvas_tabs(cx, |tabs| {
+                tabs.add(tool);
+            });
+            return;
+        }
+        let Some(cwd) = self.canvas_cwd(cx).or_else(dirs::home_dir) else {
+            return;
+        };
+        let mut id = None;
+        self.update_canvas_tabs(cx, |tabs| id = Some(tabs.add_terminal(cwd.clone())));
+        if let Some(id) = id {
+            let view = self.terminal_view(&id, Some(&cwd), cx);
+            window.focus(&view.focus_handle(cx), cx);
+        }
+    }
+
+    /// Closes tab `id` in whichever scope has it, shown or not.
+    fn close_canvas_tab(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(scope) = self
+            .settings
+            .canvas_tabs
+            .iter()
+            .find(|(_, tabs)| tabs.tabs.iter().any(|tab| tab.id == id))
+            .map(|(scope, _)| scope.clone())
+        else {
+            return;
+        };
+        if let Some(tabs) = self.settings.canvas_tabs.get_mut(&scope) {
+            tabs.close(id);
+            if tabs.tabs.is_empty() {
+                self.settings.canvas_tabs.remove(&scope);
+            }
+        }
+        self.drop_closed_viewers();
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// The shell of terminal tab `id`, started in `cwd` (else the home
+    /// folder) when it has none yet. It closes its tab when it exits.
+    fn terminal_view(
+        &mut self,
+        id: &str,
+        cwd: Option<&Path>,
+        cx: &mut Context<Self>,
+    ) -> Entity<TerminalView> {
+        if let Some(terminal) = self.terminals.get(id) {
+            return terminal.view.clone();
+        }
+        let cwd = cwd
+            .map(Path::to_path_buf)
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("/"));
+        let view = cx.new(|cx| TerminalView::new(&cwd, cx));
+        let tab = id.to_string();
+        let events = cx.subscribe(
+            &view,
+            move |this, _, event: &TerminalEvent, cx| match event {
+                TerminalEvent::TitleChanged => cx.notify(),
+                TerminalEvent::Exited => this.close_canvas_tab(&tab, cx),
+            },
+        );
+        self.terminals.insert(
+            id.to_string(),
+            TerminalTab {
+                view: view.clone(),
+                _events: events,
+            },
+        );
+        view
+    }
+
     /// Forgets the canvas tabs of a removed project, assistant or session.
     pub(super) fn forget_canvas_tabs(&mut self, scope: &str) {
         if self.settings.canvas_tabs.remove(scope).is_some() {
@@ -154,13 +268,16 @@ impl Workspace {
         visible
     }
 
-    /// Drops the viewers of tabs no longer open in any scope.
+    /// Drops the viewers and shells of tabs no longer open in any scope.
     fn drop_closed_viewers(&mut self) {
         let tabs = &self.settings.canvas_tabs;
-        self.markdown_viewers.retain(|id, _| {
+        let open = |id: &String| {
             tabs.values()
                 .any(|t| t.tabs.iter().any(|tab| &tab.id == id))
-        });
+        };
+        self.markdown_viewers.retain(|id, _| open(id));
+        self.diff_viewers.retain(|id, _| open(id));
+        self.terminals.retain(|id, _| open(id));
     }
 
     /// What the active tab shows.
@@ -174,6 +291,19 @@ impl Workspace {
                     .clone();
                 viewer.into_any_element()
             }
+            // Diff tabs saved before they had a checkout show the current one.
+            (CanvasTool::Diff, path) => match path.clone().or_else(|| self.canvas_cwd(cx)) {
+                Some(dir) => self
+                    .diff_viewers
+                    .entry(tab.id.clone())
+                    .or_insert_with(|| cx.new(|cx| DiffViewer::new(dir, cx)))
+                    .clone()
+                    .into_any_element(),
+                None => canvas::placeholder(CanvasTool::Diff, cx),
+            },
+            (CanvasTool::Terminal, cwd) => self
+                .terminal_view(&tab.id, cwd.as_deref(), cx)
+                .into_any_element(),
             (tool, _) => canvas::placeholder(*tool, cx),
         }
     }
@@ -210,13 +340,9 @@ impl Workspace {
                 for tool in CanvasTool::ALL {
                     let workspace = workspace.clone();
                     menu = menu.item(PopupMenuItem::new(tool.label()).icon(tool.icon()).on_click(
-                        move |_, _, cx| {
+                        move |_, window, cx| {
                             workspace
-                                .update(cx, |this, cx| {
-                                    this.update_canvas_tabs(cx, |tabs| {
-                                        tabs.add(tool);
-                                    })
-                                })
+                                .update(cx, |this, cx| this.add_canvas_tab(tool, window, cx))
                                 .ok();
                         },
                     ));
@@ -254,10 +380,19 @@ impl Workspace {
             .selected_index(selected)
             .children(tabs.tabs.iter().map(|tab| {
                 let id = tab.id.clone();
-                let label = h_flex()
-                    .gap_1p5()
-                    .child(tab.tool.icon().small())
-                    .child(div().max_w(px(160.)).truncate().child(tab.label()));
+                // Terminals show the title their shell sets.
+                let title = (tab.tool == CanvasTool::Terminal).then(|| {
+                    self.terminals
+                        .get(&tab.id)
+                        .and_then(|t| t.view.read(cx).title().map(SharedString::from))
+                        .unwrap_or_else(|| tab.tool.label().into())
+                });
+                let label = h_flex().gap_1p5().child(tab.tool.icon().small()).child(
+                    div()
+                        .max_w(px(160.))
+                        .truncate()
+                        .child(title.unwrap_or_else(|| tab.label())),
+                );
                 Tab::new()
                     .child(match &tab.path {
                         Some(path) => {
@@ -317,11 +452,7 @@ impl Workspace {
                             .small()
                             .secondary()
                             .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.update_canvas_tabs(cx, |tabs| {
-                                        tabs.add(tool);
-                                    })
-                                },
+                                move |this, _, window, cx| this.add_canvas_tab(tool, window, cx),
                             ))
                         }),
                     ))

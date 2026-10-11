@@ -12,6 +12,8 @@ anyhow.workspace = true
 axum = "0.8"
 base64 = "0.22"
 imagesize = "0.13"
+# The Markdown parser gpui-kit uses, to find a conversation's images.
+markdown = "1.0.0"
 resvg = "0.46"
 secrets.workspace = true
 shlex = "1.3"
@@ -60,6 +62,8 @@ merman = { version = "0.8", default-features = false, features = ["all-diagrams"
 # LaTeX math in Markdown, laid out and rendered to SVG.
 latex-rust = "2.1"
 open = "5"
+# Terminal emulation and PTY for the canvas terminal (the engine Zed uses).
+alacritty_terminal = "0.26"
 chrono = { version = "0.4", features = ["serde"] }
 # Same major as GPUI's, for the window icon.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }

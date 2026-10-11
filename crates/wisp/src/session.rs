@@ -72,6 +72,13 @@ pub enum SessionEvent {
     /// The turn ended and the next queued message should be sent.
     SendQueued,
     TurnFinished,
+    /// The user answered an MCP request card. `values` are the secret values
+    /// typed into it, held only in memory on their way to the keychain.
+    McpDecision {
+        request_id: String,
+        allow: bool,
+        values: Vec<(String, String)>,
+    },
 }
 
 /// How [`Session::deliver`] got a message to the agent.
@@ -150,6 +157,13 @@ pub struct Session {
     /// Indices of expanded transcript disclosures.
     pub expanded: HashSet<usize>,
     pub scroller: Entity<MessageScrollerState>,
+    /// Text views of messages, thinking and tool calls, which search reads.
+    pub(crate) text_views: search::TextViews,
+    /// The conversation's Markdown plugins, whose images open in the viewer.
+    pub(crate) markdown_extensions: gpui_kit::base::MarkdownExtensions,
+    /// Rows the transcript laid out when it last rendered.
+    pub(crate) laid_out: HashSet<usize>,
+    search: Option<search::TranscriptSearch>,
     touched: Option<usize>,
     plan_ui: Option<(usize, bool, bool)>,
     _events: Option<Task<()>>,
@@ -180,6 +194,11 @@ impl Session {
         let scroller = cx.new(|cx| MessageScrollerState::new(count, cx));
         // Scroll/jump state also invalidates the cached transcript view.
         let scroller_subscription = cx.observe(&scroller, |_, _, cx| cx.notify());
+        let markdown_extensions =
+            crate::markdown::conversation_extensions(crate::markdown::Conversation {
+                cwd: record.cwd.clone(),
+                session: cx.weak_entity(),
+            });
         let mut session = Self {
             record,
             commands: Vec::new(),
@@ -207,6 +226,10 @@ impl Session {
             stderr_tail: VecDeque::new(),
             expanded: HashSet::new(),
             scroller,
+            text_views: HashMap::new(),
+            markdown_extensions,
+            laid_out: HashSet::new(),
+            search: None,
             touched: None,
             plan_ui: None,
             _events: None,
@@ -285,6 +308,9 @@ impl Session {
                         decision: Decision::Pending,
                         ..
                     } | ChatItem::Permission {
+                        decision: Decision::Pending,
+                        ..
+                    } | ChatItem::McpRequest {
                         decision: Decision::Pending,
                         ..
                     }
@@ -397,6 +423,9 @@ impl Session {
                 } | ChatItem::Question {
                     decision: Decision::Pending,
                     ..
+                } | ChatItem::McpRequest {
+                    decision: Decision::Pending,
+                    ..
                 }
             )
         })
@@ -423,7 +452,8 @@ impl Session {
         for (ix, item) in self.record.items.iter_mut().enumerate() {
             if let ChatItem::Permission { decision, .. }
             | ChatItem::Plan { decision, .. }
-            | ChatItem::Question { decision, .. } = item
+            | ChatItem::Question { decision, .. }
+            | ChatItem::McpRequest { decision, .. } = item
                 && *decision == Decision::Pending
             {
                 *decision = Decision::Cancelled;
@@ -469,6 +499,19 @@ impl Session {
         // The working indicator is a row after the items, not one of them.
         let shown = self.indicator_visible();
         let was_shown = std::mem::replace(&mut self.indicator_shown, shown);
+        // Rows listed for items, without the working indicator's.
+        let listed = self
+            .scroller
+            .read(cx)
+            .item_count()
+            .saturating_sub(was_shown as usize);
+        let reset = count < listed;
+        let from = if reset {
+            0
+        } else {
+            touched.map_or(listed, |t| t.min(listed))
+        };
+        self.search_items_changed(from..count, reset, cx);
         self.scroller.update(cx, |s, cx| {
             let total = s.item_count();
             let current = total.saturating_sub(was_shown as usize);
@@ -552,5 +595,7 @@ mod lifecycle;
 mod progress;
 pub use progress::{Activity, TurnIndicator};
 mod queue;
+mod search;
+pub(crate) use search::{TextPart, part_text};
 #[cfg(test)]
 mod tests;

@@ -1,8 +1,8 @@
 //! A loopback MCP server through which agents see the other sessions of
 //! their project, message them, and work with the project's Kanban tickets,
 //! through which assistants see and message each other, and through which
-//! both show files in the canvas, keep Wisp's global skills and schedule
-//! wake-up calls.
+//! both show files in the canvas, keep Wisp's global skills, schedule
+//! wake-up calls and manage MCP servers.
 //! Each session reaches it at its own URL,
 //! so a call always knows which session made it.
 
@@ -24,6 +24,9 @@ use serde_json::{Value, json};
 
 use crate::kanban::Stage;
 
+mod mcp_tools;
+pub use mcp_tools::{McpCall, McpChange};
+
 /// The MCP server's name, as agents see it in tool names.
 pub const SERVER_NAME: &str = "wisp";
 /// Longest message `send_message` accepts, in characters.
@@ -34,6 +37,13 @@ pub const MAX_TITLE_CHARS: usize = 200;
 pub const MAX_DESCRIPTION_CHARS: usize = 20_000;
 /// Longest path `open_markdown` accepts, in characters.
 pub const MAX_PATH_CHARS: usize = 4096;
+
+/// How long harnesses wait for one of Wisp's tool calls. Some wait for the
+/// user, who gets [`DECISION_TIMEOUT`] to answer.
+pub const TOOL_TIMEOUT_SECS: u64 = 60 * 60;
+/// How long a tool call waits for the user's answer, a little under
+/// [`TOOL_TIMEOUT_SECS`] so the harness gets the outcome.
+pub const DECISION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(55 * 60);
 
 pub(crate) const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -56,7 +66,7 @@ pub struct ToolGroup {
     pub tools: &'static [&'static str],
 }
 
-pub const TOOL_GROUPS: [ToolGroup; 6] = [
+pub const TOOL_GROUPS: [ToolGroup; 7] = [
     ToolGroup {
         id: "intercom",
         name: "Agent Intercom",
@@ -102,6 +112,14 @@ them. Deleting skills stays with you.",
 continue work after waiting — for example until a new hire appears in HR systems.",
         scopes: &[Scope::Project, Scope::Assistants],
         tools: &["schedule_wakeup", "list_wakeups", "cancel_wakeup"],
+    },
+    ToolGroup {
+        id: "mcp",
+        name: "MCP Servers",
+        description: "Let agents add, change, remove and test MCP servers, and ask you for \
+secret values. Every change needs your approval; agents never see secret values.",
+        scopes: &[Scope::Project, Scope::Assistants],
+        tools: mcp_tools::TOOLS,
     },
 ];
 
@@ -235,6 +253,9 @@ closed arrives when it starts again. It is now {} in the user's time zone.",
             crate::wakeups::now_description()
         ));
     }
+    if mcp_tools::TOOLS.iter().any(|t| tools.contains(t)) {
+        parts.push(mcp_tools::INSTRUCTIONS.into());
+    }
     parts.join(" ")
 }
 
@@ -281,6 +302,8 @@ pub enum PeerCall {
     CancelWakeup {
         id: String,
     },
+    /// One of the MCP Servers tools, for the caller's own MCP servers.
+    Mcp(McpCall),
 }
 
 pub struct PeerRequest {
@@ -338,6 +361,7 @@ impl PeerServer {
                 url: format!("{}/{path}/{session_id}", self.base_url),
                 headers: vec![("Authorization".into(), format!("Bearer {}", self.secret))],
             },
+            tool_timeout_secs: Some(TOOL_TIMEOUT_SECS),
         }
     }
 }
@@ -548,7 +572,7 @@ pub fn tool_description(name: &str) -> &'static str {
     are due and your note, with the current time."
         }
         "cancel_wakeup" => "Cancel a wake-up call you scheduled, by its id from list_wakeups.",
-        _ => "",
+        _ => mcp_tools::description(name),
     }
 }
 
@@ -660,7 +684,7 @@ fn tool_definition(name: &str) -> Value {
             },
             "required": ["id"],
         }),
-        _ => json!({ "type": "object", "properties": {} }),
+        _ => mcp_tools::input_schema(name),
     };
     json!({
         "name": name,
@@ -795,7 +819,7 @@ fn parse_call(name: &str, args: &Value) -> Result<PeerCall, String> {
             id: text_arg(args, "id", 100)?
                 .ok_or("`id` needs a wake-up call id from list_wakeups.")?,
         }),
-        _ => Err(format!("Unknown tool: {name}")),
+        _ => mcp_tools::parse(name, args).map(PeerCall::Mcp),
     }
 }
 

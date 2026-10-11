@@ -1,8 +1,9 @@
 //! The keyboard shortcuts listed on the Shortcuts tab of the settings dialog.
 
+use crate::canvas::terminal::{COPY_KEY, PASTE_KEY};
 use crate::{
-    NEW_TICKET_KEY, OPEN_KANBAN_KEY, OPEN_SETTINGS_KEY, QUIT_KEY, TOGGLE_CANVAS_KEY,
-    TOGGLE_SIDEBAR_KEY,
+    FIND_KEY, FIND_NEXT_KEY, FIND_PREVIOUS_KEY, NEW_TICKET_KEY, OPEN_KANBAN_KEY, OPEN_SETTINGS_KEY,
+    QUIT_KEY, TOGGLE_CANVAS_KEY, TOGGLE_SIDEBAR_KEY,
 };
 
 pub(crate) struct Shortcut {
@@ -34,6 +35,26 @@ pub(crate) const GROUPS: &[(&str, &[Shortcut])] = &[
         ],
     ),
     (
+        "Find in conversation",
+        &[
+            shortcut(&[FIND_KEY], "Search the conversation"),
+            shortcut(&["enter", FIND_NEXT_KEY], "Next match"),
+            shortcut(&["shift-enter", FIND_PREVIOUS_KEY], "Previous match"),
+            shortcut(&["escape"], "Close the search"),
+        ],
+    ),
+    (
+        "Terminal",
+        &[
+            shortcut(&[COPY_KEY], "Copy the selection"),
+            shortcut(&[PASTE_KEY], "Paste"),
+            shortcut(
+                &["shift-pageup", "shift-pagedown"],
+                "Scroll through the output",
+            ),
+        ],
+    ),
+    (
         "Composer",
         &[
             shortcut(&["enter"], "Send message"),
@@ -47,6 +68,16 @@ pub(crate) const GROUPS: &[(&str, &[Shortcut])] = &[
             shortcut(&["tab"], "Insert the command"),
             shortcut(&["enter"], "Run the command"),
             shortcut(&["escape"], "Dismiss the popup"),
+        ],
+    ),
+    (
+        "Image viewer",
+        &[
+            shortcut(&["left", "right"], "Previous or next image"),
+            shortcut(&["=", "-"], "Zoom in or out"),
+            shortcut(&["0"], "Fit to window"),
+            shortcut(&["1"], "Actual size"),
+            shortcut(&["escape"], "Close the viewer"),
         ],
     ),
     (
@@ -104,7 +135,8 @@ mod tests {
         assert_eq!(search("").len(), GROUPS.len());
         assert_eq!(actions("SIDEBAR"), ["Collapse or expand the sidebar"]);
         assert_eq!(actions("composer"), ["Send message", "New line"]);
-        assert_eq!(actions("shift enter"), ["New line"]);
+        assert_eq!(actions("shift enter"), ["Previous match", "New line"]);
+        assert_eq!(actions("find match"), ["Next match", "Previous match"]);
         assert!(actions("esc").contains(&"Cancel dragging a ticket"));
         assert!(actions("escape").contains(&"Close the dialog"));
         assert!(search("no such shortcut").is_empty());

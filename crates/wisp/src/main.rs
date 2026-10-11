@@ -17,10 +17,12 @@ mod git;
 mod github;
 mod harnesses;
 mod http;
+mod image_viewer;
 mod kanban;
 mod launch;
 mod markdown;
 mod mcp;
+mod mcp_card;
 mod mcp_probe;
 mod mcp_settings;
 mod movable_dialog;
@@ -54,7 +56,10 @@ actions!(
         NewTicket,
         OpenKanban,
         ToggleSidebar,
-        ToggleCanvas
+        ToggleCanvas,
+        FindInConversation,
+        FindNext,
+        FindPrevious
     ]
 );
 
@@ -72,6 +77,12 @@ pub(crate) const OPEN_KANBAN_KEY: &str = "secondary-k";
 pub(crate) const TOGGLE_SIDEBAR_KEY: &str = "secondary-b";
 /// Shows or hides the canvas (Cmd+Shift+B on macOS, Ctrl+Shift+B elsewhere).
 pub(crate) const TOGGLE_CANVAS_KEY: &str = "secondary-shift-b";
+
+/// Opens the search box over the conversation (Cmd+F on macOS, Ctrl+F elsewhere).
+pub(crate) const FIND_KEY: &str = "secondary-f";
+/// Moves to the next or previous match while the search box is open.
+pub(crate) const FIND_NEXT_KEY: &str = "secondary-g";
+pub(crate) const FIND_PREVIOUS_KEY: &str = "secondary-shift-g";
 
 /// Matches the macOS bundle id and the Linux `.desktop` file, through which
 /// Wayland and X11 desktops find the app's icon.
@@ -152,7 +163,22 @@ fn main() {
                 KeyBinding::new(OPEN_KANBAN_KEY, OpenKanban, None),
                 KeyBinding::new(TOGGLE_SIDEBAR_KEY, ToggleSidebar, None),
                 KeyBinding::new(TOGGLE_CANVAS_KEY, ToggleCanvas, None),
+                KeyBinding::new(FIND_KEY, FindInConversation, None),
+                KeyBinding::new(FIND_NEXT_KEY, FindNext, None),
+                KeyBinding::new(FIND_PREVIOUS_KEY, FindPrevious, None),
             ]);
+            // After the app's keys: a context-free binding ties with the
+            // terminal's context, and the later binding wins.
+            canvas::terminal::init(
+                cx,
+                &[
+                    TOGGLE_SIDEBAR_KEY,
+                    FIND_KEY,
+                    FIND_NEXT_KEY,
+                    OPEN_KANBAN_KEY,
+                    NEW_TICKET_KEY,
+                ],
+            );
             cx.set_menus(app_menus());
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
@@ -222,6 +248,7 @@ fn main() {
                             workspace.update(cx, |w, cx| w.toggle_sidebar(cx)).ok();
                         }
                     });
+                    workspace::register_find_actions(window, workspace.clone(), cx);
                     cx.on_action({
                         let workspace = workspace.clone();
                         move |_: &ToggleCanvas, cx| {

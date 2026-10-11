@@ -131,6 +131,8 @@ pub struct Workspace {
     workflow: kanban_ui::WorkflowState,
     sessions: Vec<Entity<Session>>,
     active: Option<Entity<Session>>,
+    /// The search box over the active conversation, while open.
+    chat_search: Option<chat_search::ChatSearch>,
     settings: Settings,
     composer: Entity<TextareaState>,
     /// Pictures and files attached to the composer draft.
@@ -142,12 +144,17 @@ pub struct Workspace {
     completion_scroll: ScrollHandle,
     /// Markdown viewers of open canvas tabs, by tab id.
     markdown_viewers: HashMap<String, Entity<crate::canvas::markdown_viewer::MarkdownViewer>>,
+    diff_viewers: HashMap<String, Entity<crate::canvas::diff_viewer::DiffViewer>>,
+    /// Shells of open terminal tabs, by tab id; dropping one ends its shell.
+    terminals: HashMap<String, canvas_panel::TerminalTab>,
     /// Lets project sessions and assistants list and message their peers.
     peers: Option<crate::peers::PeerServer>,
     /// Wake-up calls sessions scheduled for themselves.
     wakeups: Entity<crate::wakeups::WakeupStore>,
     /// Failed deliveries, by wake-up call id.
     wakeup_retries: HashMap<String, wakeups::WakeupRetry>,
+    /// Agents' MCP requests waiting for the user, by request id.
+    pending_mcp: HashMap<String, peer_mcp::PendingMcp>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -294,6 +301,7 @@ impl Workspace {
             },
             sessions,
             active,
+            chat_search: None,
             settings,
             composer,
             composer_attachments: Vec::new(),
@@ -301,9 +309,12 @@ impl Workspace {
             completion_dismissed: false,
             completion_scroll: ScrollHandle::new(),
             markdown_viewers: HashMap::new(),
+            diff_viewers: HashMap::new(),
+            terminals: HashMap::new(),
             peers: Self::start_peers(cx),
             wakeups: wakeup_store,
             wakeup_retries: HashMap::new(),
+            pending_mcp: HashMap::new(),
             _subscriptions: subs,
         }
     }
@@ -376,6 +387,11 @@ impl Workspace {
                         }
                         cx.notify();
                     }
+                    SessionEvent::McpDecision {
+                        request_id,
+                        allow,
+                        values,
+                    } => this.mcp_decided(request_id, *allow, values.clone(), cx),
                     SessionEvent::SendQueued => match this.spawn_context(session, cx) {
                         Ok(ctx) => {
                             this.mark_assistant_busy(session, true, cx);
@@ -543,6 +559,8 @@ mod assistant_integration;
 mod assistant_ui_tests;
 mod attachments;
 mod canvas_panel;
+mod chat_search;
+pub(crate) use chat_search::register_find_actions;
 mod composer;
 mod main_view;
 mod projects;
@@ -559,6 +577,7 @@ mod completion;
 mod pickers;
 
 mod peer_assistants;
+mod peer_mcp;
 mod peer_tickets;
 mod peers;
 mod wakeups;

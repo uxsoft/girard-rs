@@ -316,6 +316,13 @@ impl McpHub {
         (servers, skipped)
     }
 
+    /// Server `id` with its secret values, enabled or not, or why it can't
+    /// be started.
+    pub fn resolve_one(&self, id: &str) -> Result<McpServer, String> {
+        let s = self.server(id).ok_or("No such MCP server.")?;
+        self.resolve(s)
+    }
+
     /// `s` with its secret values, or a note on why it has to be left out.
     fn resolve(&self, s: &McpServerConfig) -> Result<McpServer, String> {
         let none = Values::new();
@@ -355,7 +362,27 @@ impl McpHub {
         Ok(McpServer {
             name: s.id.clone(),
             transport,
+            tool_timeout_secs: None,
         })
+    }
+
+    /// Which of server `id`'s value names have a stored value; `None` while
+    /// they are loading or couldn't be read.
+    pub fn stored_names(&self, id: &str) -> Option<Vec<String>> {
+        let values = match self.values.get(id) {
+            Some(Ok(values)) => values,
+            Some(Err(_)) => return None,
+            None if self.loaded => return Some(Vec::new()),
+            None => return None,
+        };
+        Some(
+            self.server(id)?
+                .value_names
+                .iter()
+                .filter(|name| values.contains_key(*name))
+                .cloned()
+                .collect(),
+        )
     }
 
     pub fn checks(&self) -> &Entity<McpChecks> {
@@ -511,7 +538,7 @@ impl McpHub {
             .with_context(|| format!("saving {}", self.path.display()))
     }
 
-    fn new_id(&self, name: &str) -> String {
+    pub(crate) fn new_id(&self, name: &str) -> String {
         let slug = name
             .to_lowercase()
             .split(|c: char| !c.is_ascii_alphanumeric())

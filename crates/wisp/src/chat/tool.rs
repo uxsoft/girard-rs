@@ -15,7 +15,6 @@ pub(super) fn render(
     cx: &mut App,
 ) -> AnyElement {
     let s = session.read(cx);
-    let sid = s.record.id.clone();
     let theme = cx.theme().clone();
     let ToolRow {
         name,
@@ -93,13 +92,12 @@ pub(super) fn render(
         )
         .when(!images.is_empty(), |d| {
             d.child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .pl_2()
-                    .children(images.iter().enumerate().map(|(i, image)| {
-                        thumbnail(format!("tool-image-{sid}-{ix}-{i}").into(), image, cx)
-                    })),
+                h_flex().flex_wrap().gap_2().pl_2().children(
+                    images
+                        .iter()
+                        .enumerate()
+                        .map(|(i, image)| thumbnail(session, (ix, i), image, cx)),
+                ),
             )
         })
         .when(expanded, |d| {
@@ -107,20 +105,18 @@ pub(super) fn render(
                 v_flex()
                     .gap_1()
                     .pl_2()
-                    .child(mono_block(clip(&pretty_json(&input), MAX_BLOCK_CHARS), cx))
-                    .when_some(result, |d, r| {
-                        d.child(
-                            mono_block(
-                                if r.is_empty() {
-                                    "(no output)".into()
-                                } else {
-                                    clip(&r, MAX_BLOCK_CHARS)
-                                },
-                                cx,
-                            )
-                            .when(is_error, |d| d.text_color(theme.danger)),
-                        )
-                    }),
+                    .children(
+                        part_view(session, ix, TextPart::ToolInput, cx).map(|view| {
+                            mono_frame(cx).child(TextView::new(&view).selectable(true))
+                        }),
+                    )
+                    .children(
+                        part_view(session, ix, TextPart::ToolOutput, cx).map(|view| {
+                            mono_frame(cx)
+                                .child(TextView::new(&view).selectable(true))
+                                .when(is_error, |d| d.text_color(theme.danger))
+                        }),
+                    ),
             )
         })
         .into_any_element()

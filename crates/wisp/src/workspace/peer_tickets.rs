@@ -76,7 +76,8 @@ impl Workspace {
             | PeerCall::SaveSkill { .. }
             | PeerCall::ScheduleWakeup { .. }
             | PeerCall::ListWakeups
-            | PeerCall::CancelWakeup { .. } => Err("Not a ticket tool.".into()),
+            | PeerCall::CancelWakeup { .. }
+            | PeerCall::Mcp(_) => Err("Not a ticket tool.".into()),
         }
     }
 
