@@ -70,7 +70,7 @@ fn bundle_of(exe: &Path) -> Option<&Path> {
 #[cfg(target_os = "macos")]
 fn dev_bundle(exe: &Path) -> anyhow::Result<PathBuf> {
     use anyhow::Context as _;
-    use std::{fs, os::unix::fs::MetadataExt as _};
+    use std::{fs, os::unix::fs::MetadataExt as _, time::SystemTime};
 
     let dir = exe.parent().context("executable has no directory")?;
     let name = exe.file_name().context("executable has no name")?;
@@ -78,11 +78,23 @@ fn dev_bundle(exe: &Path) -> anyhow::Result<PathBuf> {
     let macos = app.join("Contents/MacOS");
     fs::create_dir_all(&macos).with_context(|| format!("creating {}", macos.display()))?;
 
-    let plist = info_plist(&name.to_string_lossy(), &bundle_id(dir));
+    let resources = app.join("Contents/Resources");
+    fs::create_dir_all(&resources).with_context(|| format!("creating {}", resources.display()))?;
+    let icon = icns(include_bytes!("../resources/icon-macos-1024.png"));
+    let icon_path = resources.join("AppIcon.icns");
+    if fs::read(&icon_path).ok().as_deref() != Some(icon.as_slice()) {
+        fs::write(&icon_path, icon).with_context(|| format!("writing {}", icon_path.display()))?;
+    }
+
+    let plist = info_plist(&name.to_string_lossy(), &bundle_id(dir), Some("AppIcon"));
     let plist_path = app.join("Contents/Info.plist");
     if fs::read_to_string(&plist_path).ok().as_deref() != Some(plist.as_str()) {
         fs::write(&plist_path, plist)
             .with_context(|| format!("writing {}", plist_path.display()))?;
+        // Finder and the Dock cache bundle icons until the bundle changes.
+        if let Err(err) = fs::File::open(&app).and_then(|f| f.set_modified(SystemTime::now())) {
+            tracing::debug!("touching {}: {err}", app.display());
+        }
     }
 
     // Cargo writes a new file on every build, so link the current one in.
@@ -118,21 +130,18 @@ fn dev_chromium(app: &Path, exe: &Path, name: &str) -> anyhow::Result<()> {
     use std::fs;
 
     let dir = exe.parent().context("executable has no directory")?;
-    let framework_name = "Chromium Embedded Framework.framework";
-    let cef = fs::read_dir(dir.join("build"))?
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_name().to_string_lossy().starts_with("cef-dll-sys-"))
-        .filter_map(|e| fs::read_dir(e.path().join("out")).ok())
-        .flatten()
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.join(framework_name).is_dir())
-        .max_by_key(|p| fs::metadata(p).and_then(|m| m.modified()).ok())
-        .context("no CEF distribution in the build directory")?;
+    // With CEF_PATH set, cef-dll-sys builds against that distribution and
+    // downloads nothing. The one the binary was built with comes first.
+    let candidates: Vec<PathBuf> = option_env!("CEF_PATH")
+        .map(PathBuf::from)
+        .into_iter()
+        .chain(std::env::var_os("CEF_PATH").map(PathBuf::from))
+        .collect();
+    let cef = cef_distribution(dir, &candidates)?;
     let frameworks = app.join("Contents/Frameworks");
     fs::create_dir_all(&frameworks)?;
-    let framework = frameworks.join(framework_name);
-    let source = cef.join(framework_name);
+    let framework = frameworks.join(CEF_FRAMEWORK);
+    let source = cef.join(CEF_FRAMEWORK);
     if fs::read_link(&framework).ok().as_deref() != Some(source.as_path()) {
         let _ = fs::remove_file(&framework);
         std::os::unix::fs::symlink(&source, &framework)?;
@@ -142,7 +151,7 @@ fn dev_chromium(app: &Path, exe: &Path, name: &str) -> anyhow::Result<()> {
         let helper = frameworks.join(format!("{helper_name}.app"));
         let macos = helper.join("Contents/MacOS");
         fs::create_dir_all(&macos)?;
-        let plist = info_plist(&helper_name, &format!("{}.helper", crate::APP_ID));
+        let plist = info_plist(&helper_name, &format!("{}.helper", crate::APP_ID), None);
         fs::write(helper.join("Contents/Info.plist"), plist)?;
         let bundled = macos.join(&helper_name);
         let _ = fs::remove_file(&bundled);
@@ -151,6 +160,31 @@ fn dev_chromium(app: &Path, exe: &Path, name: &str) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+const CEF_FRAMEWORK: &str = "Chromium Embedded Framework.framework";
+
+/// The CEF distribution for the build in `dir`: the first of `candidates`
+/// holding the framework, else the newest one cef-dll-sys downloaded there.
+#[cfg(target_os = "macos")]
+fn cef_distribution(dir: &Path, candidates: &[PathBuf]) -> anyhow::Result<PathBuf> {
+    use anyhow::Context as _;
+    use std::fs;
+
+    if let Some(cef) = candidates.iter().find(|p| p.join(CEF_FRAMEWORK).is_dir()) {
+        return Ok(cef.clone());
+    }
+    fs::read_dir(dir.join("build"))?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().starts_with("cef-dll-sys-"))
+        .filter_map(|e| fs::read_dir(e.path().join("out")).ok())
+        .flatten()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.join(CEF_FRAMEWORK).is_dir())
+        .max_by_key(|p| fs::metadata(p).and_then(|m| m.modified()).ok())
+        .context("no CEF distribution in CEF_PATH or the build directory")
 }
 
 /// Unique per build directory, so a debug and a release build running side
@@ -168,7 +202,10 @@ fn bundle_id(dir: &Path) -> String {
 }
 
 #[cfg(target_os = "macos")]
-fn info_plist(executable: &str, bundle_id: &str) -> String {
+fn info_plist(executable: &str, bundle_id: &str, icon: Option<&str>) -> String {
+    let icon = icon
+        .map(|icon| format!("\n  <key>CFBundleIconFile</key><string>{icon}</string>"))
+        .unwrap_or_default();
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -176,7 +213,7 @@ fn info_plist(executable: &str, bundle_id: &str) -> String {
 <dict>
   <key>CFBundleName</key><string>Wisp</string>
   <key>CFBundleIdentifier</key><string>{bundle_id}</string>
-  <key>CFBundleExecutable</key><string>{executable}</string>
+  <key>CFBundleExecutable</key><string>{executable}</string>{icon}
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
@@ -184,6 +221,22 @@ fn info_plist(executable: &str, bundle_id: &str) -> String {
 </plist>
 "#
     )
+}
+
+/// An `.icns` holding `png`, a 1024×1024 PNG, as its `ic10` (512@2x) image;
+/// macOS scales it for the smaller sizes. `scripts/bundle-macos.sh` builds
+/// the full set for releases.
+#[cfg(target_os = "macos")]
+fn icns(png: &[u8]) -> Vec<u8> {
+    const HEADER: u32 = 8;
+    let entry = HEADER + png.len() as u32;
+    let mut out = Vec::with_capacity((HEADER + entry) as usize);
+    out.extend_from_slice(b"icns");
+    out.extend_from_slice(&(HEADER + entry).to_be_bytes());
+    out.extend_from_slice(b"ic10");
+    out.extend_from_slice(&entry.to_be_bytes());
+    out.extend_from_slice(png);
+    out
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -225,6 +278,24 @@ mod tests {
     }
 
     #[test]
+    fn cef_distribution_prefers_cef_path_over_the_build_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let downloaded = dir.path().join("build/cef-dll-sys-1/out/cef_macos");
+        fs::create_dir_all(downloaded.join(CEF_FRAMEWORK)).unwrap();
+        let external = dir.path().join("cef");
+        fs::create_dir_all(external.join(CEF_FRAMEWORK)).unwrap();
+        let empty = dir.path().join("empty");
+        fs::create_dir_all(&empty).unwrap();
+
+        assert_eq!(
+            cef_distribution(dir.path(), &[empty.clone(), external.clone()]).unwrap(),
+            external
+        );
+        assert_eq!(cef_distribution(dir.path(), &[empty]).unwrap(), downloaded);
+        assert!(cef_distribution(&dir.path().join("nothing"), &[]).is_err());
+    }
+
+    #[test]
     fn dev_bundle_links_the_current_build() {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("wisp");
@@ -238,6 +309,17 @@ mod tests {
         let plist =
             fs::read_to_string(dir.path().join("Wisp Dev.app/Contents/Info.plist")).unwrap();
         assert!(plist.contains("<string>wisp</string>"), "{plist}");
+        assert!(plist.contains("<string>AppIcon</string>"), "{plist}");
+        let icon = fs::read(
+            dir.path()
+                .join("Wisp Dev.app/Contents/Resources/AppIcon.icns"),
+        )
+        .unwrap();
+        assert_eq!(&icon[..4], b"icns");
+        assert_eq!(
+            u32::from_be_bytes(icon[4..8].try_into().unwrap()) as usize,
+            icon.len()
+        );
 
         // Cargo replaces the file rather than rewriting it.
         fs::remove_file(&exe).unwrap();
