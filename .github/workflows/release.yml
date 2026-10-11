@@ -91,7 +91,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
             libfontconfig-dev libfreetype-dev libx11-xcb-dev libxcb1-dev \
-            libdbus-1-dev libssl-dev pkg-config file
+            libdbus-1-dev libssl-dev pkg-config file cmake \
+            libnss3 libnspr4 libasound2 libatk-bridge2.0-0 libcups2 libxcomposite1 \
+            libxdamage1 libxrandr2 libgbm1 libpango-1.0-0 libcairo2
       - uses: jdx/mise-action@v5
         with:
           install_args: rust
