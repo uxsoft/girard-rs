@@ -360,6 +360,7 @@ async fn ticket_tools_turn_off_apart_from_intercom() {
         "skills",
         "wakeups",
         "mcp",
+        "browser",
     ]);
     let init = handle_rpc(
         call(3, "initialize", json!({})),
@@ -872,7 +873,7 @@ async fn forwards_and_checks_wakeup_calls() {
         "me",
         Scope::Assistants,
         &tx,
-        &disabling(&["assistant_intercom", "canvas", "skills"]),
+        &disabling(&["assistant_intercom", "canvas", "skills", "browser"]),
     )
     .await
     .unwrap();
@@ -1095,4 +1096,224 @@ async fn approval_calls_wait_for_the_answer() {
             .unwrap()
             .contains("approved")
     );
+}
+
+#[::core::prelude::v1::test]
+fn browser_tools_reach_their_sessions_endpoint_with_its_own_token() {
+    let server = PeerServer::start(echo(), none()).unwrap();
+    let npx = std::path::Path::new("/usr/bin/npx");
+    let first = server.browser_mcp_server("s1", npx);
+    let McpTransport::Stdio { command, args, env } = &first.transport else {
+        panic!("stdio server");
+    };
+    assert_eq!(first.name, BROWSER_SERVER_NAME);
+    assert_eq!(command, "/usr/bin/npx");
+    assert_eq!(args[1], CHROME_DEVTOOLS_MCP);
+    let endpoint = &args[args.iter().position(|a| a == "--wsEndpoint").unwrap() + 1];
+    assert_eq!(
+        endpoint,
+        &format!("{}/cdp/s1", server.base_url.replace("http://", "ws://"))
+    );
+    assert!(args.contains(&"--no-usage-statistics".to_string()));
+    assert!(
+        env.iter()
+            .any(|(k, _)| k == "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS")
+    );
+    let headers = |server: &McpServer| {
+        let McpTransport::Stdio { args, .. } = &server.transport else {
+            panic!()
+        };
+        args[args.iter().position(|a| a == "--wsHeaders").unwrap() + 1].clone()
+    };
+    // The same session keeps its token; another gets its own.
+    assert_eq!(
+        headers(&first),
+        headers(&server.browser_mcp_server("s1", npx))
+    );
+    assert_ne!(
+        headers(&first),
+        headers(&server.browser_mcp_server("s2", npx))
+    );
+    let token: Value = serde_json::from_str(&headers(&first)).unwrap();
+    assert!(
+        token["Authorization"]
+            .as_str()
+            .unwrap()
+            .starts_with("Bearer zp-cdp-")
+    );
+}
+
+#[tokio::test]
+async fn browser_connections_need_their_sessions_token() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+    let server = PeerServer::start(echo(), none()).unwrap();
+    let npx = std::path::Path::new("npx");
+    let McpTransport::Stdio { args, .. } = server.browser_mcp_server("s1", npx).transport else {
+        panic!()
+    };
+    server.browser_mcp_server("s2", npx);
+    let endpoint = format!("{}/cdp/s2", server.base_url.replace("http://", "ws://"));
+    let header: Value =
+        serde_json::from_str(&args[args.iter().position(|a| a == "--wsHeaders").unwrap() + 1])
+            .unwrap();
+    let mut request = endpoint.into_client_request().unwrap();
+    request.headers_mut().insert(
+        "Authorization",
+        header["Authorization"].as_str().unwrap().parse().unwrap(),
+    );
+    // s1's token doesn't open s2's connection.
+    let refused = tokio_tungstenite::connect_async(request).await.unwrap_err();
+    assert!(refused.to_string().contains("401"), "{refused}");
+}
+
+/// The real chrome-devtools-mcp through this server, on a real browser
+/// with one page of the user's and one of the agent's; skipped without a
+/// browser or Node.js. The first run downloads chrome-devtools-mcp.
+#[::core::prelude::v1::test]
+#[ignore]
+fn chrome_devtools_mcp_drives_only_the_sessions_pages() {
+    use crate::canvas::browser::{Owner, host::BrowserHost, locate};
+    use std::io::{BufRead as _, Write as _};
+
+    let (Some(binary), Some(npx)) = (locate::find(), crate::canvas::browser::npx()) else {
+        eprintln!("no browser or npx");
+        return;
+    };
+    let profile = tempfile::tempdir().unwrap();
+    let host = Arc::new(BrowserHost::launch(&binary, profile.path(), 1.).unwrap());
+    futures::executor::block_on(host.init()).unwrap();
+    futures::executor::block_on(
+        host.create_target("data:text/html,<title>User page</title>", Owner::User),
+    )
+    .unwrap();
+    futures::executor::block_on(host.create_target(
+        "data:text/html,<title>Agent page</title><button onclick=\"document.title='clicked'\">Press</button>",
+        Owner::Session("s1".into()),
+    ))
+    .unwrap();
+
+    let server = PeerServer::start(echo(), none()).unwrap();
+    let (tx, mut rx) = mpsc::unbounded::<BrowserConnect>();
+    server.set_browser(tx);
+    let shared = host.clone();
+    crate::runtime::rt().spawn(async move {
+        while let Some(connect) = rx.next().await {
+            assert_eq!(connect.caller, "s1");
+            connect.reply.send(Ok(shared.clone())).ok();
+        }
+    });
+    let McpTransport::Stdio { command, args, env } =
+        server.browser_mcp_server("s1", &npx).transport
+    else {
+        panic!()
+    };
+    let mut child = std::process::Command::new(command)
+        .args(args)
+        .envs(env)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let (lines_tx, lines) = std::sync::mpsc::channel::<String>();
+    let stdout = child.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout)
+            .lines()
+            .map_while(Result::ok)
+        {
+            lines_tx.send(line).ok();
+        }
+    });
+    let mut next = 0;
+    let mut rpc = |method: &str, params: Value| -> Value {
+        if method.starts_with("notifications/") {
+            writeln!(stdin, "{}", json!({ "jsonrpc": "2.0", "method": method })).unwrap();
+            return Value::Null;
+        }
+        next += 1;
+        let id = next;
+        writeln!(
+            stdin,
+            "{}",
+            json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
+        )
+        .unwrap();
+        loop {
+            let line = lines
+                .recv_timeout(std::time::Duration::from_secs(180))
+                .expect("chrome-devtools-mcp answers");
+            let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if message["id"] == json!(id) {
+                return message;
+            }
+        }
+    };
+    let tool = |rpc: &mut dyn FnMut(&str, Value) -> Value, name: &str, args: Value| -> String {
+        let reply = rpc("tools/call", json!({ "name": name, "arguments": args }));
+        assert!(reply["result"]["isError"] != json!(true), "{name}: {reply}");
+        reply["result"]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    rpc(
+        "initialize",
+        json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "wisp-test", "version": "0" } }),
+    );
+    rpc("notifications/initialized", Value::Null);
+
+    let pages = tool(&mut rpc, "list_pages", json!({}));
+    assert!(pages.contains("Agent page"), "{pages}");
+    assert!(!pages.contains("User page"), "{pages}");
+    eprintln!("{pages}");
+    let page_id: u64 = pages
+        .lines()
+        .find(|l| l.contains("Agent page"))
+        .and_then(|l| l.trim().split(':').next())
+        .and_then(|n| n.trim().parse().ok())
+        .unwrap_or_else(|| panic!("a page id in {pages}"));
+
+    let snapshot = tool(&mut rpc, "take_snapshot", json!({ "pageId": page_id }));
+    let uid = snapshot
+        .lines()
+        .find(|l| l.contains("button \"Press\""))
+        .and_then(|l| l.split_whitespace().find_map(|w| w.strip_prefix("uid=")))
+        .unwrap_or_else(|| panic!("a button in {snapshot}"))
+        .to_string();
+    tool(&mut rpc, "click", json!({ "uid": uid, "pageId": page_id }));
+    let title = tool(
+        &mut rpc,
+        "evaluate_script",
+        json!({ "function": "() => document.title", "pageId": page_id }),
+    );
+    assert!(title.contains("clicked"), "{title}");
+
+    tool(
+        &mut rpc,
+        "new_page",
+        json!({ "url": "data:text/html,<title>Second</title>" }),
+    );
+    assert_eq!(host.owners().of_session("s1").len(), 2);
+    let pages = tool(&mut rpc, "list_pages", json!({}));
+    assert!(!pages.contains("User page"), "{pages}");
+
+    drop(rpc);
+    child.kill().ok();
+    child.wait().ok();
+    host.shutdown(std::time::Duration::from_secs(5));
+}
+
+#[::core::prelude::v1::test]
+fn browser_instructions_follow_the_browser_tools() {
+    assert!(instructions(&[], true).contains("`browser` MCP tools"));
+    assert!(!instructions(&["open_markdown"], false).contains("browser"));
+    let off = BTreeSet::from([BROWSER_GROUP.to_string()]);
+    assert!(!browser_tools_on(&off));
 }

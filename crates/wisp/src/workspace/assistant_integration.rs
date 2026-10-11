@@ -335,7 +335,7 @@ impl Workspace {
                             let session_id = s.read(cx).id().to_string();
                             this.forget_wakeups(&session_id, cx);
                             this.sessions.retain(|candidate| candidate != &s);
-                            this.forget_canvas_tabs(&format!("assistant:{id}"));
+                            this.forget_canvas_tabs(&format!("assistant:{id}"), cx);
                             if this.active.as_ref() == Some(&s) {
                                 this.active = None;
                                 this.settings.active_session = None;
