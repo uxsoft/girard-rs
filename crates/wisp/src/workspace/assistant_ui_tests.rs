@@ -1128,6 +1128,27 @@ fn browser_preview() {
     })
     .unwrap();
     wait_for_title(&mut cx, "typed hi");
+    // Copy and paste through the system clipboard.
+    let page = cx.update(|cx| browser.read(cx).page().clone());
+    cx.update(|cx| {
+        page.read(cx).select_all();
+        page.update(cx, |page, cx| page.copy(cx));
+    });
+    let mut copied = None;
+    for _ in 0..50 {
+        settle(&mut cx, 1);
+        copied = cx.update(|cx| cx.read_from_clipboard().and_then(|i| i.text()));
+        if copied.as_deref() == Some("hi") {
+            break;
+        }
+    }
+    assert_eq!(copied.as_deref(), Some("hi"));
+    cx.update(|cx| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("yo".into()));
+        page.read(cx).select_all();
+        page.update(cx, |page, cx| page.paste_from_clipboard(cx));
+    });
+    wait_for_title(&mut cx, "typed yo");
     settle(&mut cx, 10);
     let url = cx.update(|cx| {
         workspace.read(cx).settings.canvas_tabs[&project.id]

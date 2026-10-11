@@ -254,12 +254,12 @@ impl BrowserView {
         let view = cx.entity().downgrade();
         let menu = menu.clone();
         let popup = PopupMenu::build(window, cx, move |popup, _, _| {
-            let act = |label: &'static str, enabled: bool, f: fn(&WebView)| {
+            let act = |label: &'static str, enabled: bool, f: fn(&WebView, &mut App)| {
                 let page = page.clone();
                 PopupMenuItem::new(label)
                     .disabled(!enabled)
                     .on_click(move |_, _, cx| {
-                        page.update(cx, |page, _| f(page)).ok();
+                        page.update(cx, |page, cx| f(page, cx)).ok();
                     })
             };
             let mut popup = popup;
@@ -284,24 +284,40 @@ impl BrowserView {
             }
             if menu.editable {
                 popup = popup
-                    .item(act("Undo", menu.can_undo, WebView::undo))
-                    .item(act("Redo", menu.can_redo, WebView::redo))
+                    .item(act("Undo", menu.can_undo, |page: &WebView, _: &mut App| {
+                        page.undo()
+                    }))
+                    .item(act("Redo", menu.can_redo, |page: &WebView, _: &mut App| {
+                        page.redo()
+                    }))
                     .separator()
                     .item(act("Cut", menu.can_cut, WebView::cut))
                     .item(act("Copy", menu.can_copy, WebView::copy))
-                    .item(act("Paste", menu.can_paste, WebView::paste))
+                    .item(act("Paste", menu.can_paste, WebView::paste_from_clipboard))
                     .separator()
-                    .item(act("Select all", menu.can_select_all, WebView::select_all));
+                    .item(act(
+                        "Select all",
+                        menu.can_select_all,
+                        |page: &WebView, _: &mut App| page.select_all(),
+                    ));
             } else {
                 if !menu.selection_text.is_empty() {
                     popup = popup.item(act("Copy", true, WebView::copy)).separator();
                 }
                 popup = popup
-                    .item(act("Back", true, WebView::go_back))
-                    .item(act("Forward", true, WebView::go_forward))
-                    .item(act("Reload", true, WebView::reload))
+                    .item(act("Back", true, |page: &WebView, _: &mut App| {
+                        page.go_back()
+                    }))
+                    .item(act("Forward", true, |page: &WebView, _: &mut App| {
+                        page.go_forward()
+                    }))
+                    .item(act("Reload", true, |page: &WebView, _: &mut App| {
+                        page.reload()
+                    }))
                     .separator()
-                    .item(act("Select all", true, WebView::select_all));
+                    .item(act("Select all", true, |page: &WebView, _: &mut App| {
+                        page.select_all()
+                    }));
             }
             popup
         });
@@ -526,13 +542,27 @@ impl Render for BrowserView {
                 .flex_1()
                 .min_h_0()
                 .overflow_hidden()
-                .on_action(cx.listener(|this, _: &BrowserCopy, _, cx| this.page.read(cx).copy()))
-                .on_action(cx.listener(|this, _: &BrowserCut, _, cx| this.page.read(cx).cut()))
-                .on_action(cx.listener(|this, _: &BrowserPaste, _, cx| this.page.read(cx).paste()))
+                .on_action(cx.listener(|this, _: &BrowserCopy, _, cx| {
+                    this.page.update(cx, |page, cx| page.copy(cx))
+                }))
+                .on_action(cx.listener(|this, _: &BrowserCut, _, cx| {
+                    this.page.update(cx, |page, cx| page.cut(cx))
+                }))
+                .on_action(cx.listener(|this, _: &BrowserPaste, _, cx| {
+                    this.page
+                        .update(cx, |page, cx| page.paste_from_clipboard(cx))
+                }))
                 // The Edit menu's items, which macOS sends for Cmd+C/X/V.
-                .on_action(cx.listener(|this, _: &input::Copy, _, cx| this.page.read(cx).copy()))
-                .on_action(cx.listener(|this, _: &input::Cut, _, cx| this.page.read(cx).cut()))
-                .on_action(cx.listener(|this, _: &input::Paste, _, cx| this.page.read(cx).paste()))
+                .on_action(cx.listener(|this, _: &input::Copy, _, cx| {
+                    this.page.update(cx, |page, cx| page.copy(cx))
+                }))
+                .on_action(cx.listener(|this, _: &input::Cut, _, cx| {
+                    this.page.update(cx, |page, cx| page.cut(cx))
+                }))
+                .on_action(cx.listener(|this, _: &input::Paste, _, cx| {
+                    this.page
+                        .update(cx, |page, cx| page.paste_from_clipboard(cx))
+                }))
                 .on_action(cx.listener(|this, _: &input::Undo, _, cx| this.page.read(cx).undo()))
                 .on_action(cx.listener(|this, _: &input::Redo, _, cx| this.page.read(cx).redo()))
                 .on_action(

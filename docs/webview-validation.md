@@ -32,7 +32,7 @@ Chromium on the AMD iGPU (see `docs/webview-spikes.md`).
 | `<select>` dropdowns | ✅ (`--click` on a select: the popup is drawn over the page) | ☐ | ☐ | ☐ |
 | Clicks and typing reach the page | ✅ `browser_preview` (button click, typing into an input) | | | |
 | IME (Japanese, Czech) and non-US layouts, dead keys | ☐ (needs a person at the keyboard) | ☐ | ☐ | ☐ |
-| Copy and paste | ☐ by hand (Wisp's Copy/Cut/Paste call Chromium's; check that they reach the system clipboard on Wayland) | ☐ | ☐ | ☐ |
+| Copy and paste | ✅ `browser_preview` copies a selection to the clipboard and pastes from it. On Linux they go through GPUI: off-screen, Chromium's own clipboard can't reach the system's, so clipboard writes a page makes itself (`navigator.clipboard`, "copy" buttons) don't arrive there | ☐ | ☐ | ☐ |
 | WebGL and video decode on the GPU | ✅ `chrome://gpu`: canvas, compositing, rasterization, video decode, WebGL, WebGPU hardware accelerated | ☐ | ☐ | ☐ |
 | No memory growth | ✅ 2 minutes of continuous scroll + animation: 1088 → 1097 MB across 8 processes, flat after the first minute. ☐ 30 minutes of navigation | ☐ | ☐ | ☐ |
 | Clean shutdown, no orphaned processes | ✅ none left after the example exits | ☐ | ☐ | ☐ |
