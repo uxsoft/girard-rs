@@ -158,6 +158,7 @@ fn main() {
             design::init(cx);
             wisp_tools::init(cx);
             skills::init(cx);
+            canvas::terminal::font::init(cx);
 
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.bind_keys([
