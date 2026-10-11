@@ -163,7 +163,7 @@ impl Session {
     /// the user, as after an interrupted turn; the next message resumes.
     fn force_stop(&mut self, cx: &mut Context<Self>) {
         self.restart();
-        self.busy = false;
+        self.end_busy();
         self.turn_start = None;
         self.steering = false;
         self.queue_ready = false;
@@ -188,7 +188,7 @@ impl Session {
             self.killing = true;
             p.kill();
         }
-        self.busy = false;
+        self.end_busy();
         self.turn_start = None;
         self.queue_ready = false;
         self.cancel_pending();

@@ -1135,3 +1135,114 @@ fn attachments_reach_the_harness_and_the_transcript(cx: &mut TestAppContext) {
         assert_eq!(queued.text, "more");
     });
 }
+
+#[gpui_kit::test]
+fn working_row_tracks_activity_tokens_and_turn_end(cx: &mut TestAppContext) {
+    use super::Activity;
+    use agent_core::{ContentBlock, PermissionRequest};
+    use serde_json::{Value, json};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let spawn = SpawnContext {
+        effort: None,
+        harness: Arc::new(FakeHarness(HarnessKind::ClaudeCode, observed)),
+        binding: Binding::Native,
+        env: vec![],
+        mcp_servers: vec![],
+        mcp_skipped: vec![],
+        agent_context: None,
+    };
+    let record = SessionRecord::new(&project, SessionDefaults::default());
+    let session = cx.new(|cx| Session::new(record, cx));
+    session.update(cx, |s, cx| {
+        let rows = |s: &Session, cx: &gpui_kit::App| s.scroller.read(cx).item_count();
+        let tokens = |s: &Session| s.turn_indicator().unwrap().tokens;
+        let activity = |s: &Session| s.turn_indicator().unwrap().activity;
+        assert!(s.turn_indicator().is_none());
+
+        s.send("Go", &spawn, cx);
+        assert_eq!((activity(s), tokens(s)), (Activity::Working, 0));
+        assert_eq!(rows(s, cx), s.record.items.len() + 1);
+
+        // Streamed characters estimate tokens until the provider counts them.
+        s.handle_event(
+            Event::ThinkingDelta {
+                parent_tool_use_id: None,
+                text: "x".repeat(40),
+            },
+            cx,
+        );
+        assert_eq!(activity(s), Activity::Thinking);
+        s.handle_event(
+            Event::TextDelta {
+                parent_tool_use_id: None,
+                text: "y".repeat(360),
+            },
+            cx,
+        );
+        assert_eq!((activity(s), tokens(s)), (Activity::Writing, 100));
+        assert_eq!(rows(s, cx), s.record.items.len() + 1);
+        s.handle_event(
+            Event::OutputTokens {
+                parent_tool_use_id: None,
+                tokens: 300,
+            },
+            cx,
+        );
+        assert_eq!(tokens(s), 300);
+        // A subagent's output isn't this row's.
+        s.handle_event(
+            Event::OutputTokens {
+                parent_tool_use_id: Some("task".into()),
+                tokens: 50,
+            },
+            cx,
+        );
+        assert_eq!(tokens(s), 300);
+
+        // {"q":"…"} with 32 characters inside is 40 characters long.
+        s.handle_event(
+            Event::Assistant {
+                message_id: None,
+                parent_tool_use_id: None,
+                content: vec![ContentBlock::ToolUse {
+                    id: "t1".into(),
+                    name: "mcp__figma__use_figma".into(),
+                    input: json!({"q": "a".repeat(32)}),
+                }],
+            },
+            cx,
+        );
+        assert_eq!(
+            (activity(s), tokens(s)),
+            (Activity::Running("use_figma".into()), 310)
+        );
+        s.handle_event(
+            Event::PermissionRequest(PermissionRequest {
+                request_id: "p1".into(),
+                tool_name: "Bash".into(),
+                tool_use_id: None,
+                input: json!({"command": "ls"}),
+                decision_reason: None,
+                blocked_path: None,
+                permission_suggestions: Value::Null,
+            }),
+            cx,
+        );
+        assert_eq!(activity(s), Activity::WaitingForYou);
+
+        s.handle_event(result(false), cx);
+        assert!(s.turn_indicator().is_none());
+        assert_eq!(rows(s, cx), s.record.items.len());
+
+        // The next turn starts from zero; stopping removes the row too.
+        s.send("Again", &spawn, cx);
+        assert_eq!(tokens(s), 0);
+        assert_eq!(rows(s, cx), s.record.items.len() + 1);
+        s.stop(cx);
+        assert!(s.turn_indicator().is_none());
+        assert_eq!(rows(s, cx), s.record.items.len());
+    });
+}

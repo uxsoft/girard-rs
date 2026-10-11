@@ -39,6 +39,15 @@ impl Session {
                 parent_tool_use_id: None,
                 text,
             } => self.stream_delta(text, StreamKind::Thinking),
+            Event::OutputTokens {
+                parent_tool_use_id: None,
+                tokens,
+            } => {
+                self.count_reported(tokens);
+                // Only the working row changes.
+                cx.notify();
+                return;
+            }
             Event::Assistant {
                 parent_tool_use_id,
                 content,
@@ -198,6 +207,7 @@ impl Session {
                         };
                         self.touch(ix);
                     } else if !text.trim().is_empty() {
+                        self.count_streamed(text.chars().count());
                         self.push(ChatItem::Assistant {
                             text,
                             presentation: None,
@@ -209,10 +219,14 @@ impl Session {
                         self.record.items[ix] = ChatItem::Thinking { text };
                         self.touch(ix);
                     } else if !text.trim().is_empty() {
+                        self.count_streamed(text.chars().count());
                         self.push(ChatItem::Thinking { text });
                     }
                 }
                 ContentBlock::ToolUse { id, name, input } => {
+                    if !nested {
+                        self.count_streamed(input.to_string().len());
+                    }
                     let ix = self.push(ChatItem::Tool {
                         id: id.clone(),
                         name,
@@ -375,7 +389,7 @@ impl Session {
             self.capture_merge_ready();
         }
         self.turn_start = None;
-        self.busy = false;
+        self.end_busy();
         self._stop_timer = None;
         // A stopped or failed turn keeps the queue for the user to
         // decide on; steering stopped it on purpose.
@@ -432,7 +446,8 @@ impl Session {
         if self.context == ContextState::Loading {
             self.context = ContextState::Unavailable;
         }
-        let was_busy = std::mem::take(&mut self.busy);
+        let was_busy = self.busy;
+        self.end_busy();
         self._stop_timer = None;
         self.steering = false;
         self.cancel_pending();
@@ -467,6 +482,7 @@ impl Session {
         self.changed(cx);
     }
     fn stream_delta(&mut self, text: String, kind: StreamKind) {
+        self.count_streamed(text.chars().count());
         let current = match kind {
             StreamKind::Text => self.streaming_text,
             StreamKind::Thinking => self.streaming_thinking,

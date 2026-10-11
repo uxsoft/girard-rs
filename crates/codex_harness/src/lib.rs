@@ -150,6 +150,7 @@ impl Harness for CodexHarness {
             next_request: 0,
             files: HashMap::new(),
             usage: Usage::default(),
+            output_total: None,
             last_text: None,
             last_error: None,
             proposed_plan: None,
@@ -202,6 +203,8 @@ struct Driver {
     /// fileChange item id → (paths, diff), for approvals.
     files: HashMap<String, Value>,
     usage: Usage,
+    /// The thread's output token total at the last usage update this turn.
+    output_total: Option<u64>,
     last_text: Option<String>,
     last_error: Option<String>,
     /// The plan proposed in this turn, offered for approval when it ends.
