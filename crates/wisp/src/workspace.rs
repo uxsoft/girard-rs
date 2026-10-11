@@ -35,7 +35,7 @@ use crate::{
     context_panel::ContextPanel,
     design, harnesses,
     mcp::McpHub,
-    movable_dialog::MovableDialogExt as _,
+    movable_dialog::{MovableDialogExt as _, open_name_dialog},
     provider_hub::{HubEvent, ModelChoice, ProviderHub},
     send_button::SendButton,
     session::{Session, SessionEvent, SpawnContext, Status},
@@ -145,6 +145,8 @@ pub struct Workspace {
     /// Markdown viewers of open canvas tabs, by tab id.
     markdown_viewers: HashMap<String, Entity<crate::canvas::markdown_viewer::MarkdownViewer>>,
     diff_viewers: HashMap<String, Entity<crate::canvas::diff_viewer::DiffViewer>>,
+    /// File explorers of open Files tabs, by tab id.
+    file_explorers: HashMap<String, canvas_panel::ExplorerTab>,
     /// Shells of open terminal tabs, by tab id; dropping one ends its shell.
     terminals: HashMap<String, canvas_panel::TerminalTab>,
     /// Views of browser tabs drawn so far, by tab id.
@@ -327,6 +329,7 @@ impl Workspace {
             completion_scroll: ScrollHandle::new(),
             markdown_viewers: HashMap::new(),
             diff_viewers: HashMap::new(),
+            file_explorers: HashMap::new(),
             terminals: HashMap::new(),
             browsers: HashMap::new(),
             browser_targets: HashMap::new(),

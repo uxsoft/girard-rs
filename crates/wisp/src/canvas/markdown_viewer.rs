@@ -19,6 +19,8 @@ const SHOWN: Duration = Duration::from_secs(2);
 
 /// Extensions rendered as Markdown; anything else shows as code.
 const MARKDOWN_EXTENSIONS: [&str; 6] = ["md", "markdown", "mdown", "mkd", "mkdn", "mdx"];
+/// Extensions shown as a picture.
+const IMAGE_EXTENSIONS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"];
 
 #[derive(Clone, Debug, PartialEq)]
 enum Content {
@@ -181,6 +183,9 @@ fn read(path: &Path) -> Content {
     if !meta.is_file() {
         return Content::Unreadable("This isn't a file.".into());
     }
+    if let Some(image) = as_image(path) {
+        return Content::Text(image.into());
+    }
     if meta.len() > MAX_FILE_BYTES {
         return Content::Unreadable("This file is larger than 5 MB.".into());
     }
@@ -192,6 +197,16 @@ fn read(path: &Path) -> Content {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Content::Missing,
         Err(e) => Content::Unreadable(format!("Couldn't read this file: {e}")),
     }
+}
+
+/// A picture as Markdown showing it, its path relative to its folder.
+fn as_image(path: &Path) -> Option<String> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    if !IMAGE_EXTENSIONS.contains(&extension.as_str()) {
+        return None;
+    }
+    let name = path.file_name()?.to_string_lossy();
+    Some(format!("![{name}](<{name}>)\n"))
 }
 
 /// Markdown files as they are; anything else as a code block in the language
@@ -231,6 +246,18 @@ mod tests {
             as_markdown(Path::new("notes"), "a ```` b".into()),
             "`````\na ```` b\n`````\n"
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn shows_pictures_as_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let picture = dir.path().join("Logo 1.PNG");
+        std::fs::write(&picture, [0x89, b'P', b'N', b'G']).unwrap();
+        assert_eq!(
+            read(&picture),
+            Content::Text("![Logo 1.PNG](<Logo 1.PNG>)\n".into())
+        );
+        assert_eq!(as_image(Path::new("a.rs")), None);
     }
 
     #[::core::prelude::v1::test]

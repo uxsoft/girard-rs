@@ -1971,3 +1971,152 @@ fn diff_preview() {
         std::fs::remove_file(checkout.join("later.txt")).unwrap();
     }
 }
+
+/// A Files tab on a checkout with a change, an untracked file and an ignored
+/// folder, in both appearances; a file written meanwhile shows up on the next
+/// poll.
+#[test]
+#[ignore = "requires Vulkan; runs git and writes screenshots under target/files-test"]
+fn files_preview() {
+    use crate::{canvas::CanvasTool, git::git, session::Session, store};
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/files-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let checkout = temp.path().join("checkout");
+    std::fs::create_dir_all(checkout.join("src/canvas")).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.email", "t@example.com"],
+        &["config", "user.name", "T"],
+        &["config", "commit.gpgsign", "false"],
+    ] {
+        git(&checkout, args).unwrap();
+    }
+    std::fs::write(checkout.join("src/main.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(checkout.join("src/canvas/files.rs"), "// Files\n").unwrap();
+    std::fs::write(checkout.join("README.md"), "# Preview\n").unwrap();
+    std::fs::write(checkout.join(".gitignore"), "target/\n").unwrap();
+    git(&checkout, &["add", "."]).unwrap();
+    git(&checkout, &["commit", "-q", "-m", "init"]).unwrap();
+    std::fs::write(checkout.join("src/main.rs"), "fn main() { run() }\n").unwrap();
+    std::fs::write(checkout.join("notes.md"), "# New\n").unwrap();
+    std::fs::create_dir_all(checkout.join("target/debug")).unwrap();
+    std::fs::write(checkout.join("target/debug/wisp"), "").unwrap();
+
+    let project = store::ProjectRecord::new("Files preview".into(), checkout.clone());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(1240.), px(820.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                view.update(cx, |w, cx| {
+                    let mut record =
+                        store::SessionRecord::new(&project, store::SessionDefaults::default());
+                    record.project_master = true;
+                    record.title = "Master".into();
+                    let session = cx.new(|cx| Session::new(record, cx));
+                    w.sessions.push(session.clone());
+                    w.active = Some(session);
+                    w.settings.active_board = None;
+                    w.settings.canvas_tabs.clear();
+                    w.settings.canvas_open = true;
+                    w.settings.canvas_width = Some(520.);
+                    cx.notify();
+                });
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        // git runs on real threads: give it wall-clock time.
+        let settle = |cx: &mut HeadlessAppContext, rounds: usize| {
+            for _ in 0..rounds {
+                std::thread::sleep(Duration::from_millis(50));
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.advance_clock(Duration::from_millis(150));
+            }
+        };
+        let explorer = |cx: &mut HeadlessAppContext| {
+            cx.update(|cx| {
+                let w = workspace.read(cx);
+                w.file_explorers
+                    .values()
+                    .next()
+                    .expect("a file explorer is open")
+                    .view
+                    .clone()
+            })
+        };
+        let rows = |cx: &mut HeadlessAppContext| {
+            let explorer = explorer(cx);
+            cx.update(|cx| explorer.read(cx).row_summary())
+        };
+        let row = |name: &str, status: Option<&'static str>, ignored: bool| {
+            (name.to_string(), status, ignored)
+        };
+
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("canvas-empty-Files", cx);
+        })
+        .unwrap();
+        settle(&mut cx, 20);
+        let tabs = cx.update(|cx| workspace.read(cx).settings.canvas_tabs[&project.id].clone());
+        assert_eq!(tabs.active_tab().unwrap().tool, CanvasTool::Files);
+        assert_eq!(
+            tabs.active_tab().unwrap().path.as_deref(),
+            Some(checkout.as_path())
+        );
+        assert_eq!(
+            rows(&mut cx),
+            [
+                row("src/", None, false),
+                row("target/", None, true),
+                row(".gitignore", None, false),
+                row("notes.md", Some("U"), false),
+                row("README.md", None, false),
+            ]
+        );
+
+        let view = explorer(&mut cx);
+        cx.update(|cx| {
+            view.update(cx, |e, cx| {
+                e.toggle_folder(&checkout.join("src"), cx);
+                e.toggle_folder(&checkout.join("src/canvas"), cx);
+            })
+        });
+        settle(&mut cx, 10);
+        assert_eq!(
+            rows(&mut cx)[..4],
+            [
+                row("src/", None, false),
+                row("src/canvas/", None, false),
+                row("src/canvas/files.rs", None, false),
+                row("src/main.rs", Some("M"), false),
+            ]
+        );
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("files-{appearance}.png")))
+            .unwrap();
+
+        std::fs::write(checkout.join("src/later.rs"), "// added while shown\n").unwrap();
+        settle(&mut cx, 30);
+        assert!(rows(&mut cx).contains(&row("src/later.rs", Some("U"), false)));
+        std::fs::remove_file(checkout.join("src/later.rs")).unwrap();
+    }
+}

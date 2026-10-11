@@ -16,6 +16,7 @@ use crate::canvas::{
         view::{BrowserView, BrowserViewEvent, Open},
     },
     diff_viewer::DiffViewer,
+    file_explorer::{FileExplorer, FileExplorerEvent},
     markdown_viewer::MarkdownViewer,
     terminal::view::{TerminalEvent, TerminalView},
 };
@@ -30,6 +31,12 @@ pub(super) struct TerminalTab {
 /// A browser tab's view, alive while the tab is open in any scope.
 pub(super) struct BrowserTab {
     pub(super) view: Entity<BrowserView>,
+    _events: Subscription,
+}
+
+/// A Files tab's explorer, alive while the tab is open in any scope.
+pub(super) struct ExplorerTab {
+    pub(super) view: Entity<FileExplorer>,
     _events: Subscription,
 }
 
@@ -80,12 +87,7 @@ impl Workspace {
     /// Whose tabs the canvas shows: the visible board's or session's project,
     /// else the assistant or session itself.
     pub(super) fn canvas_scope(&self, cx: &App) -> Option<String> {
-        if let Some(id) = self
-            .settings
-            .active_board
-            .as_ref()
-            .filter(|id| self.project(id).is_some())
-        {
+        if let Some(id) = self.canvas_board() {
             return Some(id.clone());
         }
         Some(session_canvas_scope(&self.active.as_ref()?.read(cx).record))
@@ -162,10 +164,10 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Opens a tab for `tool` in the current scope. A diff shows
-    /// [`Self::canvas_cwd`]; a terminal starts there and takes focus.
+    /// Opens a tab for `tool` in the current scope. A diff or file explorer
+    /// shows [`Self::canvas_cwd`]; a terminal starts there and takes focus.
     fn add_canvas_tab(&mut self, tool: CanvasTool, window: &mut Window, cx: &mut Context<Self>) {
-        if tool == CanvasTool::Diff {
+        if matches!(tool, CanvasTool::Diff | CanvasTool::Files) {
             let cwd = self.canvas_cwd(cx);
             self.update_canvas_tabs(cx, |tabs| {
                 match cwd {
@@ -260,6 +262,91 @@ impl Workspace {
             },
         );
         view
+    }
+
+    /// The explorer of Files tab `id`, showing `dir`.
+    fn file_explorer(
+        &mut self,
+        id: &str,
+        dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<FileExplorer> {
+        if let Some(tab) = self.file_explorers.get(id) {
+            return tab.view.clone();
+        }
+        let view = cx.new(|cx| FileExplorer::new(dir, cx));
+        let events = cx.subscribe_in(
+            &view,
+            window,
+            |this, _, event: &FileExplorerEvent, window, cx| match event {
+                FileExplorerEvent::Open(path) => {
+                    let path = path.clone();
+                    this.update_canvas_tabs(cx, |tabs| {
+                        tabs.open_file(CanvasTool::Markdown, path);
+                    });
+                }
+                FileExplorerEvent::Attach(path) => {
+                    let composing = this.canvas_board().is_none()
+                        && this
+                            .active
+                            .as_ref()
+                            .is_some_and(|s| !s.read(cx).read_only());
+                    if composing {
+                        this.add_attachment_paths(vec![path.clone()], window, cx);
+                    } else {
+                        window.push_notification("Open a session to attach files", cx);
+                    }
+                }
+                FileExplorerEvent::Renamed { from, to } => this.follow_rename(from, to, cx),
+            },
+        );
+        self.file_explorers.insert(
+            id.to_string(),
+            ExplorerTab {
+                view: view.clone(),
+                _events: events,
+            },
+        );
+        view
+    }
+
+    /// The board on screen, if one is.
+    fn canvas_board(&self) -> Option<&String> {
+        self.settings
+            .active_board
+            .as_ref()
+            .filter(|id| self.project(id).is_some())
+    }
+
+    /// Points Markdown tabs showing `from`, or a file inside it, at its new
+    /// path `to`.
+    fn follow_rename(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
+        let mut moved = Vec::new();
+        for tab in self
+            .settings
+            .canvas_tabs
+            .values_mut()
+            .flat_map(|tabs| tabs.tabs.iter_mut())
+            .filter(|tab| tab.tool == CanvasTool::Markdown)
+        {
+            let Some(rest) = tab.path.as_deref().and_then(|p| p.strip_prefix(from).ok()) else {
+                continue;
+            };
+            tab.path = Some(if rest.as_os_str().is_empty() {
+                to.to_path_buf()
+            } else {
+                to.join(rest)
+            });
+            moved.push(tab.id.clone());
+        }
+        if moved.is_empty() {
+            return;
+        }
+        // Their viewers reload from the new path.
+        self.markdown_viewers.retain(|id, _| !moved.contains(id));
+        self.save_settings();
+        cx.notify();
     }
 
     /// The view of browser tab `id` in `scope`, opening its page when it
@@ -449,6 +536,7 @@ impl Workspace {
         };
         self.markdown_viewers.retain(|id, _| open(id));
         self.diff_viewers.retain(|id, _| open(id));
+        self.file_explorers.retain(|id, _| open(id));
         self.terminals.retain(|id, _| open(id));
         // Closing a tab closes its page.
         let mut closing = Vec::new();
@@ -496,6 +584,12 @@ impl Workspace {
                     .clone()
                     .into_any_element(),
                 None => canvas::placeholder(CanvasTool::Diff, cx),
+            },
+            (CanvasTool::Files, path) => match path.clone().or_else(|| self.canvas_cwd(cx)) {
+                Some(dir) => self
+                    .file_explorer(&tab.id, dir, window, cx)
+                    .into_any_element(),
+                None => canvas::placeholder(CanvasTool::Files, cx),
             },
             (CanvasTool::Terminal, cwd) => self
                 .terminal_view(&tab.id, cwd.as_deref(), cx)
