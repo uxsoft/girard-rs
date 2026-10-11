@@ -19,6 +19,8 @@ pub enum FileStatus {
     Deleted,
     Renamed,
     Untracked,
+    /// Unmerged: both sides changed it during a merge or rebase.
+    Conflicted,
 }
 
 impl FileStatus {
@@ -30,6 +32,7 @@ impl FileStatus {
             Self::Deleted => "D",
             Self::Renamed => "R",
             Self::Untracked => "U",
+            Self::Conflicted => "!",
         }
     }
 }

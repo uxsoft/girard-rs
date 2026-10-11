@@ -153,7 +153,7 @@ Rules:
     - error: danger dot
     - idle: nothing
 - **Canvas.**
-  - A right-hand panel of tool tabs (Diff, Files, Markdown, Browser), hidden by default. The
+  - A right-hand panel of tool tabs (Diff, Files, Markdown, Browser, Terminal), hidden by default. The
     toggle (panel-right icon) is the last button in the session and Kanban headers;
     Cmd/Ctrl+Shift+B also toggles it.
   - 420px wide; drag the left edge to resize it between 320px and 760px. Dragging below half the
@@ -162,6 +162,10 @@ Rules:
   - Tabs belong to the project (or to the agent outside one) and persist. Underlined tabs show the
     tool icon, label and an × to close; **+** at the right opens a menu of tools, and the same tool
     can be open more than once. With no tabs, the body offers a button per tool.
+  - Files is a tree of 24px rows indented 12px per level: chevron, Lucide folder or file icon,
+    the name in `text_sm`, and a trailing git status letter in the diff colours (success for
+    new, warning for modified, danger for conflicts). Folders with changes inside get a warning
+    dot with a tooltip; ignored entries are muted. Selection and hover follow the sidebar rows.
 - **Header.** Session title (600) and path (muted), with hairline separation only. Session,
   board and canvas headers are at least 60px tall so their hairlines line up.
 - **User message.** Right-aligned `muted.background` bubble with 11px corners and no border.
