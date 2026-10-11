@@ -949,6 +949,36 @@ fn terminal_preview() {
             .unwrap()
             .save(output.join(format!("terminal-{appearance}.png")))
             .unwrap();
+
+        // A bigger font from Settings → General fits fewer cells.
+        let grid = |cx: &mut HeadlessAppContext| {
+            cx.update(|cx| {
+                let w = workspace.read(cx);
+                let terminal = w.terminals.values().next().unwrap();
+                terminal
+                    .view
+                    .read(cx)
+                    .grid_size()
+                    .expect("the grid was drawn")
+            })
+        };
+        let (cols, rows) = grid(&mut cx);
+        cx.update(|cx| {
+            cx.set_global(crate::canvas::terminal::font::TerminalFont {
+                family: None,
+                size: Some(24.),
+            })
+        });
+        settle(&mut cx, 5);
+        let (large_cols, large_rows) = grid(&mut cx);
+        assert!(
+            large_cols < cols && large_rows < rows,
+            "{cols}x{rows} -> {large_cols}x{large_rows}"
+        );
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("terminal-{appearance}-large.png")))
+            .unwrap();
     }
 }
 
