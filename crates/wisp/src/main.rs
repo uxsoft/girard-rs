@@ -179,6 +179,7 @@ fn main() {
                     NEW_TICKET_KEY,
                 ],
             );
+            canvas::browser::init(cx);
             cx.set_menus(app_menus());
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {

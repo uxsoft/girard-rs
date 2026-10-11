@@ -1,10 +1,11 @@
 //! The canvas: tool tabs in the collapsible right-hand panel, kept per
 //! project. Diff tabs show a checkout's uncommitted changes, Markdown tabs show
-//! a file and Terminal tabs run a shell; the other tools are placeholders for
-//! now.
+//! a file, Browser tabs show web pages and Terminal tabs run a shell; Files is
+//! a placeholder for now.
 
 use std::path::{Path, PathBuf};
 
+pub mod browser;
 pub mod diff;
 pub mod diff_viewer;
 pub mod markdown_viewer;
@@ -63,13 +64,28 @@ pub struct CanvasTab {
     /// terminal starts in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<PathBuf>,
+    /// The page a browser tab shows, reopened after a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// The agent session that opened a browser tab; it may drive the page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
 }
 
 impl CanvasTab {
-    /// The file's name, else the tool's; a diff is always called "Diff".
+    /// The file's name, a page's host, else the tool's; a diff is always
+    /// called "Diff".
     pub fn label(&self) -> SharedString {
         if self.tool == CanvasTool::Diff {
             return self.tool.label().into();
+        }
+        if self.tool == CanvasTool::Browser {
+            return self
+                .url
+                .as_deref()
+                .and_then(browser::url_host)
+                .map(|host| SharedString::from(host.to_string()))
+                .unwrap_or_else(|| self.tool.label().into());
         }
         self.path
             .as_deref()
@@ -97,6 +113,8 @@ impl CanvasTabs {
             id: id.clone(),
             tool,
             path: None,
+            url: None,
+            owner: None,
         });
         self.active = Some(id.clone());
         id
@@ -107,6 +125,21 @@ impl CanvasTabs {
         let id = self.add(tool);
         if let Some(tab) = self.tabs.last_mut() {
             tab.path = Some(path);
+        }
+        id
+    }
+
+    /// Appends a browser tab showing `url`, opened by agent session `owner`
+    /// (else the user), and activates it when `activate`.
+    pub fn add_browser(&mut self, url: String, owner: Option<String>, activate: bool) -> String {
+        let active = self.active.clone();
+        let id = self.add(CanvasTool::Browser);
+        if let Some(tab) = self.tabs.last_mut() {
+            tab.url = Some(url);
+            tab.owner = owner;
+        }
+        if !activate {
+            self.active = active;
         }
         id
     }
@@ -177,6 +210,7 @@ pub fn placeholder(tool: CanvasTool, cx: &App) -> AnyElement {
     let note = match tool {
         CanvasTool::Markdown => "Agents open Markdown files here",
         CanvasTool::Diff => "Open a session or board to see its changes",
+        CanvasTool::Browser => "Open a session or board to browse",
         _ => "Coming soon",
     };
     v_flex()
@@ -297,6 +331,25 @@ mod tests {
             saved.tabs[0].path.as_deref(),
             Some(Path::new("/r/worktree"))
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn browser_tabs_are_saved_with_their_page_and_owner() {
+        let mut tabs = CanvasTabs::default();
+        let first = tabs.add_browser("https://example.com/a".into(), None, true);
+        let agent = tabs.add_browser("about:blank".into(), Some("s1".into()), false);
+        assert_eq!(tabs.active.as_deref(), Some(first.as_str()));
+        assert_eq!(tabs.tabs[0].label(), "example.com");
+        assert_eq!(tabs.tabs[1].label(), "Browser");
+        let saved: CanvasTabs =
+            serde_json::from_str(&serde_json::to_string(&tabs).unwrap()).unwrap();
+        assert_eq!(saved.tabs.len(), 2);
+        assert_eq!(saved.tabs[0].url.as_deref(), Some("https://example.com/a"));
+        assert_eq!(saved.tabs[0].owner, None);
+        assert_eq!(saved.tabs[1].id, agent);
+        assert_eq!(saved.tabs[1].owner.as_deref(), Some("s1"));
+        let json = serde_json::to_string(&CanvasTabs::default().tabs).unwrap();
+        assert!(!json.contains("owner"));
     }
 
     #[::core::prelude::v1::test]

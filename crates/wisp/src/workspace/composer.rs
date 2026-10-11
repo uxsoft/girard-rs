@@ -68,6 +68,14 @@ impl Workspace {
         {
             ctx.mcp_servers.push(peers.mcp_server(&r.id, scope));
         }
+        // Chrome DevTools in the canvas browser of the session's scope.
+        if scope.is_some()
+            && crate::wisp_tools::enabled(crate::peers::BROWSER_GROUP, cx)
+            && let Some(peers) = &self.peers
+            && let Some(npx) = crate::canvas::browser::npx()
+        {
+            ctx.mcp_servers.push(peers.browser_mcp_server(&r.id, &npx));
+        }
         if r.ticket_stage == Some(crate::kanban::Stage::Planning) {
             ctx.agent_context = Some(crate::kanban::PLAN_INSTRUCTIONS.into());
         } else if r.ticket_stage == Some(crate::kanban::Stage::Merge) {
