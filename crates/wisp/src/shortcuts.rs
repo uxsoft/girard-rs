@@ -1,5 +1,6 @@
 //! The keyboard shortcuts listed on the Shortcuts tab of the settings dialog.
 
+use crate::canvas::browser;
 use crate::canvas::terminal::{COPY_KEY, PASTE_KEY};
 use crate::{
     FIND_KEY, FIND_NEXT_KEY, FIND_PREVIOUS_KEY, NEW_TICKET_KEY, OPEN_KANBAN_KEY, OPEN_SETTINGS_KEY,
@@ -51,6 +52,19 @@ pub(crate) const GROUPS: &[(&str, &[Shortcut])] = &[
             shortcut(
                 &["shift-pageup", "shift-pagedown"],
                 "Scroll through the output",
+            ),
+        ],
+    ),
+    (
+        "Browser",
+        &[
+            shortcut(&[browser::FOCUS_URL_KEY], "Go to the address bar"),
+            shortcut(&browser::RELOAD_KEYS, "Reload the page"),
+            shortcut(browser::BACK_KEYS, "Back"),
+            shortcut(browser::FORWARD_KEYS, "Forward"),
+            shortcut(
+                &[browser::COPY_KEY, browser::CUT_KEY, browser::PASTE_KEY],
+                "Copy, cut or paste in the page",
             ),
         ],
     ),
