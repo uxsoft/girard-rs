@@ -21,6 +21,7 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui_kit::{App, KeyBinding, NoAction};
 
 pub mod colors;
+pub mod font;
 pub mod keys;
 pub mod links;
 pub mod mouse;
