@@ -1,5 +1,7 @@
 //! Checks whether an MCP server works: starts it (or connects to it), runs
-//! the MCP handshake and lists its tools, then shuts it down.
+//! the MCP handshake and lists its tools, then shuts it down. [`probe`]
+//! sums that up for Settings; [`report`] details it for an agent, with
+//! secret values hidden.
 
 use std::{process::Stdio, sync::OnceLock, time::Duration};
 
@@ -31,9 +33,66 @@ impl std::fmt::Display for NeedsAuth {
 
 impl std::error::Error for NeedsAuth {}
 
+/// Longest tool description [`report`] passes on, in characters.
+const MAX_DESCRIPTION_CHARS: usize = 300;
+/// Most tools [`report`] lists.
+const MAX_TOOLS: usize = 200;
+
 /// Checks `server`. Must run on the tokio runtime.
 pub async fn probe(server: McpServer) -> McpCheck {
-    let result = tokio::time::timeout(TIMEOUT, async {
+    match connect(server).await {
+        Ok(handshake) => McpCheck::Connected {
+            tools: handshake.tools.len(),
+        },
+        Err(err) if err.is::<NeedsAuth>() => McpCheck::NeedsAuth,
+        Err(err) => McpCheck::Failed(format!("{err:#}")),
+    }
+}
+
+/// What an agent testing `server` learns: its name and tools, or why it
+/// failed. Every secret value of the server is replaced by `[secret NAME]`.
+/// Must run on the tokio runtime.
+pub async fn report(server: McpServer) -> Value {
+    let secrets = server.values().to_vec();
+    let mut report = match connect(server).await {
+        Ok(Handshake { server_info, tools }) => {
+            let mut listed: Vec<Value> = tools
+                .iter()
+                .take(MAX_TOOLS)
+                .map(|t| {
+                    json!({
+                        "name": t["name"],
+                        "description": crate::peers::excerpt(
+                            t["description"].as_str().unwrap_or_default(),
+                            MAX_DESCRIPTION_CHARS,
+                        ),
+                    })
+                })
+                .collect();
+            if tools.len() > MAX_TOOLS {
+                listed.push(json!({ "more": tools.len() - MAX_TOOLS }));
+            }
+            json!({ "ok": true, "server_info": server_info, "tools": listed })
+        }
+        Err(err) if err.is::<NeedsAuth>() => json!({
+            "ok": false,
+            "error": "The server turned the request away (HTTP 401 or 403): its credentials \
+        are missing or wrong.",
+        }),
+        Err(err) => json!({ "ok": false, "error": format!("{err:#}") }),
+    };
+    redact(&mut report, &secrets);
+    report
+}
+
+/// The server's answer to the handshake.
+struct Handshake {
+    server_info: Value,
+    tools: Vec<Value>,
+}
+
+async fn connect(server: McpServer) -> Result<Handshake> {
+    tokio::time::timeout(TIMEOUT, async {
         match server.transport {
             McpTransport::Stdio { command, args, env } => {
                 let mut rpc = StdioRpc::start(&command, &args, &env)?;
@@ -47,12 +106,45 @@ pub async fn probe(server: McpServer) -> McpCheck {
             }
         }
     })
-    .await;
-    match result {
-        Ok(Ok(tools)) => McpCheck::Connected { tools },
-        Ok(Err(err)) if err.is::<NeedsAuth>() => McpCheck::NeedsAuth,
-        Ok(Err(err)) => McpCheck::Failed(format!("{err:#}")),
-        Err(_) => McpCheck::Failed(format!("No answer within {} seconds", TIMEOUT.as_secs())),
+    .await
+    .unwrap_or_else(|_| Err(anyhow!("No answer within {} seconds", TIMEOUT.as_secs())))
+}
+
+/// Replaces every secret value in the strings of `value` with
+/// `[secret NAME]`. A value with spaces, like `Bearer <token>`, also has its
+/// longer words hidden on their own.
+pub fn redact(value: &mut Value, secrets: &[(String, String)]) {
+    let mut needles: Vec<(&str, &str)> = Vec::new();
+    for (name, secret) in secrets {
+        if secret.chars().count() >= 4 {
+            needles.push((secret, name));
+        }
+        if secret.contains(char::is_whitespace) {
+            needles.extend(
+                secret
+                    .split_whitespace()
+                    .filter(|word| word.chars().count() >= 8)
+                    .map(|word| (word, name.as_str())),
+            );
+        }
+    }
+    // Longest first, so a value isn't half-hidden by one inside it.
+    needles.sort_by_key(|(needle, _)| std::cmp::Reverse(needle.len()));
+    redact_with(value, &needles);
+}
+
+fn redact_with(value: &mut Value, needles: &[(&str, &str)]) {
+    match value {
+        Value::String(text) => {
+            for (needle, name) in needles {
+                if text.contains(needle) {
+                    *text = text.replace(needle, &format!("[secret {name}]"));
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|v| redact_with(v, needles)),
+        Value::Object(map) => map.values_mut().for_each(|v| redact_with(v, needles)),
+        _ => {}
     }
 }
 
@@ -61,8 +153,8 @@ trait Rpc {
     async fn notify(&mut self, method: &str) -> Result<()>;
 }
 
-/// Initializes the session and counts the server's tools.
-async fn handshake(rpc: &mut impl Rpc) -> Result<usize> {
+/// Initializes the session and lists the server's tools.
+async fn handshake(rpc: &mut impl Rpc) -> Result<Handshake> {
     let init = rpc
         .request(
             1,
@@ -75,10 +167,13 @@ async fn handshake(rpc: &mut impl Rpc) -> Result<usize> {
         )
         .await?;
     rpc.notify("notifications/initialized").await?;
+    let mut handshake = Handshake {
+        server_info: init["serverInfo"].clone(),
+        tools: Vec::new(),
+    };
     if init["capabilities"].get("tools").is_none() {
-        return Ok(0);
+        return Ok(handshake);
     }
-    let mut tools = 0;
     let mut cursor: Option<String> = None;
     for page in 0..MAX_PAGES {
         let params = match &cursor {
@@ -86,7 +181,9 @@ async fn handshake(rpc: &mut impl Rpc) -> Result<usize> {
             None => json!({}),
         };
         let list = rpc.request(2 + page, "tools/list", params).await?;
-        tools += list["tools"].as_array().map_or(0, Vec::len);
+        handshake
+            .tools
+            .extend(list["tools"].as_array().cloned().unwrap_or_default());
         cursor = list["nextCursor"]
             .as_str()
             .filter(|c| !c.is_empty())
@@ -95,7 +192,7 @@ async fn handshake(rpc: &mut impl Rpc) -> Result<usize> {
             break;
         }
     }
-    Ok(tools)
+    Ok(handshake)
 }
 
 fn message(id: u64, method: &str, params: Value) -> Value {
@@ -398,7 +495,7 @@ impl SseParser {
 
 #[cfg(test)]
 mod tests {
-    use super::{SseParser, probe};
+    use super::{SseParser, probe, redact, report};
     use crate::mcp::McpCheck;
     use agent_core::{McpServer, McpTransport};
     use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::post};
@@ -412,6 +509,7 @@ mod tests {
                 args: args.iter().map(|a| a.to_string()).collect(),
                 env: Vec::new(),
             },
+            tool_timeout_secs: None,
         }
     }
 
@@ -425,6 +523,7 @@ mod tests {
                 url: format!("http://{addr}/mcp"),
                 headers: Vec::new(),
             },
+            tool_timeout_secs: None,
         }
     }
 
@@ -501,5 +600,60 @@ mod tests {
         }
         let server = serve(Router::new().route("/mcp", post(handle).delete(|| async {}))).await;
         assert_eq!(probe(server).await, McpCheck::Connected { tools: 1 });
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reports_tools_and_failures_with_secrets_hidden() {
+        let with_token = |script: &str| McpServer {
+            name: "test".into(),
+            transport: McpTransport::Stdio {
+                command: "sh".into(),
+                args: vec!["-c".into(), script.into()],
+                env: vec![("TOKEN".into(), "sk-live-123456".into())],
+            },
+            tool_timeout_secs: None,
+        };
+        let script = r#"
+            read l
+            echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"t","version":"1"}}}'
+            read l; read l
+            echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"search","description":"Uses key '"$TOKEN"'"}]}}'
+            read l
+        "#;
+        let ok = report(with_token(script)).await;
+        assert_eq!(ok["ok"], true, "{ok}");
+        assert_eq!(ok["server_info"]["name"], "t");
+        assert_eq!(ok["tools"][0]["name"], "search");
+        assert_eq!(ok["tools"][0]["description"], "Uses key [secret TOKEN]");
+
+        let failed = report(with_token("echo \"bad token $TOKEN\" >&2; exit 3")).await;
+        assert_eq!(failed["ok"], false);
+        assert_eq!(failed["error"], "Exited (3): bad token [secret TOKEN]");
+    }
+
+    #[test]
+    fn redacts_values_and_their_words() {
+        let mut value = json!({
+            "a": "Bearer tok-abcdefgh and tok-abcdefgh alone",
+            "b": ["key=abcd", 3],
+            "c": "abc stays",
+        });
+        redact(
+            &mut value,
+            &[
+                ("Authorization".into(), "Bearer tok-abcdefgh".into()),
+                ("KEY".into(), "abcd".into()),
+                ("SHORT".into(), "abc".into()),
+            ],
+        );
+        assert_eq!(
+            value,
+            json!({
+                "a": "[secret Authorization] and [secret Authorization] alone",
+                "b": ["key=[secret KEY]", 3],
+                "c": "abc stays",
+            })
+        );
     }
 }

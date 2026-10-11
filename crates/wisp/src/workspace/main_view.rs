@@ -90,6 +90,8 @@ impl Workspace {
 
         let context_button =
             (!session.read(cx).read_only()).then(|| self.render_context_button(&session, cx));
+        let search_button = self.chat_search_button(cx);
+        let search_box = self.render_chat_search(&session, cx);
         let s = session.read(cx);
         let busy = s.is_busy();
         let queue = s.queue.clone();
@@ -173,6 +175,7 @@ impl Workspace {
                         })),
                 )
             })
+            .child(search_button)
             .children(context_button)
             .child(
                 crate::design::button("reveal")
@@ -189,7 +192,16 @@ impl Workspace {
             })
             .child(self.canvas_toggle(cx));
 
-        let transcript = chat::transcript(&session);
+        let transcript = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(chat::transcript(&session))
+            .when_some(search_box, |d, search_box| {
+                d.child(div().absolute().top_2().right_4().child(search_box))
+            });
 
         let completion = self
             .completion(cx)

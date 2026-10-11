@@ -1,32 +1,68 @@
 //! Markdown beyond what the text view draws itself: Mermaid diagrams and
-//! LaTeX math, both rendered to SVG off the main thread while parsing.
+//! LaTeX math, both rendered to SVG off the main thread while parsing, and
+//! in a conversation, images and diagrams that open in the image viewer.
 
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hasher as _};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock, Mutex};
 
-use gpui_kit::base::markdown_ast::Node;
+use gpui_kit::base::markdown_ast::{self as mdast, Node};
 use gpui_kit::base::{
     InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode, MarkdownParseContext,
-    MarkdownPlugin,
+    MarkdownPlugin, TextSelection,
 };
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+
+use crate::image_viewer::{GalleryImage, ImageKey};
+use crate::session::Session;
 
 /// Mermaid diagrams and LaTeX math, for every Markdown view. Built once so
 /// the parsed documents survive re-renders.
 pub fn extensions() -> MarkdownExtensions {
     static EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
         MarkdownExtensions::default()
-            .plugin(MermaidPlugin)
+            .plugin(MermaidPlugin(None))
             .plugin(MathBlockPlugin)
             .plugin(MathInlinePlugin)
             .parser_revision(1)
     });
     EXTENSIONS.clone()
+}
+
+/// The session a conversation's Markdown belongs to.
+#[derive(Clone)]
+pub struct Conversation {
+    pub cwd: PathBuf,
+    pub session: WeakEntity<Session>,
+}
+
+impl Conversation {
+    /// Opens the conversation's images in the viewer at `key`.
+    fn open(&self, key: ImageKey, window: &mut Window, cx: &mut App) {
+        TextSelection::end(window, cx);
+        cx.stop_propagation();
+        if let Some(session) = self.session.upgrade() {
+            crate::chat::open_image(&session, key, window, cx);
+        }
+    }
+}
+
+/// [`extensions`] for one conversation, whose images and diagrams open in
+/// the image viewer. Build once per session so parsed documents survive
+/// re-renders.
+pub fn conversation_extensions(conversation: Conversation) -> MarkdownExtensions {
+    MarkdownExtensions::default()
+        .plugin(MermaidPlugin(Some(conversation.clone())))
+        .plugin(ImagePlugin(conversation))
+        .plugin(MathBlockPlugin)
+        .plugin(MathInlinePlugin)
+        .parser_revision(2)
 }
 
 /// Rendered SVG, sized in its own pixels.
@@ -77,7 +113,19 @@ struct Diagram {
     dark: Result<Svg, String>,
 }
 
-struct MermaidPlugin;
+/// Mermaid diagrams, which open in the image viewer in a conversation.
+struct MermaidPlugin(Option<Conversation>);
+
+/// Whether `code` is a Mermaid diagram whose closing fence has arrived.
+/// `source` is the fence's Markdown source.
+fn is_mermaid(code: &mdast::Code, source: &str) -> bool {
+    code.lang
+        .as_deref()
+        .is_some_and(|lang| lang.eq_ignore_ascii_case("mermaid"))
+        // While an answer streams in, an unclosed fence stays a code block
+        // instead of flashing errors for half-written diagrams.
+        && fence_is_closed(source)
+}
 
 impl MarkdownPlugin for MermaidPlugin {
     fn is_block(&self) -> bool {
@@ -92,16 +140,7 @@ impl MarkdownPlugin for MermaidPlugin {
         let Node::Code(code) = node else {
             return None;
         };
-        if !code
-            .lang
-            .as_deref()
-            .is_some_and(|lang| lang.eq_ignore_ascii_case("mermaid"))
-        {
-            return None;
-        }
-        // While an answer streams in, an unclosed fence stays a code block
-        // instead of flashing errors for half-written diagrams.
-        if !fence_is_closed(cx.node_source(node)?) {
+        if !is_mermaid(code, cx.node_source(node)?) {
             return None;
         }
         let diagram = mermaid(&code.value);
@@ -129,7 +168,13 @@ impl MarkdownPlugin for MermaidPlugin {
                 let copy = Clipboard::new(SharedString::from(format!("mermaid-copy-{key}")))
                     .tooltip("Copy Mermaid source")
                     .value(diagram.source.clone());
-                fitted_image(("mermaid", key), svg, window, cx)
+                let open = self.0.clone().map(|conversation| {
+                    let key = ImageKey::Mermaid(diagram.source.clone());
+                    move |window: &mut Window, cx: &mut App| {
+                        conversation.open(key.clone(), window, cx)
+                    }
+                });
+                fitted_image(("mermaid", key), svg, open, window, cx)
                     .child(div().absolute().top_1().right_1().child(copy))
                     .into_any_element()
             }
@@ -215,9 +260,17 @@ fn svg_image(bytes: Vec<u8>) -> Result<Svg, String> {
     })
 }
 
-/// `svg` at its own size, scaled down to fit the available width.
-fn fitted_image(id: impl Into<ElementId>, svg: &Svg, window: &mut Window, cx: &mut App) -> Div {
-    let available = window.use_keyed_state(id, cx, |_, _| Rc::new(Cell::new(None::<f32>)));
+/// `svg` at its own size, scaled down to fit the available width; clicking
+/// it calls `open`.
+fn fitted_image(
+    id: impl Into<ElementId>,
+    svg: &Svg,
+    open: Option<impl Fn(&mut Window, &mut App) + 'static>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let id = id.into();
+    let available = window.use_keyed_state(id.clone(), cx, |_, _| Rc::new(Cell::new(None::<f32>)));
     let width = available.read(cx).clone();
     let scale = width.get().map_or(1., |w| (w / svg.width).min(1.));
     let measure = canvas(
@@ -234,11 +287,16 @@ fn fitted_image(id: impl Into<ElementId>, svg: &Svg, window: &mut Window, cx: &m
     .top_0()
     .left_0()
     .size_full();
-    div().relative().w_full().child(measure).child(
-        img(ImageSource::Image(svg.image.clone()))
-            .w(px(svg.width * scale))
-            .h(px(svg.height * scale)),
-    )
+    let image = img(ImageSource::Image(svg.image.clone()))
+        .id(id)
+        .w(px(svg.width * scale))
+        .h(px(svg.height * scale))
+        .when_some(open, |image, open| {
+            image
+                .cursor_pointer()
+                .on_click(move |_, window, cx| open(window, cx))
+        });
+    div().relative().w_full().child(measure).child(image)
 }
 
 /// The source of a diagram or formula that couldn't be drawn, and why.
@@ -264,6 +322,166 @@ fn failed_source(title: &str, error: &str, source: &str, cx: &App) -> AnyElement
                 .child(source.trim_end().to_string()),
         )
         .into_any_element()
+}
+
+// ---------------------------------------------------------------------------
+// Images
+
+/// The images of a paragraph that holds nothing else, as (URL, alt text).
+/// Linked images and images among text are left to the text view.
+fn paragraph_images(paragraph: &mdast::Paragraph) -> Option<Vec<(String, String)>> {
+    let mut images = Vec::new();
+    for child in &paragraph.children {
+        match child {
+            Node::Image(image) => images.push((image.url.clone(), image.alt.clone())),
+            Node::Text(text) if text.value.trim().is_empty() => {}
+            Node::Break(_) => {}
+            _ => return None,
+        }
+    }
+    (!images.is_empty()).then_some(images)
+}
+
+/// An image of an [`ImagePlugin`] paragraph. Parsing happens off the main
+/// thread, so it keeps the parts of an [`ImageSource`] that can travel.
+struct PictureData {
+    source: Result<Resource, Arc<Image>>,
+    key: SharedString,
+}
+
+impl PictureData {
+    fn source(&self) -> ImageSource {
+        match &self.source {
+            Ok(resource) => ImageSource::Resource(resource.clone()),
+            Err(image) => ImageSource::Image(image.clone()),
+        }
+    }
+}
+
+/// Paragraphs of nothing but images, drawn as the text view would draw them
+/// but opening in the image viewer when clicked.
+struct ImagePlugin(Conversation);
+
+impl MarkdownPlugin for ImagePlugin {
+    fn is_block(&self) -> bool {
+        true
+    }
+
+    fn name(&self) -> &str {
+        "images"
+    }
+
+    fn parse(&self, node: &Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let Node::Paragraph(paragraph) = node else {
+            return None;
+        };
+        let images = paragraph_images(paragraph)?;
+        let alt = images
+            .iter()
+            .map(|(_, alt)| alt.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let pictures: Vec<PictureData> = images
+            .iter()
+            .map(|(url, _)| PictureData {
+                source: match super::image_source(&SharedUri::from(url.clone()), &self.0.cwd) {
+                    ImageSource::Image(image) => Err(image),
+                    ImageSource::Resource(resource) => Ok(resource),
+                    _ => Ok(Resource::Uri(SharedUri::from(url.clone()))),
+                },
+                key: super::image_key(url, &self.0.cwd),
+            })
+            .collect();
+        let source = cx.node_source(node).unwrap_or_default().to_string();
+        Some(
+            MarkdownNode::new("images", Arc::new(pictures))
+                .text(alt.clone())
+                .markdown(source)
+                .accessibility_label(if alt.trim().is_empty() {
+                    "Image".to_string()
+                } else {
+                    alt
+                }),
+        )
+    }
+
+    fn render(&self, node: &MarkdownNode, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let Some(pictures) = node.data::<Arc<Vec<PictureData>>>() else {
+            return Empty.into_any_element();
+        };
+        let id = hash(node.source_range().map(|r| r.start));
+        v_flex()
+            .w_full()
+            .items_start()
+            .gap_2()
+            .children(pictures.iter().enumerate().map(|(n, picture)| {
+                let conversation = self.0.clone();
+                let key = ImageKey::Markdown(picture.key.clone());
+                let image = img(picture.source())
+                    .id(SharedString::from(format!("markdown-image-{id}-{n}")))
+                    .object_fit(ObjectFit::Contain)
+                    .max_w(relative(1.))
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| conversation.open(key.clone(), window, cx));
+                #[cfg(test)]
+                let image = image.test_support();
+                image
+            }))
+            .into_any_element()
+    }
+}
+
+/// The images [`conversation_extensions`] makes clickable in `markdown`, in
+/// document order, for the image viewer.
+pub(crate) fn gallery_images(markdown: &str, cwd: &Path, dark: bool) -> Vec<GalleryImage> {
+    let mut options = markdown::ParseOptions::gfm();
+    options.constructs.math_text = true;
+    options.constructs.math_flow = true;
+    let Ok(root) = markdown::to_mdast(markdown, &options) else {
+        return Vec::new();
+    };
+    let mut images = Vec::new();
+    collect_images(&root, markdown, cwd, dark, &mut images);
+    images
+}
+
+fn collect_images(node: &Node, source: &str, cwd: &Path, dark: bool, out: &mut Vec<GalleryImage>) {
+    match node {
+        Node::Paragraph(paragraph) => {
+            for (url, alt) in paragraph_images(paragraph).unwrap_or_default() {
+                out.push(super::gallery_image(&url, &alt, cwd));
+            }
+        }
+        Node::Code(code) => {
+            let fence = node
+                .position()
+                .and_then(|p| source.get(p.start.offset..p.end.offset))
+                .unwrap_or_default();
+            if is_mermaid(code, fence) {
+                out.extend(mermaid_image(&code.value, dark));
+            }
+        }
+        _ => {
+            for child in node.children().into_iter().flatten() {
+                collect_images(child, source, cwd, dark, out);
+            }
+        }
+    }
+}
+
+/// A rendered Mermaid diagram, for the image viewer.
+fn mermaid_image(source: &str, dark: bool) -> Option<GalleryImage> {
+    let diagram = mermaid(source);
+    let svg = if dark { &diagram.dark } else { &diagram.light };
+    let svg = svg.as_ref().ok()?;
+    Some(GalleryImage {
+        source: ImageSource::Image(svg.image.clone()),
+        key: ImageKey::Mermaid(diagram.source.clone()),
+        label: "Mermaid diagram".into(),
+        size: Some(size(svg.width, svg.height)),
+        open: None,
+        vector: true,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -502,6 +720,49 @@ mod tests {
         assert!(fence_is_closed("~~~~mermaid\ngraph TD\n~~~~\n"));
         assert!(!fence_is_closed("```mermaid\ngraph TD\n"));
         assert!(!fence_is_closed("```mermaid"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn claims_only_paragraphs_of_images() {
+        let options = markdown::ParseOptions::gfm();
+        let paragraph = |source: &str| {
+            let root = markdown::to_mdast(source, &options).unwrap();
+            match &root.children().unwrap()[0] {
+                Node::Paragraph(paragraph) => paragraph_images(paragraph),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(
+            paragraph("![a](a.png)\n![b](b.png)"),
+            Some(vec![
+                ("a.png".to_string(), "a".to_string()),
+                ("b.png".to_string(), "b".to_string())
+            ])
+        );
+        assert_eq!(paragraph("See ![a](a.png) here"), None);
+        assert_eq!(paragraph("[![a](a.png)](https://example.com)"), None);
+        assert_eq!(paragraph("Just text"), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn finds_a_documents_images_in_order() {
+        let markdown = "Intro ![inline](skip.png)\n\n\
+            [![linked](skip.png)](https://example.com)\n\n\
+            - ![listed](docs/one.png)\n\n\
+            ```mermaid\nflowchart TD\n  A --> B\n```\n\n\
+            ```mermaid\nflowchart TD\n  A --> B\n\n\
+            ";
+        let images = gallery_images(markdown, Path::new("/repo"), false);
+        let keys: Vec<_> = images.iter().map(|image| image.key.clone()).collect();
+        assert_eq!(
+            keys,
+            [
+                ImageKey::Markdown("/repo/docs/one.png".into()),
+                ImageKey::Mermaid("flowchart TD\n  A --> B".into()),
+            ]
+        );
+        assert_eq!(images[0].label.as_ref(), "listed");
+        assert!(images[1].vector && images[1].size.is_some());
     }
 
     #[::core::prelude::v1::test]

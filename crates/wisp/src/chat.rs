@@ -1,6 +1,6 @@
 //! Rendering of transcript rows.
 
-use gpui_kit::base::TextView;
+use gpui_kit::base::{SelectableText, TextView, TextViewState};
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::{
@@ -13,9 +13,13 @@ use serde_json::Value;
 
 use crate::{
     design, harnesses,
-    markdown::{markdown, plain_text_markdown},
+    image_viewer::ImageKey,
+    markdown::{conversation_markdown, markdown_view, plain_text_markdown},
+    mcp_card::McpCard,
     question_card::QuestionCard,
-    session::{Activity, PermissionChoice, Session, TurnIndicator, pretty_json, tool_summary},
+    session::{
+        Activity, PermissionChoice, Session, TextPart, TurnIndicator, part_text, tool_summary,
+    },
     store::{ChatItem, ChatPresentation, Decision, NoticeKind, SavedAttachment, SavedImage},
 };
 
@@ -53,6 +57,8 @@ impl Render for Session {
                 .into_any_element();
         }
 
+        // Rows report themselves as the list lays them out.
+        self.laid_out.clear();
         let session = cx.entity();
         MessageScroller::new(
             SharedString::from(format!("scroller-{}", self.record.id)),
@@ -68,12 +74,19 @@ impl Render for Session {
             },
         )
         .with_row_style(StyleRefinement::default().pb_0())
+        // Room above the first row for the search box floating over it.
+        .when(self.is_searching(), |scroller| {
+            scroller.with_list_style(StyleRefinement::default().pt(SEARCH_CLEARANCE))
+        })
         .size_full()
         .into_any_element()
     }
 }
 
-const MAX_BLOCK_CHARS: usize = 6000;
+pub(crate) const MAX_BLOCK_CHARS: usize = 6000;
+
+/// Height the transcript's search box takes from the top of the transcript.
+const SEARCH_CLEARANCE: Pixels = px(52.);
 
 /// Largest size a tool's image is shown at; click it for the full picture.
 const THUMBNAIL: Size<f32> = Size {
@@ -81,15 +94,25 @@ const THUMBNAIL: Size<f32> = Size {
     height: 352.,
 };
 
-/// A tool's image at most [`THUMBNAIL`] big, opening in the system viewer.
-fn thumbnail(id: SharedString, image: &SavedImage, cx: &App) -> impl IntoElement {
+/// A tool's image at most [`THUMBNAIL`] big, opening in the image viewer.
+fn thumbnail(
+    session: &Entity<Session>,
+    (row, n): (usize, usize),
+    image: &SavedImage,
+    cx: &App,
+) -> impl IntoElement {
     let theme = cx.theme();
     let (w, h) = (image.width.max(1) as f32, image.height.max(1) as f32);
     let scale = (THUMBNAIL.width / w).min(THUMBNAIL.height / h).min(1.);
-    let path = image.path.clone();
-    div()
-        .id(id)
-        .flex_shrink_0()
+    let id = SharedString::from(format!(
+        "tool-image-{}-{row}-{n}",
+        session.read(cx).record.id
+    ));
+    let session = session.clone();
+    let tile = div().id(id);
+    #[cfg(test)]
+    let tile = tile.test_support();
+    tile.flex_shrink_0()
         .rounded(theme.radius)
         .border_1()
         .border_color(theme.border)
@@ -97,8 +120,8 @@ fn thumbnail(id: SharedString, image: &SavedImage, cx: &App) -> impl IntoElement
         .cursor_pointer()
         .hover(|s| s.border_color(theme.ring))
         .child(img(image.path.clone()).w(px(w * scale)).h(px(h * scale)))
-        .on_click(move |_, _, _| {
-            crate::launch::open_url(&path);
+        .on_click(move |_, window, cx| {
+            open_image(&session, ImageKey::Item { row, n }, window, cx);
         })
 }
 
@@ -148,7 +171,7 @@ pub fn attachment_card(
     }
 }
 
-fn clip(s: &str, max: usize) -> String {
+pub(crate) fn clip(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
     } else {
@@ -177,7 +200,13 @@ fn decision_label(d: Decision) -> &'static str {
     }
 }
 
-fn mono_block(text: String, cx: &App) -> Div {
+/// Selectable monospaced text in a muted box.
+pub(crate) fn mono_block(id: impl Into<ElementId>, text: String, cx: &App) -> Div {
+    mono_frame(cx).child(SelectableText::new(id, text))
+}
+
+/// The muted, monospaced box of [`mono_block`], to fill.
+pub(crate) fn mono_frame(cx: &App) -> Div {
     let theme = cx.theme();
     div()
         .w_full()
@@ -188,7 +217,19 @@ fn mono_block(text: String, cx: &App) -> Div {
         .text_xs()
         .font_family(theme.mono_font_family.clone())
         .text_color(theme.foreground)
-        .child(text)
+}
+
+/// The session's text view of `part` of row `ix`, which search highlights.
+pub(crate) fn part_view(
+    session: &Entity<Session>,
+    ix: usize,
+    part: TextPart,
+    cx: &mut App,
+) -> Option<Entity<TextViewState>> {
+    session.update(cx, |s, cx| {
+        let text = part_text(s.record.items.get(ix)?, part, s.is_busy())?;
+        Some(s.text_view((ix, part), &text.markdown, cx))
+    })
 }
 
 /// Space above transcript row `ix`: tight between consecutive tool calls and
@@ -219,6 +260,7 @@ pub fn render_item(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    session.update(cx, |s, _| s.laid_out.insert(ix));
     let s = session.read(cx);
     let Some(item) = s.record.items.get(ix).cloned() else {
         return match s.turn_indicator() {
@@ -229,7 +271,6 @@ pub fn render_item(
         };
     };
     let expanded = s.expanded.contains(&ix);
-    let busy = s.is_busy();
     let sid = s.record.id.clone();
     let cwd = s.record.cwd.clone();
     let theme = cx.theme().clone();
@@ -274,6 +315,9 @@ pub fn render_item(
             } else {
                 &text
             };
+            let body_view = (!body.trim().is_empty())
+                .then(|| part_view(session, ix, TextPart::Body, cx))
+                .flatten();
             v_flex()
                 .group(group.clone())
                 .w_full()
@@ -289,7 +333,7 @@ pub fn render_item(
                             .child(label),
                     )
                 })
-                .when(!body.trim().is_empty(), |row| {
+                .when_some(body_view, |row, view| {
                     row.child(
                         div()
                             .max_w(relative(0.85))
@@ -299,13 +343,7 @@ pub fn render_item(
                             .bg(theme.muted)
                             .text_color(theme.foreground)
                             .text_sm()
-                            .child(
-                                TextView::markdown(
-                                    SharedString::from(format!("user-text-{sid}-{ix}")),
-                                    plain_text_markdown(body),
-                                )
-                                .selectable(true),
-                            ),
+                            .child(TextView::new(&view).selectable(true)),
                     )
                 })
                 .when(!attachments.is_empty(), |row| {
@@ -318,7 +356,16 @@ pub fn render_item(
                             .children(attachments.iter().enumerate().map(|(n, attachment)| {
                                 let id =
                                     SharedString::from(format!("user-attachment-{sid}-{ix}-{n}"));
-                                attachment_card(id.into(), attachment, true)
+                                let card = attachment_card(id.into(), attachment, true);
+                                if matches!(attachment, SavedAttachment::Image(_)) {
+                                    let session = session.clone();
+                                    card.on_click(move |_, window, cx| {
+                                        let key = ImageKey::Item { row: ix, n };
+                                        open_image(&session, key, window, cx);
+                                    })
+                                } else {
+                                    card
+                                }
                             })),
                     )
                 })
@@ -336,101 +383,104 @@ pub fn render_item(
                 .into_any_element()
         }
 
-        ChatItem::Assistant { text, .. } => v_flex()
+        ChatItem::Assistant { .. } => v_flex()
             .gap_2()
             .w_full()
             .text_sm()
-            .child(markdown(
-                SharedString::from(format!("md-{sid}-{ix}")),
-                crate::plan_text::parse(&text, busy).display,
-                &cwd,
-            ))
+            .children(
+                part_view(session, ix, TextPart::Body, cx)
+                    .map(|view| markdown_view(&view, &cwd, &session.read(cx).markdown_extensions)),
+            )
             .when_some(ticket_plan_action(session, ix, cx), |row, action| {
                 row.child(h_flex().child(action))
             })
             .into_any_element(),
 
-        ChatItem::ImplementationRequest { text } => v_flex()
-            .w_full()
-            .gap_2()
-            .child(
-                h_flex().child(
-                    crate::design::button(("implementation-request", ix))
-                        .ghost()
-                        .small()
-                        .icon(if expanded {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .label("Implementation requested")
-                        .on_click(toggle),
-                ),
-            )
-            .when(expanded, |row| {
-                row.child(
-                    v_flex()
-                        .w_full()
-                        .p_3()
-                        .gap_2()
-                        .rounded(theme.radius)
-                        .bg(theme.muted)
-                        .text_sm()
-                        .child(
-                            TextView::markdown(
-                                SharedString::from(format!("implementation-text-{sid}-{ix}")),
-                                plain_text_markdown(&text),
-                            )
-                            .selectable(true),
-                        )
-                        .child(
-                            h_flex().child(
-                                Clipboard::new(SharedString::from(format!(
-                                    "implementation-copy-{sid}-{ix}"
-                                )))
-                                .tooltip("Copy message")
-                                .value(text),
+        ChatItem::ImplementationRequest { text } => {
+            let body = expanded
+                .then(|| part_view(session, ix, TextPart::Body, cx))
+                .flatten();
+            v_flex()
+                .w_full()
+                .gap_2()
+                .child(
+                    h_flex().child(
+                        crate::design::button(("implementation-request", ix))
+                            .ghost()
+                            .small()
+                            .icon(if expanded {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .label("Implementation requested")
+                            .on_click(toggle),
+                    ),
+                )
+                .when_some(body, |row, body| {
+                    row.child(
+                        v_flex()
+                            .w_full()
+                            .p_3()
+                            .gap_2()
+                            .rounded(theme.radius)
+                            .bg(theme.muted)
+                            .text_sm()
+                            .child(TextView::new(&body).selectable(true))
+                            .child(
+                                h_flex().child(
+                                    Clipboard::new(SharedString::from(format!(
+                                        "implementation-copy-{sid}-{ix}"
+                                    )))
+                                    .tooltip("Copy message")
+                                    .value(text),
+                                ),
                             ),
-                        ),
-                )
-            })
-            .into_any_element(),
-
-        ChatItem::Thinking { text } => v_flex()
-            .w_full()
-            .gap_1()
-            .child(
-                h_flex()
-                    .id(("think", ix))
-                    .gap_1()
-                    .cursor_pointer()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(
-                        Icon::new(if expanded {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .xsmall(),
                     )
-                    .child("Thinking")
-                    .when(!expanded, |d| {
-                        d.child(div().italic().child(one_line(&text, 90)))
-                    })
-                    .on_click(toggle),
-            )
-            .when(expanded, |d| {
-                d.child(
-                    div()
-                        .pl_4()
+                })
+                .into_any_element()
+        }
+
+        ChatItem::Thinking { text } => {
+            let body = expanded
+                .then(|| part_view(session, ix, TextPart::Body, cx))
+                .flatten();
+            v_flex()
+                .w_full()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .id(("think", ix))
+                        .gap_1()
+                        .cursor_pointer()
                         .text_xs()
-                        .italic()
                         .text_color(theme.muted_foreground)
-                        .child(clip(&text, MAX_BLOCK_CHARS)),
+                        .child(
+                            Icon::new(if expanded {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .xsmall(),
+                        )
+                        .child("Thinking")
+                        .when(!expanded, |d| {
+                            d.child(div().italic().child(one_line(&text, 90)))
+                        })
+                        .on_click(toggle),
                 )
-            })
-            .into_any_element(),
+                .when_some(body, |d, body| {
+                    d.child(
+                        div()
+                            .pl_4()
+                            .text_xs()
+                            .italic()
+                            .text_color(theme.muted_foreground)
+                            .child(TextView::new(&body).selectable(true)),
+                    )
+                })
+                .into_any_element()
+        }
 
         ChatItem::Tool {
             name,
@@ -478,11 +528,17 @@ pub fn render_item(
                         .child(div().font_semibold().child(format!("Allow {tool_name}?"))),
                 )
                 .child(mono_block(
+                    SharedString::from(format!("permission-input-{sid}-{ix}")),
                     clip(&tool_summary(&tool_name, &input), 2000),
                     cx,
                 ))
                 .when_some(reason, |d, r| {
-                    d.child(div().text_xs().text_color(theme.muted_foreground).child(r))
+                    d.child(div().text_xs().text_color(theme.muted_foreground).child(
+                        SelectableText::new(
+                            SharedString::from(format!("permission-reason-{sid}-{ix}")),
+                            r,
+                        ),
+                    ))
                 })
                 .child(if pending {
                     h_flex()
@@ -528,6 +584,16 @@ pub fn render_item(
             window
                 .use_keyed_state(key, cx, |window, cx| {
                     QuestionCard::new(session, ix, &input, window, cx)
+                })
+                .into_any_element()
+        }
+
+        ChatItem::McpRequest { request, .. } => {
+            let session = session.clone();
+            let key = SharedString::from(format!("mcp-request-{sid}-{ix}"));
+            window
+                .use_keyed_state(key, cx, |window, cx| {
+                    McpCard::new(session, ix, &request, window, cx)
                 })
                 .into_any_element()
         }
@@ -582,7 +648,10 @@ pub fn render_item(
                 .bg(color.opacity(0.08))
                 .text_xs()
                 .text_color(theme.foreground)
-                .child(clip(text.trim(), MAX_BLOCK_CHARS))
+                .child(SelectableText::new(
+                    SharedString::from(format!("notice-{sid}-{ix}")),
+                    clip(text.trim(), MAX_BLOCK_CHARS),
+                ))
                 .into_any_element()
         }
     }
@@ -743,6 +812,8 @@ mod tests;
 #[cfg(all(test, target_os = "linux"))]
 mod merge_preview;
 
+mod gallery;
+pub use gallery::open_image;
 mod plan;
 mod tool;
 use tool::ToolRow;

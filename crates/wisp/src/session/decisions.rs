@@ -140,6 +140,56 @@ impl Session {
         self.after_decision(ix, cx);
     }
 
+    /// Adds the card for an agent's MCP request, which waits for the user.
+    pub fn push_mcp_request(&mut self, request_id: String, request: Value, cx: &mut Context<Self>) {
+        let ix = self.push(ChatItem::McpRequest {
+            request_id,
+            request,
+            decision: Decision::Pending,
+        });
+        self.after_decision(ix, cx);
+    }
+
+    /// Answers MCP request card `ix`. The workspace applies the answer; the
+    /// secret `values` go with the event and nowhere else.
+    pub fn decide_mcp_request(
+        &mut self,
+        ix: usize,
+        allow: bool,
+        values: Vec<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ChatItem::McpRequest {
+            request_id,
+            decision,
+            ..
+        }) = self.record.items.get_mut(ix)
+        else {
+            return;
+        };
+        if *decision != Decision::Pending {
+            return;
+        }
+        *decision = if allow {
+            Decision::Allowed
+        } else {
+            Decision::Denied
+        };
+        let request_id = request_id.clone();
+        self.after_decision(ix, cx);
+        cx.emit(SessionEvent::McpDecision {
+            request_id,
+            allow,
+            values,
+        });
+    }
+
+    /// Ends MCP request `request_id` without an answer.
+    pub fn cancel_mcp_request(&mut self, request_id: &str, cx: &mut Context<Self>) {
+        self.permission_cancelled(request_id.to_string(), cx);
+        self.save();
+    }
+
     pub(super) fn after_decision(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.touch(ix);
         self.changed(cx);
