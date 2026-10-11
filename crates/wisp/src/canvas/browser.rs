@@ -1,9 +1,9 @@
-//! The canvas's Browser tool: a headless Chromium-family browser per canvas
-//! scope, drawn by [`view::BrowserView`] from the frames it streams over the
-//! Chrome DevTools Protocol, and shared with agents through [`proxy`].
+//! The canvas's Browser tool: Chromium embedded through [`gpui_web`], one
+//! profile per canvas scope, shown by [`view::BrowserView`] and shared with
+//! agents through [`proxy`] over the Chrome DevTools Protocol.
 //!
-//! The engine half ([`cdp`], [`host`], [`proxy`], [`locate`], [`download`])
-//! stays free of GPUI; [`hub`] and [`view`] put it on screen.
+//! [`hub`] owns the pages; [`cdp`], [`host`] and [`proxy`] are the DevTools
+//! side and stay free of GPUI.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -11,11 +11,8 @@ use std::path::PathBuf;
 use gpui_kit::{App, KeyBinding, NoAction};
 
 pub mod cdp;
-pub mod download;
 pub mod host;
 pub mod hub;
-pub mod keys;
-pub mod locate;
 pub mod proxy;
 pub mod view;
 
@@ -94,19 +91,9 @@ pub enum Owner {
 #[derive(Debug, Default)]
 pub struct Owners {
     targets: HashMap<String, Owner>,
-    /// Pages a canvas tab already shows, from when they were opened.
-    claimed: std::collections::HashSet<String>,
 }
 
 impl Owners {
-    pub fn claim(&mut self, target: impl Into<String>) {
-        self.claimed.insert(target.into());
-    }
-
-    pub fn is_claimed(&self, target: &str) -> bool {
-        self.claimed.contains(target)
-    }
-
     pub fn get(&self, target: &str) -> Option<&Owner> {
         self.targets.get(target)
     }
@@ -117,7 +104,6 @@ impl Owners {
 
     pub fn remove(&mut self, target: &str) {
         self.targets.remove(target);
-        self.claimed.remove(target);
     }
 
     /// The owner of `target`, inheriting (and recording) its opener's when it
@@ -130,18 +116,9 @@ impl Owners {
         self.targets.insert(target.to_string(), owner.clone());
         Some(owner)
     }
-
-    /// The live targets `session` owns.
-    pub fn of_session(&self, session: &str) -> Vec<String> {
-        self.targets
-            .iter()
-            .filter(|(_, owner)| matches!(owner, Owner::Session(s) if s == session))
-            .map(|(target, _)| target.clone())
-            .collect()
-    }
 }
 
-/// Where a scope's browser keeps its profile: cookies, storage and sign-ins.
+/// Where a scope's pages keep their profile: cookies, storage and sign-ins.
 pub fn profile_dir(scope: &str) -> PathBuf {
     let name: String = scope
         .chars()
@@ -153,7 +130,26 @@ pub fn profile_dir(scope: &str) -> PathBuf {
             }
         })
         .collect();
-    browser_dir().join("profiles").join(name)
+    // Chromium keeps profiles directly in its own directory.
+    cef_dir().join(format!("scope-{name}"))
+}
+
+/// Chromium's own files: its state and every scope's profile.
+pub fn cef_dir() -> PathBuf {
+    browser_dir().join("cef")
+}
+
+/// Removes what the headless-Chrome canvas browser left behind: its
+/// profiles and a downloaded Chrome for Testing.
+pub fn remove_old_files() {
+    for old in ["profiles", "chrome-for-testing"] {
+        let dir = browser_dir().join(old);
+        if dir.exists()
+            && let Err(err) = std::fs::remove_dir_all(&dir)
+        {
+            tracing::warn!("removing {}: {err}", dir.display());
+        }
+    }
 }
 
 /// Node.js's `npx`, which runs the agents' browser tools.
@@ -161,7 +157,7 @@ pub fn npx() -> Option<PathBuf> {
     agent_core::find_tool("npx", "WISP_NPX_PATH")
 }
 
-/// Wisp's browser files: profiles and downloaded browsers.
+/// Wisp's browser files.
 pub fn browser_dir() -> PathBuf {
     crate::store::data_dir().join("browser")
 }
@@ -298,14 +294,11 @@ mod tests {
         assert_eq!(owners.resolve("p2", Some("u")), Some(Owner::User));
         assert_eq!(owners.resolve("p3", Some("unknown")), None);
         assert_eq!(owners.resolve("p4", None), None);
-        let mut mine = owners.of_session("s1");
-        mine.sort();
-        assert_eq!(mine, ["a", "popup"]);
     }
 
     #[::core::prelude::v1::test]
     fn profiles_are_named_after_their_scope() {
         let dir = profile_dir("assistant:abc/../x");
-        assert_eq!(dir.file_name().unwrap(), "assistant_abc____x");
+        assert_eq!(dir.file_name().unwrap(), "scope-assistant_abc____x");
     }
 }

@@ -136,13 +136,8 @@ impl SettingsDialog {
 
 /// Which browser the canvas runs and whether Node.js can run the agents'
 /// browser tools.
-fn browser_status(cx: &mut App) -> SharedString {
-    let browser = crate::canvas::browser::hub::hub(cx)
-        .update(cx, |hub, _| hub.binary())
-        .map_or_else(
-            || "not found (a Browser tab offers to download one)".to_string(),
-            |path| path.display().to_string(),
-        );
+fn browser_status(_cx: &mut App) -> SharedString {
+    let browser = format!("built-in Chromium {}", gpui_web::chromium_version());
     let node = if crate::canvas::browser::npx().is_some() {
         "npx found"
     } else {

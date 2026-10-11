@@ -26,6 +26,7 @@ codex_harness = { path = "crates/codex_harness" }
 copilot_harness = { path = "crates/copilot_harness" }
 providers = { path = "crates/providers" }
 secrets = { path = "crates/secrets" }
+gpui_web = { path = "crates/gpui_web" }
 
 # GPUI's layout, text shaping, and painting run on every interaction frame.
 # Keep application code debuggable while making the UI responsive in cargo run.

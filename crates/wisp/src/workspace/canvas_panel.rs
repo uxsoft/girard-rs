@@ -11,6 +11,7 @@ use super::*;
 use crate::canvas::{
     self, CanvasTab, CanvasTabs, CanvasTool,
     browser::{
+        Owner,
         hub::HubEvent,
         view::{BrowserView, BrowserViewEvent, Open},
     },
@@ -288,7 +289,7 @@ impl Workspace {
                 .unwrap_or_else(|| "an agent".into())
         });
         let open = match self.browser_targets.remove(id) {
-            Some((_, target)) => Open::Target(target),
+            Some((_, page)) => Open::Page(page),
             None => Open::Url(
                 tab.and_then(|t| t.url)
                     .unwrap_or_else(|| "about:blank".into()),
@@ -324,6 +325,20 @@ impl Workspace {
         view
     }
 
+    /// The tab showing `page`, drawn or not.
+    fn tab_of_page(&self, page: EntityId, cx: &App) -> Option<String> {
+        self.browsers
+            .iter()
+            .find(|(_, tab)| tab.view.read(cx).page().entity_id() == page)
+            .map(|(id, _)| id.clone())
+            .or_else(|| {
+                self.browser_targets
+                    .iter()
+                    .find(|(_, (_, p))| p.entity_id() == page)
+                    .map(|(id, _)| id.clone())
+            })
+    }
+
     /// Adds a tab for a page that appeared without one, or closes the tab of
     /// a page that closed.
     pub(super) fn browser_hub_event(
@@ -335,51 +350,34 @@ impl Workspace {
         match event {
             HubEvent::Opened {
                 scope,
-                target,
+                page,
+                url,
                 owner,
             } => {
-                let hub = crate::canvas::browser::hub::hub(cx);
-                let url = hub
-                    .read(cx)
-                    .info(scope, target)
-                    .and_then(|info| info.get("url"))
-                    .and_then(|url| url.as_str())
-                    .filter(|url| !url.is_empty())
-                    .unwrap_or("about:blank")
-                    .to_string();
-                self.add_browser_tab(scope.clone(), target.clone(), url, owner.clone(), cx);
+                self.add_browser_tab(scope.clone(), page.clone(), url.clone(), owner.clone(), cx);
             }
-            HubEvent::Closed { scope, target } => {
-                let id = self
-                    .browsers
-                    .iter()
-                    .find(|(_, tab)| {
-                        let view = tab.view.read(cx);
-                        view.scope() == scope && view.target() == Some(target.as_str())
-                    })
-                    .map(|(id, _)| id.clone())
-                    .or_else(|| {
-                        self.browser_targets
-                            .iter()
-                            .find(|(_, (s, t))| s == scope && t == target)
-                            .map(|(id, _)| id.clone())
-                    });
-                if let Some(id) = id {
+            HubEvent::Closed { page } => {
+                if let Some(id) = self.tab_of_page(*page, cx) {
                     self.close_canvas_tab(&id, cx);
                 }
             }
             HubEvent::Downloaded { name } => {
                 window.push_notification(format!("Downloaded {name} to your Downloads folder"), cx);
             }
+            HubEvent::AgentOpen(request) => {
+                if let Some(request) = request.borrow_mut().take() {
+                    self.agent_open_page(request, cx);
+                }
+            }
         }
     }
 
-    /// Shows the open page `target` in a new tab of `scope`, and the canvas
-    /// when that scope is on screen.
+    /// Shows the open `page` in a new tab of `scope`, and the canvas when
+    /// that scope is on screen.
     pub(super) fn add_browser_tab(
         &mut self,
         scope: String,
-        target: String,
+        page: Entity<gpui_web::WebView>,
         url: String,
         owner: Option<String>,
         cx: &mut Context<Self>,
@@ -390,12 +388,23 @@ impl Workspace {
             .entry(scope.clone())
             .or_default()
             .add_browser(url, owner, true);
-        self.browser_targets.insert(id, (scope.clone(), target));
+        self.browser_targets.insert(id, (scope.clone(), page));
         if self.canvas_scope(cx).as_deref() == Some(scope.as_str()) {
             self.settings.canvas_open = true;
         }
         self.save_settings();
         cx.notify();
+    }
+
+    /// Opens a page in `scope` for `owner` (an agent session, or the user).
+    pub(super) fn open_page(
+        &mut self,
+        scope: &str,
+        url: &str,
+        owner: Owner,
+        cx: &mut Context<Self>,
+    ) -> Entity<gpui_web::WebView> {
+        crate::canvas::browser::hub::hub(cx).update(cx, |hub, cx| hub.open(scope, url, owner, cx))
     }
 
     /// Forgets the canvas tabs of a removed project, assistant or session,
@@ -405,7 +414,7 @@ impl Workspace {
             self.drop_closed_viewers(cx);
             self.save_settings();
         }
-        crate::canvas::browser::hub::hub(cx).update(cx, |hub, _| hub.forget(scope));
+        crate::canvas::browser::hub::hub(cx).update(cx, |hub, cx| hub.forget(scope, cx));
     }
 
     /// Shows `path` in a Markdown tab of `scope`, reusing one already showing
@@ -441,40 +450,24 @@ impl Workspace {
         self.markdown_viewers.retain(|id, _| open(id));
         self.diff_viewers.retain(|id, _| open(id));
         self.terminals.retain(|id, _| open(id));
-        // Dropping a browser view closes its page; pages opened for tabs
-        // never drawn are closed here.
-        let mut scopes = std::collections::BTreeSet::new();
+        // Closing a tab closes its page.
+        let mut closing = Vec::new();
         self.browsers.retain(|id, tab| {
             let keep = open(id);
             if !keep {
-                scopes.insert(tab.view.read(cx).scope().to_string());
+                closing.push(tab.view.read(cx).page().clone());
             }
             keep
         });
-        let hub = crate::canvas::browser::hub::hub(cx);
-        let closed: Vec<String> = self
-            .browser_targets
-            .keys()
-            .filter(|id| !open(id))
-            .cloned()
-            .collect();
-        for id in closed {
-            if let Some((scope, target)) = self.browser_targets.remove(&id) {
-                if let Some(host) = hub.read(cx).host(&scope) {
-                    host.close_target(&target);
-                }
-                scopes.insert(scope);
+        self.browser_targets.retain(|id, (_, page)| {
+            let keep = open(id);
+            if !keep {
+                closing.push(page.clone());
             }
-        }
-        // A browser with nothing left to show stops.
-        for scope in scopes {
-            let tabs = self.settings.canvas_tabs.get(&scope).map_or(0, |tabs| {
-                tabs.tabs
-                    .iter()
-                    .filter(|t| t.tool == CanvasTool::Browser)
-                    .count()
-            });
-            hub.update(cx, |hub, _| hub.stop_if_idle(&scope, tabs));
+            keep
+        });
+        for page in closing {
+            page.read(cx).close();
         }
     }
 
@@ -601,12 +594,10 @@ impl Workspace {
                             .and_then(|t| t.view.read(cx).title().map(SharedString::from))
                             .unwrap_or_else(|| tab.tool.label().into()),
                     ),
-                    CanvasTool::Browser => self.browsers.get(&tab.id).and_then(|t| {
-                        t.view
-                            .read(cx)
-                            .title()
-                            .map(|t| SharedString::from(t.to_string()))
-                    }),
+                    CanvasTool::Browser => self
+                        .browsers
+                        .get(&tab.id)
+                        .and_then(|t| t.view.read(cx).title(cx).map(SharedString::from)),
                     _ => None,
                 };
                 let label = h_flex().gap_1p5().child(tab.tool.icon().small()).child(
@@ -692,7 +683,8 @@ impl Workspace {
                 .w(px(self.canvas_width()))
                 .h_full()
                 .flex_shrink_0()
-                .bg(theme.background)
+                // No background: the window's (HoleBackground) shows here,
+                // except where a page shows through.
                 .child(header)
                 .child(body)
                 .child(self.canvas_resize_handle(cx))
