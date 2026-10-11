@@ -78,6 +78,7 @@ impl Driver {
             self.pending.clear();
             self.files.clear();
             self.usage = Usage::default();
+            self.output_total = None;
             self.last_text = None;
             self.last_error = None;
             self.proposed_plan = None;
@@ -174,6 +175,7 @@ impl Driver {
         self.last_error = None;
         self.proposed_plan = None;
         self.usage = Usage::default();
+        self.output_total = None;
         let m = mode(&self.mode);
         let effort = self.effort.as_ref().or(self.default_effort.as_ref());
         let mut params = json!({

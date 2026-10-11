@@ -152,6 +152,14 @@ pub(crate) fn parse_line(line: &str) -> Option<Parsed> {
                     }),
                     _ => Parsed::Ignore,
                 },
+                // Sent once per message, with its final output count.
+                Some("message_delta") => match ev["usage"]["output_tokens"].as_u64() {
+                    Some(tokens) => Parsed::Event(Event::OutputTokens {
+                        parent_tool_use_id: parent,
+                        tokens,
+                    }),
+                    None => Parsed::Ignore,
+                },
                 _ => Parsed::Ignore,
             }
         }
@@ -327,6 +335,24 @@ mod tests {
             Some(Parsed::Event(e)) => e,
             _ => panic!("no event for {line}"),
         }
+    }
+
+    #[test]
+    fn parses_message_output_tokens() {
+        let e = event(
+            r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":42}}}"#,
+        );
+        assert_eq!(
+            e,
+            Event::OutputTokens {
+                parent_tool_use_id: None,
+                tokens: 42
+            }
+        );
+        assert!(matches!(
+            parse_line(r#"{"type":"stream_event","event":{"type":"message_delta","delta":{}}}"#),
+            Some(Parsed::Ignore)
+        ));
     }
 
     #[test]

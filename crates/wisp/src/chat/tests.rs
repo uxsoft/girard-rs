@@ -504,3 +504,13 @@ fn clicking_a_tool_image_opens_the_conversation_gallery(cx: &mut TestAppContext)
         assert!(!window.has_active_dialog(cx));
     });
 }
+
+#[::core::prelude::v1::test]
+fn elapsed_time_reads_at_a_glance() {
+    use std::time::Duration;
+    let f = |secs| super::format_elapsed(Duration::from_secs(secs));
+    assert_eq!(f(0), "0s");
+    assert_eq!(f(59), "59s");
+    assert_eq!(f(61), "1m 01s");
+    assert_eq!(f(3725), "1h 02m");
+}

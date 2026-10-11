@@ -169,6 +169,11 @@ Rules:
 - **Tool rows.** Borderless 7px-radius rows: status icon, tool name (600), and a mono
   summary in muted text. `muted.background` on hover. Expanded details use mono blocks on
   `muted.background`.
+- **Working row.** The transcript's last row while the agent works, 24px and one line in
+  `text_xs`: an orange spinner (the orange ring while it waits for you), the activity
+  (Thinking, Writing, Running *tool*, Working, Waiting for you) in `foreground`, then the
+  turn's elapsed time and `↓ n tokens` in muted mono. Tokens are estimated from streamed
+  text until the provider reports them. The row goes away when the turn's result appears.
 - **Cards** (permission, plan, question).
   - A `background` fill with a 1px border, 11px corners and `p_3` padding.
   - The border is `ACCENT` at 55% while the card waits for the user, and `border` once decided.

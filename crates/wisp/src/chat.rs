@@ -17,7 +17,9 @@ use crate::{
     markdown::{conversation_markdown, markdown_view, plain_text_markdown},
     mcp_card::McpCard,
     question_card::QuestionCard,
-    session::{PermissionChoice, Session, TextPart, part_text, tool_summary},
+    session::{
+        Activity, PermissionChoice, Session, TextPart, TurnIndicator, part_text, tool_summary,
+    },
     store::{ChatItem, ChatPresentation, Decision, NoticeKind, SavedAttachment, SavedImage},
 };
 
@@ -261,7 +263,12 @@ pub fn render_item(
     session.update(cx, |s, _| s.laid_out.insert(ix));
     let s = session.read(cx);
     let Some(item) = s.record.items.get(ix).cloned() else {
-        return div().into_any_element();
+        return match s.turn_indicator() {
+            Some(indicator) if ix == s.record.items.len() => {
+                turn_status_row(&s.record.id, &indicator, cx)
+            }
+            _ => div().into_any_element(),
+        };
     };
     let expanded = s.expanded.contains(&ix);
     let sid = s.record.id.clone();
@@ -721,6 +728,72 @@ pub(crate) fn decided(theme: &gpui_kit::component::Theme, decision: Decision) ->
         .text_color(theme.muted_foreground)
         .child(decision_label(decision))
         .into_any_element()
+}
+
+/// The transcript's last row while the agent works: what it's doing, for how
+/// long, and how many tokens it has produced.
+fn turn_status_row(sid: &str, indicator: &TurnIndicator, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let brand = design::brand(cx);
+    let lead = match indicator.activity {
+        // A ring, like the sidebar's: waiting differs in shape, not just color.
+        Activity::WaitingForYou => div()
+            .size(px(7.))
+            .rounded_full()
+            .border_1()
+            .border_color(brand.accent)
+            .into_any_element(),
+        _ => Spinner::new()
+            .xsmall()
+            .color(brand.accent)
+            .into_any_element(),
+    };
+    let stat = |text: String| {
+        div()
+            .flex_shrink_0()
+            .font_family(theme.mono_font_family.clone())
+            .child(text)
+    };
+    h_flex()
+        .w_full()
+        .h(px(24.))
+        .gap_2()
+        .px_2()
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .child(div().w(px(14.)).flex().justify_center().child(lead))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(theme.foreground)
+                .child(indicator.activity.label()),
+        )
+        .child("·")
+        .child(stat(format_elapsed(indicator.elapsed)))
+        .when(indicator.tokens > 0, |row| {
+            row.child("·").child(
+                stat(format!("↓ {} tokens", human_tokens(indicator.tokens)))
+                    .id(SharedString::from(format!("turn-tokens-{sid}")))
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(
+                            "Output tokens so far (estimated while streaming)",
+                        )
+                        .build(window, cx)
+                    }),
+            )
+        })
+        .into_any_element()
+}
+
+/// `12s`, `1m 05s`, `1h 02m`.
+pub fn format_elapsed(elapsed: std::time::Duration) -> String {
+    let secs = elapsed.as_secs();
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m {:02}s", secs / 60, secs % 60),
+        _ => format!("{}h {:02}m", secs / 3600, secs % 3600 / 60),
+    }
 }
 
 pub fn human_tokens(n: u64) -> String {
