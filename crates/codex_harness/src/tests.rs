@@ -56,6 +56,7 @@ fn test_driver(script: &str) -> (Driver, EventStream, mpsc::UnboundedReceiver<In
         next_request: 0,
         files: HashMap::new(),
         usage: Usage::default(),
+        output_total: None,
         last_text: None,
         last_error: None,
         proposed_plan: None,
@@ -258,6 +259,37 @@ fn summarizes_file_changes() {
     let input = file_change_input(&item);
     assert_eq!(input["file_path"], "a.rs, b.rs");
     assert_eq!(input["diff"], "-a\n+b\n+c");
+}
+
+#[tokio::test]
+async fn reports_output_tokens_per_usage_update() {
+    let (mut driver, mut events, _) = test_driver("sleep 5");
+    let update = |driver: &mut Driver, total: u64, last: u64| {
+        driver.notification(
+            "thread/tokenUsage/updated",
+            &json!({"threadId": "old-thread", "tokenUsage": {
+                "total": {"outputTokens": total},
+                "last": {"inputTokens": 10, "outputTokens": last},
+            }}),
+        );
+    };
+    let mut output = || {
+        std::iter::from_fn(|| events.next().now_or_never().flatten())
+            .filter_map(|e| match e {
+                Event::OutputTokens { tokens, .. } => Some(tokens),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    update(&mut driver, 100, 100);
+    update(&mut driver, 250, 150);
+    assert_eq!(output(), [100, 150]);
+    // A new turn knows only the latest response at first.
+    driver.output_total = None;
+    update(&mut driver, 400, 150);
+    update(&mut driver, 400, 0);
+    assert_eq!(output(), [150]);
+    driver.rpc.kill();
 }
 
 #[test]

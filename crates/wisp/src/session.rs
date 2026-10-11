@@ -123,6 +123,12 @@ pub struct Session {
     /// (resuming the conversation) once the current turn ends.
     restart_after_turn: bool,
     busy: bool,
+    /// The running turn's clock and output tokens.
+    progress: Option<progress::TurnProgress>,
+    /// Redraws the working row while busy.
+    _clock: Option<Task<()>>,
+    /// Whether the scroller has a row for the working indicator.
+    indicator_shown: bool,
     deletion_detached: bool,
     /// Messages written while the agent was working, sent one per turn.
     pub queue: Vec<QueuedMessage>,
@@ -183,6 +189,9 @@ impl Session {
             process_effort: (None, None),
             restart_after_turn: false,
             busy: false,
+            progress: None,
+            _clock: None,
+            indicator_shown: false,
             deletion_detached: false,
             queue: Vec::new(),
             queue_ready: false,
@@ -457,10 +466,14 @@ impl Session {
         }
         let count = self.record.items.len();
         let touched = self.touched.take();
+        // The working indicator is a row after the items, not one of them.
+        let shown = self.indicator_visible();
+        let was_shown = std::mem::replace(&mut self.indicator_shown, shown);
         self.scroller.update(cx, |s, cx| {
-            let current = s.item_count();
+            let total = s.item_count();
+            let current = total.saturating_sub(was_shown as usize);
             if count < current {
-                s.reset(count, cx);
+                s.reset(count + shown as usize, cx);
                 return;
             }
             if let Some(t) = touched
@@ -468,8 +481,8 @@ impl Session {
             {
                 s.remeasure_items(t..current, cx);
             }
-            if count > current {
-                s.append(count - current, cx);
+            if count > current || shown != was_shown {
+                s.splice(current..total, count - current + shown as usize, cx);
             }
         });
         cx.notify();
@@ -536,6 +549,8 @@ mod agent_tests;
 mod decisions;
 mod events;
 mod lifecycle;
+mod progress;
+pub use progress::{Activity, TurnIndicator};
 mod queue;
 #[cfg(test)]
 mod tests;

@@ -291,7 +291,9 @@ impl Session {
                 attachments,
             }
         });
-        self.busy = true;
+        // Every dispatched turn restarts the clock.
+        self.progress = None;
+        self.start_busy(cx);
         self.turn_serial += 1;
         self._stop_timer = None;
         self.queue_ready = false;

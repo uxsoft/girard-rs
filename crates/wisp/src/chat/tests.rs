@@ -296,3 +296,13 @@ fn typing_reuses_transcript_but_session_and_viewport_changes_refresh_it(cx: &mut
         assert!(RENDERS.get() > before, "viewport changes must redraw");
     }
 }
+
+#[::core::prelude::v1::test]
+fn elapsed_time_reads_at_a_glance() {
+    use std::time::Duration;
+    let f = |secs| super::format_elapsed(Duration::from_secs(secs));
+    assert_eq!(f(0), "0s");
+    assert_eq!(f(59), "59s");
+    assert_eq!(f(61), "1m 01s");
+    assert_eq!(f(3725), "1h 02m");
+}

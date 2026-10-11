@@ -78,6 +78,21 @@ impl Driver {
                     cache_read_input_tokens: cached,
                     cache_creation_input_tokens: 0,
                 };
+                // The thread total grows by what each response produced;
+                // the first update of a turn has only `last` to go on.
+                let output = t["outputTokens"].as_u64().unwrap_or(0);
+                let total = params["tokenUsage"]["total"]["outputTokens"].as_u64();
+                let tokens = match (self.output_total, total) {
+                    (Some(prev), Some(total)) => total.saturating_sub(prev),
+                    _ => output,
+                };
+                self.output_total = total;
+                if tokens > 0 {
+                    self.emit(Event::OutputTokens {
+                        parent_tool_use_id: None,
+                        tokens,
+                    });
+                }
                 if let Some(usage) = context_usage(&params["tokenUsage"]) {
                     self.emit(Event::ContextUsage(usage));
                 }

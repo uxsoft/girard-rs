@@ -76,7 +76,7 @@ impl Session {
                 // Leave plan mode before the turn resumes, so the agent's
                 // first edits aren't refused. Harnesses whose plan ends the
                 // turn (Codex) start the implementation as a new one.
-                self.busy = true;
+                self.start_busy(cx);
                 self.set_mode(mode, cx);
                 if let Some(p) = &self.process {
                     p.respond_permission(&request_id, PermissionDecision::Allow { updated_input });
