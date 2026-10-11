@@ -1,65 +1,59 @@
-//! The browsers of every canvas scope, started on demand, and the pages that
-//! appear in them without a tab: opened by an agent, or as popups.
+//! Every page of every canvas scope, each scope in a profile of its own, and
+//! the DevTools connection agents reach them through.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::FutureExt as _;
+use futures::channel::mpsc;
 use futures::future::Shared;
 use gpui_kit::*;
-use serde_json::Value;
+use gpui_web::{Profile, WebView, WebViewEvent};
 
-use super::host::BrowserHost;
-use super::{Owner, download, locate, profile_dir};
+use super::cdp::Cdp;
+use super::host::{BrowserHost, OpenPage};
+use super::{Owner, Owners, profile_dir};
 
-/// When to look again for the owner of a page nobody has claimed yet; after
-/// the last check it is the user's.
-const OWNER_CHECKS: [u64; 6] = [0, 100, 250, 500, 1000, 1500];
+/// How long a new page may take to report its DevTools target.
+const READY_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub type HostTask = Shared<Task<Result<Arc<BrowserHost>, String>>>;
 
 pub enum HubEvent {
-    /// A page appeared that no tab shows yet; `owner` is the agent session
-    /// that opened it, if any.
+    /// A page appeared that no tab shows yet (a popup); `owner` is the agent
+    /// session whose page opened it, if any.
     Opened {
         scope: String,
-        target: String,
+        page: Entity<WebView>,
+        url: String,
         owner: Option<String>,
     },
     /// A page closed, by itself or through an agent.
-    Closed { scope: String, target: String },
+    Closed { page: EntityId },
     /// A file finished downloading into the Downloads folder.
     Downloaded { name: String },
+    /// An agent asks for a new page; take the request out to answer it.
+    AgentOpen(Rc<RefCell<Option<OpenPage>>>),
 }
 
-/// Fetching Chrome for Testing.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Fetch {
-    Idle,
-    Running { received: u64, total: Option<u64> },
-    Failed(String),
-}
-
-enum Slot {
-    Starting(HostTask),
-    Running {
-        host: Arc<BrowserHost>,
-        /// Page info by target id, as the browser last reported it.
-        infos: HashMap<String, Value>,
-        _events: Task<()>,
-    },
+struct Entry {
+    page: Entity<WebView>,
+    scope: String,
+    owner: Owner,
+    _events: Subscription,
 }
 
 pub struct BrowserHub {
-    hosts: HashMap<String, Slot>,
-    /// The display scale new browsers render at.
-    scale: f32,
-    /// The browser to run; looked up again after a download.
-    binary: Option<Option<PathBuf>>,
-    fetch: Fetch,
-    _fetch: Option<Task<()>>,
+    profiles: HashMap<String, Profile>,
+    pages: Vec<Entry>,
+    owners: Arc<Mutex<Owners>>,
+    host: Option<HostTask>,
+    open_tx: mpsc::UnboundedSender<OpenPage>,
+    _open_requests: Task<()>,
 }
 
 impl EventEmitter<HubEvent> for BrowserHub {}
@@ -72,363 +66,228 @@ pub fn hub(cx: &mut App) -> Entity<BrowserHub> {
     if let Some(hub) = cx.try_global::<GlobalHub>() {
         return hub.0.clone();
     }
-    let hub = cx.new(|_| BrowserHub {
-        hosts: HashMap::new(),
-        scale: 1.,
-        binary: None,
-        fetch: Fetch::Idle,
-        _fetch: None,
+    let hub = cx.new(|cx: &mut Context<BrowserHub>| {
+        let (open_tx, mut open_rx) = mpsc::unbounded::<OpenPage>();
+        let open_requests = cx.spawn(async move |this, cx| {
+            use futures::StreamExt as _;
+            while let Some(request) = open_rx.next().await {
+                let request = Rc::new(RefCell::new(Some(request)));
+                if this
+                    .update(cx, |_, cx| cx.emit(HubEvent::AgentOpen(request)))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
+        BrowserHub {
+            profiles: HashMap::new(),
+            pages: Vec::new(),
+            owners: Arc::default(),
+            host: None,
+            open_tx,
+            _open_requests: open_requests,
+        }
     });
     cx.set_global(GlobalHub(hub.clone()));
     hub
 }
 
 impl BrowserHub {
-    pub fn set_scale(&mut self, scale: f32) {
-        if scale > 0. {
-            self.scale = scale;
-        }
+    fn profile(&mut self, scope: &str) -> Profile {
+        self.profiles
+            .entry(scope.to_string())
+            .or_insert_with(|| Profile::new(profile_dir(scope)))
+            .clone()
     }
 
-    /// The browser Wisp would run.
-    pub fn binary(&mut self) -> Option<PathBuf> {
-        self.binary.get_or_insert_with(locate::find).clone()
+    /// Opens a page at `url` in `scope`'s profile, for `owner`.
+    pub fn open(&mut self, scope: &str, url: &str, owner: Owner, cx: &mut Context<Self>) -> Entity<WebView> {
+        let profile = self.profile(scope);
+        let page = cx.new(|cx| WebView::new(&profile, url, cx));
+        self.adopt(scope.to_string(), page.clone(), owner, cx);
+        page
     }
 
-    pub fn fetch(&self) -> &Fetch {
-        &self.fetch
+    fn adopt(&mut self, scope: String, page: Entity<WebView>, owner: Owner, cx: &mut Context<Self>) {
+        let events = cx.subscribe(&page, Self::page_event);
+        self.pages.push(Entry {
+            page,
+            scope,
+            owner,
+            _events: events,
+        });
+        cx.notify();
     }
 
-    /// The running browser of `scope`.
-    pub fn host(&self, scope: &str) -> Option<Arc<BrowserHost>> {
-        match self.hosts.get(scope)? {
-            Slot::Running { host, .. } if !host.exited() => Some(host.clone()),
-            _ => None,
-        }
+    fn entry(&self, page: EntityId) -> Option<&Entry> {
+        self.pages.iter().find(|e| e.page.entity_id() == page)
     }
 
-    /// The page's title and URL as the browser last reported them.
-    pub fn info(&self, scope: &str, target: &str) -> Option<&Value> {
-        match self.hosts.get(scope)? {
-            Slot::Running { infos, .. } => infos.get(target),
-            Slot::Starting(_) => None,
-        }
-    }
-
-    /// The browser of `scope`, started when it isn't running.
-    pub fn ensure(&mut self, scope: &str, cx: &mut Context<Self>) -> HostTask {
-        match self.hosts.get(scope) {
-            Some(Slot::Running { host, .. }) if !host.exited() => {
-                return Task::ready(Ok(host.clone())).shared();
+    fn page_event(&mut self, page: Entity<WebView>, event: &WebViewEvent, cx: &mut Context<Self>) {
+        let id = page.entity_id();
+        match event {
+            WebViewEvent::Ready => {
+                let Some(owner) = self.entry(id).map(|e| e.owner.clone()) else {
+                    return;
+                };
+                if let Some(target) = page.read(cx).target_id() {
+                    let mut owners = self.owners.lock().unwrap_or_else(|e| e.into_inner());
+                    owners.set(target.clone(), owner);
+                }
             }
-            Some(Slot::Starting(task)) => return task.clone(),
+            WebViewEvent::NewWindow { popup, url, .. } => {
+                // Popups belong to whoever owns the page that opened them.
+                let Some((scope, owner)) = self.entry(id).map(|e| (e.scope.clone(), e.owner.clone()))
+                else {
+                    return;
+                };
+                self.adopt(scope.clone(), popup.clone(), owner.clone(), cx);
+                cx.emit(HubEvent::Opened {
+                    scope,
+                    page: popup.clone(),
+                    url: url.clone(),
+                    owner: match owner {
+                        Owner::Session(session) => Some(session),
+                        Owner::User => None,
+                    },
+                });
+            }
+            WebViewEvent::Closed => {
+                if let Some(target) = page.read(cx).target_id() {
+                    self.owners
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&target);
+                }
+                self.pages.retain(|e| e.page.entity_id() != id);
+                cx.emit(HubEvent::Closed { page: id });
+                cx.notify();
+            }
+            WebViewEvent::DownloadFinished { name, ok: true, .. } => {
+                cx.emit(HubEvent::Downloaded { name: name.clone() });
+            }
             _ => {}
         }
-        let binary = self.binary();
-        let profile = profile_dir(scope);
-        let scale = self.scale;
-        let scope = scope.to_string();
-        let start = cx.background_spawn(async move {
-            let binary = binary.ok_or_else(|| {
-                "No Chrome, Chromium, Brave or Edge found. Open a Browser tab in the canvas to \
-                 download Chrome for Testing."
-                    .to_string()
-            })?;
-            let host =
-                BrowserHost::launch(&binary, &profile, scale).map_err(|e| format!("{e:#}"))?;
-            host.init().await.map_err(|e| format!("{e:#}"))?;
-            Ok(Arc::new(host))
-        });
-        let task = cx
-            .spawn({
-                let scope = scope.clone();
-                async move |this, cx| {
-                    let result = start.await;
-                    this.update(cx, |this, cx| match &result {
-                        Ok(host) => this.running(scope, host.clone(), cx),
-                        Err(err) => {
-                            tracing::warn!("canvas browser for {scope}: {err}");
-                            this.hosts.remove(&scope);
-                        }
-                    })
-                    .ok();
-                    result
+    }
+
+    /// The open pages `session` owns in `scope`.
+    pub fn pages_of(&self, scope: &str, session: &str) -> Vec<Entity<WebView>> {
+        self.pages
+            .iter()
+            .filter(|e| e.scope == scope && matches!(&e.owner, Owner::Session(s) if s == session))
+            .map(|e| e.page.clone())
+            .collect()
+    }
+
+    /// Resolves to `page`'s DevTools target once it has one.
+    pub fn ready(&self, page: &Entity<WebView>, cx: &mut Context<Self>) -> Task<Result<String, String>> {
+        let page = page.downgrade();
+        cx.spawn(async move |_, cx| {
+            let deadline = std::time::Instant::now() + READY_TIMEOUT;
+            loop {
+                let state = page.read_with(cx, |page, _| (page.target_id(), page.error().map(str::to_string)));
+                match state {
+                    Ok((Some(target), _)) => return Ok(target),
+                    Ok((None, Some(error))) => return Err(error),
+                    Ok((None, None)) if std::time::Instant::now() < deadline => {}
+                    Ok(_) => return Err("The page didn't open in time.".into()),
+                    Err(_) => return Err("The page closed.".into()),
                 }
+                cx.background_executor().timer(Duration::from_millis(50)).await;
+            }
+        })
+    }
+
+    /// The DevTools connection to the browser, made on first use. The
+    /// browser engine answers once the first page has started it.
+    pub fn host(&mut self, cx: &mut Context<Self>) -> HostTask {
+        if let Some(host) = &self.host {
+            return host.clone();
+        }
+        let owners = self.owners.clone();
+        let open_tx = self.open_tx.clone();
+        let task = cx
+            .spawn(async move |_, cx| {
+                let cdp = connect(cx).await?;
+                let host = Arc::new(BrowserHost::new(cdp, owners, open_tx));
+                Ok(host)
             })
             .shared();
-        self.hosts.insert(scope, Slot::Starting(task.clone()));
+        self.host = Some(task.clone());
         task
     }
 
-    fn running(&mut self, scope: String, host: Arc<BrowserHost>, cx: &mut Context<Self>) {
-        let mut events = host.cdp.subscribe();
-        let events = cx.spawn({
-            let scope = scope.clone();
-            async move |this, cx| {
-                use futures::StreamExt as _;
-                // Downloads in progress: their file names by guid.
-                let mut downloads: HashMap<String, String> = HashMap::new();
-                while let Some(message) = events.next().await {
-                    // Only the browser's own events; pages' go to their tabs.
-                    if message.get("sessionId").is_some() {
-                        continue;
-                    }
-                    let method = message.get("method").and_then(Value::as_str).unwrap_or_default();
-                    let params = message.get("params").cloned().unwrap_or(Value::Null);
-                    let result = this.update(cx, |this, cx| match method {
-                        "Target.targetCreated" | "Target.targetInfoChanged" => {
-                            let info = params.get("targetInfo").cloned().unwrap_or_default();
-                            this.target_info(&scope, info, method == "Target.targetCreated", cx)
-                        }
-                        "Target.targetDestroyed" => {
-                            let target = params
-                                .get("targetId")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_string();
-                            this.target_destroyed(&scope, target, cx)
-                        }
-                        "Browser.downloadWillBegin" => {
-                            if let (Some(guid), Some(name)) = (
-                                params.get("guid").and_then(Value::as_str),
-                                params.get("suggestedFilename").and_then(Value::as_str),
-                            ) {
-                                downloads.insert(guid.to_string(), name.to_string());
-                            }
-                        }
-                        "Browser.downloadProgress" => {
-                            let guid = params.get("guid").and_then(Value::as_str).unwrap_or_default();
-                            match params.get("state").and_then(Value::as_str) {
-                                Some("completed") => {
-                                    if let Some(name) = downloads.remove(guid) {
-                                        cx.emit(HubEvent::Downloaded { name });
-                                    }
-                                }
-                                Some("canceled") => {
-                                    downloads.remove(guid);
-                                }
-                                _ => {}
-                            }
-                        }
-                        _ => {}
-                    });
-                    if result.is_err() {
-                        return;
-                    }
-                }
-                // The browser quit or crashed; tabs show it and can restart it.
-                this.update(cx, |this, cx| {
-                    if matches!(this.hosts.get(&scope), Some(Slot::Running { host, .. }) if host.exited())
-                    {
-                        this.hosts.remove(&scope);
-                    }
-                    cx.notify();
-                })
-                .ok();
-            }
-        });
-        self.hosts.insert(
-            scope,
-            Slot::Running {
-                host,
-                infos: HashMap::new(),
-                _events: events,
-            },
-        );
-        cx.notify();
-    }
-
-    fn target_info(&mut self, scope: &str, info: Value, created: bool, cx: &mut Context<Self>) {
-        let Some(Slot::Running { infos, .. }) = self.hosts.get_mut(scope) else {
-            return;
-        };
-        if info.get("type").and_then(Value::as_str) != Some("page") {
-            return;
+    /// Closes a removed scope's pages and deletes its profile.
+    pub fn forget(&mut self, scope: &str, cx: &mut Context<Self>) {
+        for entry in self.pages.iter().filter(|e| e.scope == scope) {
+            entry.page.read(cx).close();
         }
-        let Some(target) = info
-            .get("targetId")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-        else {
-            return;
-        };
-        infos.insert(target.clone(), info);
-        cx.notify();
-        if created {
-            self.find_owner(scope.to_string(), target, cx);
-        }
-    }
-
-    /// Waits for whoever opened `target` to claim it or name its owner; a
-    /// page left unclaimed gets a tab of its own.
-    fn find_owner(&mut self, scope: String, target: String, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            for (ix, delay) in OWNER_CHECKS.iter().enumerate() {
-                if *delay > 0 {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(*delay))
-                        .await;
-                }
-                let last = ix + 1 == OWNER_CHECKS.len();
-                let done = this.update(cx, |this, cx| {
-                    let Some(Slot::Running { host, infos, .. }) = this.hosts.get(&scope) else {
-                        return true;
-                    };
-                    let Some(info) = infos.get(&target) else {
-                        return true;
-                    };
-                    let opener = info.get("openerId").and_then(Value::as_str);
-                    let mut owners = host.owners();
-                    if owners.is_claimed(&target) {
-                        return true;
-                    }
-                    let owner = match owners.resolve(&target, opener) {
-                        Some(owner) => owner,
-                        None if last => {
-                            owners.set(target.clone(), Owner::User);
-                            Owner::User
-                        }
-                        None => return false,
-                    };
-                    owners.claim(target.clone());
-                    drop(owners);
-                    cx.emit(HubEvent::Opened {
-                        scope: scope.clone(),
-                        target: target.clone(),
-                        owner: match owner {
-                            Owner::Session(session) => Some(session),
-                            Owner::User => None,
-                        },
-                    });
-                    true
-                });
-                if done.unwrap_or(true) {
-                    return;
-                }
-            }
+        self.profiles.remove(scope);
+        let dir = profile_dir(scope);
+        // Chromium lets go of the profile's files once its pages have closed.
+        cx.background_spawn(async move {
+            std::thread::sleep(Duration::from_secs(5));
+            remove_profile(&dir);
         })
         .detach();
     }
 
-    fn target_destroyed(&mut self, scope: &str, target: String, cx: &mut Context<Self>) {
-        let Some(Slot::Running { host, infos, .. }) = self.hosts.get_mut(scope) else {
-            return;
-        };
-        if infos.remove(&target).is_none() {
-            return;
-        }
-        host.owners().remove(&target);
-        cx.emit(HubEvent::Closed {
-            scope: scope.to_string(),
-            target,
-        });
-        cx.notify();
+    /// Closes every page, letting each save its state, and stops the
+    /// browser engine; blocks for up to `timeout`.
+    pub fn shutdown(&mut self, timeout: Duration) {
+        self.pages.clear();
+        gpui_web::shutdown(timeout);
     }
+}
 
-    /// Stops the browser of `scope` when it shows no pages and no agent is
-    /// connected.
-    pub fn stop_if_idle(&mut self, scope: &str, open_tabs: usize) {
-        if open_tabs > 0 {
-            return;
-        }
-        if let Some(Slot::Running { host, .. }) = self.hosts.get(scope)
-            && host.clients() == 0
-        {
-            self.hosts.remove(scope);
-        }
+/// Deletes a profile, or leaves a note to delete it at the next start.
+fn remove_profile(dir: &std::path::Path) {
+    if !dir.exists() {
+        return;
     }
+    if let Err(err) = std::fs::remove_dir_all(dir) {
+        tracing::warn!("removing {}: {err}; trying again next time", dir.display());
+        let list = super::cef_dir().join("forgotten-profiles");
+        let mut text = std::fs::read_to_string(&list).unwrap_or_default();
+        text.push_str(&format!("{}\n", dir.display()));
+        std::fs::write(list, text).ok();
+    }
+}
 
-    /// Stops the browser of a removed scope and deletes its profile.
-    pub fn forget(&mut self, scope: &str) {
-        let host = match self.hosts.remove(scope) {
-            Some(Slot::Running { host, .. }) => Some(host),
-            _ => None,
-        };
-        let profile = profile_dir(scope);
-        std::thread::spawn(move || {
-            if let Some(host) = host {
-                host.shutdown(Duration::from_secs(5));
-            }
-            if profile.exists()
-                && let Err(err) = std::fs::remove_dir_all(&profile)
-            {
-                tracing::warn!("removing {}: {err}", profile.display());
-            }
-        });
+/// Deletes profiles that couldn't be deleted while the browser ran.
+pub fn remove_forgotten_profiles() {
+    let list = super::cef_dir().join("forgotten-profiles");
+    let Ok(text) = std::fs::read_to_string(&list) else {
+        return;
+    };
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        std::fs::remove_dir_all(PathBuf::from(line)).ok();
     }
+    std::fs::remove_file(list).ok();
+}
 
-    /// Stops every browser, letting each save its cookies; blocks for up
-    /// to `timeout`.
-    pub fn shutdown_all(&mut self, timeout: Duration) {
-        let hosts: Vec<Arc<BrowserHost>> = self
-            .hosts
-            .drain()
-            .filter_map(|(_, slot)| match slot {
-                Slot::Running { host, .. } => Some(host),
-                Slot::Starting(_) => None,
-            })
-            .collect();
-        let threads: Vec<_> = hosts
-            .into_iter()
-            .map(|host| std::thread::spawn(move || host.shutdown(timeout)))
-            .collect();
-        for thread in threads {
-            thread.join().ok();
-        }
-    }
+#[cfg(unix)]
+async fn connect(_cx: &mut AsyncApp) -> Result<Cdp, String> {
+    let (read, write) = gpui_web::take_devtools_pipe()
+        .ok_or_else(|| "The browser's DevTools pipe isn't available.".to_string())?;
+    Ok(Cdp::from_pipes(read, write))
+}
 
-    /// Downloads Chrome for Testing, for when no browser is installed.
-    pub fn start_fetch(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.fetch, Fetch::Running { .. }) {
-            return;
+#[cfg(not(unix))]
+async fn connect(cx: &mut AsyncApp) -> Result<Cdp, String> {
+    // Chromium writes its port once it has started.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let url = loop {
+        if let Some(url) = gpui_web::devtools_url(&super::cef_dir()) {
+            break url;
         }
-        self.fetch = Fetch::Running {
-            received: 0,
-            total: None,
-        };
-        cx.notify();
-        let progress = Arc::new(Mutex::new((0u64, None::<u64>)));
-        let download = crate::runtime::on_tokio({
-            let progress = progress.clone();
-            download::download(super::browser_dir(), move |received, total| {
-                *progress.lock().unwrap_or_else(|e| e.into_inner()) = (received, total);
-            })
-        });
-        self._fetch = Some(cx.spawn(async move |this, cx| {
-            let mut download = std::pin::pin!(download.fuse());
-            let result = loop {
-                let mut tick = std::pin::pin!(
-                    cx.background_executor()
-                        .timer(Duration::from_millis(200))
-                        .fuse()
-                );
-                futures::select! {
-                    result = download => break result,
-                    _ = tick => {
-                        let (received, total) =
-                            *progress.lock().unwrap_or_else(|e| e.into_inner());
-                        let open = this.update(cx, |this, cx| {
-                            this.fetch = Fetch::Running { received, total };
-                            cx.notify();
-                        });
-                        if open.is_err() {
-                            return;
-                        }
-                    }
-                }
-            };
-            this.update(cx, |this, cx| {
-                match result {
-                    Ok(path) => {
-                        tracing::info!("downloaded Chrome for Testing: {}", path.display());
-                        this.fetch = Fetch::Idle;
-                        this.binary = None;
-                    }
-                    Err(err) => this.fetch = Fetch::Failed(format!("{err:#}")),
-                }
-                cx.notify();
-            })
-            .ok();
-        }));
-    }
+        if std::time::Instant::now() > deadline {
+            return Err("The browser didn't start its DevTools server.".into());
+        }
+        cx.background_executor().timer(Duration::from_millis(100)).await;
+    };
+    crate::runtime::on_tokio(async move { Cdp::connect_websocket(&url).await })
+        .await
+        .map_err(|e| format!("{e:#}"))
 }

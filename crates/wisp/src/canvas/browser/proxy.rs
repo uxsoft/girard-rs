@@ -25,11 +25,13 @@ pub const HOLD_LIMIT: Duration = Duration::from_secs(3);
 
 /// Root commands agents may not send: they would close the browser or reach
 /// every page.
-const BLOCKED: [&str; 6] = [
+const BLOCKED: [&str; 8] = [
     "Browser.close",
     "Browser.crash",
     "Browser.crashGpuProcess",
     "Target.attachToBrowserTarget",
+    "Target.createBrowserContext",
+    "Target.disposeBrowserContext",
     "Target.exposeDevToolsProtocol",
     "Target.setRemoteLocations",
 ];
@@ -57,6 +59,8 @@ pub enum FromClient {
     },
     /// Answer the client directly.
     Reply(Value),
+    /// Open a page at `url` in a canvas tab and answer with its target id.
+    CreatePage { client_id: Value, url: String },
 }
 
 #[derive(Debug, PartialEq)]
@@ -151,6 +155,15 @@ impl ProxyState {
             return reply_error(format!("Wisp's browser doesn't allow {method}."));
         }
         let params = message.get("params").cloned().unwrap_or(json!({}));
+        if method == "Target.createTarget" {
+            let url = params
+                .get("url")
+                .and_then(Value::as_str)
+                .filter(|url| !url.is_empty())
+                .unwrap_or("about:blank")
+                .to_string();
+            return FromClient::CreatePage { client_id, url };
+        }
         if TARGETED.contains(&method.as_str()) {
             if let Some(target) = params.get("targetId").and_then(Value::as_str)
                 && !self.owns(target, owners)
@@ -193,15 +206,6 @@ impl ProxyState {
         owners: &mut Owners,
         now: Instant,
     ) -> Vec<Action> {
-        // Ownership is recorded right away: an announcement of the page may
-        // be waiting ahead of this reply.
-        if let Some(id) = message.get("id").and_then(Value::as_u64)
-            && let Some((_, method)) = self.pending.get(&id)
-            && method == "Target.createTarget"
-            && let Some(target) = message.pointer("/result/targetId").and_then(Value::as_str)
-        {
-            owners.set(target, Owner::Session(self.me.clone()));
-        }
         self.held.push_back((now, message));
         self.drain(owners, now)
     }
@@ -414,7 +418,7 @@ pub async fn run(
             return;
         }
     };
-    let mut state = ProxyState::new(me, browser_session.clone());
+    let mut state = ProxyState::new(me.clone(), browser_session.clone());
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     let send = |actions: Vec<Action>| {
         for action in actions {
@@ -439,6 +443,20 @@ pub async fn run(
                 match outcome {
                     FromClient::Reply(reply) => {
                         outgoing.unbounded_send(reply.to_string()).ok();
+                    }
+                    FromClient::CreatePage { client_id, url } => {
+                        let open = host.open_page(&me, &url);
+                        let outgoing = outgoing.clone();
+                        tokio::spawn(async move {
+                            let reply = match open.await {
+                                Ok(target) => json!({ "id": client_id, "result": { "targetId": target } }),
+                                Err(err) => json!({
+                                    "id": client_id,
+                                    "error": { "code": -32000, "message": format!("{err:#}") },
+                                }),
+                            };
+                            outgoing.unbounded_send(reply.to_string()).ok();
+                        });
                     }
                     FromClient::Forward { message, client_id, method } => {
                         match cdp.forward(message, &tx) {
@@ -509,6 +527,7 @@ mod tests {
                 message
             }
             FromClient::Reply(reply) => panic!("refused: {reply}"),
+            FromClient::CreatePage { .. } => panic!("not forwarded: a new page"),
         }
     }
 
@@ -659,13 +678,18 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn created_pages_are_held_until_the_reply_names_their_owner() {
+    fn new_pages_open_in_the_canvas_and_are_held_until_their_owner_is_known() {
         let (mut state, mut owners) = state();
-        forward(
-            &mut state,
+        let outcome = state.client_message(
+            json!({ "id": 9, "method": "Target.createTarget", "params": { "url": "https://example.com" } }),
             &owners,
-            json!({ "id": 9, "method": "Target.createTarget", "params": { "url": "about:blank" } }),
-            50,
+        );
+        assert_eq!(
+            outcome,
+            FromClient::CreatePage {
+                client_id: json!(9),
+                url: "https://example.com".into()
+            }
         );
         let now = Instant::now();
         let held = state.browser_message(
@@ -678,16 +702,12 @@ mod tests {
         );
         assert!(held.is_empty());
         assert!(state.holding());
-        let actions = state.browser_message(
-            Arc::new(json!({ "id": 50, "sessionId": B, "result": { "targetId": "new" } })),
-            &mut owners,
-            now,
-        );
+        // The canvas opened the page for this client.
+        owners.set("new", Owner::Session("me".into()));
+        let actions = state.drain(&mut owners, now);
         let sent = to_client(&actions);
-        assert_eq!(sent.len(), 2);
+        assert_eq!(sent.len(), 1);
         assert_eq!(sent[0]["method"], "Target.attachedToTarget");
-        assert_eq!(sent[1]["id"], 9);
-        assert_eq!(owners.get("new"), Some(&Owner::Session("me".into())));
         assert!(!state.holding());
         // The page's own session now passes.
         let actions = state.browser_message(
@@ -696,6 +716,16 @@ mod tests {
             now,
         );
         assert_eq!(to_client(&actions).len(), 1);
+    }
+
+    #[::core::prelude::v1::test]
+    fn browser_contexts_are_off_limits() {
+        let (mut state, owners) = state();
+        let outcome = state.client_message(
+            json!({ "id": 3, "method": "Target.createBrowserContext", "params": {} }),
+            &owners,
+        );
+        assert!(matches!(outcome, FromClient::Reply(reply) if reply["error"].is_object()));
     }
 
     #[::core::prelude::v1::test]
@@ -771,148 +801,5 @@ mod tests {
             to_client(&state.browser_message(gone("mine"), &mut owners, now)).len(),
             1
         );
-    }
-
-    /// Two agents on a real browser, next to the user's page; skipped when
-    /// no browser is installed.
-    #[::core::prelude::v1::test]
-    #[ignore]
-    fn real_clients_see_only_their_own_pages() {
-        let Some(binary) = super::super::locate::find() else {
-            eprintln!("no browser installed");
-            return;
-        };
-        let profile = tempfile::tempdir().unwrap();
-        let host = Arc::new(BrowserHost::launch(&binary, profile.path(), 1.).unwrap());
-        futures::executor::block_on(host.init()).unwrap();
-        let user =
-            futures::executor::block_on(host.create_target("about:blank", Owner::User)).unwrap();
-
-        struct Client {
-            to: mpsc::UnboundedSender<String>,
-            from: mpsc::UnboundedReceiver<String>,
-            seen: Vec<Value>,
-            next: u64,
-        }
-        impl Client {
-            async fn call(&mut self, method: &str, params: Value) -> Value {
-                self.next += 1;
-                let id = self.next;
-                self.to
-                    .unbounded_send(
-                        json!({ "id": id, "method": method, "params": params }).to_string(),
-                    )
-                    .unwrap();
-                loop {
-                    let text = tokio::time::timeout(Duration::from_secs(10), self.from.next())
-                        .await
-                        .expect("a reply in time")
-                        .expect("the proxy is running");
-                    let message: Value = serde_json::from_str(&text).unwrap();
-                    if message["id"] == json!(id) {
-                        return message;
-                    }
-                    self.seen.push(message);
-                }
-            }
-            fn page_ids(reply: &Value) -> Vec<String> {
-                reply["result"]["targetInfos"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter(|t| t["type"] == "page")
-                    .map(|t| t["targetId"].as_str().unwrap().to_string())
-                    .collect()
-            }
-        }
-        let connect = |me: &str| {
-            let (to, incoming) = mpsc::unbounded::<String>();
-            let (outgoing, from) = mpsc::unbounded::<String>();
-            crate::runtime::rt().spawn(run(host.clone(), me.to_string(), incoming, outgoing));
-            Client {
-                to,
-                from,
-                seen: Vec::new(),
-                next: 0,
-            }
-        };
-        let (mut a, mut b) = (connect("a"), connect("b"));
-        crate::runtime::rt().block_on(async {
-            let created = a
-                .call("Target.createTarget", json!({ "url": "about:blank" }))
-                .await;
-            let mine = created["result"]["targetId"].as_str().unwrap().to_string();
-            assert_eq!(host.owners().get(&mine), Some(&Owner::Session("a".into())));
-
-            let listed = a.call("Target.getTargets", json!({})).await;
-            assert_eq!(Client::page_ids(&listed), std::slice::from_ref(&mine));
-            let listed = b.call("Target.getTargets", json!({})).await;
-            assert!(Client::page_ids(&listed).is_empty(), "{listed}");
-
-            let refused = b
-                .call(
-                    "Target.attachToTarget",
-                    json!({ "targetId": mine, "flatten": true }),
-                )
-                .await;
-            assert!(refused["error"].is_object());
-            let refused = a
-                .call(
-                    "Target.attachToTarget",
-                    json!({ "targetId": user, "flatten": true }),
-                )
-                .await;
-            assert!(refused["error"].is_object());
-
-            a.call(
-                "Target.setAutoAttach",
-                json!({ "autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true }),
-            )
-            .await;
-            // A round trip lets the attach events arrive.
-            a.call("Browser.getVersion", json!({})).await;
-            let attached: Vec<&str> = a
-                .seen
-                .iter()
-                .filter(|m| m["method"] == "Target.attachedToTarget")
-                .filter_map(|m| m["params"]["targetInfo"]["targetId"].as_str())
-                .collect();
-            assert_eq!(attached, [mine.as_str()]);
-            let session = a
-                .seen
-                .iter()
-                .find(|m| m["method"] == "Target.attachedToTarget")
-                .and_then(|m| m["params"]["sessionId"].as_str())
-                .unwrap()
-                .to_string();
-            a.next += 1;
-            let id = a.next;
-            a.to.unbounded_send(
-                json!({
-                    "id": id,
-                    "sessionId": session,
-                    "method": "Runtime.evaluate",
-                    "params": { "expression": "1 + 1", "returnByValue": true },
-                })
-                .to_string(),
-            )
-            .unwrap();
-            loop {
-                let text = tokio::time::timeout(Duration::from_secs(10), a.from.next())
-                    .await
-                    .unwrap()
-                    .unwrap();
-                let message: Value = serde_json::from_str(&text).unwrap();
-                if message["id"] == json!(id) {
-                    assert_eq!(message["result"]["result"]["value"], 2);
-                    assert_eq!(message["sessionId"], json!(session));
-                    break;
-                }
-            }
-            let closed = b.call("Browser.close", json!({})).await;
-            assert!(closed["error"].is_object());
-        });
-        assert!(!host.exited());
-        host.shutdown(Duration::from_secs(5));
     }
 }

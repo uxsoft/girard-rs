@@ -43,13 +43,29 @@ modifier `0x0` (LINEAR), stride padded to a multiple of 64 pixels (800 px →
 3328 bytes), coded size equal to the view rect. LINEAR buffers can be imported
 on either GPU.
 
-| Flags | GPU | Result |
-|---|---|---|
-| `--use-gl=angle --use-angle=vulkan --enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE` | either render node | works (Chromium logs a harmless "wayland is not compatible with Vulkan" error) |
-| no GL flags (ANGLE GL) | AMD | works |
-| no GL flags, or `--use-angle=gl-egl` | NVIDIA | fails: "Unable to initialize SkSurface", no frames |
+The spike counted frames; building the presenter then checked their
+contents (a solid red page, read back from the dma-buf and after our copy):
 
-The runtime uses ANGLE on Vulkan with `--ozone-platform=wayland`.
+| Flags | Chromium's GPU | Frames |
+|---|---|---|
+| `--use-gl=angle --use-angle=vulkan --enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE` | either | arrive at full rate but are **empty** (all zero), even read 100 ms later |
+| none (ANGLE on GL) | AMD (Mesa) | **correct** |
+| none, or `--use-angle=gl-egl` | NVIDIA | none: "Unable to initialize SkSurface" |
+| `--use-angle=swiftshader` | – | none ("Unable to allocate frame") |
+
+So the runtime renders with ANGLE on GL on a Mesa GPU (`--render-node-override`):
+the compositor's GPU when it is Mesa's, else another Mesa GPU (here the AMD
+iGPU while the compositor runs on NVIDIA). The presenter imports those
+LINEAR buffers on the compositor's GPU, which works across GPUs. With no
+Mesa GPU, pages are painted on the CPU (`OnPaint`) and uploaded into the
+same subsurface. `GPUI_WEB_ANGLE` and `GPUI_WEB_RENDER_NODE` override the
+choice.
+
+On NVIDIA, a LINEAR dma-buf can't be a framebuffer attachment (texture or
+renderbuffer, any fourcc: `GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT`), so the
+copy samples CEF's buffer as a `GL_TEXTURE_EXTERNAL_OES` texture with
+nearest filtering and draws it texel for pixel into our own buffer (GBM,
+compositor-preferred modifier, which NVIDIA can render to).
 
 - **Frame rate:** `windowless_frame_rate` above 60 is honored (120 and 144 fps
   measured), so the presenter sets it to the output's refresh rate and needs no
@@ -62,6 +78,19 @@ The runtime uses ANGLE on Vulkan with `--ozone-platform=wayland`.
   (`zoom_level = ln(scale) / ln(1.2)`). Verified at 1.5: buffer 1200×900, CSS
   viewport 800×600, `devicePixelRatio` 1.5. Zoom must be re-applied after each
   navigation commits, and mouse coordinates are scaled to device pixels.
+
+## Found while building
+
+- **The message pump must tick while CEF runs, even with no browser.**
+  CEF sometimes asks for work once and then not again while it creates the
+  first browser; a pump that only ticks while browsers exist then stalls
+  before the first page exists.
+- **gpui-component's `Root` paints the theme background over the whole
+  window** (a root plugin's style). Apps clear it (`Root::style()`'s
+  background, which applies after the plugins) and let `HoleBackground`
+  paint the background instead.
+- **One process per cache directory.** CEF locks `root_cache_path`; a
+  second instance with the same directory fails `CefInitialize`.
 
 ## S5: DevTools for agents (`spike_cef_devtools`): works
 

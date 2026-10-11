@@ -147,11 +147,11 @@ pub struct Workspace {
     diff_viewers: HashMap<String, Entity<crate::canvas::diff_viewer::DiffViewer>>,
     /// Shells of open terminal tabs, by tab id; dropping one ends its shell.
     terminals: HashMap<String, canvas_panel::TerminalTab>,
-    /// Browser tabs on screen, by tab id; dropping one closes its page.
+    /// Views of browser tabs drawn so far, by tab id.
     browsers: HashMap<String, canvas_panel::BrowserTab>,
     /// Pages opened for browser tabs not drawn yet, by tab id: their scope
-    /// and target.
-    browser_targets: HashMap<String, (String, String)>,
+    /// and page.
+    browser_targets: HashMap<String, (String, Entity<gpui_web::WebView>)>,
     /// Lets project sessions and assistants list and message their peers.
     peers: Option<crate::peers::PeerServer>,
     /// Wake-up calls sessions scheduled for themselves.
@@ -202,9 +202,9 @@ impl Workspace {
                 this.assistants
                     .read(cx)
                     .sync_on_quit(std::time::Duration::from_secs(10));
-                // Browsers save their cookies as they quit.
+                // Pages save their cookies as they close.
                 crate::canvas::browser::hub::hub(cx).update(cx, |hub, _| {
-                    hub.shutdown_all(std::time::Duration::from_secs(3))
+                    hub.shutdown(std::time::Duration::from_secs(3))
                 });
                 async {}
             }),
@@ -284,8 +284,6 @@ impl Workspace {
         if let Some(peers) = &peers {
             Self::serve_browser_connections(peers, cx);
         }
-        crate::canvas::browser::hub::hub(cx)
-            .update(cx, |hub, _| hub.set_scale(window.scale_factor()));
 
         let board_orders = projects
             .iter()
@@ -478,10 +476,13 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_ticket_delete_reasons(cx);
         let theme = cx.theme().clone();
+        // The background leaves holes where web pages show through from
+        // under the window.
         let root = div()
             .size_full()
-            .bg(theme.background)
-            .text_color(theme.foreground);
+            .relative()
+            .text_color(theme.foreground)
+            .child(gpui_web::HoleBackground::new(theme.background));
         let banner = self.banner(cx).map(|(text, danger)| {
             h_flex()
                 .px_4()

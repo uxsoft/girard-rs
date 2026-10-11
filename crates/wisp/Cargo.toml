@@ -33,6 +33,8 @@ codex_harness.workspace = true
 copilot_harness.workspace = true
 providers.workspace = true
 gpui-kit = "0.7"
+# The canvas browser: Chromium (CEF) under the window.
+gpui_web.workspace = true
 # Same crate gpui-kit uses; enables syntax highlighting in Markdown code blocks.
 gpui-component = { version = "0.7", features = [
     "tree-sitter-bash",
@@ -67,9 +69,8 @@ alacritty_terminal = "0.26"
 chrono = { version = "0.4", features = ["serde"] }
 # Same major as GPUI's, for the window icon.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
-# The canvas browser: unpacking a downloaded Chrome for Testing, and talking
-# CDP over a websocket where pipes aren't used.
-zip = { version = "2", default-features = false, features = ["deflate"] }
+# The canvas browser's DevTools connection over a websocket where pipes
+# aren't used (Windows).
 tokio-tungstenite = "0.29"
 
 [target.'cfg(unix)'.dependencies]

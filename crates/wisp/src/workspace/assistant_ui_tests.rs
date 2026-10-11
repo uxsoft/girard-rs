@@ -953,17 +953,20 @@ fn terminal_preview() {
 }
 
 /// A browser tab in the canvas: a page loads, takes a click and typing, and
-/// shows in both appearances. Needs Vulkan and an installed browser.
+/// shows in both appearances. Needs Vulkan, and the wisp binary built (CEF
+/// runs its subprocesses from it): `cargo build -p wisp` first.
 #[test]
-#[ignore = "requires Vulkan and a Chromium-family browser; writes screenshots under target/browser-test"]
+#[ignore = "requires Vulkan and a built wisp binary; writes screenshots under target/browser-test"]
 fn browser_preview() {
     use crate::{canvas::CanvasTool, session::Session, store};
     use gpui_kit::{Keystroke, Modifiers};
-    if crate::canvas::browser::locate::find().is_none() {
-        eprintln!("no browser installed");
+    let target_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    let wisp = target_dir.join("debug/wisp");
+    if !wisp.exists() {
+        eprintln!("build the wisp binary first: {}", wisp.display());
         return;
     }
-    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/browser-test");
+    let output = target_dir.join("browser-test");
     std::fs::create_dir_all(&output).unwrap();
     let temp = tempfile::tempdir().unwrap();
     let _data = store::TestDataDir::new(temp.path().join("data"));
@@ -973,157 +976,179 @@ fn browser_preview() {
 <button style='display:block;width:200px;height:60px' onclick=\"document.title='clicked'\">Press</button>\
 <input style='display:block;width:200px;height:30px' oninput=\"document.title='typed '+this.value\">\
 <p>Hello from the canvas browser.</p>";
-    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
-        let mut cx = HeadlessAppContext::with_platform(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-            Arc::new(Assets),
-            gpui_kit::platform::current_headless_renderer,
+    // One app for both appearances: CEF starts once per process.
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+        crate::canvas::browser::init(cx);
+        gpui_web::init(
+            gpui_web::RuntimeOptions {
+                root_cache_dir: crate::canvas::browser::cef_dir(),
+                download_dir: None,
+                remote_debugging: gpui_web::RemoteDebugging::Off,
+                log_level: gpui_web::LogLevel::Warning,
+                log_file: None,
+                user_agent_product: None,
+                subprocess_path: Some(wisp.clone()),
+            },
+            cx,
         );
+    });
+    let mut workspace = None;
+    let handle = cx
+        .open_window(size(px(1240.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            view.update(cx, |w, cx| {
+                let mut record =
+                    store::SessionRecord::new(&project, store::SessionDefaults::default());
+                record.project_master = true;
+                record.title = "Master".into();
+                let session = cx.new(|cx| Session::new(record, cx));
+                w.sessions.push(session.clone());
+                w.active = Some(session);
+                w.settings.active_board = None;
+                w.settings.canvas_tabs.clear();
+                w.settings.canvas_open = true;
+                w.settings.canvas_width = Some(620.);
+                cx.notify();
+            });
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    let workspace = workspace.unwrap();
+    // The browser runs on real threads: give it wall-clock time.
+    let settle = |cx: &mut HeadlessAppContext, rounds: usize| {
+        for _ in 0..rounds {
+            std::thread::sleep(Duration::from_millis(100));
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.advance_clock(Duration::from_millis(100));
+        }
+    };
+    let view = |cx: &mut HeadlessAppContext| {
         cx.update(|cx| {
-            gpui_kit::init(cx);
-            design::init(cx);
-            Theme::change(mode, None, cx);
-            crate::canvas::browser::init(cx);
-        });
-        let mut workspace = None;
-        let handle = cx
-            .open_window(size(px(1240.), px(820.)), |window, cx| {
-                let view = cx.new(|cx| Workspace::new(window, cx));
-                view.update(cx, |w, cx| {
-                    let mut record =
-                        store::SessionRecord::new(&project, store::SessionDefaults::default());
-                    record.project_master = true;
-                    record.title = "Master".into();
-                    let session = cx.new(|cx| Session::new(record, cx));
-                    w.sessions.push(session.clone());
-                    w.active = Some(session);
-                    w.settings.active_board = None;
-                    w.settings.canvas_tabs.clear();
-                    w.settings.canvas_open = true;
-                    w.settings.canvas_width = Some(620.);
-                    cx.notify();
-                });
-                workspace = Some(view.clone());
-                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-            })
-            .unwrap();
-        let workspace = workspace.unwrap();
-        // The browser runs on real threads: give it wall-clock time.
-        let settle = |cx: &mut HeadlessAppContext, rounds: usize| {
-            for _ in 0..rounds {
-                std::thread::sleep(Duration::from_millis(100));
-                cx.run_until_parked();
-                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                    .unwrap();
-                cx.advance_clock(Duration::from_millis(100));
-            }
-        };
-        let view = |cx: &mut HeadlessAppContext| {
-            cx.update(|cx| {
-                workspace
-                    .read(cx)
-                    .browsers
-                    .values()
-                    .next()
-                    .expect("a browser tab is open")
-                    .view
-                    .clone()
-            })
-        };
-        let title = |cx: &mut HeadlessAppContext| {
-            let view = view(cx);
-            cx.update(|cx| view.read(cx).title().map(str::to_string))
-        };
-        let wait_for_title = |cx: &mut HeadlessAppContext, want: &str| {
-            for _ in 0..100 {
-                if title(cx).as_deref() == Some(want) {
-                    return;
-                }
-                settle(cx, 1);
-            }
-            panic!("title {:?}, wanted {want}", title(cx));
-        };
-
-        cx.update_window(handle.into(), |_, window, cx| {
-            window.render_frame(cx);
-            window.click("canvas-empty-Browser", cx);
-        })
-        .unwrap();
-        settle(&mut cx, 5);
-        let tabs = cx.update(|cx| workspace.read(cx).settings.canvas_tabs[&project.id].clone());
-        assert_eq!(tabs.active_tab().unwrap().tool, CanvasTool::Browser);
-
-        let browser = view(&mut cx);
-        cx.update_window(handle.into(), |_, window, cx| {
-            browser.update(cx, |view, cx| view.navigate(page.to_string(), window, cx))
-        })
-        .unwrap();
-        wait_for_title(&mut cx, "Start");
-        // Frames arrive once the tab is shown and sized.
-        settle(&mut cx, 20);
-        let origin = cx
-            .update(|cx| browser.read(cx).page_origin())
-            .expect("a frame is drawn");
-        let click = |cx: &mut HeadlessAppContext, x: f32, y: f32| {
-            let position = origin + gpui_kit::point(px(x), px(y));
-            cx.update_window(handle.into(), |_, window, cx| {
-                window.dispatch_event(
-                    gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
-                        button: gpui_kit::MouseButton::Left,
-                        position,
-                        modifiers: Modifiers::default(),
-                        click_count: 1,
-                        first_mouse: false,
-                    }),
-                    cx,
-                );
-                window.dispatch_event(
-                    gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
-                        button: gpui_kit::MouseButton::Left,
-                        position,
-                        modifiers: Modifiers::default(),
-                        click_count: 1,
-                    }),
-                    cx,
-                );
-            })
-            .unwrap();
-        };
-        click(&mut cx, 50., 30.);
-        wait_for_title(&mut cx, "clicked");
-        click(&mut cx, 50., 80.);
-        cx.update_window(handle.into(), |_, window, cx| {
-            for key in ["h", "i"] {
-                window.dispatch_keystroke(
-                    Keystroke {
-                        modifiers: Modifiers::default(),
-                        key: key.into(),
-                        key_char: Some(key.into()),
-                    },
-                    cx,
-                );
-            }
-        })
-        .unwrap();
-        wait_for_title(&mut cx, "typed hi");
-        settle(&mut cx, 10);
-        let url = cx.update(|cx| {
-            workspace.read(cx).settings.canvas_tabs[&project.id]
-                .active_tab()
-                .unwrap()
-                .url
+            workspace
+                .read(cx)
+                .browsers
+                .values()
+                .next()
+                .expect("a browser tab is open")
+                .view
                 .clone()
-        });
-        assert!(url.unwrap().starts_with("data:text/html"));
+        })
+    };
+    let title = |cx: &mut HeadlessAppContext| {
+        let view = view(cx);
+        cx.update(|cx| view.read(cx).title(cx))
+    };
+    let wait_for_title = |cx: &mut HeadlessAppContext, want: &str| {
+        for _ in 0..150 {
+            if title(cx).as_deref() == Some(want) {
+                return;
+            }
+            settle(cx, 1);
+        }
+        panic!("title {:?}, wanted {want}", title(cx));
+    };
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("canvas-empty-Browser", cx);
+    })
+    .unwrap();
+    settle(&mut cx, 5);
+    let tabs = cx.update(|cx| workspace.read(cx).settings.canvas_tabs[&project.id].clone());
+    assert_eq!(tabs.active_tab().unwrap().tool, CanvasTool::Browser);
+
+    let browser = view(&mut cx);
+    cx.update_window(handle.into(), |_, window, cx| {
+        browser.update(cx, |view, cx| view.navigate(page.to_string(), window, cx))
+    })
+    .unwrap();
+    wait_for_title(&mut cx, "Start");
+    settle(&mut cx, 20);
+    let origin = cx
+        .update(|cx| browser.read(cx).page_origin())
+        .expect("the page is laid out");
+    let click = |cx: &mut HeadlessAppContext, x: f32, y: f32| {
+        let position = origin + gpui_kit::point(px(x), px(y));
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.dispatch_event(
+                gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                    position,
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                    button: gpui_kit::MouseButton::Left,
+                    position,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                    button: gpui_kit::MouseButton::Left,
+                    position,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+    };
+    click(&mut cx, 50., 30.);
+    wait_for_title(&mut cx, "clicked");
+    click(&mut cx, 50., 80.);
+    settle(&mut cx, 3);
+    cx.update_window(handle.into(), |_, window, cx| {
+        for key in ["h", "i"] {
+            window.dispatch_keystroke(
+                Keystroke {
+                    modifiers: Modifiers::default(),
+                    key: key.into(),
+                    key_char: Some(key.into()),
+                },
+                cx,
+            );
+        }
+    })
+    .unwrap();
+    wait_for_title(&mut cx, "typed hi");
+    settle(&mut cx, 10);
+    let url = cx.update(|cx| {
+        workspace.read(cx).settings.canvas_tabs[&project.id]
+            .active_tab()
+            .unwrap()
+            .url
+            .clone()
+    });
+    assert!(url.unwrap().starts_with("data:text/html"));
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        cx.update(|cx| Theme::change(mode, None, cx));
+        settle(&mut cx, 10);
         cx.capture_screenshot(handle.into())
             .unwrap()
             .save(output.join(format!("browser-{appearance}.png")))
             .unwrap();
-        cx.update(|cx| {
-            crate::canvas::browser::hub::hub(cx)
-                .update(cx, |hub, _| hub.shutdown_all(Duration::from_secs(3)))
-        });
     }
+    cx.update(|cx| {
+        crate::canvas::browser::hub::hub(cx)
+            .update(cx, |hub, _| hub.shutdown(Duration::from_secs(3)))
+    });
 }
 
 /// A Markdown file shown in the canvas, in both appearances, before and after
