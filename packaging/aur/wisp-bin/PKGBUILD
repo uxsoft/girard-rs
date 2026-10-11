@@ -8,7 +8,9 @@ pkgdesc="Run coding agents side by side"
 arch=(x86_64)
 url="https://github.com/uxsoft/wisp"
 license=(Apache-2.0)
-depends=(git glibc gcc-libs openssl libxcb libxkbcommon libxkbcommon-x11 vulkan-icd-loader wayland fontconfig)
+# The second line is Chromium's (the canvas browser).
+depends=(git glibc gcc-libs openssl libxcb libxkbcommon libxkbcommon-x11 vulkan-icd-loader wayland fontconfig
+         nss alsa-lib at-spi2-core libcups libxcomposite libxdamage libxrandr libdrm mesa libglvnd pango cairo)
 optdepends=('nodejs: the Codex and Copilot CLIs')
 provides=(wisp)
 conflicts=(wisp wisp-git)

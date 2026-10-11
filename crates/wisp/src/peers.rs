@@ -2,25 +2,32 @@
 //! their project, message them, and work with the project's Kanban tickets,
 //! through which assistants see and message each other, and through which
 //! both show files in the canvas, keep Wisp's global skills, schedule
-//! wake-up calls and manage MCP servers.
+//! wake-up calls and manage MCP servers. It also carries the DevTools
+//! connections of the agents' browser tools to the canvas browser.
 //! Each session reaches it at its own URL,
 //! so a call always knows which session made it.
 
-use std::collections::BTreeSet;
-use std::sync::{Arc, RwLock};
+use std::collections::{BTreeSet, HashMap};
+use std::path::Path as FsPath;
+use std::sync::{Arc, OnceLock, RwLock};
 
 use agent_core::{McpServer, McpTransport};
 use anyhow::Result;
 use axum::{
     Router,
     body::Bytes,
-    extract::{Path, State},
+    extract::{
+        Path, State,
+        ws::{Message, WebSocketUpgrade},
+    },
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::post,
+    routing::{get, post},
 };
 use futures::channel::{mpsc, oneshot};
 use serde_json::{Value, json};
+
+use crate::canvas::browser::host::BrowserHost;
 
 use crate::kanban::Stage;
 
@@ -66,7 +73,15 @@ pub struct ToolGroup {
     pub tools: &'static [&'static str],
 }
 
-pub const TOOL_GROUPS: [ToolGroup; 7] = [
+/// The group of the agents' browser tools, which come from
+/// chrome-devtools-mcp rather than this server.
+pub const BROWSER_GROUP: &str = "browser";
+/// The chrome-devtools-mcp release agents get.
+pub const CHROME_DEVTOOLS_MCP: &str = "chrome-devtools-mcp@1.10.1";
+/// The browser tools' server name, as agents see it in tool names.
+pub const BROWSER_SERVER_NAME: &str = "browser";
+
+pub const TOOL_GROUPS: [ToolGroup; 8] = [
     ToolGroup {
         id: "intercom",
         name: "Agent Intercom",
@@ -96,6 +111,15 @@ Moving tickets stays with you.",
 viewer.",
         scopes: &[Scope::Project, Scope::Assistants],
         tools: &["open_markdown"],
+    },
+    ToolGroup {
+        id: BROWSER_GROUP,
+        name: "Browser",
+        description: "Give agents and assistants Chrome DevTools (chrome-devtools-mcp, needs \
+Node.js) in Wisp's built-in browser. Pages they open show in the canvas; they only see the tabs \
+they opened.",
+        scopes: &[Scope::Project, Scope::Assistants],
+        tools: &[],
     },
     ToolGroup {
         id: "skills",
@@ -141,7 +165,13 @@ fn enabled_now(disabled: &DisabledTools, scope: Scope) -> Vec<&'static str> {
     enabled_tools(&disabled.read().unwrap_or_else(|e| e.into_inner()), scope)
 }
 
-fn instructions(tools: &[&str]) -> String {
+/// Whether sessions get the browser tools: the group is on and Node.js's
+/// `npx` is there to run them.
+pub fn browser_tools_on(disabled: &BTreeSet<String>) -> bool {
+    !disabled.contains(BROWSER_GROUP) && crate::canvas::browser::npx().is_some()
+}
+
+fn instructions(tools: &[&str], browser: bool) -> String {
     let mut parts = Vec::new();
     let list = tools.contains(&"list_assistants");
     let send = tools.contains(&"send_assistant_message");
@@ -212,6 +242,13 @@ interrupting its turn if needed.",
 plan or document, in Wisp's canvas next to the conversation."
                 .into(),
         );
+    }
+    if browser {
+        parts.push(format!(
+            "Your `{BROWSER_SERVER_NAME}` MCP tools (Chrome DevTools) drive Wisp's built-in \
+browser: pages you open with new_page appear in the canvas next to the conversation, where the \
+user can see and use them. You only see pages you opened."
+        ));
     }
     let list = tools.contains(&"list_skills");
     let save = tools.contains(&"save_skill");
@@ -317,9 +354,23 @@ pub struct PeerRequest {
 
 pub type PeerSender = mpsc::UnboundedSender<PeerRequest>;
 
+/// An agent's browser tools connecting to the canvas browser of its
+/// session's scope; answered with that browser once it runs.
+pub struct BrowserConnect {
+    pub caller: String,
+    pub reply: oneshot::Sender<Result<Arc<BrowserHost>, String>>,
+}
+
+pub type BrowserSender = mpsc::UnboundedSender<BrowserConnect>;
+
+/// The bearer token of each session's DevTools connection, by session id.
+type CdpTokens = Arc<RwLock<HashMap<String, String>>>;
+
 pub struct PeerServer {
     pub base_url: String,
     secret: String,
+    browser: Arc<OnceLock<BrowserSender>>,
+    cdp_tokens: CdpTokens,
     _task: tokio::task::JoinHandle<()>,
 }
 
@@ -330,7 +381,15 @@ impl PeerServer {
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
         let secret = format!("zp-{}", uuid::Uuid::new_v4().simple());
-        let app = router(secret.clone(), tx, disabled);
+        let browser = Arc::new(OnceLock::new());
+        let cdp_tokens = CdpTokens::default();
+        let app = router(
+            secret.clone(),
+            tx,
+            disabled,
+            browser.clone(),
+            cdp_tokens.clone(),
+        );
         let task = crate::runtime::rt().spawn(async move {
             let result = match tokio::net::TcpListener::from_std(listener) {
                 Ok(listener) => axum::serve(listener, app).await,
@@ -344,8 +403,52 @@ impl PeerServer {
         Ok(Self {
             base_url: format!("http://{addr}"),
             secret,
+            browser,
+            cdp_tokens,
             _task: task,
         })
+    }
+
+    /// Where agents' browser tools ask for the canvas browser.
+    pub fn set_browser(&self, tx: BrowserSender) {
+        self.browser.set(tx).ok();
+    }
+
+    /// The chrome-devtools-mcp server handed to session `session_id`'s
+    /// harness, run with `npx` and connected to the canvas browser through
+    /// this server. Its token is on that process's command line, the only
+    /// way chrome-devtools-mcp takes headers; it reaches only the
+    /// session's own pages.
+    pub fn browser_mcp_server(&self, session_id: &str, npx: &FsPath) -> McpServer {
+        let token = self
+            .cdp_tokens
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(session_id.to_string())
+            .or_insert_with(|| format!("zp-cdp-{}", uuid::Uuid::new_v4().simple()))
+            .clone();
+        let endpoint = format!(
+            "{}/cdp/{session_id}",
+            self.base_url.replacen("http://", "ws://", 1)
+        );
+        McpServer {
+            name: BROWSER_SERVER_NAME.into(),
+            transport: McpTransport::Stdio {
+                command: npx.to_string_lossy().into_owned(),
+                args: vec![
+                    "-y".into(),
+                    CHROME_DEVTOOLS_MCP.into(),
+                    "--wsEndpoint".into(),
+                    endpoint,
+                    "--wsHeaders".into(),
+                    json!({ "Authorization": format!("Bearer {token}") }).to_string(),
+                    "--no-usage-statistics".into(),
+                    "--no-performance-crux".into(),
+                ],
+                env: vec![("CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS".into(), "1".into())],
+            },
+            tool_timeout_secs: None,
+        }
     }
 
     /// The MCP server handed to session `session_id`'s harness, offering
@@ -370,9 +473,17 @@ struct AppState {
     secret: String,
     tx: PeerSender,
     disabled: DisabledTools,
+    browser: Arc<OnceLock<BrowserSender>>,
+    cdp_tokens: CdpTokens,
 }
 
-fn router(secret: String, tx: PeerSender, disabled: DisabledTools) -> Router {
+fn router(
+    secret: String,
+    tx: PeerSender,
+    disabled: DisabledTools,
+    browser: Arc<OnceLock<BrowserSender>>,
+    cdp_tokens: CdpTokens,
+) -> Router {
     Router::new()
         .route(
             "/mcp/{session_id}",
@@ -382,11 +493,90 @@ fn router(secret: String, tx: PeerSender, disabled: DisabledTools) -> Router {
             "/mcp/assistant/{session_id}",
             post(assistant_mcp).get(not_allowed).delete(not_allowed),
         )
+        .route("/cdp/{session_id}", get(cdp_socket))
         .with_state(Arc::new(AppState {
             secret,
             tx,
             disabled,
+            browser,
+            cdp_tokens,
         }))
+}
+
+/// A session's browser tools connecting over the DevTools protocol; they
+/// reach the canvas browser through [`crate::canvas::browser::proxy`].
+async fn cdp_socket(
+    State(state): State<Arc<AppState>>,
+    Path(session_id): Path<String>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let token = state
+        .cdp_tokens
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&session_id)
+        .cloned();
+    let presented = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    if token.is_none() || presented != token.as_deref() {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if state
+        .disabled
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(BROWSER_GROUP)
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            "The Browser tools are turned off in Wisp settings.",
+        )
+            .into_response();
+    }
+    let Some(browser) = state.browser.get() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let (reply, answer) = oneshot::channel();
+    if browser
+        .unbounded_send(BrowserConnect {
+            caller: session_id.clone(),
+            reply,
+        })
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let host = match answer.await {
+        Ok(Ok(host)) => host,
+        Ok(Err(message)) => return (StatusCode::SERVICE_UNAVAILABLE, message).into_response(),
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    ws.on_upgrade(move |socket| async move {
+        use futures::{SinkExt as _, StreamExt as _};
+        let (mut sink, stream) = socket.split();
+        let incoming = stream
+            .take_while(|message| futures::future::ready(message.is_ok()))
+            .filter_map(|message| {
+                futures::future::ready(match message {
+                    Ok(Message::Text(text)) => Some(text.to_string()),
+                    Ok(Message::Binary(bytes)) => String::from_utf8(bytes.to_vec()).ok(),
+                    _ => None,
+                })
+            });
+        let (outgoing, mut to_client) = mpsc::unbounded::<String>();
+        let writer = tokio::spawn(async move {
+            while let Some(text) = to_client.next().await {
+                if sink.send(Message::Text(text.into())).await.is_err() {
+                    break;
+                }
+            }
+        });
+        crate::canvas::browser::proxy::run(host, session_id, Box::pin(incoming), outgoing).await;
+        writer.abort();
+    })
 }
 
 async fn not_allowed() -> StatusCode {
@@ -478,7 +668,10 @@ pub async fn handle_rpc(
                     "protocolVersion": version,
                     "capabilities": { "tools": {} },
                     "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
-                    "instructions": instructions(&enabled_now(disabled, scope)),
+                    "instructions": instructions(
+                        &enabled_now(disabled, scope),
+                        browser_tools_on(&disabled.read().unwrap_or_else(|e| e.into_inner())),
+                    ),
                 }),
             )
         }

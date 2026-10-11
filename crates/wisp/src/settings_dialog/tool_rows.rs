@@ -9,6 +9,7 @@ use crate::{
 impl SettingsDialog {
     pub(super) fn render_wisp_tools(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity().downgrade();
+        let browser_status = browser_status(cx);
         let accordion = TOOL_GROUPS.iter().enumerate().fold(
             // Separate cards rather than one card split by dividers.
             Accordion::new("wisp-tools")
@@ -62,6 +63,15 @@ impl SettingsDialog {
                                         )),
                                 ),
                         )
+                        // The browser tools come from chrome-devtools-mcp: what they need.
+                        .when(group.tools.is_empty(), |item| {
+                            item.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(browser_status.clone()),
+                            )
+                        })
                         .child(v_flex().gap_2().children(group.tools.iter().map(|tool| {
                             let tool = *tool;
                             let tool_on = wisp_tools::enabled(tool, cx);
@@ -122,4 +132,16 @@ impl SettingsDialog {
             .child(accordion)
             .into_any_element()
     }
+}
+
+/// Which browser the canvas runs and whether Node.js can run the agents'
+/// browser tools.
+fn browser_status(_cx: &mut App) -> SharedString {
+    let browser = format!("built-in Chromium {}", gpui_web::chromium_version());
+    let node = if crate::canvas::browser::npx().is_some() {
+        "npx found"
+    } else {
+        "npx not found, install Node.js"
+    };
+    format!("Browser: {browser} · Node.js: {node}").into()
 }

@@ -10,6 +10,11 @@ use std::path::Path;
 use super::*;
 use crate::canvas::{
     self, CanvasTab, CanvasTabs, CanvasTool,
+    browser::{
+        Owner,
+        hub::HubEvent,
+        view::{BrowserView, BrowserViewEvent, Open},
+    },
     diff_viewer::DiffViewer,
     markdown_viewer::MarkdownViewer,
     terminal::view::{TerminalEvent, TerminalView},
@@ -19,6 +24,12 @@ use crate::store::SessionRecord;
 /// A terminal tab's shell, alive while the tab is open in any scope.
 pub(super) struct TerminalTab {
     pub(super) view: Entity<TerminalView>,
+    _events: Subscription,
+}
+
+/// A browser tab's view, alive while the tab is open in any scope.
+pub(super) struct BrowserTab {
+    pub(super) view: Entity<BrowserView>,
     _events: Subscription,
 }
 
@@ -146,7 +157,7 @@ impl Workspace {
         if tabs.tabs.is_empty() {
             self.settings.canvas_tabs.remove(&scope);
         }
-        self.drop_closed_viewers();
+        self.drop_closed_viewers(cx);
         self.save_settings();
         cx.notify();
     }
@@ -162,6 +173,20 @@ impl Workspace {
                     None => tabs.add(tool),
                 };
             });
+            return;
+        }
+        if tool == CanvasTool::Browser {
+            let Some(scope) = self.canvas_scope(cx) else {
+                return;
+            };
+            let mut id = None;
+            self.update_canvas_tabs(cx, |tabs| {
+                id = Some(tabs.add_browser("about:blank".into(), None, true))
+            });
+            if let Some(id) = id {
+                let view = self.browser_view(&id, &scope, window, cx);
+                view.update(cx, |view, cx| view.focus_url(window, cx));
+            }
             return;
         }
         if tool != CanvasTool::Terminal {
@@ -198,7 +223,7 @@ impl Workspace {
                 self.settings.canvas_tabs.remove(&scope);
             }
         }
-        self.drop_closed_viewers();
+        self.drop_closed_viewers(cx);
         self.save_settings();
         cx.notify();
     }
@@ -237,12 +262,159 @@ impl Workspace {
         view
     }
 
-    /// Forgets the canvas tabs of a removed project, assistant or session.
-    pub(super) fn forget_canvas_tabs(&mut self, scope: &str) {
+    /// The view of browser tab `id` in `scope`, opening its page when it
+    /// has none yet.
+    fn browser_view(
+        &mut self,
+        id: &str,
+        scope: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<BrowserView> {
+        if let Some(tab) = self.browsers.get(id) {
+            return tab.view.clone();
+        }
+        let tab = self
+            .settings
+            .canvas_tabs
+            .get(scope)
+            .and_then(|tabs| tabs.tabs.iter().find(|t| t.id == id))
+            .cloned();
+        let owner = tab.as_ref().and_then(|t| t.owner.clone());
+        let owner_label = owner.as_ref().map(|owner| {
+            self.sessions
+                .iter()
+                .find(|s| s.read(cx).id() == owner)
+                .map(|s| SharedString::from(s.read(cx).record.title.clone()))
+                .unwrap_or_else(|| "an agent".into())
+        });
+        let open = match self.browser_targets.remove(id) {
+            Some((_, page)) => Open::Page(page),
+            None => Open::Url(
+                tab.and_then(|t| t.url)
+                    .unwrap_or_else(|| "about:blank".into()),
+            ),
+        };
+        let scope = scope.to_string();
+        let view =
+            cx.new(|cx| BrowserView::new(scope.clone(), owner, owner_label, open, window, cx));
+        let tab_id = id.to_string();
+        let events = cx.subscribe(&view, move |this, view, event: &BrowserViewEvent, cx| {
+            let BrowserViewEvent::Changed = event;
+            let url = view.read(cx).url().to_string();
+            if let Some(tab) = this
+                .settings
+                .canvas_tabs
+                .get_mut(&scope)
+                .and_then(|tabs| tabs.tabs.iter_mut().find(|t| t.id == tab_id))
+                && !url.is_empty()
+                && tab.url.as_deref() != Some(url.as_str())
+            {
+                tab.url = Some(url);
+                this.save_settings();
+            }
+            cx.notify();
+        });
+        self.browsers.insert(
+            id.to_string(),
+            BrowserTab {
+                view: view.clone(),
+                _events: events,
+            },
+        );
+        view
+    }
+
+    /// The tab showing `page`, drawn or not.
+    fn tab_of_page(&self, page: EntityId, cx: &App) -> Option<String> {
+        self.browsers
+            .iter()
+            .find(|(_, tab)| tab.view.read(cx).page().entity_id() == page)
+            .map(|(id, _)| id.clone())
+            .or_else(|| {
+                self.browser_targets
+                    .iter()
+                    .find(|(_, (_, p))| p.entity_id() == page)
+                    .map(|(id, _)| id.clone())
+            })
+    }
+
+    /// Adds a tab for a page that appeared without one, or closes the tab of
+    /// a page that closed.
+    pub(super) fn browser_hub_event(
+        &mut self,
+        event: &HubEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            HubEvent::Opened {
+                scope,
+                page,
+                url,
+                owner,
+            } => {
+                self.add_browser_tab(scope.clone(), page.clone(), url.clone(), owner.clone(), cx);
+            }
+            HubEvent::Closed { page } => {
+                if let Some(id) = self.tab_of_page(*page, cx) {
+                    self.close_canvas_tab(&id, cx);
+                }
+            }
+            HubEvent::Downloaded { name } => {
+                window.push_notification(format!("Downloaded {name} to your Downloads folder"), cx);
+            }
+            HubEvent::AgentOpen(request) => {
+                if let Some(request) = request.borrow_mut().take() {
+                    self.agent_open_page(request, cx);
+                }
+            }
+        }
+    }
+
+    /// Shows the open `page` in a new tab of `scope`, and the canvas when
+    /// that scope is on screen.
+    pub(super) fn add_browser_tab(
+        &mut self,
+        scope: String,
+        page: Entity<gpui_web::WebView>,
+        url: String,
+        owner: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self
+            .settings
+            .canvas_tabs
+            .entry(scope.clone())
+            .or_default()
+            .add_browser(url, owner, true);
+        self.browser_targets.insert(id, (scope.clone(), page));
+        if self.canvas_scope(cx).as_deref() == Some(scope.as_str()) {
+            self.settings.canvas_open = true;
+        }
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// Opens a page in `scope` for `owner` (an agent session, or the user).
+    pub(super) fn open_page(
+        &mut self,
+        scope: &str,
+        url: &str,
+        owner: Owner,
+        cx: &mut Context<Self>,
+    ) -> Entity<gpui_web::WebView> {
+        crate::canvas::browser::hub::hub(cx).update(cx, |hub, cx| hub.open(scope, url, owner, cx))
+    }
+
+    /// Forgets the canvas tabs of a removed project, assistant or session,
+    /// and its browser with its profile.
+    pub(super) fn forget_canvas_tabs(&mut self, scope: &str, cx: &mut App) {
         if self.settings.canvas_tabs.remove(scope).is_some() {
-            self.drop_closed_viewers();
+            self.drop_closed_viewers(cx);
             self.save_settings();
         }
+        crate::canvas::browser::hub::hub(cx).update(cx, |hub, cx| hub.forget(scope, cx));
     }
 
     /// Shows `path` in a Markdown tab of `scope`, reusing one already showing
@@ -269,7 +441,7 @@ impl Workspace {
     }
 
     /// Drops the viewers and shells of tabs no longer open in any scope.
-    fn drop_closed_viewers(&mut self) {
+    fn drop_closed_viewers(&mut self, cx: &mut App) {
         let tabs = &self.settings.canvas_tabs;
         let open = |id: &String| {
             tabs.values()
@@ -278,10 +450,34 @@ impl Workspace {
         self.markdown_viewers.retain(|id, _| open(id));
         self.diff_viewers.retain(|id, _| open(id));
         self.terminals.retain(|id, _| open(id));
+        // Closing a tab closes its page.
+        let mut closing = Vec::new();
+        self.browsers.retain(|id, tab| {
+            let keep = open(id);
+            if !keep {
+                closing.push(tab.view.read(cx).page().clone());
+            }
+            keep
+        });
+        self.browser_targets.retain(|id, (_, page)| {
+            let keep = open(id);
+            if !keep {
+                closing.push(page.clone());
+            }
+            keep
+        });
+        for page in closing {
+            page.read(cx).close();
+        }
     }
 
     /// What the active tab shows.
-    fn canvas_body(&mut self, tab: &CanvasTab, cx: &mut Context<Self>) -> AnyElement {
+    fn canvas_body(
+        &mut self,
+        tab: &CanvasTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         match (&tab.tool, &tab.path) {
             (CanvasTool::Markdown, Some(path)) => {
                 let viewer = self
@@ -304,6 +500,12 @@ impl Workspace {
             (CanvasTool::Terminal, cwd) => self
                 .terminal_view(&tab.id, cwd.as_deref(), cx)
                 .into_any_element(),
+            (CanvasTool::Browser, _) => match self.canvas_scope(cx) {
+                Some(scope) => self
+                    .browser_view(&tab.id, &scope, window, cx)
+                    .into_any_element(),
+                None => canvas::placeholder(CanvasTool::Browser, cx),
+            },
             (tool, _) => canvas::placeholder(*tool, cx),
         }
     }
@@ -351,7 +553,11 @@ impl Workspace {
             })
     }
 
-    pub(super) fn render_canvas(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_canvas(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if !self.settings.canvas_open {
             return None;
         }
@@ -380,23 +586,35 @@ impl Workspace {
             .selected_index(selected)
             .children(tabs.tabs.iter().map(|tab| {
                 let id = tab.id.clone();
-                // Terminals show the title their shell sets.
-                let title = (tab.tool == CanvasTool::Terminal).then(|| {
-                    self.terminals
+                // Terminals show the title their shell sets, pages theirs.
+                let title = match tab.tool {
+                    CanvasTool::Terminal => Some(
+                        self.terminals
+                            .get(&tab.id)
+                            .and_then(|t| t.view.read(cx).title().map(SharedString::from))
+                            .unwrap_or_else(|| tab.tool.label().into()),
+                    ),
+                    CanvasTool::Browser => self
+                        .browsers
                         .get(&tab.id)
-                        .and_then(|t| t.view.read(cx).title().map(SharedString::from))
-                        .unwrap_or_else(|| tab.tool.label().into())
-                });
+                        .and_then(|t| t.view.read(cx).title(cx).map(SharedString::from)),
+                    _ => None,
+                };
                 let label = h_flex().gap_1p5().child(tab.tool.icon().small()).child(
                     div()
                         .max_w(px(160.))
                         .truncate()
                         .child(title.unwrap_or_else(|| tab.label())),
                 );
+                let tip = tab
+                    .path
+                    .as_ref()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .or_else(|| tab.url.clone().filter(|url| url != "about:blank"));
                 Tab::new()
-                    .child(match &tab.path {
+                    .child(match tip {
                         Some(path) => {
-                            let path = SharedString::from(path.to_string_lossy().into_owned());
+                            let path = SharedString::from(path);
                             label
                                 .id(SharedString::from(format!("canvas-tab-label-{id}")))
                                 .tooltip(move |window, cx| {
@@ -429,7 +647,7 @@ impl Workspace {
 
         let body =
             match active {
-                Some(tab) => self.canvas_body(&tab, cx),
+                Some(tab) => self.canvas_body(&tab, window, cx),
                 None => v_flex()
                     .flex_1()
                     .items_center()
@@ -465,7 +683,8 @@ impl Workspace {
                 .w(px(self.canvas_width()))
                 .h_full()
                 .flex_shrink_0()
-                .bg(theme.background)
+                // No background: the window's (HoleBackground) shows here,
+                // except where a page shows through.
                 .child(header)
                 .child(body)
                 .child(self.canvas_resize_handle(cx))
