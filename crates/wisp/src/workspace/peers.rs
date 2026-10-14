@@ -88,6 +88,13 @@ impl Workspace {
         }
         match call {
             PeerCall::Mcp(call) => self.mcp_call(&caller_session, call, cx),
+            PeerCall::WebSearch { query, max_results } => {
+                PeerReply::Later(crate::search_tool::search_call(
+                    crate::search_tool::provider(cx),
+                    query,
+                    max_results,
+                ))
+            }
             call => PeerReply::Now(self.peer_call_now(&caller_session, caller, scope, call, cx)),
         }
     }

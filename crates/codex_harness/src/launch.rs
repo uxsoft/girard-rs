@@ -80,6 +80,9 @@ pub(super) fn command(
             config.push(format!("{p}.base_url={}", toml_str(base_url)));
             config.push(format!("{p}.env_key={}", toml_str(GATEWAY_KEY_ENV)));
             config.push(format!("{p}.wire_api=\"responses\""));
+            // Gateway upstreams don't run OpenAI's server-side search; agents
+            // search with Wisp's `web_search` tool instead.
+            config.push("web_search=\"disabled\"".into());
             if req.effort.is_some() {
                 config.push(format!(
                     "{p}.http_headers={{\"x-wisp-explicit-effort\"=\"true\"}}"
@@ -96,4 +99,46 @@ pub(super) fn command(
     cmd.current_dir(&req.cwd);
     cmd.envs(req.env.iter().cloned()).envs(cmd_env);
     Ok((cmd, model_provider))
+}
+
+#[cfg(test)]
+mod launch_tests {
+    use super::*;
+
+    fn args(binding: Binding) -> Vec<String> {
+        let req = SpawnRequest {
+            effort: None,
+            default_effort: None,
+            cwd: PathBuf::from("."),
+            model: None,
+            mode: String::new(),
+            resume: None,
+            binding,
+            runtime_dir: PathBuf::from("."),
+            env: Vec::new(),
+            mcp_servers: Vec::new(),
+        };
+        let (cmd, _) = command(PathBuf::from("codex"), &req).unwrap();
+        cmd.as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn gateway_sessions_turn_off_web_search() {
+        let gateway = args(Binding::Endpoint {
+            base_url: "http://127.0.0.1:1/p/copilot/v1".into(),
+            api_key: "key".into(),
+            wire: WireApi::Responses,
+            small_model: None,
+            provider_name: "GitHub Copilot".into(),
+        });
+        assert!(gateway.iter().any(|a| a == "web_search=\"disabled\""));
+        assert!(
+            !args(Binding::Native)
+                .iter()
+                .any(|a| a.starts_with("web_search"))
+        );
+    }
 }
