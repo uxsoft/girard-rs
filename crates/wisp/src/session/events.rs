@@ -136,13 +136,23 @@ impl Session {
         // Harnesses connect to MCP servers once per process; init repeats
         // every turn, so each failure is reported once.
         for (name, why) in mcp_problems {
-            if self.mcp_reported.insert(name.clone()) {
-                self.notice(
+            if !self.mcp_reported.insert(name.clone()) {
+                continue;
+            }
+            match self.mcp_oauth.get(&name).cloned() {
+                Some(server) => self.sign_in_notice(
+                    format!(
+                        "MCP server {name} is unavailable: {why}. If its sign-in expired, sign \
+in again; the session restarts to load it."
+                    ),
+                    server,
+                ),
+                None => self.notice(
                     NoticeKind::Error,
                     format!(
                         "MCP server {name} is unavailable: {why}. Run /restart once it's reachable."
                     ),
-                );
+                ),
             }
         }
         // The harness may refuse or override the requested mode

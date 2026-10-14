@@ -1,6 +1,7 @@
 //! The card for an agent's MCP request: a server to add, change or remove,
-//! or secret values to enter. Secret values are typed into masked inputs
-//! here and leave only with the user's answer, on their way to the keychain.
+//! secret values to enter, or a server to sign in to. Secret values are
+//! typed into masked inputs here and leave only with the user's answer, on
+//! their way to the keychain.
 
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::{
@@ -32,6 +33,7 @@ pub enum McpAction {
     Update,
     Delete,
     Secrets,
+    SignIn,
 }
 
 /// One changed field of an update, as text.
@@ -64,6 +66,9 @@ pub struct McpRequestView {
     /// Those of `secrets` that already have a stored value.
     #[serde(default)]
     pub stored: Vec<String>,
+    /// Whether the user signs in to it with OAuth, after the change.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub oauth: bool,
     #[serde(default)]
     pub reason: Option<String>,
 }
@@ -79,6 +84,7 @@ impl McpRequestView {
             McpAction::Update => format!("Change MCP server {}?", self.name),
             McpAction::Delete => format!("Remove MCP server {}?", self.name),
             McpAction::Secrets => format!("Enter secrets for {}", self.name),
+            McpAction::SignIn => format!("Sign in to {}?", self.name),
         }
     }
 
@@ -182,8 +188,14 @@ impl McpCard {
     }
 
     fn decided_label(&self, decision: Decision) -> &'static str {
-        let secrets = self.view.as_ref().map(|v| v.action) == Some(McpAction::Secrets);
+        let action = self.view.as_ref().map(|v| v.action);
+        let secrets = action == Some(McpAction::Secrets);
+        let sign_in = action == Some(McpAction::SignIn);
         match decision {
+            Decision::Allowed | Decision::AllowedAlways if sign_in => {
+                "Sign-in opened in your browser"
+            }
+            Decision::Denied if sign_in => "Dismissed",
             Decision::Allowed | Decision::AllowedAlways if secrets => "Saved",
             Decision::Allowed | Decision::AllowedAlways => "Allowed",
             Decision::Denied if secrets => "Dismissed",
@@ -210,13 +222,14 @@ impl Render for McpCard {
                 .into_any_element();
         };
         let secrets = view.action == McpAction::Secrets;
+        let sign_in = view.action == McpAction::SignIn;
         let header = h_flex()
             .gap_2()
             .child(icon_tile(
-                if secrets {
-                    IconName::EyeOff
-                } else {
-                    IconName::Network
+                match view.action {
+                    McpAction::Secrets => IconName::EyeOff,
+                    McpAction::SignIn => IconName::ExternalLink,
+                    _ => IconName::Network,
                 },
                 &brand,
             ))
@@ -262,6 +275,16 @@ impl Render for McpCard {
                         .child("Its stored secret values are deleted from the keychain too."),
                 )
             })
+            .when(view.oauth && !sign_in, |d| {
+                d.child(muted("Signs in with OAuth in your browser.".into()))
+            })
+            .when(sign_in, |d| {
+                d.child(muted(
+                    "Wisp opens your browser to sign in and keeps the tokens in the system \
+keychain. The agent never sees them."
+                        .into(),
+                ))
+            })
             .when_some(view.reason.clone(), |d, reason| {
                 d.child(div().text_sm().child(SelectableText::new(
                     SharedString::from(format!("mcp-reason-{key}")),
@@ -300,6 +323,8 @@ impl Render for McpCard {
         }
         let (allow, deny) = if secrets {
             ("Save", "Dismiss")
+        } else if sign_in {
+            ("Sign in", "Dismiss")
         } else {
             ("Allow", "Deny")
         };
@@ -354,6 +379,7 @@ mod tests {
             }],
             secrets: vec!["GITHUB_TOKEN".into()],
             stored: Vec::new(),
+            oauth: false,
             reason: None,
         };
         let value = view.to_value();

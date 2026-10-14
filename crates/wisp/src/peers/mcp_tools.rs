@@ -1,6 +1,7 @@
 //! The MCP Servers tools: agents list, add, change, remove and test MCP
-//! servers, and ask the user for their secret values. Changes and secrets
-//! wait for the user in a card; values never come back to the agent.
+//! servers, and ask the user for their secret values or to sign in to them.
+//! Changes, secrets and sign-ins wait for the user in a card; values and
+//! tokens never come back to the agent.
 
 use serde_json::{Value, json};
 
@@ -13,6 +14,7 @@ pub const TOOLS: &[&str] = &[
     "update_mcp_server",
     "delete_mcp_server",
     "request_mcp_secrets",
+    "request_mcp_sign_in",
     "test_mcp_server",
 ];
 
@@ -49,6 +51,10 @@ pub enum McpCall {
         names: Vec<String>,
         reason: Option<String>,
     },
+    RequestSignIn {
+        id: String,
+        reason: Option<String>,
+    },
     Test {
         id: String,
     },
@@ -64,6 +70,8 @@ pub struct McpChange {
     pub url: Option<String>,
     /// Env vars (stdio) or headers (HTTP) whose values are secret.
     pub secret_names: Option<Vec<String>>,
+    /// Whether the user signs in to it with OAuth (HTTP only).
+    pub oauth: Option<bool>,
     pub enabled: Option<bool>,
     /// Why the agent wants the change, shown to the user.
     pub reason: Option<String>,
@@ -74,7 +82,9 @@ delete_mcp_server and test_mcp_server to set up and debug MCP servers; the user 
 change in Wisp. Never ask for secret values such as API keys or tokens in the conversation, and \
 never put them in arguments, files or messages: name them in secret_names and use \
 request_mcp_secrets, so the user enters them privately and they go straight to the system \
-keychain. You never see the values.";
+keychain. You never see the values. A remote server that answers 401 without an API key may use \
+OAuth (Atlassian's https://mcp.atlassian.com/v1/mcp does, for instance): set oauth on it and use \
+request_mcp_sign_in, so the user signs in in their browser; Wisp keeps and refreshes the tokens.";
 
 pub fn description(name: &str) -> &'static str {
     match name {
@@ -89,9 +99,9 @@ pub fn description(name: &str) -> &'static str {
     never see them. Waits for the user's answer. Its tools reach you from your next turn."
         }
         "update_mcp_server" => {
-            "Change an MCP server's name, command, arguments, URL, secret names or whether it \
-    is enabled. The user approves the change in Wisp and can enter values for new secret names. \
-    Waits for the user's answer."
+            "Change an MCP server's name, command, arguments, URL, secret names, whether it \
+    signs in with OAuth or whether it is enabled. The user approves the change in Wisp and can \
+    enter values for new secret names. Waits for the user's answer."
         }
         "delete_mcp_server" => {
             "Remove an MCP server and its stored secret values, once the user approves. Waits \
@@ -101,6 +111,12 @@ pub fn description(name: &str) -> &'static str {
             "Ask the user to enter secret values (API keys, tokens, ...) for an MCP server. \
     They type them into Wisp, which stores them in the system keychain; you only learn which \
     ones were set. Waits for the user's answer."
+        }
+        "request_mcp_sign_in" => {
+            "Ask the user to sign in to a remote MCP server that uses OAuth (one with oauth \
+    set). Wisp opens their browser to sign in and keeps the tokens in the system keychain; you \
+    never see them. Waits until the user has signed in, dismissed it, or given up. The server's \
+    tools reach you from your next turn."
         }
         "test_mcp_server" => {
             "Start an MCP server with its secret values and list its tools, to check that it \
@@ -138,6 +154,11 @@ pub fn input_schema(name: &str) -> Value {
                 "description": "Its arguments (stdio).",
             },
             "url": { "type": "string", "description": "The server's URL (http)." },
+            "oauth": {
+                "type": "boolean",
+                "description": "Whether the user signs in to it with OAuth in their browser \
+        (http only). Then ask them with request_mcp_sign_in.",
+            },
             "secret_names": secret_names.clone(),
             "reason": reason.clone(),
         });
@@ -185,6 +206,11 @@ pub fn input_schema(name: &str) -> Value {
                 },
                 "reason": reason,
             },
+            "required": ["id"],
+        }),
+        "request_mcp_sign_in" => json!({
+            "type": "object",
+            "properties": { "id": id, "reason": reason },
             "required": ["id"],
         }),
         "test_mcp_server" => json!({
@@ -237,6 +263,7 @@ pub fn parse(name: &str, args: &Value) -> Result<McpCall, String> {
                 args: arguments,
                 url,
                 secret_names,
+                oauth,
                 enabled,
                 reason: _,
             } = &change;
@@ -246,6 +273,7 @@ pub fn parse(name: &str, args: &Value) -> Result<McpCall, String> {
                 && arguments.is_none()
                 && url.is_none()
                 && secret_names.is_none()
+                && oauth.is_none()
                 && enabled.is_none()
             {
                 return Err("Give at least one field to change.".into());
@@ -259,6 +287,10 @@ pub fn parse(name: &str, args: &Value) -> Result<McpCall, String> {
         "request_mcp_secrets" => Ok(McpCall::RequestSecrets {
             id: id_arg(args)?,
             names: names_arg(args, "names")?.unwrap_or_default(),
+            reason: text_arg(args, "reason", MAX_REASON_CHARS)?,
+        }),
+        "request_mcp_sign_in" => Ok(McpCall::RequestSignIn {
+            id: id_arg(args)?,
             reason: text_arg(args, "reason", MAX_REASON_CHARS)?,
         }),
         "test_mcp_server" => Ok(McpCall::Test { id: id_arg(args)? }),
@@ -305,11 +337,13 @@ fn change(args: &Value) -> Result<McpChange, String> {
         }
         Some(_) => return Err("`args` must be a list of text.".into()),
     };
-    let enabled = match args.get("enabled") {
-        None | Some(Value::Null) => None,
-        Some(Value::Bool(on)) => Some(*on),
-        Some(_) => return Err("`enabled` must be true or false.".into()),
+    let flag = |key: &str| match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(on)) => Ok(Some(*on)),
+        Some(_) => Err(format!("`{key}` must be true or false.")),
     };
+    let enabled = flag("enabled")?;
+    let oauth = flag("oauth")?;
     Ok(McpChange {
         name: text_arg(args, "name", MAX_NAME_CHARS)?,
         kind,
@@ -317,6 +351,7 @@ fn change(args: &Value) -> Result<McpChange, String> {
         args: arguments,
         url,
         secret_names: names_arg(args, "secret_names")?,
+        oauth,
         enabled,
         reason: text_arg(args, "reason", MAX_REASON_CHARS)?,
     })
