@@ -183,6 +183,7 @@ impl Session {
             Some(ChatItem::Notice {
                 kind: NoticeKind::Error,
                 text,
+                ..
             }) => Some(text.clone()),
             _ => None,
         }

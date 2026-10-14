@@ -135,6 +135,7 @@ async fn answers_mcp_lifecycle_and_tool_listing() {
             "update_mcp_server",
             "delete_mcp_server",
             "request_mcp_secrets",
+            "request_mcp_sign_in",
             "test_mcp_server",
         ]
     );
@@ -285,6 +286,7 @@ async fn leaves_out_disabled_tool_groups() {
             "update_mcp_server",
             "delete_mcp_server",
             "request_mcp_secrets",
+            "request_mcp_sign_in",
             "test_mcp_server",
         ]
     );
@@ -478,6 +480,7 @@ async fn assistants_get_only_their_own_tools() {
             "update_mcp_server",
             "delete_mcp_server",
             "request_mcp_secrets",
+            "request_mcp_sign_in",
             "test_mcp_server",
         ]
     );
@@ -561,6 +564,7 @@ async fn assistant_intercom_turns_off_apart_from_project_tools() {
             "update_mcp_server",
             "delete_mcp_server",
             "request_mcp_secrets",
+            "request_mcp_sign_in",
             "test_mcp_server",
         ]
     );
@@ -573,7 +577,7 @@ async fn assistant_intercom_turns_off_apart_from_project_tools() {
     )
     .await
     .unwrap();
-    assert_eq!(tool_names(&project_list).len(), 17);
+    assert_eq!(tool_names(&project_list).len(), 18);
     let refused = handle_rpc(
         call(3, "tools/call", json!({ "name": "list_assistants" })),
         "a1",
@@ -999,8 +1003,55 @@ async fn parses_and_checks_mcp_calls() {
     )
     .await;
     assert!(secrets.get("isError").is_none(), "{secrets}");
+    let jira = call_tool(
+        "create_mcp_server",
+        json!({ "name": "Jira", "kind": "http", "url": "https://mcp.atlassian.com/v1/mcp",
+                "oauth": true }),
+        Scope::Project,
+        &tx,
+    )
+    .await;
+    assert_eq!(
+        forwarded(&jira),
+        format!(
+            "{:?}",
+            McpCall::Create {
+                id: None,
+                change: McpChange {
+                    name: Some("Jira".into()),
+                    kind: Some(crate::mcp::McpKind::Http),
+                    url: Some("https://mcp.atlassian.com/v1/mcp".into()),
+                    oauth: Some(true),
+                    ..Default::default()
+                },
+            }
+        )
+    );
+    let sign_in = call_tool(
+        "request_mcp_sign_in",
+        json!({ "id": "jira", "reason": "To read tickets." }),
+        Scope::Project,
+        &tx,
+    )
+    .await;
+    assert_eq!(
+        forwarded(&sign_in),
+        format!(
+            "{:?}",
+            McpCall::RequestSignIn {
+                id: "jira".into(),
+                reason: Some("To read tickets.".into()),
+            }
+        )
+    );
 
     for (name, args, error) in [
+        ("request_mcp_sign_in", json!({}), "`id`"),
+        (
+            "update_mcp_server",
+            json!({ "id": "x", "oauth": "yes" }),
+            "true or false",
+        ),
         (
             "create_mcp_server",
             json!({ "name": "x" }),

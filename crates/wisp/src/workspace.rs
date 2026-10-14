@@ -414,6 +414,7 @@ impl Workspace {
                         allow,
                         values,
                     } => this.mcp_decided(request_id, *allow, values.clone(), cx),
+                    SessionEvent::McpSignIn { server } => this.notice_sign_in(session, server, cx),
                     SessionEvent::SendQueued => match this.spawn_context(session, cx) {
                         Ok(ctx) => {
                             this.mark_assistant_busy(session, true, cx);

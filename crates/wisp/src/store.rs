@@ -115,7 +115,17 @@ pub enum ChatItem {
     Notice {
         kind: NoticeKind,
         text: String,
+        /// Something the user can do about it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<NoticeAction>,
     },
+}
+
+/// A button on a notice.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NoticeAction {
+    /// Sign in to the OAuth MCP server with this id.
+    McpSignIn { server: String },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
