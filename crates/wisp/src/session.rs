@@ -18,8 +18,10 @@ use gpui_kit::*;
 use serde_json::Value;
 
 use crate::{
-    harnesses, runtime,
-    store::{self, ChatItem, ChatPresentation, Decision, NoticeKind, SessionRecord},
+    harnesses,
+    mcp::McpSkip,
+    runtime,
+    store::{self, ChatItem, ChatPresentation, Decision, NoticeAction, NoticeKind, SessionRecord},
 };
 
 /// Everything needed to launch the session's harness against its provider.
@@ -31,7 +33,7 @@ pub struct SpawnContext {
     pub env: Vec<(String, String)>,
     pub mcp_servers: Vec<McpServer>,
     /// MCP servers left out, shown in the transcript when the harness starts.
-    pub mcp_skipped: Vec<String>,
+    pub mcp_skipped: Vec<McpSkip>,
     /// Repository-backed identity, instructions, skill and memory discovery.
     pub agent_context: Option<String>,
 }
@@ -78,6 +80,10 @@ pub enum SessionEvent {
         request_id: String,
         allow: bool,
         values: Vec<(String, String)>,
+    },
+    /// The user asked to sign in to OAuth MCP server `server` from a notice.
+    McpSignIn {
+        server: String,
     },
 }
 
@@ -147,6 +153,9 @@ pub struct Session {
     got_init: bool,
     /// MCP servers already reported unavailable by the running process.
     mcp_reported: HashSet<String>,
+    /// The running process's OAuth MCP servers: their id by the name the
+    /// harness knows them by.
+    mcp_oauth: HashMap<String, String>,
     last_error: Option<String>,
     /// First item of the dispatched turn, excluding previously saved history.
     turn_start: Option<usize>,
@@ -218,6 +227,7 @@ impl Session {
             killing: false,
             got_init: false,
             mcp_reported: HashSet::new(),
+            mcp_oauth: HashMap::new(),
             last_error: None,
             turn_start: None,
             streaming_text: None,
@@ -463,7 +473,25 @@ impl Session {
     }
 
     fn notice(&mut self, kind: NoticeKind, text: String) {
-        self.push(ChatItem::Notice { kind, text });
+        self.push(ChatItem::Notice {
+            kind,
+            text,
+            action: None,
+        });
+    }
+
+    /// An error notice with a button to sign in to OAuth MCP server `server`.
+    fn sign_in_notice(&mut self, text: String, server: String) {
+        self.push(ChatItem::Notice {
+            kind: NoticeKind::Error,
+            text,
+            action: Some(NoticeAction::McpSignIn { server }),
+        });
+    }
+
+    /// The notice's Sign in button: the workspace signs in.
+    pub fn request_mcp_sign_in(&mut self, server: String, cx: &mut Context<Self>) {
+        cx.emit(SessionEvent::McpSignIn { server });
     }
 
     fn push(&mut self, item: ChatItem) -> usize {

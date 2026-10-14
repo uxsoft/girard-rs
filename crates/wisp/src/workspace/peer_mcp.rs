@@ -1,8 +1,8 @@
 //! Answers the MCP Servers tools. Project sessions manage the servers every
 //! session gets; assistants manage their own and only see the inherited
-//! ones. Every change and every secret value waits for the user in a card
-//! in the caller's chat; the agent learns the outcome and secret names,
-//! never the values.
+//! ones. Every change, secret value and sign-in waits for the user in a
+//! card in the caller's chat; the agent learns the outcome and secret names,
+//! never the values or tokens.
 
 use std::collections::BTreeMap;
 
@@ -46,6 +46,10 @@ enum PlannedChange {
         id: String,
         names: Vec<String>,
     },
+    /// Signing in to OAuth server `id`.
+    SignIn {
+        id: String,
+    },
 }
 
 /// How a new server got its id.
@@ -86,6 +90,7 @@ impl Workspace {
             McpCall::RequestSecrets { id, names, reason } => {
                 secrets_request(&scope, &id, names, reason, cx)
             }
+            McpCall::RequestSignIn { id, reason } => sign_in_request(&scope, &id, reason, cx),
         };
         match request {
             Ok((view, change)) => self.ask_user(caller, &scope, view, change, cx),
@@ -203,7 +208,10 @@ impl Workspace {
             change,
             reply,
         } = pending;
-        let secrets = matches!(change, PlannedChange::Secrets { .. });
+        let secrets = matches!(
+            change,
+            PlannedChange::Secrets { .. } | PlannedChange::SignIn { .. }
+        );
         if !allow {
             let status = if secrets { "dismissed" } else { "denied" };
             reply.send(Ok(json!({ "status": status }))).ok();
@@ -211,6 +219,29 @@ impl Workspace {
         }
         let mut values: BTreeMap<String, String> = values.into_iter().collect();
         let (id, draft, enable) = match change {
+            PlannedChange::SignIn { id } => {
+                // An assistant may sign in to a global server it inherits.
+                let hub = if hub.read(cx).server(&id).is_some() {
+                    hub
+                } else {
+                    self.mcp.clone()
+                };
+                let task = self.mcp_sign_in(session, hub, id.clone(), cx);
+                cx.spawn(async move |_, _| {
+                    let answer = match task.await {
+                        Ok(()) => json!({
+                            "status": "signed_in",
+                            "id": id,
+                            "note": "Your session restarts after this turn to load the change; \
+                        the server's tools reach you from your next turn.",
+                        }),
+                        Err(error) => json!({ "status": "failed", "id": id, "error": error }),
+                    };
+                    reply.send(Ok(answer)).ok();
+                })
+                .detach();
+                return;
+            }
             PlannedChange::Delete { id } => {
                 hub.update(cx, |h, cx| h.remove(&id, cx));
                 self.mcp_changed(&session, global, cx);
@@ -305,6 +336,59 @@ tools reach you from your next turn."
         .detach();
     }
 
+    /// The Sign in button of a notice in `session`'s transcript.
+    pub(super) fn notice_sign_in(
+        &mut self,
+        session: &Entity<Session>,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let hub = match self.mcp_scope(session, cx) {
+            Ok(scope) => find(&scope, id, cx).map(|(hub, _)| hub),
+            Err(_) => None,
+        };
+        let Some(hub) = hub else {
+            session.update(cx, |s, cx| s.info(no_such_server(id), cx));
+            return;
+        };
+        self.mcp_sign_in(session.downgrade(), hub, id.to_string(), cx)
+            .detach();
+    }
+
+    /// Signs in to OAuth server `id` of `hub` for `session`, telling it how
+    /// that went and restarting it to load the server.
+    fn mcp_sign_in(
+        &mut self,
+        session: WeakEntity<Session>,
+        hub: Entity<McpHub>,
+        id: String,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), String>> {
+        let name = hub
+            .read(cx)
+            .server(&id)
+            .map_or_else(|| id.clone(), |s| s.name.clone());
+        session
+            .update(cx, |s, cx| {
+                s.info(format!("Sign in to {name} in your browser."), cx)
+            })
+            .ok();
+        let task = hub.update(cx, |h, cx| h.sign_in(&id, cx));
+        cx.spawn(async move |_, cx| {
+            let result = task.await.map_err(|err| format!("{err:#}"));
+            session
+                .update(cx, |s, cx| match &result {
+                    Ok(()) => {
+                        s.info(format!("Signed in to {name}."), cx);
+                        s.configuration_changed(cx);
+                    }
+                    Err(err) => s.info(format!("Couldn't sign in to {name}: {err}"), cx),
+                })
+                .ok();
+            result
+        })
+    }
+
     /// Restarts the caller's harness after its turn, so it loads the
     /// change. Assistants restart on their own when their servers change.
     fn mcp_changed(&self, session: &WeakEntity<Session>, global: bool, cx: &mut Context<Self>) {
@@ -325,6 +409,12 @@ tools reach you from your next turn."
             return PeerReply::Now(Err(
                 "Its secret values are still loading from the keychain. Try again shortly.".into(),
             ));
+        }
+        if hub.read(cx).server(id).is_some_and(|s| s.oauth) && !hub.read(cx).signed_in(id) {
+            return PeerReply::Now(Ok(json!({
+                "ok": false,
+                "error": "Nobody is signed in to it. Ask the user with request_mcp_sign_in.",
+            })));
         }
         let (_, missing) = secret_names(hub.read(cx), id);
         if !missing.is_empty() {
@@ -428,6 +518,10 @@ fn server_entry(s: &McpServerConfig, hub: &McpHub, source: &str, editable: bool)
         "source": source,
         "editable": editable,
     });
+    if s.oauth {
+        entry["oauth"] = true.into();
+        entry["signed_in"] = hub.signed_in(&s.id).into();
+    }
     match s.kind {
         McpKind::Stdio => {
             entry["command"] = s.command.clone().into();
@@ -473,11 +567,17 @@ fn apply(mut config: McpServerConfig, change: &McpChange) -> McpServerConfig {
     if let Some(names) = &change.secret_names {
         config.value_names = names.clone();
     }
+    if let Some(oauth) = change.oauth {
+        config.oauth = oauth;
+    }
     if let Some(enabled) = change.enabled {
         config.enabled = enabled;
     }
     match config.kind {
-        McpKind::Stdio => config.url.clear(),
+        McpKind::Stdio => {
+            config.url.clear();
+            config.oauth = false;
+        }
         McpKind::Http => {
             config.command.clear();
             config.args.clear();
@@ -514,6 +614,7 @@ fn view(
         changes: Vec::new(),
         secrets,
         stored,
+        oauth: config.oauth,
         reason,
     }
 }
@@ -531,6 +632,7 @@ fn create_request(scope: &McpScope, id: Option<String>, change: McpChange, cx: &
         args: Vec::new(),
         url: String::new(),
         value_names: Vec::new(),
+        oauth: false,
     };
     let mut config = apply(blank, &change);
     let create = match id {
@@ -622,6 +724,7 @@ fn changes(before: &McpServerConfig, after: &McpServerConfig) -> Vec<FieldChange
         McpKind::Http => c.url.clone(),
     };
     let on = |c: &McpServerConfig| if c.enabled { "on" } else { "off" }.to_string();
+    let sign_in = |c: &McpServerConfig| if c.oauth { "OAuth" } else { "—" }.to_string();
     [
         ("Name", before.name.clone(), after.name.clone()),
         (
@@ -643,6 +746,7 @@ fn changes(before: &McpServerConfig, after: &McpServerConfig) -> Vec<FieldChange
             before.value_names.join(", "),
             after.value_names.join(", "),
         ),
+        ("Sign-in", sign_in(before), sign_in(after)),
         ("Enabled", on(before), on(after)),
     ]
     .into_iter()
@@ -716,6 +820,36 @@ with update_mcp_server.",
     ))
 }
 
+fn sign_in_request(scope: &McpScope, id: &str, reason: Option<String>, cx: &App) -> Request {
+    let config = match find(scope, id, cx) {
+        Some((hub, _)) => hub
+            .read(cx)
+            .server(id)
+            .cloned()
+            .ok_or_else(|| no_such_server(id))?,
+        None => return Err(no_such_server(id)),
+    };
+    if config.kind != McpKind::Http {
+        return Err(format!(
+            "{id} is a local command; only remote (http) servers sign in with OAuth."
+        ));
+    }
+    if !config.oauth {
+        return Err(format!(
+            "{id} doesn't sign in with OAuth. Turn it on with update_mcp_server's oauth first."
+        ));
+    }
+    let view = view(
+        scope,
+        McpAction::SignIn,
+        &config,
+        Vec::new(),
+        Vec::new(),
+        reason,
+    );
+    Ok((view, PlannedChange::SignIn { id: config.id }))
+}
+
 /// The settings form's draft for `config`, with the values the user typed;
 /// names without one keep their stored value.
 fn draft(config: &McpServerConfig, values: &mut BTreeMap<String, String>) -> McpDraft {
@@ -730,6 +864,7 @@ fn draft(config: &McpServerConfig, values: &mut BTreeMap<String, String>) -> Mcp
             .iter()
             .map(|name| (name.clone(), values.remove(name)))
             .collect(),
+        oauth: config.oauth,
     }
 }
 
@@ -747,6 +882,7 @@ mod tests {
             args: vec!["-y".into(), "github".into()],
             url: String::new(),
             value_names: vec!["GITHUB_TOKEN".into()],
+            oauth: false,
         }
     }
 

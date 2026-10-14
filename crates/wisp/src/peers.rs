@@ -3,7 +3,8 @@
 //! through which assistants see and message each other, and through which
 //! both show files in the canvas, keep Wisp's global skills, schedule
 //! wake-up calls and manage MCP servers. It also carries the DevTools
-//! connections of the agents' browser tools to the canvas browser.
+//! connections of the agents' browser tools to the canvas browser, and
+//! their requests to OAuth MCP servers ([`crate::mcp_oauth`]).
 //! Each session reaches it at its own URL,
 //! so a call always knows which session made it.
 
@@ -389,7 +390,9 @@ impl PeerServer {
             disabled,
             browser.clone(),
             cdp_tokens.clone(),
-        );
+        )
+        .merge(crate::mcp_oauth::proxy().router());
+        crate::mcp_oauth::proxy().start(format!("http://{addr}"), secret.clone());
         let task = crate::runtime::rt().spawn(async move {
             let result = match tokio::net::TcpListener::from_std(listener) {
                 Ok(listener) => axum::serve(listener, app).await,

@@ -141,6 +141,7 @@ fn card_and_notice_text_is_selectable(cx: &mut TestAppContext) {
     record.items.push(ChatItem::Notice {
         kind: NoticeKind::Info,
         text: "A notice worth copying".into(),
+        action: None,
     });
     record.items.push(ChatItem::Permission {
         request_id: "1".into(),
