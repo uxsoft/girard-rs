@@ -1,0 +1,24 @@
+{
+  "searchParameters": { "q": "rust axum", "type": "search", "num": 10, "engine": "google" },
+  "answerBox": {
+    "title": "Rust Programming Language",
+    "link": "https://www.rust-lang.org/",
+    "snippet": "Rust is a fast, reliable and productive programming language."
+  },
+  "organic": [
+    {
+      "title": "axum - Rust - Docs.rs",
+      "link": "https://docs.rs/axum/latest/axum/",
+      "snippet": "axum is an HTTP routing and request-handling library that focuses on ergonomics and modularity.",
+      "position": 1
+    },
+    {
+      "title": "tokio-rs/axum: HTTP routing and request-handling library",
+      "link": "https://github.com/tokio-rs/axum",
+      "snippet": "Ergonomic and modular web framework built with Tokio, Tower, and Hyper.",
+      "date": "Jul 1, 2026",
+      "position": 2
+    }
+  ],
+  "relatedSearches": [{ "query": "axum vs actix" }]
+}

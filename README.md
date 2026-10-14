@@ -88,7 +88,7 @@ A **provider** is where models come from; a **harness** is the agent CLI that do
 - The composer lists only harnesses that are installed and have a connected provider, and only models from those providers. The last harness and model used become the defaults for new sessions. The harness is fixed once a session has messages; the model can still change.
 - Attach pictures and files to a message by pasting them, dropping them on the composer, or clicking **+** next to the pickers. Pictures are sent for the model to see (converted to PNG and scaled to at most 2000 px when needed, and kept under `images/` in the app data directory). Other files and folders are listed by path at the end of the prompt, for the agent to read with its own tools.
 
-Secrets live in the system keychain (macOS Keychain, Windows Credential Manager, the Secret Service on Linux): the GitHub token under `dev.uxsoft.wisp.github`, endpoint API keys under `dev.uxsoft.wisp.provider.<id>`, and MCP environment variable and header values under `dev.uxsoft.wisp.mcp.<id>` (`mcp.json` only holds their names). Entries saved under the old `dev.zedpilot.*` names are moved to the new ones the first time they are read. Subscription sign-ins are owned by the CLIs themselves.
+Secrets live in the system keychain (macOS Keychain, Windows Credential Manager, the Secret Service on Linux): the GitHub token under `dev.uxsoft.wisp.github`, endpoint API keys under `dev.uxsoft.wisp.provider.<id>`, MCP environment variable and header values under `dev.uxsoft.wisp.mcp.<id>` (`mcp.json` only holds their names), and the Serper search key under `dev.uxsoft.wisp.web_search.serper`. Entries saved under the old `dev.zedpilot.*` names are moved to the new ones the first time they are read. Subscription sign-ins are owned by the CLIs themselves.
 
 Secrets reach the harnesses through the process environment or stdin, never the command line: Claude Code gets an `--mcp-config` file of `${ZP_MCP_…}` references it expands from its environment, Codex gets `-c` overrides naming variables (`env_vars`, `env_http_headers`), and Copilot CLI gets the servers over ACP. Because the values sit in the harness's environment, an agent's shell tool can still read them. Keep that in mind for agents you don't trust.
 
@@ -97,6 +97,17 @@ Secrets reach the harnesses through the process environment or stdin, never the 
 With **Browser** on (Settings → Wisp tools), every project session and assistant also gets Google's [chrome-devtools-mcp](https://github.com/ChromeDevTools/chrome-devtools-mcp) as the `browser` MCP server, connected to the canvas browser of its project (or assistant). It needs Node.js: Wisp runs it with `npx` (`WISP_NPX_PATH` overrides), and Settings shows whether the browser and `npx` were found. Agents open pages with `new_page`, which appear as canvas tabs marked with a bot icon, and inspect and drive them with the DevTools tools: snapshots, clicks and typing, scripts, console and network logs, screenshots, emulation and performance traces. An agent sees only the pages it opened, and popups those pages open; your own tabs and other sessions' stay hidden from it, and it can't close the browser. When an agent first connects, Wisp reopens its saved tabs, or opens a blank one. Usage statistics and CrUX lookups are turned off.
 
 chrome-devtools-mcp connects to Wisp through a per-session token that it only accepts on its command line, so other processes of your user can read it there. It reaches only that session's pages, and changes every time Wisp starts.
+
+### Web search
+
+With **Web Search** on (Settings → Wisp tools), every project session and assistant gets the `wisp` MCP tool `web_search`. It takes a query and an optional `max_results` (1–20, 10 by default) and returns the top results' titles, URLs and snippets; agents read pages with their own fetch tool or the browser tools. The group's settings pick where searches go:
+
+| Provider | Needs |
+|---|---|
+| DuckDuckGo (default) | Nothing. Wisp reads DuckDuckGo's HTML results page, which may turn searches away for a while when it suspects a bot; the agent is then told to try again or switch providers. |
+| Serper (Google) | An API key from [serper.dev](https://serper.dev), entered in the group's settings and kept in the keychain under `dev.uxsoft.wisp.web_search.serper`. |
+
+The tool matters most for sessions on GitHub Copilot or an OpenAI-compatible endpoint. Claude Code's WebSearch and Codex's `web_search` ask the API to search server-side, which those upstreams don't do, so Wisp starts Claude Code there with `--disallowedTools=WebSearch` and Codex with `web_search="disabled"`. With a Claude or ChatGPT subscription, the harnesses keep their own search as well.
 
 ### MCP OAuth sign-in
 
@@ -153,6 +164,7 @@ flowchart LR
 | `claude_harness` | Drives `claude -p` in stream-json mode: permission prompts over the control protocol, interrupt / set-model / set-mode. |
 | `codex_harness` | Drives `codex app-server` (JSON-RPC). |
 | `copilot_harness` | Drives `copilot --acp` (Agent Client Protocol). |
+| `web_search` | The search providers behind the `web_search` tool: DuckDuckGo's HTML page and Serper's API. |
 | `wisp` | The GPUI application, including `ProviderHub` (provider status and the gateway) and the settings dialog. |
 
 Through the gateway, Claude Code is configured with a private `--settings` file (so a user's own `~/.claude/settings.json`, e.g. Bedrock config, can't override it) and the `ANTHROPIC_DEFAULT_*_MODEL` variables. Codex gets a `model_provider` override. Each harness is spawned with a per-session gateway key.
