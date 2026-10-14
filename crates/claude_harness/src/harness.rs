@@ -50,6 +50,9 @@ impl Harness for ClaudeHarness {
             anyhow::anyhow!("Claude Code not found. Install it or set WISP_CLAUDE_PATH.")
         })?;
         let mut settings_env: BTreeMap<String, String> = req.env.iter().cloned().collect();
+        // The small model, when it isn't the session's: Claude Code's
+        // helper requests (WebFetch's summaries) go to it.
+        let mut small = None;
         let proxy = match &req.binding {
             Binding::Native => {
                 // A Claude subscription: don't let a global Bedrock/Vertex
@@ -74,13 +77,24 @@ impl Harness for ClaudeHarness {
                     bail!("Claude Code only speaks the Anthropic Messages API");
                 }
                 settings_env.extend(model_env(req.model.as_deref(), small_model.as_deref()));
+                small = small_model
+                    .clone()
+                    .filter(|s| Some(s) != req.model.as_ref());
                 Some(ProxyEndpoint {
                     base_url: base_url.clone(),
                     secret: api_key.clone(),
                 })
             }
         };
-        let extra_args = effort_settings(req.effort.as_deref(), proxy.is_some(), &mut settings_env);
+        let mut extra_args = effort_settings(
+            req.effort.as_deref(),
+            proxy.is_some(),
+            small.as_deref(),
+            &mut settings_env,
+        );
+        if proxy.is_some() {
+            extra_args.extend(gateway_args());
+        }
         let (process, events) = ClaudeProcess::spawn(SpawnOptions {
             claude_path,
             cwd: req.cwd,
@@ -97,10 +111,22 @@ impl Harness for ClaudeHarness {
     }
 }
 
+/// Arguments for sessions on Wisp's gateway. Claude Code's WebSearch asks
+/// the API to run Anthropic's server-side search, which no gateway upstream
+/// offers; agents search with Wisp's `web_search` tool instead. One
+/// argument, so the variadic option can't take any that follow.
+fn gateway_args() -> [String; 1] {
+    ["--disallowedTools=WebSearch".into()]
+}
+
 /// Session-only launch settings. Auto clears a previous Wisp effort on resume.
+/// Through the gateway, the chosen effort is marked explicit so it isn't
+/// dropped silently, except on requests for `small_model`, which the user
+/// didn't pick an effort for.
 fn effort_settings(
     effort: Option<&str>,
     gateway: bool,
+    small_model: Option<&str>,
     env: &mut BTreeMap<String, String>,
 ) -> Vec<String> {
     if effort.is_some() && gateway {
@@ -109,6 +135,9 @@ fn effort_settings(
             headers.push('\n');
         }
         headers.push_str("x-wisp-explicit-effort: true");
+        if let Some(small) = small_model {
+            headers.push_str(&format!("\nx-wisp-small-model: {small}"));
+        }
     }
     env.insert(
         "CLAUDE_CODE_EFFORT_LEVEL".into(),
@@ -172,6 +201,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gateway_sessions_leave_out_web_search() {
+        assert_eq!(gateway_args(), ["--disallowedTools=WebSearch"]);
+    }
+
+    #[test]
     fn defaults_to_auto_mode() {
         assert_eq!(ClaudeHarness.default_mode(), "auto");
         assert_eq!(ClaudeHarness.normalize_mode("bogus"), "manual");
@@ -188,7 +222,7 @@ mod effort_tests {
             "x-existing: value".into(),
         )]);
         assert_eq!(
-            effort_settings(Some("max"), true, &mut env),
+            effort_settings(Some("max"), true, None, &mut env),
             ["--effort", "max"]
         );
         assert_eq!(env["CLAUDE_CODE_EFFORT_LEVEL"], "max");
@@ -196,13 +230,19 @@ mod effort_tests {
             env["ANTHROPIC_CUSTOM_HEADERS"],
             "x-existing: value\nx-wisp-explicit-effort: true"
         );
+        let mut small = BTreeMap::new();
+        effort_settings(Some("high"), true, Some("claude-haiku-4.5"), &mut small);
+        assert_eq!(
+            small["ANTHROPIC_CUSTOM_HEADERS"],
+            "x-wisp-explicit-effort: true\nx-wisp-small-model: claude-haiku-4.5"
+        );
         // Each resumed process builds fresh per-process settings, never user settings.
         let mut resumed = BTreeMap::new();
-        assert!(effort_settings(None, true, &mut resumed).is_empty());
+        assert!(effort_settings(None, true, Some("claude-haiku-4.5"), &mut resumed).is_empty());
         assert_eq!(resumed["CLAUDE_CODE_EFFORT_LEVEL"], "auto");
         assert!(!resumed.contains_key("ANTHROPIC_CUSTOM_HEADERS"));
         let mut native = BTreeMap::new();
-        effort_settings(Some("low"), false, &mut native);
+        effort_settings(Some("low"), false, None, &mut native);
         assert!(!native.contains_key("ANTHROPIC_CUSTOM_HEADERS"));
     }
 }

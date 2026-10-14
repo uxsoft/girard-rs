@@ -335,3 +335,64 @@ async fn in_flight_old_registration_cannot_poison_replacement() {
     send_temperature(&gateway.anthropic_base("provider"), &gateway.secret).await;
     assert_eq!(replacement.requests.lock().unwrap()[0]["temperature"], 0.7);
 }
+
+#[test]
+fn explicit_effort_binds_only_the_session_model() {
+    let mut headers = HeaderMap::new();
+    assert!(!explicit_effort(
+        &headers,
+        "claude-opus-5.5",
+        "claude-opus-5.5"
+    ));
+    headers.insert("x-wisp-explicit-effort", HeaderValue::from_static("true"));
+    assert!(explicit_effort(
+        &headers,
+        "claude-opus-5.5",
+        "claude-opus-5.5"
+    ));
+    headers.insert(
+        "x-wisp-small-model",
+        HeaderValue::from_static("claude-haiku-4.5"),
+    );
+    assert!(explicit_effort(
+        &headers,
+        "claude-opus-5.5",
+        "claude-opus-5.5"
+    ));
+    assert!(!explicit_effort(
+        &headers,
+        "claude-haiku-4.5",
+        "claude-haiku-4.5"
+    ));
+    // Matched before or after mapping to a Copilot id.
+    assert!(!explicit_effort(
+        &headers,
+        "claude-haiku-4-5-20251001",
+        "claude-haiku-4.5"
+    ));
+}
+
+#[test]
+fn drops_web_search_tools_copilot_rejects() {
+    let mut req = json!({"tools": [
+        {"type": "function", "name": "shell"},
+        {"type": "web_search", "external_web_access": true},
+        {"type": "web_search_preview"},
+    ]});
+    assert!(repair_openai_request(
+        &mut req,
+        "The use of the web search tool is not supported."
+    ));
+    assert_eq!(req["tools"], json!([{"type": "function", "name": "shell"}]));
+    assert!(!repair_openai_request(
+        &mut req,
+        "The use of the web search tool is not supported."
+    ));
+    // Not an effort change, so an explicit effort doesn't block it.
+    let mut req = json!({"reasoning": {"effort": "high"}, "tools": [{"type": "web_search"}]});
+    assert!(repair_openai_with_effort(
+        &mut req,
+        "The use of the web search tool is not supported.",
+        true
+    ));
+}

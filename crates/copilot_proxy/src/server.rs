@@ -190,9 +190,7 @@ async fn messages(
     if let Some(beta) = headers.get("anthropic-beta") {
         up = up.header("anthropic-beta", beta.clone());
     }
-    let explicit_effort = headers
-        .get("x-wisp-explicit-effort")
-        .is_some_and(|v| v == "true");
+    let explicit_effort = explicit_effort(&headers, &requested, &model);
     sanitize_messages_request(&mut req);
     let known = registration
         .learned_fixes
@@ -417,6 +415,7 @@ const UNSUPPORTED_FIELDS: &[&str] = &["safeguards"];
 
 mod prepare;
 use prepare::authorized;
+use prepare::explicit_effort;
 use prepare::initiator;
 use prepare::prepare;
 pub(crate) use prepare::resolve_model;

@@ -81,8 +81,10 @@ pub const BROWSER_GROUP: &str = "browser";
 pub const CHROME_DEVTOOLS_MCP: &str = "chrome-devtools-mcp@1.10.1";
 /// The browser tools' server name, as agents see it in tool names.
 pub const BROWSER_SERVER_NAME: &str = "browser";
+/// The web search group, whose settings also pick the search provider.
+pub const SEARCH_GROUP: &str = "search";
 
-pub const TOOL_GROUPS: [ToolGroup; 8] = [
+pub const TOOL_GROUPS: [ToolGroup; 9] = [
     ToolGroup {
         id: "intercom",
         name: "Agent Intercom",
@@ -121,6 +123,15 @@ Node.js) in Wisp's built-in browser. Pages they open show in the canvas; they on
 they opened.",
         scopes: &[Scope::Project, Scope::Assistants],
         tools: &[],
+    },
+    ToolGroup {
+        id: SEARCH_GROUP,
+        name: "Web Search",
+        description: "Let agents and assistants search the web through DuckDuckGo or Serper \
+(Google). Sessions on GitHub Copilot or an OpenAI-compatible endpoint rely on it, since their \
+harness's own web search doesn't work there.",
+        scopes: &[Scope::Project, Scope::Assistants],
+        tools: &["web_search"],
     },
     ToolGroup {
         id: "skills",
@@ -251,6 +262,9 @@ browser: pages you open with new_page appear in the canvas next to the conversat
 user can see and use them. You only see pages you opened."
         ));
     }
+    if tools.contains(&"web_search") {
+        parts.push("Use web_search to search the web for current information and sources.".into());
+    }
     let list = tools.contains(&"list_skills");
     let save = tools.contains(&"save_skill");
     if list || save {
@@ -339,6 +353,11 @@ pub enum PeerCall {
     ListWakeups,
     CancelWakeup {
         id: String,
+    },
+    /// Searches the web with the provider chosen in settings.
+    WebSearch {
+        query: String,
+        max_results: usize,
     },
     /// One of the MCP Servers tools, for the caller's own MCP servers.
     Mcp(McpCall),
@@ -768,6 +787,10 @@ pub fn tool_description(name: &str) -> &'static str {
     are due and your note, with the current time."
         }
         "cancel_wakeup" => "Cancel a wake-up call you scheduled, by its id from list_wakeups.",
+        "web_search" => {
+            "Search the web. Returns titles, URLs and snippets of the top results; read \
+    promising pages with your fetch tool or the browser."
+        }
         _ => mcp_tools::description(name),
     }
 }
@@ -872,6 +895,22 @@ fn tool_definition(name: &str) -> Value {
                 },
             },
             "required": ["message"],
+        }),
+        "web_search" => json!({
+            "type": "object",
+            "properties": {
+                "query": { "type": "string", "description": "What to search for." },
+                "max_results": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": web_search::MAX_RESULTS,
+                    "description": format!(
+                        "How many results to return; {} when left out.",
+                        web_search::DEFAULT_RESULTS
+                    ),
+                },
+            },
+            "required": ["query"],
         }),
         "cancel_wakeup" => json!({
             "type": "object",
@@ -1014,6 +1053,17 @@ fn parse_call(name: &str, args: &Value) -> Result<PeerCall, String> {
         "cancel_wakeup" => Ok(PeerCall::CancelWakeup {
             id: text_arg(args, "id", 100)?
                 .ok_or("`id` needs a wake-up call id from list_wakeups.")?,
+        }),
+        "web_search" => Ok(PeerCall::WebSearch {
+            query: text_arg(args, "query", 1000)?.ok_or("`query` is required.")?,
+            max_results: match args.get("max_results") {
+                None | Some(Value::Null) => web_search::DEFAULT_RESULTS,
+                Some(value) => value
+                    .as_u64()
+                    .ok_or("`max_results` must be a whole number.")?
+                    .clamp(1, web_search::MAX_RESULTS as u64)
+                    as usize,
+            },
         }),
         _ => mcp_tools::parse(name, args).map(PeerCall::Mcp),
     }

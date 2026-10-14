@@ -107,6 +107,16 @@ pub(super) fn responses_initiator(req: &Value) -> &'static str {
     }
 }
 
+/// Whether the client marked its reasoning effort as the user's explicit
+/// choice for this request, so repairs must not drop it. Claude Code's
+/// requests to its small model (WebFetch's summaries) carry the session's
+/// effort too, though nobody chose one for that model.
+pub(super) fn explicit_effort(headers: &HeaderMap, requested: &str, model: &str) -> bool {
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    header("x-wisp-explicit-effort") == Some("true")
+        && !header("x-wisp-small-model").is_some_and(|small| small == requested || small == model)
+}
+
 /// Maps whatever model id Claude Code sends (Anthropic-style ids such as
 /// `claude-sonnet-4-5-20250929`, aliases, or Copilot ids) to a Copilot model id.
 pub(crate) fn resolve_model(requested: &str, models: &[Model]) -> Option<String> {

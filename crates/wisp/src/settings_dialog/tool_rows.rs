@@ -2,7 +2,7 @@ use gpui_kit::component::{accordion::Accordion, switch::Switch};
 
 use super::*;
 use crate::{
-    peers::{TOOL_GROUPS, tool_description},
+    peers::{SEARCH_GROUP, TOOL_GROUPS, tool_description},
     wisp_tools,
 };
 
@@ -71,6 +71,9 @@ impl SettingsDialog {
                                     .text_color(theme.muted_foreground)
                                     .child(browser_status.clone()),
                             )
+                        })
+                        .when(id == SEARCH_GROUP, |item| {
+                            item.child(self.render_search_settings(theme, cx))
                         })
                         .child(v_flex().gap_2().children(group.tools.iter().map(|tool| {
                             let tool = *tool;

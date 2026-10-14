@@ -32,6 +32,7 @@ mod plan_text;
 mod provider_hub;
 mod question_card;
 mod runtime;
+mod search_tool;
 mod send_button;
 mod session;
 mod settings_dialog;
@@ -158,6 +159,7 @@ fn main() {
             gpui_kit::init(cx);
             design::init(cx);
             wisp_tools::init(cx);
+            search_tool::init(cx);
             skills::init(cx);
             canvas::terminal::font::init(cx);
 
