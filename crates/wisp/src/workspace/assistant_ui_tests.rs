@@ -472,7 +472,7 @@ fn wisp_tools_ui_preview() {
             // The canvas serves both, like the groups below the fold.
             window.click(("tool-group", 3usize), cx);
             assert!(wisp_tools::any_enabled(Scope::Assistants, cx));
-            let below = ["skills", "wakeups", "mcp"];
+            let below = ["search", "skills", "wakeups", "mcp"];
             for id in below {
                 wisp_tools::set_enabled(id, false, window, cx);
             }
@@ -503,6 +503,42 @@ fn wisp_tools_ui_preview() {
             .unwrap();
         let saved = std::fs::read_to_string(store::data_dir().join("wisp_tools.json")).unwrap();
         assert!(saved.contains("intercom") && saved.contains("send_message"));
+        // The Web Search group picks the provider; Serper asks for its key.
+        let search = crate::peers::TOOL_GROUPS
+            .iter()
+            .position(|g| g.id == crate::peers::SEARCH_GROUP)
+            .unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            settings.update(cx, |s, _| s.preview_wisp_tools(&[search]));
+            window.render_frame(cx);
+            window.click("serper", cx);
+            assert_eq!(
+                crate::search_tool::provider(cx),
+                web_search::Provider::Serper
+            );
+            window.render_frame(cx);
+        })
+        .unwrap();
+        for _ in 0..4 {
+            cx.advance_clock(Duration::from_millis(250));
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        }
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("web-search-{appearance}.png")))
+            .unwrap();
+        let saved = std::fs::read_to_string(store::data_dir().join("web_search.json")).unwrap();
+        assert!(saved.contains("serper"), "{saved}");
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.click("duckduckgo", cx);
+            assert_eq!(
+                crate::search_tool::provider(cx),
+                web_search::Provider::DuckDuckGo
+            );
+        })
+        .unwrap();
         cx.update_window(handle.into(), |_, window, cx| {
             window.click(("tool-group", 0usize), cx);
             window.render_frame(cx);

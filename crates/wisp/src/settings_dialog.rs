@@ -61,6 +61,7 @@ pub struct SettingsDialog {
     /// Wisp tool groups whose tools are shown, by index in `TOOL_GROUPS`.
     tools_open: HashSet<usize>,
     terminal: terminal_rows::TerminalFontForm,
+    search: search_rows::SearchKeyForm,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -118,6 +119,7 @@ impl SettingsDialog {
             shortcut_search,
             tools_open: HashSet::new(),
             terminal: terminal_rows::TerminalFontForm::new(window, cx),
+            search: search_rows::SearchKeyForm::new(window, cx),
             _subscriptions: vec![observe, search],
         }
     }
@@ -256,5 +258,6 @@ impl Render for SettingsDialog {
 mod endpoints;
 mod harness_rows;
 mod provider_rows;
+mod search_rows;
 mod terminal_rows;
 mod tool_rows;

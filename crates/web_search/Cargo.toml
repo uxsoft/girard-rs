@@ -1,0 +1,17 @@
+[package]
+name = "web_search"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# DuckDuckGo's HTML results page.
+scraper = "0.20"
+url = "2"
+
+[dev-dependencies]
+tokio.workspace = true

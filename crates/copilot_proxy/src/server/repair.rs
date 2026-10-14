@@ -23,6 +23,19 @@ pub(crate) fn repair_openai_request(req: &mut Value, message: &str) -> bool {
         return remove_path(req, &path);
     }
     let lower = message.to_ascii_lowercase();
+    // Copilot doesn't run OpenAI's server-side search tool.
+    if lower.contains("web search tool is not supported") {
+        let Some(tools) = req["tools"].as_array_mut() else {
+            return false;
+        };
+        let before = tools.len();
+        tools.retain(|t| {
+            !t["type"]
+                .as_str()
+                .is_some_and(|kind| kind.starts_with("web_search"))
+        });
+        return tools.len() != before;
+    }
     let about_param = [
         "unsupported parameter",
         "unknown parameter",

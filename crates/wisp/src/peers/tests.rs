@@ -48,6 +48,9 @@ fn echo() -> PeerSender {
                 } => json!({ "at": at, "in_minutes": in_minutes, "message": message }),
                 PeerCall::ListWakeups => json!("list_wakeups"),
                 PeerCall::CancelWakeup { id } => json!({ "cancel": id }),
+                PeerCall::WebSearch { query, max_results } => {
+                    json!({ "query": query, "max_results": max_results })
+                }
                 PeerCall::Mcp(call) => json!({ "caller": req.caller, "mcp": format!("{call:?}") }),
             };
             req.reply.send(Ok(value)).ok();
@@ -125,6 +128,7 @@ async fn answers_mcp_lifecycle_and_tool_listing() {
             "create_ticket",
             "edit_ticket",
             "open_markdown",
+            "web_search",
             "list_skills",
             "save_skill",
             "schedule_wakeup",
@@ -276,6 +280,7 @@ async fn leaves_out_disabled_tool_groups() {
             "create_ticket",
             "edit_ticket",
             "open_markdown",
+            "web_search",
             "list_skills",
             "save_skill",
             "schedule_wakeup",
@@ -312,7 +317,9 @@ async fn leaves_out_disabled_tool_groups() {
         .unwrap();
     assert!(listed["result"].get("isError").is_none());
 
-    let all_off = disabling(&["intercom", "tickets", "canvas", "skills", "wakeups", "mcp"]);
+    let all_off = disabling(&[
+        "intercom", "tickets", "canvas", "search", "skills", "wakeups", "mcp",
+    ]);
     let list = handle_rpc(
         call(5, "tools/list", json!({})),
         "me",
@@ -359,6 +366,7 @@ async fn ticket_tools_turn_off_apart_from_intercom() {
         "intercom",
         "create_ticket",
         "canvas",
+        "search",
         "skills",
         "wakeups",
         "mcp",
@@ -470,6 +478,7 @@ async fn assistants_get_only_their_own_tools() {
             "list_assistants",
             "send_assistant_message",
             "open_markdown",
+            "web_search",
             "list_skills",
             "save_skill",
             "schedule_wakeup",
@@ -554,6 +563,7 @@ async fn assistant_intercom_turns_off_apart_from_project_tools() {
         tool_names(&assistant_list),
         [
             "open_markdown",
+            "web_search",
             "list_skills",
             "save_skill",
             "schedule_wakeup",
@@ -577,7 +587,7 @@ async fn assistant_intercom_turns_off_apart_from_project_tools() {
     )
     .await
     .unwrap();
-    assert_eq!(tool_names(&project_list).len(), 18);
+    assert_eq!(tool_names(&project_list).len(), 19);
     let refused = handle_rpc(
         call(3, "tools/call", json!({ "name": "list_assistants" })),
         "a1",
@@ -592,7 +602,9 @@ async fn assistant_intercom_turns_off_apart_from_project_tools() {
         "This tool is turned off in Wisp settings."
     );
 
-    let project_off = disabling(&["intercom", "tickets", "canvas", "skills", "wakeups", "mcp"]);
+    let project_off = disabling(&[
+        "intercom", "tickets", "canvas", "search", "skills", "wakeups", "mcp",
+    ]);
     assert_eq!(
         enabled_tools(&project_off.read().unwrap(), Scope::Project),
         Vec::<&str>::new()
@@ -626,6 +638,79 @@ async fn assistants_reach_the_server_at_their_own_path() {
     assert_eq!(
         serde_json::from_str::<Value>(text).unwrap()["scope"],
         "assistants"
+    );
+}
+
+#[tokio::test]
+async fn forwards_and_checks_web_search() {
+    let tx = echo();
+    let rpc = |args: Value, scope: Scope, disabled: DisabledTools| {
+        let tx = tx.clone();
+        let message = call(
+            1,
+            "tools/call",
+            json!({ "name": "web_search", "arguments": args }),
+        );
+        async move {
+            handle_rpc(message, "me", scope, &tx, &disabled)
+                .await
+                .unwrap()
+        }
+    };
+    let text = |v: &Value| {
+        v["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let searched = rpc(json!({ "query": " rust axum " }), Scope::Project, none()).await;
+    assert_eq!(
+        text(&searched),
+        serde_json::to_string_pretty(&json!({ "query": "rust axum", "max_results": 10 })).unwrap()
+    );
+    let many = rpc(
+        json!({ "query": "q", "max_results": 500 }),
+        Scope::Assistants,
+        none(),
+    )
+    .await;
+    assert!(text(&many).contains("assistants"), "{many}");
+    let few = rpc(
+        json!({ "query": "q", "max_results": 0 }),
+        Scope::Project,
+        none(),
+    )
+    .await;
+    assert!(text(&few).contains("\"max_results\": 1"), "{few}");
+    for args in [
+        json!({}),
+        json!({ "query": "  " }),
+        json!({ "query": "q", "max_results": "ten" }),
+    ] {
+        let bad = rpc(args.clone(), Scope::Project, none()).await;
+        assert_eq!(bad["result"]["isError"], true, "{args}");
+    }
+    let off = rpc(
+        json!({ "query": "q" }),
+        Scope::Project,
+        disabling(&["search"]),
+    )
+    .await;
+    assert_eq!(text(&off), "This tool is turned off in Wisp settings.");
+    let init = handle_rpc(
+        call(2, "initialize", json!({})),
+        "me",
+        Scope::Project,
+        &tx,
+        &none(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        init["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("Use web_search")
     );
 }
 
@@ -877,7 +962,13 @@ async fn forwards_and_checks_wakeup_calls() {
         "me",
         Scope::Assistants,
         &tx,
-        &disabling(&["assistant_intercom", "canvas", "skills", "browser"]),
+        &disabling(&[
+            "assistant_intercom",
+            "canvas",
+            "search",
+            "skills",
+            "browser",
+        ]),
     )
     .await
     .unwrap();
