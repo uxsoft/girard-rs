@@ -19,6 +19,8 @@ secrets.workspace = true
 shlex = "1.3"
 serde.workspace = true
 serde_json.workspace = true
+# PKCE code challenges for MCP OAuth sign-in.
+sha2 = "0.10"
 tokio.workspace = true
 futures.workspace = true
 reqwest.workspace = true

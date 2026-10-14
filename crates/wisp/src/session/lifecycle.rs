@@ -103,9 +103,19 @@ impl Session {
             env: spawn.env.clone(),
             mcp_servers: spawn.mcp_servers.clone(),
         };
-        for note in &spawn.mcp_skipped {
-            self.notice(NoticeKind::Error, note.clone());
+        for skip in &spawn.mcp_skipped {
+            match &skip.sign_in {
+                Some(server) => self.sign_in_notice(skip.note.clone(), server.clone()),
+                None => self.notice(NoticeKind::Error, skip.note.clone()),
+            }
         }
+        // Harnesses know servers by these keys.
+        let mcp_oauth = agent_core::unique_keys(&spawn.mcp_servers)
+            .into_iter()
+            .zip(&spawn.mcp_servers)
+            .filter(|(_, server)| crate::mcp_oauth::is_proxied(server))
+            .map(|(key, server)| (key, server.name.clone()))
+            .collect();
         let process_effort = (req.effort.clone(), req.default_effort.clone());
         let (process, mut events) = {
             let _guard = runtime::rt().enter();
@@ -118,6 +128,7 @@ impl Session {
         self.killing = false;
         self.got_init = false;
         self.mcp_reported.clear();
+        self.mcp_oauth = mcp_oauth;
         self.stderr_tail.clear();
         self._events = Some(cx.spawn(async move |this, cx| {
             while let Some(event) = events.next().await {

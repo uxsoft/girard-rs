@@ -15,7 +15,11 @@ use gpui_kit::component::{Disableable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::mcp::{McpCheck, McpDraft, McpHub, McpKind, McpServerConfig};
+use std::collections::HashMap;
+
+use crate::mcp::{
+    McpCheck, McpDraft, McpHub, McpKind, McpServerConfig, SIGN_IN_NEEDED, offers_sign_in,
+};
 
 /// A warning when secrets only last until reboot: Linux without a Secret
 /// Service (GNOME Keyring, or KWallet with its Secret Service enabled) or
@@ -53,8 +57,10 @@ pub fn status_line(hub: &McpHub, s: &McpServerConfig, theme: &Theme, cx: &App) -
     let muted = theme.muted_foreground;
     let (label, color): (SharedString, _) = if !s.enabled {
         ("Not started · disabled".into(), muted)
-    } else if !hub.ready() && !s.value_names.is_empty() {
+    } else if !hub.ready() && (!s.value_names.is_empty() || s.oauth) {
         ("Waiting for keychain…".into(), muted)
+    } else if hub.problem(&s.id).as_deref() == Some(SIGN_IN_NEEDED) {
+        ("Not started · not signed in".into(), theme.warning)
     } else if let Some(problem) = hub.problem(&s.id) {
         (format!("Not started · {problem}").into(), theme.danger)
     } else {
@@ -73,9 +79,12 @@ pub fn status_line(hub: &McpHub, s: &McpServerConfig, theme: &Theme, cx: &App) -
             Some(McpCheck::Connected { tools }) => {
                 (format!("Connected · {tools} tools").into(), theme.success)
             }
+            Some(McpCheck::NeedsAuth) if offers_sign_in(s) => {
+                ("Needs sign-in".into(), theme.warning)
+            }
             Some(McpCheck::NeedsAuth) => (
-                "Needs sign-in — Wisp can't check servers that use OAuth".into(),
-                theme.warning,
+                "Failed · it turned the credentials down (HTTP 401 or 403)".into(),
+                theme.danger,
             ),
             Some(McpCheck::Failed(err)) => (format!("Failed · {err}").into(), theme.danger),
         }
@@ -117,6 +126,8 @@ struct McpForm {
     /// Command and arguments, shell-quoted.
     command: Entity<InputState>,
     url: Entity<InputState>,
+    /// Whether the user signs in with OAuth (HTTP only).
+    oauth: bool,
     values: Vec<ValueRow>,
     /// Keeps row element ids stable as rows come and go.
     next_row: usize,
@@ -130,6 +141,11 @@ pub struct McpSettings {
     hub: Entity<McpHub>,
     form: Option<McpForm>,
     pub read_only: bool,
+    /// Sign-ins waiting for the user's browser, by server id; dropping one
+    /// stops waiting.
+    signing_in: HashMap<String, Task<()>>,
+    /// Why the last sign-in to a server failed, by server id.
+    sign_in_errors: HashMap<String, String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -142,6 +158,8 @@ impl McpSettings {
             hub,
             form: None,
             read_only: false,
+            signing_in: HashMap::new(),
+            sign_in_errors: HashMap::new(),
             _subscriptions: vec![observe, observe_checks],
         }
     }
@@ -255,6 +273,7 @@ impl McpSettings {
             name,
             command,
             url,
+            oauth: existing.as_ref().is_some_and(|s| s.oauth),
             values,
             next_row: rows,
             row_ids: (0..rows).collect(),
@@ -338,6 +357,7 @@ impl McpSettings {
             args,
             url,
             values,
+            oauth: form.kind == McpKind::Http && form.oauth,
         })
     }
 
@@ -382,6 +402,85 @@ impl McpSettings {
         cx.notify();
     }
 
+    /// Opens the browser to sign in to server `id`.
+    fn sign_in(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.read_only || self.signing_in.contains_key(&id) {
+            return;
+        }
+        self.sign_in_errors.remove(&id);
+        let task = self.hub.update(cx, |h, cx| h.sign_in(&id, cx));
+        let key = id.clone();
+        let wait = cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.signing_in.remove(&key);
+                if let Err(err) = result {
+                    this.sign_in_errors.insert(key, format!("{err:#}"));
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+        self.signing_in.insert(id, wait);
+        cx.notify();
+    }
+
+    /// The sign-in controls of OAuth server `s`, if it is one or turned
+    /// Wisp away.
+    fn sign_in_controls(
+        &self,
+        s: &McpServerConfig,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let hub = self.hub.read(cx);
+        let id = s.id.clone();
+        let btn = |suffix: &str| SharedString::from(format!("mcp-{suffix}-{id}"));
+        if self.signing_in.contains_key(&s.id) {
+            let cancel = s.id.clone();
+            return Some(
+                crate::design::compact_button(btn("sign-in-cancel"))
+                    .label("Cancel sign-in")
+                    .xsmall()
+                    .ghost()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.signing_in.remove(&cancel);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if s.oauth && hub.signed_in(&s.id) {
+            let out = s.id.clone();
+            return Some(
+                crate::design::compact_button(btn("sign-out"))
+                    .label("Sign out")
+                    .xsmall()
+                    .ghost()
+                    .disabled(busy || self.read_only)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.hub.update(cx, |h, cx| h.sign_out(&out, cx))
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let turned_away = hub.check(s, cx) == Some(McpCheck::NeedsAuth) && offers_sign_in(s);
+        if !(s.oauth && hub.ready()) && !turned_away {
+            return None;
+        }
+        let sign_in = s.id.clone();
+        Some(
+            crate::design::compact_button(btn("sign-in"))
+                .label("Sign in")
+                .xsmall()
+                .primary()
+                .tooltip("Sign in with OAuth in your browser")
+                .disabled(busy || self.read_only)
+                .on_click(cx.listener(move |this, _, _, cx| this.sign_in(sign_in.clone(), cx)))
+                .into_any_element(),
+        )
+    }
+
     // MARK: Rendering
 
     /// A server's card; `busy` while a form is open.
@@ -394,8 +493,21 @@ impl McpSettings {
     ) -> AnyElement {
         let id = s.id.clone();
         let btn = |suffix: &str| SharedString::from(format!("mcp-{suffix}-{id}"));
+        let sign_in = self.sign_in_controls(s, busy, cx);
         let hub = self.hub.read(cx);
-        let status = status_line(hub, s, theme, cx);
+        let status = if self.signing_in.contains_key(&s.id) {
+            h_flex()
+                .gap_1p5()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(Spinner::new().xsmall())
+                .child("Waiting for you to sign in in your browser…")
+                .into_any_element()
+        } else {
+            status_line(hub, s, theme, cx)
+        };
+        let sign_in_error = self.sign_in_errors.get(&s.id).cloned();
+        let signed_in = hub.signed_in(&s.id);
         let checking = hub.check(s, cx) == Some(McpCheck::Checking);
         let (toggle_id, recheck_id, edit_id, remove_id) =
             (id.clone(), id.clone(), id.clone(), id.clone());
@@ -436,12 +548,36 @@ impl McpSettings {
                                 .child(s.value_names.join(", ")),
                         )
                     })
-                    .child(status),
+                    .when(s.oauth, |d| {
+                        d.child(
+                            h_flex()
+                                .gap_1()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(Icon::new(Lucide::KeyRound).xsmall())
+                                .child(if signed_in {
+                                    "OAuth · signed in"
+                                } else {
+                                    "OAuth · not signed in"
+                                }),
+                        )
+                    })
+                    .child(status)
+                    .when_some(sign_in_error, |d, err| {
+                        d.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.danger)
+                                .whitespace_normal()
+                                .child(format!("Sign-in failed · {err}")),
+                        )
+                    }),
             )
             .child(
                 h_flex()
                     .gap_1()
                     .flex_shrink_0()
+                    .children(sign_in)
                     .child(
                         Switch::new(btn("enabled"))
                             .checked(s.enabled)
@@ -580,6 +716,34 @@ impl McpSettings {
                     .child(label("Name"))
                     .child(Input::new(&form.name).small().h(px(crate::design::CONTROL))),
             )
+            .when(form.kind == McpKind::Http, |d| {
+                let oauth_button = |oauth: bool, text: &'static str| {
+                    crate::design::compact_button(SharedString::from(format!("mcp-auth-{text}")))
+                        .label(text)
+                        .xsmall()
+                        .map(|b| {
+                            if form.oauth == oauth {
+                                b.primary()
+                            } else {
+                                b.ghost()
+                            }
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(form) = &mut this.form {
+                                form.oauth = oauth;
+                                form.error = None;
+                                cx.notify();
+                            }
+                        }))
+                };
+                d.child(
+                    h_flex()
+                        .gap_1()
+                        .child(label("Sign-in"))
+                        .child(oauth_button(false, "Headers only"))
+                        .child(oauth_button(true, "OAuth in browser")),
+                )
+            })
             .child(match form.kind {
                 McpKind::Stdio => h_flex().gap_1().child(label("Command")).child(
                     Input::new(&form.command)
@@ -661,7 +825,9 @@ impl Render for McpSettings {
                 "MCP servers give the agents extra tools. Enabled servers are passed to \
                      Claude Code, Codex and Copilot CLI when a session starts. Wisp checks each \
                      enabled server by starting it briefly and listing its tools. Environment \
-                     variable and header values are kept in the system keychain.",
+                     variable and header values are kept in the system keychain. Remote servers \
+                     that use OAuth sign in in your browser; Wisp keeps their tokens in the \
+                     keychain and refreshes them, and the agents never see them.",
             ))
             .children(keychain_warning(&theme));
         for s in &servers {

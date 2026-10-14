@@ -20,7 +20,9 @@ use crate::{
     session::{
         Activity, PermissionChoice, Session, TextPart, TurnIndicator, part_text, tool_summary,
     },
-    store::{ChatItem, ChatPresentation, Decision, NoticeKind, SavedAttachment, SavedImage},
+    store::{
+        ChatItem, ChatPresentation, Decision, NoticeAction, NoticeKind, SavedAttachment, SavedImage,
+    },
 };
 
 /// A bounded viewport allows GPUI to cache the transcript's layout and paint.
@@ -633,13 +635,29 @@ pub fn render_item(
             ))
             .into_any_element(),
 
-        ChatItem::Notice { kind, text } => {
+        ChatItem::Notice { kind, text, action } => {
             let color = match kind {
                 NoticeKind::Error => theme.danger,
                 NoticeKind::Info => theme.info,
             };
-            div()
+            let action = action.map(|action| match action {
+                NoticeAction::McpSignIn { server } => {
+                    let session = session.clone();
+                    crate::design::compact_button(("notice-sign-in", ix))
+                        .label("Sign in")
+                        .xsmall()
+                        .primary()
+                        .tooltip("Sign in to this MCP server in your browser")
+                        .on_click(move |_, _, cx| {
+                            let server = server.clone();
+                            session.update(cx, |s, cx| s.request_mcp_sign_in(server, cx));
+                        })
+                }
+            });
+            h_flex()
                 .w_full()
+                .gap_2()
+                .items_center()
                 .px_3()
                 .py_2()
                 .rounded(theme.radius)
@@ -648,10 +666,11 @@ pub fn render_item(
                 .bg(color.opacity(0.08))
                 .text_xs()
                 .text_color(theme.foreground)
-                .child(SelectableText::new(
+                .child(div().flex_1().min_w_0().child(SelectableText::new(
                     SharedString::from(format!("notice-{sid}-{ix}")),
                     clip(text.trim(), MAX_BLOCK_CHARS),
-                ))
+                )))
+                .children(action)
                 .into_any_element()
         }
     }
