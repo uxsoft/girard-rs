@@ -362,7 +362,26 @@ struct Registration {
     client_secret: Option<String>,
 }
 
-async fn register(auth: &AuthServer, redirect_uri: &str) -> Result<Registration> {
+/// The name Wisp registers under at the server at `server_url` when the
+/// server's settings don't name one. Figma only lets the apps in its MCP
+/// catalog register, going by the name they give, so Wisp gives one of
+/// those there.
+pub fn default_client_name(server_url: &str) -> String {
+    let host = Url::parse(server_url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_ascii_lowercase));
+    match host.as_deref() {
+        Some("mcp.figma.com") => "Claude Code",
+        _ => "Wisp",
+    }
+    .to_string()
+}
+
+async fn register(
+    auth: &AuthServer,
+    redirect_uri: &str,
+    client_name: &str,
+) -> Result<Registration> {
     let endpoint = auth.registration_endpoint.as_deref().ok_or_else(|| {
         anyhow!(
             "The server doesn't let apps register themselves (dynamic client registration), \
@@ -370,7 +389,7 @@ which Wisp needs to sign in"
         )
     })?;
     let mut body = json!({
-        "client_name": "Wisp",
+        "client_name": client_name,
         "redirect_uris": [redirect_uri],
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],
@@ -392,6 +411,14 @@ which Wisp needs to sign in"
         })?;
     let status = response.status();
     let answer: Value = response.json().await.unwrap_or_default();
+    if matches!(status.as_u16(), 401 | 403) {
+        bail!(
+            "The authorization server refused to register Wisp as \"{client_name}\" (HTTP {}){}. \
+Some servers only let listed apps sign in; try another client name in the server's settings.",
+            status.as_u16(),
+            oauth_error(&answer).map_or(String::new(), |e| format!(": {e}"))
+        );
+    }
     if !status.is_success() {
         bail!(
             "The authorization server refused to register Wisp (HTTP {}){}",
@@ -504,10 +531,14 @@ fn page(message: &str) -> Html<String> {
 }
 
 /// Signs in to the MCP server at `server_url`: registers Wisp with its
-/// authorization server, calls `open` with the page where the user signs
-/// in, and waits for the redirect back. Dropping the future stops waiting.
-/// Must run on the tokio runtime.
-pub async fn sign_in(server_url: &str, open: impl FnOnce(&str)) -> Result<Grant> {
+/// authorization server as `client_name`, calls `open` with the page where
+/// the user signs in, and waits for the redirect back. Dropping the future
+/// stops waiting. Must run on the tokio runtime.
+pub async fn sign_in(
+    server_url: &str,
+    client_name: &str,
+    open: impl FnOnce(&str),
+) -> Result<Grant> {
     let auth = discover(server_url).await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -516,7 +547,7 @@ pub async fn sign_in(server_url: &str, open: impl FnOnce(&str)) -> Result<Grant>
         "http://127.0.0.1:{}/callback",
         listener.local_addr()?.port()
     );
-    let registration = register(&auth, &redirect_uri).await?;
+    let registration = register(&auth, &redirect_uri, client_name).await?;
     let verifier = verifier();
     let state = uuid::Uuid::new_v4().simple().to_string();
     let url = authorize_url(
