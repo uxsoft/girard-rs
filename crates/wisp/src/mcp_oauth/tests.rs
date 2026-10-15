@@ -213,6 +213,10 @@ async fn mock_auth_server() -> (String, Mock) {
             "/register",
             post(
                 |State(m): State<Mock>, Json(body): Json<Value>| async move {
+                    // Like Figma, which only registers the apps it lists.
+                    if body["client_name"] == "Unlisted" {
+                        return (StatusCode::FORBIDDEN, Json(Value::Null));
+                    }
                     m.seen.lock().unwrap().registration = body;
                     (
                         StatusCode::CREATED,
@@ -289,7 +293,9 @@ fn browser(page: &str) {
 #[tokio::test]
 async fn signs_in_with_pkce_and_a_loopback_redirect() {
     let (url, mock) = mock_auth_server().await;
-    let grant = sign_in(&format!("{url}/mcp"), browser).await.unwrap();
+    let grant = sign_in(&format!("{url}/mcp"), "Wisp", browser)
+        .await
+        .unwrap();
     assert_eq!(grant.client_id, "wisp-client");
     assert_eq!(grant.access_token, "a1");
     assert_eq!(grant.refresh_token.as_deref(), Some("r1"));
@@ -300,6 +306,7 @@ async fn signs_in_with_pkce_and_a_loopback_redirect() {
     let seen = mock.seen.lock().unwrap();
     let redirect = seen.registration["redirect_uris"][0].as_str().unwrap();
     assert!(redirect.starts_with("http://127.0.0.1:") && redirect.ends_with("/callback"));
+    assert_eq!(seen.registration["client_name"], "Wisp");
     assert_eq!(seen.registration["token_endpoint_auth_method"], "none");
     assert_eq!(seen.authorize["code_challenge_method"], "S256");
     assert_eq!(seen.authorize["client_id"], "wisp-client");
@@ -311,9 +318,38 @@ async fn signs_in_with_pkce_and_a_loopback_redirect() {
 }
 
 #[tokio::test]
+async fn names_the_client_name_a_server_refused() {
+    let (url, _) = mock_auth_server().await;
+    let err = sign_in(&format!("{url}/mcp"), "Unlisted", |_: &str| {
+        panic!("no sign-in page after a refused registration")
+    })
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains(r#"register Wisp as "Unlisted" (HTTP 403)"#),
+        "{err}"
+    );
+    assert!(err.contains("another client name"), "{err}");
+}
+
+#[test]
+fn registers_as_a_listed_app_with_figma() {
+    assert_eq!(
+        default_client_name("https://mcp.figma.com/mcp"),
+        "Claude Code"
+    );
+    assert_eq!(
+        default_client_name("https://mcp.atlassian.com/v1/mcp"),
+        "Wisp"
+    );
+    assert_eq!(default_client_name("not a url"), "Wisp");
+}
+
+#[tokio::test]
 async fn ignores_a_redirect_with_the_wrong_state() {
     let (url, _) = mock_auth_server().await;
-    let grant = sign_in(&format!("{url}/mcp"), |page: &str| {
+    let grant = sign_in(&format!("{url}/mcp"), "Wisp", |page: &str| {
         let page = page.to_string();
         tokio::spawn(async move {
             let q: HashMap<String, String> = Url::parse(&page)

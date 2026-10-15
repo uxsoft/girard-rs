@@ -48,6 +48,10 @@ pub struct McpServerConfig {
     /// Whether the user signs in to it with OAuth (HTTP only).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub oauth: bool,
+    /// The name Wisp registers under when signing in with OAuth; `None`
+    /// for [`mcp_oauth::default_client_name`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_client_name: Option<String>,
 }
 
 fn enabled() -> bool {
@@ -84,6 +88,7 @@ pub struct McpDraft {
     pub url: String,
     pub values: Vec<(String, Option<String>)>,
     pub oauth: bool,
+    pub oauth_client_name: Option<String>,
 }
 
 /// A server left out of a session.
@@ -372,10 +377,14 @@ impl McpHub {
         let id = id.to_string();
         let scoped = self.scoped_key(&id);
         let service = secret_service(&scoped);
+        let client_name = server
+            .oauth_client_name
+            .clone()
+            .unwrap_or_else(|| mcp_oauth::default_client_name(&server.url));
         cx.spawn(async move |this, cx| {
             let url = server.url.clone();
             let grant = runtime::on_tokio_cancellable(async move {
-                mcp_oauth::sign_in(&url, |page| crate::launch::open_url(page)).await
+                mcp_oauth::sign_in(&url, &client_name, |page| crate::launch::open_url(page)).await
             })
             .await?;
             let (saved, keychain) = (grant.clone(), service.clone());
@@ -620,6 +629,7 @@ isn't running.",
                 Some((name.clone(), value))
             })
             .collect();
+        let oauth = draft.oauth && draft.kind == McpKind::Http;
         let config = McpServerConfig {
             id: id.clone(),
             name: draft.name,
@@ -629,7 +639,11 @@ isn't running.",
             args: draft.args,
             url: draft.url,
             value_names: draft.values.into_iter().map(|(name, _)| name).collect(),
-            oauth: draft.oauth && draft.kind == McpKind::Http,
+            oauth,
+            oauth_client_name: draft
+                .oauth_client_name
+                .map(|name| name.trim().to_string())
+                .filter(|name| oauth && !name.is_empty()),
         };
         // A sign-in only holds for the URL it was made at.
         let sign_out = self
@@ -914,6 +928,7 @@ mod tests {
             url: String::new(),
             value_names: Vec::new(),
             oauth: false,
+            oauth_client_name: None,
         }
     }
     fn hub(servers: Vec<McpServerConfig>, cx: &mut TestAppContext) -> McpHub {
@@ -1065,5 +1080,19 @@ mod tests {
             scoped_id("assistant.b", "docs")
         );
         assert_eq!(scoped_id("", "docs"), "docs");
+    }
+
+    #[test]
+    fn oauth_client_name_is_saved_only_when_set() {
+        let mut figma = server("figma", true);
+        let plain = serde_json::to_value(&figma).unwrap();
+        assert!(plain.get("oauth_client_name").is_none());
+        figma.oauth_client_name = Some("Claude Code".into());
+        let json = serde_json::to_string(&figma).unwrap();
+        assert!(json.contains(r#""oauth_client_name":"Claude Code""#));
+        assert_eq!(
+            serde_json::from_str::<McpServerConfig>(&json).unwrap(),
+            figma
+        );
     }
 }
