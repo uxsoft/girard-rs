@@ -577,6 +577,7 @@ fn apply(mut config: McpServerConfig, change: &McpChange) -> McpServerConfig {
         McpKind::Stdio => {
             config.url.clear();
             config.oauth = false;
+            config.oauth_client_name = None;
         }
         McpKind::Http => {
             config.command.clear();
@@ -633,6 +634,7 @@ fn create_request(scope: &McpScope, id: Option<String>, change: McpChange, cx: &
         url: String::new(),
         value_names: Vec::new(),
         oauth: false,
+        oauth_client_name: None,
     };
     let mut config = apply(blank, &change);
     let create = match id {
@@ -865,6 +867,7 @@ fn draft(config: &McpServerConfig, values: &mut BTreeMap<String, String>) -> Mcp
             .map(|name| (name.clone(), values.remove(name)))
             .collect(),
         oauth: config.oauth,
+        oauth_client_name: config.oauth_client_name.clone(),
     }
 }
 
@@ -883,6 +886,7 @@ mod tests {
             url: String::new(),
             value_names: vec!["GITHUB_TOKEN".into()],
             oauth: false,
+            oauth_client_name: None,
         }
     }
 

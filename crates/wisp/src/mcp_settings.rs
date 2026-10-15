@@ -128,6 +128,8 @@ struct McpForm {
     url: Entity<InputState>,
     /// Whether the user signs in with OAuth (HTTP only).
     oauth: bool,
+    /// The name Wisp registers under when signing in; empty for the default.
+    client_name: Entity<InputState>,
     values: Vec<ValueRow>,
     /// Keeps row element ids stable as rows come and go.
     next_row: usize,
@@ -256,12 +258,25 @@ impl McpSettings {
             window,
             cx,
         );
+        let client_name = Self::input(
+            &format!(
+                "Client name (default: {})",
+                crate::mcp_oauth::default_client_name(&get(|s| s.url.clone()))
+            ),
+            existing
+                .as_ref()
+                .and_then(|s| s.oauth_client_name.clone())
+                .unwrap_or_default(),
+            false,
+            window,
+            cx,
+        );
         let values: Vec<ValueRow> = existing
             .iter()
             .flat_map(|s| s.value_names.clone())
             .map(|name| Self::value_row(name, true, window, cx))
             .collect();
-        let subscriptions = [&name, &command, &url]
+        let subscriptions = [&name, &command, &url, &client_name]
             .into_iter()
             .map(|state| Self::watch(state, window, cx))
             .collect();
@@ -274,6 +289,7 @@ impl McpSettings {
             command,
             url,
             oauth: existing.as_ref().is_some_and(|s| s.oauth),
+            client_name,
             values,
             next_row: rows,
             row_ids: (0..rows).collect(),
@@ -350,6 +366,8 @@ impl McpSettings {
             let keep = value.is_empty() && row.stored.as_deref() == Some(row_name.as_str());
             values.push((row_name, (!keep).then_some(value)));
         }
+        let oauth = form.kind == McpKind::Http && form.oauth;
+        let client_name = text(&form.client_name);
         Ok(McpDraft {
             name,
             kind: form.kind,
@@ -357,7 +375,8 @@ impl McpSettings {
             args,
             url,
             values,
-            oauth: form.kind == McpKind::Http && form.oauth,
+            oauth,
+            oauth_client_name: (oauth && !client_name.is_empty()).then_some(client_name),
         })
     }
 
@@ -743,6 +762,15 @@ impl McpSettings {
                         .child(oauth_button(false, "Headers only"))
                         .child(oauth_button(true, "OAuth in browser")),
                 )
+                .when(form.oauth, |d| {
+                    d.child(
+                        h_flex().gap_1().child(label("Client name")).child(
+                            Input::new(&form.client_name)
+                                .small()
+                                .h(px(crate::design::CONTROL)),
+                        ),
+                    )
+                })
             })
             .child(match form.kind {
                 McpKind::Stdio => h_flex().gap_1().child(label("Command")).child(
