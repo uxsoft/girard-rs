@@ -8,7 +8,7 @@ use futures::channel::mpsc;
 use serde::Deserialize;
 use tokio::io::AsyncReadExt as _;
 
-use crate::git::git;
+use crate::git::{git, git_stdout};
 
 /// What to clone and the folder name it gets.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -406,53 +406,67 @@ fn shell_safe(value: &str) -> bool {
 }
 
 /// A git credential helper that answers as `account`, whichever account `gh`
-/// has active.
-fn credential_helper(gh: &Path, account: &Account) -> Result<String> {
+/// has active. It finds `gh` when it runs, on PATH or among mise's shims, so
+/// upgrading `gh` can't leave it pointing at a removed binary.
+fn credential_helper(account: &Account) -> Result<String> {
     ensure!(
         shell_safe(&account.host) && shell_safe(&account.login),
         "Unsupported GitHub account {}",
         account.label()
     );
-    let gh = gh
-        .to_str()
-        .filter(|p| !p.contains('\''))
-        .context("Unsupported gh path")?;
     let (host, login) = (&account.host, &account.login);
     let token = if host == "github.com" {
         "GH_TOKEN"
     } else {
         "GH_ENTERPRISE_TOKEN"
     };
+    // Without the account's token, answer nothing rather than fall back to
+    // the active account: the auth failure lets the repair step in.
     Ok(format!(
-        "!f() {{ GH_HOST={host} {token}=\"$('{gh}' auth token --hostname {host} --user {login})\" '{gh}' auth git-credential \"$@\"; }}; f"
+        "!f() {{ command -v gh >/dev/null 2>&1 || PATH=\"$HOME/.local/share/mise/shims:$PATH\"; t=\"$(gh auth token --hostname {host} --user {login})\" && GH_HOST={host} {token}=\"$t\" gh auth git-credential \"$@\"; }}; f"
     ))
 }
 
-fn write_pin(repo: &Path, gh: &Path, account: &Account) -> Result<()> {
-    let helper = credential_helper(gh, account)?;
-    let key = format!("credential.https://{}.helper", account.host);
+fn helper_key(account: &Account) -> String {
+    format!("credential.https://{}.helper", account.host)
+}
+
+fn pin_value(account: &Account) -> String {
+    format!("{}@{}", account.login, account.host)
+}
+
+fn write_pin(repo: &Path, account: &Account) -> Result<()> {
+    let helper = credential_helper(account)?;
+    let key = helper_key(account);
     // Fails when nothing is set yet.
     let _ = git(repo, &["config", "--local", "--unset-all", &key]);
     // The empty entry drops the user's global helpers for this host.
     git(repo, &["config", "--local", "--add", &key, ""])?;
     git(repo, &["config", "--local", "--add", &key, &helper])?;
-    git(
-        repo,
-        &[
-            "config",
-            "--local",
-            ACCOUNT_KEY,
-            &format!("{}@{}", account.login, account.host),
-        ],
-    )?;
+    git(repo, &["config", "--local", ACCOUNT_KEY, &pin_value(account)])?;
     Ok(())
 }
 
 /// Makes every https Git operation in `repo` (and its worktrees) authenticate
 /// as `account`, instead of the account `gh` has active.
 pub fn pin_account(repo: &Path, account: &Account) -> Result<()> {
-    let gh = claude_harness::find_tool("gh", "WISP_GH_PATH").context("gh not found")?;
-    write_pin(repo, &gh, account)
+    write_pin(repo, account)
+}
+
+/// Whether `repo` is pinned to `account` with the helper [`write_pin`] writes
+/// today; older pins named a versioned `gh` path that upgrades remove.
+fn pin_is_current(repo: &Path, account: &Account) -> bool {
+    let config = |args: &[&str]| {
+        git_stdout(repo, args)
+            .map(|b| String::from_utf8_lossy(&b).trim_end_matches('\n').to_string())
+            .ok()
+    };
+    let Ok(helper) = credential_helper(account) else {
+        return false;
+    };
+    config(&["config", "--local", "--get", ACCOUNT_KEY]) == Some(pin_value(account))
+        && config(&["config", "--local", "--get-all", &helper_key(account)])
+            == Some(format!("\n{helper}"))
 }
 
 /// GitHub answers "not found" when the signed-in account can't see a private
@@ -501,10 +515,7 @@ fn repair_account(repo: &Path, remote: &str) -> Result<bool> {
     let Reachability::Reachable { via: Some(account) } = found else {
         return Ok(false);
     };
-    let pinned = git(repo, &["config", "--local", "--get", ACCOUNT_KEY])
-        .map(|b| String::from_utf8_lossy(&b).trim().to_string())
-        .ok();
-    if pinned == Some(format!("{}@{}", account.login, account.host)) {
+    if pin_is_current(repo, &account) {
         return Ok(false);
     }
     pin_account(repo, &account)?;
@@ -599,19 +610,17 @@ mod tests {
 
     #[test]
     fn builds_credential_helpers() {
-        let gh = Path::new("/opt/gh/bin/gh");
         assert_eq!(
-            credential_helper(gh, &account("github.com", "dryk_merck")).unwrap(),
-            "!f() { GH_HOST=github.com GH_TOKEN=\"$('/opt/gh/bin/gh' auth token --hostname github.com --user dryk_merck)\" '/opt/gh/bin/gh' auth git-credential \"$@\"; }; f"
+            credential_helper(&account("github.com", "dryk_merck")).unwrap(),
+            "!f() { command -v gh >/dev/null 2>&1 || PATH=\"$HOME/.local/share/mise/shims:$PATH\"; t=\"$(gh auth token --hostname github.com --user dryk_merck)\" && GH_HOST=github.com GH_TOKEN=\"$t\" gh auth git-credential \"$@\"; }; f"
         );
         assert!(
-            credential_helper(gh, &account("ghe.corp.com", "jdryk"))
+            credential_helper(&account("ghe.corp.com", "jdryk"))
                 .unwrap()
                 .contains("GH_ENTERPRISE_TOKEN=")
         );
-        assert!(credential_helper(gh, &account("github.com", "a;rm -rf")).is_err());
-        assert!(credential_helper(gh, &account("$(x)", "me")).is_err());
-        assert!(credential_helper(Path::new("/it's/gh"), &account("github.com", "me")).is_err());
+        assert!(credential_helper(&account("github.com", "a;rm -rf")).is_err());
+        assert!(credential_helper(&account("$(x)", "me")).is_err());
     }
 
     #[test]
@@ -635,7 +644,6 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let repo = temp.path();
         git(repo, &["init", "--quiet"]).unwrap();
-        let gh = Path::new("/opt/gh/bin/gh");
         let helpers = || {
             String::from_utf8(
                 git(
@@ -651,14 +659,95 @@ mod tests {
             )
             .unwrap()
         };
-        write_pin(repo, gh, &account("github.com", "work")).unwrap();
-        write_pin(repo, gh, &account("github.com", "dryk_merck")).unwrap();
-        let expected = credential_helper(gh, &account("github.com", "dryk_merck")).unwrap();
+        let me = account("github.com", "dryk_merck");
+        assert!(!pin_is_current(repo, &me));
+        // A pin from before the helper found `gh` on its own.
+        let key = "credential.https://github.com.helper";
+        git(repo, &["config", "--local", "--add", key, ""]).unwrap();
+        git(
+            repo,
+            &[
+                "config",
+                "--local",
+                "--add",
+                key,
+                "!f() { GH_HOST=github.com GH_TOKEN=\"$('/mise/installs/gh/latest/gh_2.101.0_macOS_arm64/bin/gh' auth token --hostname github.com --user dryk_merck)\" '/mise/installs/gh/latest/gh_2.101.0_macOS_arm64/bin/gh' auth git-credential \"$@\"; }; f",
+            ],
+        )
+        .unwrap();
+        git(repo, &["config", "--local", ACCOUNT_KEY, "dryk_merck@github.com"]).unwrap();
+        assert!(!pin_is_current(repo, &me));
+        write_pin(repo, &account("github.com", "work")).unwrap();
+        assert!(!pin_is_current(repo, &me));
+        write_pin(repo, &me).unwrap();
+        assert!(pin_is_current(repo, &me));
+        let expected = credential_helper(&me).unwrap();
         assert_eq!(helpers(), format!("\n{expected}\n"));
         assert_eq!(
             git(repo, &["config", "--local", "--get", ACCOUNT_KEY]).unwrap(),
             b"dryk_merck@github.com\n"
         );
+    }
+
+    /// The pinned helper finds `gh` when it runs: on PATH, else among mise's
+    /// shims.
+    #[cfg(unix)]
+    #[test]
+    fn helper_resolves_gh_at_run_time() {
+        use std::{io::Write as _, os::unix::fs::PermissionsExt as _};
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "--quiet"]).unwrap();
+        write_pin(&repo, &account("github.com", "me")).unwrap();
+        let fake_gh = |dir: &Path| {
+            std::fs::create_dir_all(dir).unwrap();
+            let path = dir.join("gh");
+            std::fs::write(
+                &path,
+                "#!/bin/sh\n\
+                 case \"$1 $2\" in\n\
+                 \"auth token\") echo \"token-$6\" ;;\n\
+                 \"auth git-credential\") echo username=x-access-token; echo \"password=$GH_TOKEN\" ;;\n\
+                 *) exit 1 ;;\n\
+                 esac\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let git_path = claude_harness::find_tool("git", "WISP_GIT_PATH").unwrap();
+        let fill = |path: &str, home: &Path| {
+            let mut child = std::process::Command::new(&git_path)
+                .args(["credential", "fill"])
+                .current_dir(&repo)
+                .env("PATH", path)
+                .env("HOME", home)
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(b"url=https://github.com/a/b\n\n")
+                .unwrap();
+            String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+        };
+        let empty_home = temp.path().join("empty-home");
+        std::fs::create_dir(&empty_home).unwrap();
+        let on_path = temp.path().join("bin");
+        fake_gh(&on_path);
+        let out = fill(&format!("{}:/usr/bin:/bin", on_path.display()), &empty_home);
+        assert!(out.contains("password=token-me"), "{out}");
+
+        let home = temp.path().join("home");
+        fake_gh(&home.join(".local/share/mise/shims"));
+        let out = fill("/usr/bin:/bin", &home);
+        assert!(out.contains("password=token-me"), "{out}");
     }
 
     #[test]
