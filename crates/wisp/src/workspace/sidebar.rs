@@ -205,9 +205,31 @@ impl Workspace {
     /// A project's sessions as the sidebar lists them: Master, then the most
     /// recently updated.
     fn sidebar_project_sessions(&self, project_id: &str, cx: &App) -> Vec<Entity<Session>> {
+        let (mut sessions, done) = self.sidebar_project_groups(project_id, cx);
+        sessions.extend(done.into_iter().filter(|s| self.done_shown(project_id, s)));
+        sessions
+    }
+
+    /// A project's sessions, split into those in progress and Done tickets,
+    /// each in sidebar order. Done tickets fold away, so the list doesn't grow
+    /// with history.
+    fn sidebar_project_groups(
+        &self,
+        project_id: &str,
+        cx: &App,
+    ) -> (Vec<Entity<Session>>, Vec<Entity<Session>>) {
         let mut sessions = self.project_sessions(project_id, cx);
         sessions.sort_by_key(|s| !s.read(cx).record.project_master);
-        sessions
+        let (done, live) = sessions
+            .into_iter()
+            .partition(|s| s.read(cx).record.ticket_stage == Some(crate::kanban::Stage::Done));
+        (live, done)
+    }
+
+    /// Whether the sidebar shows Done `session`: while its project's Done
+    /// tickets are unfolded, or while it is open.
+    fn done_shown(&self, project_id: &str, session: &Entity<Session>) -> bool {
+        self.done_expanded.contains(project_id) || self.active.as_ref() == Some(session)
     }
 
     /// Every session the expanded sidebar shows, top to bottom: assistants,
@@ -446,14 +468,12 @@ impl Workspace {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.open_board(&board_id, cx))),
             );
-            let sessions = self.sidebar_project_sessions(&project.id, cx);
-            if sessions.is_empty() {
+            // The same rows, in the same order, as keyboard navigation steps
+            // through (`sidebar_project_sessions`).
+            let (live, done) = self.sidebar_project_groups(&project.id, cx);
+            if live.is_empty() && done.is_empty() {
                 list = list.child(hint("No sessions").pl(px(30.)));
             }
-            // Done tickets fold away, so the list doesn't grow with history.
-            let (done, live): (Vec<_>, Vec<_>) = sessions
-                .into_iter()
-                .partition(|s| s.read(cx).record.ticket_stage == Some(crate::kanban::Stage::Done));
             for session in &live {
                 spinning |= session.read(cx).status() == Status::Working;
                 list = list.child(self.render_session_row(session, &theme, cx));
@@ -461,10 +481,7 @@ impl Workspace {
             if !done.is_empty() {
                 let open = self.done_expanded.contains(&project.id);
                 list = list.child(self.render_done_toggle(&project.id, done.len(), open, cx));
-                for session in done
-                    .iter()
-                    .filter(|s| open || self.active.as_ref() == Some(*s))
-                {
+                for session in done.iter().filter(|s| self.done_shown(&project.id, s)) {
                     list = list.child(self.render_session_row(session, &theme, cx));
                 }
             }
