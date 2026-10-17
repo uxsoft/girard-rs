@@ -25,6 +25,53 @@ impl Render for SidebarResize {
     }
 }
 
+/// The sidebar as a view of its own, so the workspace can reuse its last
+/// drawing: it redraws when the workspace notifies (which session summaries
+/// gate) and while it shows a working session's spinner, every
+/// [`design::SPINNER_STEP`].
+pub(super) struct SidebarView {
+    workspace: WeakEntity<Workspace>,
+    /// Turns the spinners while any shows.
+    ticker: Option<Task<()>>,
+    _observe: Subscription,
+}
+
+impl SidebarView {
+    pub(super) fn new(workspace: &Entity<Workspace>, cx: &mut Context<Self>) -> Self {
+        Self {
+            workspace: workspace.downgrade(),
+            ticker: None,
+            _observe: cx.observe(workspace, |_, _, cx| cx.notify()),
+        }
+    }
+}
+
+impl Render for SidebarView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return Empty.into_any_element();
+        };
+        let (sidebar, spinning) = workspace.update(cx, |this, cx| {
+            this.sidebar_spinning = false;
+            let sidebar = this.render_sidebar(cx);
+            (sidebar, this.sidebar_spinning)
+        });
+        if !spinning {
+            self.ticker = None;
+        } else if self.ticker.is_none() {
+            self.ticker = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(design::SPINNER_STEP).await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+        sidebar
+    }
+}
+
 /// Where a sidebar drag to `pointer` px lands; `None` snaps to the rail.
 fn dragged_sidebar_width(pointer: f32) -> Option<f32> {
     (pointer >= (design::SIDEBAR_RAIL + design::SIDEBAR_MIN_WIDTH) / 2.)
@@ -39,7 +86,7 @@ fn assistant_icon(icon: Option<PathBuf>) -> AnyElement {
 }
 
 impl Workspace {
-    fn sidebar_width(&self) -> f32 {
+    pub(super) fn sidebar_width(&self) -> f32 {
         self.settings
             .sidebar_width
             .unwrap_or(design::SIDEBAR_WIDTH)
@@ -158,9 +205,31 @@ impl Workspace {
     /// A project's sessions as the sidebar lists them: Master, then the most
     /// recently updated.
     fn sidebar_project_sessions(&self, project_id: &str, cx: &App) -> Vec<Entity<Session>> {
+        let (mut sessions, done) = self.sidebar_project_groups(project_id, cx);
+        sessions.extend(done.into_iter().filter(|s| self.done_shown(project_id, s)));
+        sessions
+    }
+
+    /// A project's sessions, split into those in progress and Done tickets,
+    /// each in sidebar order. Done tickets fold away, so the list doesn't grow
+    /// with history.
+    fn sidebar_project_groups(
+        &self,
+        project_id: &str,
+        cx: &App,
+    ) -> (Vec<Entity<Session>>, Vec<Entity<Session>>) {
         let mut sessions = self.project_sessions(project_id, cx);
         sessions.sort_by_key(|s| !s.read(cx).record.project_master);
-        sessions
+        let (done, live) = sessions
+            .into_iter()
+            .partition(|s| s.read(cx).record.ticket_stage == Some(crate::kanban::Stage::Done));
+        (live, done)
+    }
+
+    /// Whether the sidebar shows Done `session`: while its project's Done
+    /// tickets are unfolded, or while it is open.
+    fn done_shown(&self, project_id: &str, session: &Entity<Session>) -> bool {
+        self.done_expanded.contains(project_id) || self.active.as_ref() == Some(session)
     }
 
     /// Every session the expanded sidebar shows, top to bottom: assistants,
@@ -277,6 +346,9 @@ impl Workspace {
             ),
         );
         let entries = self.assistant_rows(cx);
+        self.sidebar_spinning |= entries
+            .iter()
+            .any(|e| e.status == Status::Working && !e.has_error);
         if entries.is_empty() {
             list = list.child(hint("Pick a repository to create an assistant"));
         }
@@ -324,7 +396,7 @@ impl Workspace {
                             .flex()
                             .justify_end()
                             .when(status == Status::Working && !has_error, |d| {
-                                d.child(Spinner::new().xsmall().color(design::brand(cx).accent))
+                                d.child(design::stepped_spinner(design::brand(cx).accent))
                             })
                             .when(status == Status::NeedsInput && !has_error, |d| {
                                 d.child(div().text_xs().child("Review"))
@@ -362,12 +434,13 @@ impl Workspace {
                     .dropdown_menu(add_menu),
             ),
         );
-        let mut projects = self.projects.clone();
-        projects.sort_by_key(|p| p.name.to_lowercase());
+        let mut projects: Vec<&ProjectRecord> = self.projects.iter().collect();
+        projects.sort_by_cached_key(|p| p.name.to_lowercase());
         if projects.is_empty() {
             list = list.child(hint("No projects yet"));
         }
-        for project in &projects {
+        let mut spinning = false;
+        for project in projects {
             list = list.child(self.render_project_row(project, &theme, cx));
             if project.collapsed {
                 continue;
@@ -395,14 +468,25 @@ impl Workspace {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.open_board(&board_id, cx))),
             );
-            let sessions = self.sidebar_project_sessions(&project.id, cx);
-            if sessions.is_empty() {
+            // The same rows, in the same order, as keyboard navigation steps
+            // through (`sidebar_project_sessions`).
+            let (live, done) = self.sidebar_project_groups(&project.id, cx);
+            if live.is_empty() && done.is_empty() {
                 list = list.child(hint("No sessions").pl(px(30.)));
             }
-            for session in &sessions {
+            for session in &live {
+                spinning |= session.read(cx).status() == Status::Working;
                 list = list.child(self.render_session_row(session, &theme, cx));
             }
+            if !done.is_empty() {
+                let open = self.done_expanded.contains(&project.id);
+                list = list.child(self.render_done_toggle(&project.id, done.len(), open, cx));
+                for session in done.iter().filter(|s| self.done_shown(&project.id, s)) {
+                    list = list.child(self.render_session_row(session, &theme, cx));
+                }
+            }
         }
+        self.sidebar_spinning |= spinning;
 
         v_flex()
             .relative()
@@ -497,8 +581,8 @@ impl Workspace {
                 })),
             );
         }
-        let mut projects = self.projects.clone();
-        projects.sort_by_key(|p| p.name.to_lowercase());
+        let mut projects: Vec<&ProjectRecord> = self.projects.iter().collect();
+        projects.sort_by_cached_key(|p| p.name.to_lowercase());
         if !projects.is_empty() {
             list = list.child(
                 div()
@@ -697,6 +781,51 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// The row that shows or hides a project's Done tickets.
+    fn render_done_toggle(
+        &self,
+        project_id: &str,
+        count: usize,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = project_id.to_owned();
+        crate::design::button(SharedString::from(format!("done-{project_id}")))
+            .ghost()
+            .small()
+            .w_full()
+            .justify_start()
+            .pl(px(design::CHILD_INSET))
+            .accessibility_label(if open {
+                "Hide Done tickets"
+            } else {
+                "Show Done tickets"
+            })
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(div().w(px(design::ROW_ICON)).flex_shrink_0())
+                    .child(
+                        Icon::new(if open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .size(px(design::ROW_ICON)),
+                    )
+                    .child(format!("Done ({count})")),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.done_expanded.remove(&id) {
+                    this.done_expanded.insert(id.clone());
+                }
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
     pub(super) fn render_session_row(
         &self,
         session: &Entity<Session>,
@@ -720,10 +849,7 @@ impl Workspace {
         // Orange means "live": a spinner while working, a ring when the
         // session waits for you. Idle sessions show nothing.
         let indicator: AnyElement = match status {
-            Status::Working => Spinner::new()
-                .xsmall()
-                .color(brand.accent)
-                .into_any_element(),
+            Status::Working => design::stepped_spinner(brand.accent).into_any_element(),
             Status::NeedsInput => div()
                 .size(px(7.))
                 .rounded_full()

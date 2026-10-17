@@ -59,6 +59,7 @@ impl Render for Session {
                 .into_any_element();
         }
 
+        self.trim_text_views();
         // Rows report themselves as the list lays them out.
         self.laid_out.clear();
         let session = cx.entity();
@@ -173,6 +174,23 @@ pub fn attachment_card(
     }
 }
 
+/// What [`render_item`] needs of `item`: long text that its row draws
+/// through a text view (from the session) or not at all is left out.
+fn row_copy(item: &ChatItem) -> ChatItem {
+    match item {
+        ChatItem::Assistant {
+            presentation: None, ..
+        } => ChatItem::Assistant {
+            text: String::new(),
+            presentation: None,
+        },
+        ChatItem::Thinking { text } => ChatItem::Thinking {
+            text: one_line(text, 90),
+        },
+        item => item.clone(),
+    }
+}
+
 pub(crate) fn clip(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
@@ -229,8 +247,8 @@ pub(crate) fn part_view(
     cx: &mut App,
 ) -> Option<Entity<TextViewState>> {
     session.update(cx, |s, cx| {
-        let text = part_text(s.record.items.get(ix)?, part, s.is_busy())?;
-        Some(s.text_view((ix, part), &text.markdown, cx))
+        let markdown = s.part_markdown(ix, part)?;
+        Some(s.text_view((ix, part), &markdown, cx))
     })
 }
 
@@ -264,7 +282,29 @@ pub fn render_item(
 ) -> AnyElement {
     session.update(cx, |s, _| s.laid_out.insert(ix));
     let s = session.read(cx);
-    let Some(item) = s.record.items.get(ix).cloned() else {
+    // Rows draw on every frame the transcript does; copy only what they show,
+    // not whole tool outputs and messages.
+    if let Some(ChatItem::Tool {
+        name,
+        input,
+        result,
+        images,
+        is_error,
+        nested,
+        ..
+    }) = s.record.items.get(ix)
+    {
+        let row = ToolRow {
+            summary: one_line(&tool_summary(name, input), 110),
+            name: name.clone(),
+            has_result: result.is_some(),
+            images: images.clone(),
+            is_error: *is_error,
+            nested: *nested,
+        };
+        return tool::render(session, ix, row, cx);
+    }
+    let Some(item) = s.record.items.get(ix).map(row_copy) else {
         return match s.turn_indicator() {
             Some(indicator) if ix == s.record.items.len() => {
                 turn_status_row(&s.record.id, &indicator, cx)
@@ -466,9 +506,8 @@ pub fn render_item(
                             .xsmall(),
                         )
                         .child("Thinking")
-                        .when(!expanded, |d| {
-                            d.child(div().italic().child(one_line(&text, 90)))
-                        })
+                        // `row_copy` keeps only this line.
+                        .when(!expanded, |d| d.child(div().italic().child(text)))
                         .on_click(toggle),
                 )
                 .when_some(body, |d, body| {
@@ -484,27 +523,7 @@ pub fn render_item(
                 .into_any_element()
         }
 
-        ChatItem::Tool {
-            name,
-            input,
-            result,
-            images,
-            is_error,
-            nested,
-            ..
-        } => tool::render(
-            session,
-            ix,
-            ToolRow {
-                name,
-                input,
-                result,
-                images,
-                is_error,
-                nested,
-            },
-            cx,
-        ),
+        ChatItem::Tool { .. } => unreachable!("drawn above"),
 
         ChatItem::Permission {
             tool_name,

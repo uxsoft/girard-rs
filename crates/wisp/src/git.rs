@@ -27,8 +27,21 @@ fn temp_output() -> Result<(PathBuf, std::fs::File)> {
     Ok((path, file))
 }
 
+/// The git executable: `WISP_GIT_PATH` when set, else the one found on the
+/// first call. Looking it up probes many directories; every Git command
+/// needs it.
+fn executable() -> Option<PathBuf> {
+    static FOUND: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    if let Some(path) = std::env::var_os("WISP_GIT_PATH").filter(|p| !p.is_empty()) {
+        return Some(path.into());
+    }
+    FOUND
+        .get_or_init(|| claude_harness::find_tool("git", "WISP_GIT_PATH"))
+        .clone()
+}
+
 fn run(path: &Path, args: &[&str], merge_stderr: bool) -> Result<Vec<u8>> {
-    let executable = claude_harness::find_tool("git", "WISP_GIT_PATH").context("git not found")?;
+    let executable = executable().context("git not found")?;
     let (output_path, output) = temp_output()?;
     let error = if merge_stderr {
         None
@@ -55,6 +68,9 @@ fn run(path: &Path, args: &[&str], merge_stderr: bool) -> Result<Vec<u8>> {
             .stderr(stderr)
             .spawn()?;
         let deadline = Instant::now() + Duration::from_secs(45);
+        // Most commands finish within a few milliseconds: poll often at
+        // first, then back off to spare long fetches and pushes.
+        let mut wait = Duration::from_millis(1);
         loop {
             if let Some(status) = child.try_wait()? {
                 let bytes = std::fs::read(&output_path)?;
@@ -77,7 +93,8 @@ fn run(path: &Path, args: &[&str], merge_stderr: bool) -> Result<Vec<u8>> {
                 let _ = child.wait();
                 break Err(anyhow::anyhow!("git {} timed out", args[0]));
             }
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(wait);
+            wait = (wait * 2).min(Duration::from_millis(20));
         }
     })();
     let _ = std::fs::remove_file(output_path);

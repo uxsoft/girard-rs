@@ -228,13 +228,21 @@ pub(super) fn has_unpushed(path: &Path) -> Result<bool> {
 }
 
 pub(super) fn rebase_in_progress(path: &Path) -> Result<bool> {
-    for state in ["rebase-merge", "rebase-apply"] {
-        let dir = String::from_utf8(git(path, &["rev-parse", "--git-path", state])?)?;
-        if path.join(dir.trim()).exists() {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    // One process for both paths: this runs on every scan.
+    let dirs = String::from_utf8(git(
+        path,
+        &[
+            "rev-parse",
+            "--git-path",
+            "rebase-merge",
+            "--git-path",
+            "rebase-apply",
+        ],
+    )?)?;
+    Ok(dirs
+        .lines()
+        .filter(|dir| !dir.trim().is_empty())
+        .any(|dir| path.join(dir.trim()).exists()))
 }
 
 pub(super) fn current_branch(path: &Path) -> Result<String> {

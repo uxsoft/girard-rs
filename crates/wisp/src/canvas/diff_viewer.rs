@@ -85,16 +85,16 @@ impl DiffViewer {
         let poll = cx.spawn(async move |this, cx| {
             let mut first = true;
             loop {
-                let Ok((dir, shown)) = this.read_with(cx, |this, _| {
+                let Ok((dir, root, shown)) = this.read_with(cx, |this, _| {
                     let shown = this.drawn.is_some_and(|at| at.elapsed() < SHOWN);
-                    (this.dir.clone(), shown)
+                    (this.dir.clone(), this.known_root(), shown)
                 }) else {
                     break;
                 };
                 if first || shown {
                     let changes = cx
                         .background_executor()
-                        .spawn(async move { diff::load(&dir) })
+                        .spawn(async move { diff::load_in(&dir, root) })
                         .await;
                     if this.update(cx, |this, cx| this.apply(changes, cx)).is_err() {
                         break;
@@ -131,13 +131,21 @@ impl DiffViewer {
             .collect()
     }
 
+    /// The checkout's root, once a load found it.
+    fn known_root(&self) -> Option<PathBuf> {
+        match &self.changes {
+            Some(Changes::Files { root, .. }) => Some(root.clone()),
+            _ => None,
+        }
+    }
+
     /// Loads the changes now.
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let dir = self.dir.clone();
+        let (dir, root) = (self.dir.clone(), self.known_root());
         self._refresh = Some(cx.spawn(async move |this, cx| {
             let changes = cx
                 .background_executor()
-                .spawn(async move { diff::load(&dir) })
+                .spawn(async move { diff::load_in(&dir, root) })
                 .await;
             this.update(cx, |this, cx| this.apply(changes, cx)).ok();
         }));
