@@ -241,12 +241,22 @@ impl Workspace {
         own: Option<&str>,
         cx: &App,
     ) -> bool {
-        self.project_sessions(project, cx).iter().any(|s| {
-            s.read(cx).record.project_master
-                && (s.read(cx).is_busy()
-                    || s.read(cx).status() == Status::NeedsInput
-                    || !s.read(cx).queue.is_empty())
-        }) || self.workflow.tickets.iter().any(|t| {
+        self.project_master_busy(project, cx) || self.other_merge_running(project, own)
+    }
+
+    /// Whether the project's Master is working, waiting for input or has queued messages.
+    pub(in crate::workspace) fn project_master_busy(&self, project: &str, cx: &App) -> bool {
+        self.sessions.iter().any(|s| {
+            let s = s.read(cx);
+            s.record.project_master
+                && s.record.project_id.as_deref() == Some(project)
+                && (s.is_busy() || s.status() == Status::NeedsInput || !s.queue.is_empty())
+        })
+    }
+
+    /// Whether a ticket of the project other than `own` is in Merge.
+    pub(in crate::workspace) fn other_merge_running(&self, project: &str, own: Option<&str>) -> bool {
+        self.workflow.tickets.iter().any(|t| {
             t.project_id == project && Some(t.id.as_str()) != own && t.stage == Stage::Merge
         })
     }

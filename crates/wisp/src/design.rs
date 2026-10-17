@@ -210,3 +210,22 @@ mod tests {
         assert_eq!(names, [super::LIGHT, super::DARK]);
     }
 }
+
+/// How often a [`stepped_spinner`]'s view redraws to turn it.
+pub const SPINNER_STEP: std::time::Duration = std::time::Duration::from_millis(80);
+
+/// A small spinner turned by the wall clock rather than an animation. An
+/// animation redraws its view and every view above it each frame; this one
+/// turns only when its view redraws, which the view does every
+/// [`SPINNER_STEP`] while it shows one.
+pub fn stepped_spinner(color: Hsla) -> gpui_kit::component::Icon {
+    use std::sync::LazyLock;
+    use std::time::Instant;
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    // One turn per 0.8 s, as the animated spinner.
+    let turn = (START.elapsed().as_secs_f32() / 0.8).fract();
+    gpui_kit::component::Icon::new(gpui_kit::component::IconName::Loader)
+        .xsmall()
+        .text_color(color)
+        .rotate(percentage(turn))
+}

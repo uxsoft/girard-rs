@@ -312,8 +312,11 @@ fn main() {
                 ],
             );
             canvas::browser::init(cx);
-            canvas::browser::remove_old_files();
+            // Large folders; deleted off the main thread so the window opens
+            // without waiting.
             canvas::browser::hub::remove_forgotten_profiles();
+            std::thread::spawn(canvas::browser::remove_old_files);
+            shell_env::refresh_in_background();
             gpui_web::init(
                 gpui_web::RuntimeOptions {
                     root_cache_dir: canvas::browser::cef_dir(),

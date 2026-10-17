@@ -277,6 +277,16 @@ impl Workspace {
         let Some(project) = self.project(project_id) else {
             return div().into_any_element();
         };
+        // Cards change only with what the workspace notifies for; redraws for
+        // streaming and spinners reuse the board as it is.
+        if self.workflow.board_revisions.get(project_id) == Some(&self.revision)
+            && let Some(board) = self.workflow.board_views.get(project_id)
+        {
+            return board
+                .clone()
+                .cached(StyleRefinement::default().size_full())
+                .into_any_element();
+        }
         let mut model = BoardModel {
             project: project.id.clone(),
             name: project.name.clone(),
@@ -294,7 +304,8 @@ impl Workspace {
             .iter()
             .map(|s| (s.read(cx).id(), s.read(cx)))
             .collect();
-        let merge_busy = self.project_merge_busy(project_id, None, cx);
+        let master_busy = self.project_master_busy(project_id, cx);
+        let merge_busy = master_busy || self.other_merge_running(project_id, None);
         let deleting = self.deletion_running(project_id);
         let mut cards = HashMap::new();
         for ticket in self
@@ -312,7 +323,7 @@ impl Workspace {
             };
             let merge_blocked = match ticket.stage {
                 Stage::InProgress => merge_busy,
-                Stage::Merge => self.project_merge_busy(project_id, Some(&ticket.id), cx),
+                Stage::Merge => master_busy || self.other_merge_running(project_id, Some(&ticket.id)),
                 _ => false,
             };
             let activity = self.ticket_activity(ticket, session, merge_blocked, deleting);
@@ -401,6 +412,9 @@ impl Workspace {
                 .filter_map(|id| cards.remove(id))
                 .collect();
         }
+        self.workflow
+            .board_revisions
+            .insert(project_id.to_owned(), self.revision);
         let board = if let Some(board) = self.workflow.board_views.get(project_id) {
             board.update(cx, |board, cx| board.set_model(model, cx));
             board.clone()
@@ -440,6 +454,8 @@ pub(super) struct WorkflowState {
     pub(super) tickets: Vec<crate::kanban::Ticket>,
     pub(super) workflow_error: Option<String>,
     pub(super) board_views: HashMap<String, Entity<Board>>,
+    /// The workspace revision each board's model was last built at.
+    pub(super) board_revisions: HashMap<String, u64>,
     /// Shared render-only permission results. Actions still validate live state.
     pub(super) ticket_delete_reasons: HashMap<String, Option<&'static str>>,
     pub(super) board_orders: HashMap<String, crate::kanban::order::BoardOrder>,
