@@ -1511,7 +1511,7 @@ fn markdown_viewer_preview() {
                     w.sessions.push(session.clone());
                     w.active = Some(session);
                     w.settings.active_board = None;
-                    w.settings.canvas_width = Some(design::CANVAS_MAX_WIDTH);
+                    w.settings.canvas_width = Some(760.);
                 });
                 workspace = Some(view.clone());
                 cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))

@@ -162,9 +162,11 @@ Rules:
   - A right-hand panel of tool tabs (Diff, Files, Markdown, Browser, Terminal), hidden by default. The
     toggle (panel-right icon) is the last button in the session and Kanban headers;
     Cmd/Ctrl+Shift+B also toggles it.
-  - 420px wide; drag the left edge to resize it between 320px and 760px. Dragging below half the
-    minimum hides it completely, and double-clicking the edge restores 420px. Open state and width
-    persist.
+  - 420px wide; drag the left edge to resize it from 320px up to nearly the whole window: it
+    stops where the conversation or board would get narrower than 400px (`MAIN_MIN_WIDTH`).
+    A narrower window narrows a wide canvas to keep that room, down to the canvas's own 320px.
+    Dragging below half the minimum hides it completely, and double-clicking the edge restores
+    420px. Open state and width persist.
   - Tabs belong to the project (or to the agent outside one) and persist. Underlined tabs show the
     tool icon, label and an × to close; **+** at the right opens a menu of tools, and the same tool
     can be open more than once. With no tabs, the body offers a button per tool.
