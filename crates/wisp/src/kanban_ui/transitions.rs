@@ -255,7 +255,11 @@ impl Workspace {
     }
 
     /// Whether a ticket of the project other than `own` is in Merge.
-    pub(in crate::workspace) fn other_merge_running(&self, project: &str, own: Option<&str>) -> bool {
+    pub(in crate::workspace) fn other_merge_running(
+        &self,
+        project: &str,
+        own: Option<&str>,
+    ) -> bool {
         self.workflow.tickets.iter().any(|t| {
             t.project_id == project && Some(t.id.as_str()) != own && t.stage == Stage::Merge
         })
