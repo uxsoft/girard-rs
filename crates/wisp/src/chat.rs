@@ -810,7 +810,7 @@ pub(crate) fn decided(theme: &gpui_kit::component::Theme, decision: Decision) ->
         Decision::Allowed | Decision::AllowedAlways => {
             Some(Icon::new(IconName::Check).text_color(theme.success))
         }
-        Decision::Denied => Some(Icon::new(IconName::X).text_color(theme.danger)),
+        Decision::Denied => Some(Icon::new(IconName::Close).text_color(theme.danger)),
         Decision::Cancelled => Some(Icon::new(IconName::Minus).text_color(theme.muted_foreground)),
     };
     h_flex()
