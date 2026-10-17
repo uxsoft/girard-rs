@@ -10520,6 +10520,7 @@ dependencies = [
  "libc",
  "markdown",
  "merman",
+ "notify-rust",
  "open",
  "providers",
  "reqwest",

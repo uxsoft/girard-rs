@@ -55,6 +55,24 @@ pub fn ensure() {
 #[cfg(not(target_os = "macos"))]
 pub fn ensure() {}
 
+/// The bundle identifier of the app this process runs from, which macOS
+/// shows its notifications under.
+#[cfg(target_os = "macos")]
+pub fn running_bundle_id() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let plist = std::fs::read_to_string(bundle_of(&exe)?.join("Contents/Info.plist")).ok()?;
+    plist_string(&plist, "CFBundleIdentifier")
+}
+
+/// The string value of `key` in an XML property list.
+#[cfg(target_os = "macos")]
+fn plist_string(plist: &str, key: &str) -> Option<String> {
+    let rest = &plist[plist.find(&format!("<key>{key}</key>"))?..];
+    let start = rest.find("<string>")? + "<string>".len();
+    let end = start + rest[start..].find("</string>")?;
+    Some(rest[start..end].trim().to_string())
+}
+
 /// The `.app` an executable belongs to, if it sits in one's `Contents/MacOS`.
 #[cfg(target_os = "macos")]
 fn bundle_of(exe: &Path) -> Option<&Path> {
@@ -275,6 +293,16 @@ mod tests {
             bundle_id(Path::new("/repo/target/my_profile")),
             "dev.uxsoft.Wisp.dev.my-profile"
         );
+    }
+
+    #[test]
+    fn plist_string_reads_the_bundle_id() {
+        let plist = info_plist("wisp", "dev.uxsoft.Wisp.dev.debug", None);
+        assert_eq!(
+            plist_string(&plist, "CFBundleIdentifier").as_deref(),
+            Some("dev.uxsoft.Wisp.dev.debug")
+        );
+        assert_eq!(plist_string(&plist, "Missing"), None);
     }
 
     #[test]

@@ -323,6 +323,125 @@ impl Workspace {
             .collect()
     }
 
+    /// Puts the cursor in the composer of the conversation in view.
+    pub(crate) fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active.is_some() && self.settings.active_board.is_none() {
+            self.composer.update(cx, |c, cx| c.focus(window, cx));
+        }
+    }
+
+    /// The agent's task list above the composer: a progress line, expanding
+    /// to every item. Shown while something is left to do or the agent works.
+    pub(super) fn render_todos(
+        &self,
+        session: &Entity<Session>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        use crate::todos::TodoStatus;
+
+        let s = session.read(cx);
+        let todos = crate::todos::todos(&s.record.items).filter(|t| !t.is_empty())?;
+        let done = todos
+            .iter()
+            .filter(|t| t.status == TodoStatus::Completed)
+            .count();
+        if done == todos.len() && !s.is_busy() {
+            return None;
+        }
+        let id = s.id().to_string();
+        let expanded = self.todos_expanded.contains(&id);
+        let current = todos
+            .iter()
+            .find(|t| t.status == TodoStatus::InProgress)
+            .map(|t| t.active_form.clone())
+            .or_else(|| {
+                todos
+                    .iter()
+                    .find(|t| t.status == TodoStatus::Pending)
+                    .map(|t| format!("Next: {}", t.content))
+            })
+            .unwrap_or_else(|| "All done".into());
+        let accent = design::brand(cx).accent;
+
+        let header = h_flex()
+            .id("todos-toggle")
+            .gap_2()
+            .items_center()
+            .cursor_pointer()
+            .text_sm()
+            .child(
+                Icon::new(Lucide::ListChecks)
+                    .xsmall()
+                    .text_color(theme.muted_foreground),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("{done} of {}", todos.len())),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(current))
+            .child(
+                Icon::new(if expanded {
+                    Lucide::ChevronDown
+                } else {
+                    Lucide::ChevronUp
+                })
+                .xsmall()
+                .text_color(theme.muted_foreground),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.todos_expanded.remove(&id) {
+                    this.todos_expanded.insert(id.clone());
+                }
+                cx.notify();
+            }));
+
+        let list = expanded.then(|| {
+            v_flex()
+                .id("todos-list")
+                .max_h(px(200.))
+                .overflow_y_scroll()
+                .gap_1()
+                .children(todos.into_iter().map(|todo| {
+                    let (icon, color) = match todo.status {
+                        TodoStatus::Pending => (Lucide::Circle, theme.muted_foreground),
+                        TodoStatus::InProgress => (Lucide::CircleDot, accent),
+                        TodoStatus::Completed => (Lucide::CircleCheck, theme.muted_foreground),
+                    };
+                    let completed = todo.status == TodoStatus::Completed;
+                    h_flex()
+                        .gap_2()
+                        .items_start()
+                        .text_sm()
+                        .child(Icon::new(icon).xsmall().mt_0p5().text_color(color))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .when(completed, |d| {
+                                    d.line_through().text_color(theme.muted_foreground)
+                                })
+                                .when(todo.status == TodoStatus::InProgress, |d| d.font_medium())
+                                .child(todo.content),
+                        )
+                }))
+        });
+
+        Some(
+            v_flex()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .rounded(px(9.))
+                .bg(theme.muted)
+                .child(header)
+                .children(list)
+                .into_any_element(),
+        )
+    }
+
     /// The commands Wisp handles so its pickers stay in sync with them.
     pub(super) fn run_local_command(
         &mut self,

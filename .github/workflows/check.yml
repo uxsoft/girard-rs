@@ -34,6 +34,13 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
+      # Clippy's and the tests' builds of Chromium-linked binaries don't fit
+      # next to the runner's preinstalled SDKs, which Wisp doesn't use.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+            /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
+          df -h /
       - name: Install build dependencies
         run: |
           sudo apt-get update

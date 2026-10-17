@@ -1,6 +1,11 @@
 //! The main window: session sidebar, transcript and composer.
 
-use std::{collections::HashMap, path::PathBuf, rc::Rc, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+};
 
 use agent_core::{HarnessKind, SlashCommand};
 use gpui_kit::assets::IconName as Lucide;
@@ -142,6 +147,8 @@ pub struct Workspace {
     /// Escape hides the popup until the composer text changes.
     completion_dismissed: bool,
     completion_scroll: ScrollHandle,
+    /// Sessions whose task list above the composer is expanded.
+    todos_expanded: HashSet<String>,
     /// Markdown viewers of open canvas tabs, by tab id.
     markdown_viewers: HashMap<String, Entity<crate::canvas::markdown_viewer::MarkdownViewer>>,
     diff_viewers: HashMap<String, Entity<crate::canvas::diff_viewer::DiffViewer>>,
@@ -327,6 +334,7 @@ impl Workspace {
             completion_ix: 0,
             completion_dismissed: false,
             completion_scroll: ScrollHandle::new(),
+            todos_expanded: HashSet::new(),
             markdown_viewers: HashMap::new(),
             diff_viewers: HashMap::new(),
             file_explorers: HashMap::new(),
@@ -346,16 +354,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> [Subscription; 2] {
+        // Restored sessions start from their current status, so opening Wisp
+        // doesn't notify about them.
+        let mut last_status = session.read(cx).status();
         [
-            cx.observe(session, |this, session, cx| {
+            cx.observe_in(session, window, move |this, session, window, cx| {
                 this.sync_ticket_effort(&session, cx);
-                let (id, busy) = {
+                let (id, busy, status) = {
                     let s = session.read(cx);
-                    (s.record.assistant_id.clone(), s.is_busy())
+                    (s.record.assistant_id.clone(), s.is_busy(), s.status())
                 };
                 if let Some(id) = id {
                     this.assistants
                         .update(cx, |h, cx| h.set_busy(&id, busy, cx));
+                }
+                let previous = std::mem::replace(&mut last_status, status);
+                if let Some(alert) = crate::notifications::alert(previous, status) {
+                    this.notify_status(alert, &session, window, cx);
                 }
                 cx.notify();
             }),
@@ -430,6 +445,47 @@ impl Workspace {
                 },
             ),
         ]
+    }
+
+    /// The session's name in the header: its assistant's, else its title.
+    pub(super) fn session_title(&self, session: &Session, cx: &App) -> String {
+        session
+            .record
+            .assistant_id
+            .as_ref()
+            .and_then(|id| self.assistants.read(cx).entry_for(id))
+            .and_then(|e| e.snapshot.as_ref())
+            .map(|s| s.config.name.clone())
+            .unwrap_or_else(|| session.record.title.clone())
+    }
+
+    /// A desktop notification for `alert`, unless the session is in view in
+    /// the focused window.
+    fn notify_status(
+        &self,
+        alert: crate::notifications::Alert,
+        session: &Entity<Session>,
+        window: &Window,
+        cx: &App,
+    ) {
+        if !crate::notifications::preference(cx).enabled {
+            return;
+        }
+        let in_view = self.active.as_ref() == Some(session) && self.settings.active_board.is_none();
+        if in_view && window.is_window_active() {
+            return;
+        }
+        let s = session.read(cx);
+        if s.read_only() {
+            return;
+        }
+        let (title, body) = crate::notifications::message(
+            alert,
+            &self.session_title(s, cx),
+            &s.record.items,
+            s.error(),
+        );
+        crate::notifications::show(title, body);
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
