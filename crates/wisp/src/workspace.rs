@@ -642,7 +642,8 @@ impl Render for Workspace {
                          window,
                          cx| {
                             let width = event.bounds.right() - event.event.position.x;
-                            this.resize_canvas(f32::from(width), window, cx)
+                            let row = event.bounds.size.width;
+                            this.resize_canvas(f32::from(width), f32::from(row), window, cx)
                         },
                     ))
                     .on_drop(

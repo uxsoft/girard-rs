@@ -51,11 +51,17 @@ impl Render for CanvasResize {
     }
 }
 
-/// Where a canvas drag to `width` px from the window's right edge lands;
-/// `None` hides the canvas.
-fn dragged_canvas_width(width: f32) -> Option<f32> {
-    (width >= design::CANVAS_MIN_WIDTH / 2.)
-        .then(|| width.clamp(design::CANVAS_MIN_WIDTH, design::CANVAS_MAX_WIDTH))
+/// The widest the canvas gets in a row `row` px wide beside a `sidebar` px
+/// sidebar: all but [`design::MAIN_MIN_WIDTH`] of what's left, and never
+/// below its own minimum.
+fn max_canvas_width(row: f32, sidebar: f32) -> f32 {
+    (row - sidebar - design::MAIN_MIN_WIDTH).max(design::CANVAS_MIN_WIDTH)
+}
+
+/// Where a canvas drag to `width` px from the window's right edge lands,
+/// with at most `max` px to take; `None` hides the canvas.
+fn dragged_canvas_width(width: f32, max: f32) -> Option<f32> {
+    (width >= design::CANVAS_MIN_WIDTH / 2.).then(|| width.clamp(design::CANVAS_MIN_WIDTH, max))
 }
 
 /// The header button that shows or hides the canvas.
@@ -108,11 +114,24 @@ impl Workspace {
         Some(self.active.as_ref()?.read(cx).record.cwd.clone())
     }
 
-    fn canvas_width(&self) -> f32 {
+    /// The widest the canvas gets in a row `row` px wide, beside the sidebar
+    /// as it is.
+    fn max_canvas_width(&self, row: f32) -> f32 {
+        let sidebar = if self.settings.sidebar_collapsed {
+            design::SIDEBAR_RAIL
+        } else {
+            self.sidebar_width()
+        };
+        max_canvas_width(row, sidebar)
+    }
+
+    /// The saved width, narrowed when the window can't spare it.
+    fn canvas_width(&self, window: &Window) -> f32 {
+        let max = self.max_canvas_width(f32::from(window.viewport_size().width));
         self.settings
             .canvas_width
             .unwrap_or(design::CANVAS_WIDTH)
-            .clamp(design::CANVAS_MIN_WIDTH, design::CANVAS_MAX_WIDTH)
+            .clamp(design::CANVAS_MIN_WIDTH, max)
     }
 
     pub fn toggle_canvas(&mut self, cx: &mut Context<Self>) {
@@ -121,18 +140,19 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Follows an edge drag to `width` px from the window's right edge,
-    /// hiding the canvas when narrow; saved on drop.
+    /// Follows an edge drag to `width` px from the right edge of a row `row`
+    /// px wide, hiding the canvas when narrow; saved on drop.
     pub(super) fn resize_canvas(
         &mut self,
         width: f32,
+        row: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if cx.active_drag_cursor_style() != Some(CursorStyle::ResizeLeftRight) {
             cx.set_active_drag_cursor_style(CursorStyle::ResizeLeftRight, window);
         }
-        let (open, width) = match dragged_canvas_width(width) {
+        let (open, width) = match dragged_canvas_width(width, self.max_canvas_width(row)) {
             Some(width) => (true, Some(width)),
             None => (false, self.settings.canvas_width),
         };
@@ -774,7 +794,7 @@ impl Workspace {
         Some(
             v_flex()
                 .relative()
-                .w(px(self.canvas_width()))
+                .w(px(self.canvas_width(window)))
                 .h_full()
                 .flex_shrink_0()
                 // No background: the window's (HoleBackground) shows here,
@@ -793,9 +813,23 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn dragged_width_clamps_and_hides() {
-        assert_eq!(dragged_canvas_width(100.), None);
-        assert_eq!(dragged_canvas_width(200.), Some(design::CANVAS_MIN_WIDTH));
-        assert_eq!(dragged_canvas_width(500.), Some(500.));
-        assert_eq!(dragged_canvas_width(1200.), Some(design::CANVAS_MAX_WIDTH));
+        assert_eq!(dragged_canvas_width(100., 1000.), None);
+        assert_eq!(
+            dragged_canvas_width(200., 1000.),
+            Some(design::CANVAS_MIN_WIDTH)
+        );
+        assert_eq!(dragged_canvas_width(500., 1000.), Some(500.));
+        assert_eq!(dragged_canvas_width(1200., 1000.), Some(1000.));
+    }
+
+    #[::core::prelude::v1::test]
+    fn canvas_leaves_the_main_pane_its_minimum() {
+        // A wide window gives the canvas all but the sidebar and main minimum.
+        assert_eq!(
+            max_canvas_width(2000., 280.),
+            2000. - 280. - design::MAIN_MIN_WIDTH
+        );
+        // A narrow one still lets it reach its own minimum.
+        assert_eq!(max_canvas_width(800., 280.), design::CANVAS_MIN_WIDTH);
     }
 }
