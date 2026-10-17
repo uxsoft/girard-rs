@@ -333,3 +333,53 @@ fn turn_input_lists_files_and_local_images() {
         json!([{"type": "localImage", "path": "/tmp/shot.png"}])
     );
 }
+
+#[tokio::test]
+async fn turn_plan_updates_become_todo_lists() {
+    let (mut driver, mut events, _incoming) = test_driver("read -r line");
+    driver.notification(
+        "turn/plan/updated",
+        &json!({
+            "threadId": "old-thread",
+            "turnId": "turn-1",
+            "explanation": null,
+            "plan": [
+                {"step": "Read the code", "status": "completed"},
+                {"step": "Write the fix", "status": "inProgress"},
+                {"step": "Run the tests", "status": "pending"},
+            ],
+        }),
+    );
+    let Some(Event::Assistant { content, .. }) = events.next().await else {
+        panic!("missing tool use");
+    };
+    let [ContentBlock::ToolUse { id, name, input }] = content.as_slice() else {
+        panic!("expected one tool use, got {content:?}");
+    };
+    assert_eq!(name, "TodoWrite");
+    let statuses: Vec<_> = input["todos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            (
+                t["content"].as_str().unwrap(),
+                t["status"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            ("Read the code", "completed"),
+            ("Write the fix", "in_progress"),
+            ("Run the tests", "pending"),
+        ]
+    );
+    let Some(Event::ToolResults { results, .. }) = events.next().await else {
+        panic!("missing tool result");
+    };
+    assert_eq!(&results[0].tool_use_id, id);
+    assert!(!results[0].is_error);
+    driver.rpc.kill();
+}

@@ -14,6 +14,8 @@ base64 = "0.22"
 imagesize = "0.13"
 # The Markdown parser gpui-kit uses, to find a conversation's images.
 markdown = "1.0.0"
+# Desktop notifications when a session finishes or needs input.
+notify-rust = "4.18"
 resvg = "0.46"
 secrets.workspace = true
 shlex = "1.3"

@@ -120,6 +120,21 @@ impl Driver {
                     self.emit(Event::ModeChanged { mode });
                 }
             }
+            "plan" => {
+                let entries = u["entries"].as_array().into_iter().flatten();
+                let items = entries.filter_map(|e| {
+                    let status = e["status"].as_str().unwrap_or("pending");
+                    Some((e["content"].as_str()?.to_string(), status.to_string()))
+                });
+                // Like a tool call, it ends the message being streamed.
+                self.in_message = false;
+                self.emit(Event::MessageStart {
+                    parent_tool_use_id: None,
+                });
+                for event in agent_core::todo_write_events(items) {
+                    self.emit(event);
+                }
+            }
             _ => {}
         }
     }

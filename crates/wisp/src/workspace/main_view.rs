@@ -97,12 +97,7 @@ impl Workspace {
         let queue = s.queue.clone();
         let status = s.status();
         let assistant_id = s.record.assistant_id.clone();
-        let title = assistant_id
-            .as_ref()
-            .and_then(|id| self.assistants.read(cx).entry_for(id))
-            .and_then(|e| e.snapshot.as_ref())
-            .map(|s| s.config.name.clone())
-            .unwrap_or_else(|| s.record.title.clone());
+        let title = self.session_title(s, cx);
         let cwd = s.record.cwd.clone();
         let location = match s
             .record
@@ -206,6 +201,7 @@ impl Workspace {
         let completion = self
             .completion(cx)
             .map(|c| self.render_completion(c, &theme, cx));
+        let todos = self.render_todos(&session, &theme, cx);
         let queued = self.render_queue(&queue, &theme, cx);
         let has_draft = !self.composer.read(cx).value().trim().is_empty()
             || !self.composer_attachments.is_empty();
@@ -223,6 +219,7 @@ impl Workspace {
                     .w_full()
                     .max_w(px(crate::design::CONTENT_WIDTH))
                     .gap_2()
+                    .children(todos)
                     .children(queued)
                     .child(
                         v_flex()

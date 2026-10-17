@@ -27,6 +27,7 @@ mod mcp_oauth;
 mod mcp_probe;
 mod mcp_settings;
 mod movable_dialog;
+mod notifications;
 mod peers;
 mod plan_text;
 mod provider_hub;
@@ -42,6 +43,7 @@ mod skill_settings;
 mod skills;
 mod store;
 mod ticket_dialog;
+mod todos;
 mod usage_panel;
 mod wakeups;
 mod wisp_tools;
@@ -61,7 +63,19 @@ actions!(
         ToggleCanvas,
         FindInConversation,
         FindNext,
-        FindPrevious
+        FindPrevious,
+        NextSession,
+        PreviousSession,
+        FocusComposer,
+        OpenSession1,
+        OpenSession2,
+        OpenSession3,
+        OpenSession4,
+        OpenSession5,
+        OpenSession6,
+        OpenSession7,
+        OpenSession8,
+        OpenSession9
     ]
 );
 
@@ -85,6 +99,28 @@ pub(crate) const FIND_KEY: &str = "secondary-f";
 /// Moves to the next or previous match while the search box is open.
 pub(crate) const FIND_NEXT_KEY: &str = "secondary-g";
 pub(crate) const FIND_PREVIOUS_KEY: &str = "secondary-shift-g";
+
+/// Move up and down the sidebar's sessions (Cmd+Shift+[ / ] on macOS,
+/// Ctrl+Shift+[ / ] elsewhere), wrapping around.
+pub(crate) const PREVIOUS_SESSION_KEY: &str = "secondary-{";
+pub(crate) const NEXT_SESSION_KEY: &str = "secondary-}";
+/// The same, for keyboards where brackets need another modifier.
+pub(crate) const PREVIOUS_SESSION_ALT_KEY: &str = "secondary-alt-up";
+pub(crate) const NEXT_SESSION_ALT_KEY: &str = "secondary-alt-down";
+/// Opens the sidebar's first to ninth session.
+pub(crate) const OPEN_SESSION_KEYS: [&str; 9] = [
+    "secondary-1",
+    "secondary-2",
+    "secondary-3",
+    "secondary-4",
+    "secondary-5",
+    "secondary-6",
+    "secondary-7",
+    "secondary-8",
+    "secondary-9",
+];
+/// Puts the cursor in the message box.
+pub(crate) const FOCUS_COMPOSER_KEY: &str = "secondary-j";
 
 /// Matches the macOS bundle id and the Linux `.desktop` file, through which
 /// Wayland and X11 desktops find the app's icon.
@@ -126,7 +162,90 @@ fn app_menus() -> Vec<Menu> {
             ],
             disabled: false,
         },
+        Menu {
+            name: "Go".into(),
+            items: vec![
+                MenuItem::action("Next Session", NextSession),
+                MenuItem::action("Previous Session", PreviousSession),
+                MenuItem::separator(),
+                MenuItem::action("Message Box", FocusComposer),
+            ],
+            disabled: false,
+        },
     ]
+}
+
+/// Runs `run` on the workspace in `window` whenever action `A` is dispatched.
+fn on_workspace_action<A: Action>(
+    window: AnyWindowHandle,
+    workspace: &WeakEntity<workspace::Workspace>,
+    cx: &mut App,
+    run: impl Fn(&mut workspace::Workspace, &A, &mut Window, &mut Context<workspace::Workspace>)
+    + 'static,
+) {
+    let workspace = workspace.clone();
+    let run = std::rc::Rc::new(run);
+    cx.on_action(move |action: &A, cx| {
+        let (workspace, run) = (workspace.clone(), run.clone());
+        window
+            .update(cx, |_, window, cx| {
+                workspace
+                    .update(cx, |w, cx| run(w, action, window, cx))
+                    .ok();
+            })
+            .ok();
+    });
+}
+
+fn navigation_bindings() -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new(PREVIOUS_SESSION_KEY, PreviousSession, None),
+        KeyBinding::new(NEXT_SESSION_KEY, NextSession, None),
+        KeyBinding::new(PREVIOUS_SESSION_ALT_KEY, PreviousSession, None),
+        KeyBinding::new(NEXT_SESSION_ALT_KEY, NextSession, None),
+        KeyBinding::new(FOCUS_COMPOSER_KEY, FocusComposer, None),
+        KeyBinding::new(OPEN_SESSION_KEYS[0], OpenSession1, None),
+        KeyBinding::new(OPEN_SESSION_KEYS[1], OpenSession2, None),
+        KeyBinding::new(OPEN_SESSION_KEYS[2], OpenSession3, None),
+        KeyBinding::new(OPEN_SESSION_KEYS[3], OpenSession4, None),
+        KeyBinding::new(OPEN_SESSION_KEYS[4], OpenSession5, None),
+        KeyBinding::new(OPEN_SESSION_KEYS[5], OpenSession6, None),
+        KeyBinding::new(OPEN_SESSION_KEYS[6], OpenSession7, None),
+        KeyBinding::new(OPEN_SESSION_KEYS[7], OpenSession8, None),
+        KeyBinding::new(OPEN_SESSION_KEYS[8], OpenSession9, None),
+    ]
+}
+
+/// Moving between sessions and to the composer.
+fn register_navigation_actions(
+    window: AnyWindowHandle,
+    workspace: &WeakEntity<workspace::Workspace>,
+    cx: &mut App,
+) {
+    on_workspace_action(window, workspace, cx, |w, _: &NextSession, window, cx| {
+        w.step_session(1, window, cx)
+    });
+    on_workspace_action(
+        window,
+        workspace,
+        cx,
+        |w, _: &PreviousSession, window, cx| w.step_session(-1, window, cx),
+    );
+    on_workspace_action(window, workspace, cx, |w, _: &FocusComposer, window, cx| {
+        w.focus_composer(window, cx)
+    });
+    macro_rules! open_session {
+        ($($action:ident => $ix:literal),*) => {$(
+            on_workspace_action(window, workspace, cx, |w, _: &$action, window, cx| {
+                w.open_nth_session($ix, window, cx)
+            });
+        )*};
+    }
+    open_session!(
+        OpenSession1 => 0, OpenSession2 => 1, OpenSession3 => 2,
+        OpenSession4 => 3, OpenSession5 => 4, OpenSession6 => 5,
+        OpenSession7 => 6, OpenSession8 => 7, OpenSession9 => 8
+    );
 }
 
 fn main() {
@@ -162,6 +281,7 @@ fn main() {
             search_tool::init(cx);
             skills::init(cx);
             canvas::terminal::font::init(cx);
+            notifications::init(cx);
 
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.bind_keys([
@@ -177,6 +297,7 @@ fn main() {
                 KeyBinding::new(FIND_NEXT_KEY, FindNext, None),
                 KeyBinding::new(FIND_PREVIOUS_KEY, FindPrevious, None),
             ]);
+            cx.bind_keys(navigation_bindings());
             // After the app's keys: a context-free binding ties with the
             // terminal's context, and the later binding wins.
             canvas::terminal::init(
@@ -187,6 +308,7 @@ fn main() {
                     FIND_NEXT_KEY,
                     OPEN_KANBAN_KEY,
                     NEW_TICKET_KEY,
+                    FOCUS_COMPOSER_KEY,
                 ],
             );
             canvas::browser::init(cx);
@@ -296,6 +418,7 @@ fn main() {
                             workspace.update(cx, |w, cx| w.toggle_canvas(cx)).ok();
                         }
                     });
+                    register_navigation_actions(window, &workspace, cx);
                     cx.on_action(move |_: &OpenSettings, cx| {
                         let workspace = workspace.clone();
                         window
