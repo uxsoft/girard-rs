@@ -17,7 +17,9 @@ pub const SIDEBAR_FOOTER: f32 = 64.;
 pub const SIDEBAR_RAIL: f32 = 56.;
 pub const CANVAS_WIDTH: f32 = 420.;
 pub const CANVAS_MIN_WIDTH: f32 = 320.;
-pub const CANVAS_MAX_WIDTH: f32 = 760.;
+/// The narrowest the conversation or board gets as the canvas widens: the
+/// canvas may take the rest of the window.
+pub const MAIN_MIN_WIDTH: f32 = 400.;
 pub const HEADER_LOGO: f32 = 28.;
 /// Minimum height of the session, board and canvas headers, so their
 /// hairlines line up side by side.

@@ -85,7 +85,60 @@ fn assistant_icon(icon: Option<PathBuf>) -> AnyElement {
     }
 }
 
+/// A status slot's mark, which differs in shape as well as color: an orange
+/// spinner while working, an orange ring while waiting for you, a danger dot
+/// on error, and nothing when idle.
+pub(super) fn status_mark(status: Status, cx: &App) -> AnyElement {
+    let brand = design::brand(cx);
+    let dot = div().size(px(7.)).rounded_full();
+    match status {
+        Status::Working => design::stepped_spinner(brand.accent).into_any_element(),
+        Status::NeedsInput => dot.border_1().border_color(brand.accent).into_any_element(),
+        Status::Error => dot.bg(cx.theme().danger).into_any_element(),
+        Status::Idle => dot.into_any_element(),
+    }
+}
+
+/// The badge that takes a row's age slot while a session waits for you.
+fn review_badge(label: String, cx: &App) -> Div {
+    let brand = design::brand(cx);
+    div()
+        .px_1p5()
+        .rounded(px(4.))
+        .bg(brand.accent_soft)
+        .text_color(brand.accent_text)
+        .text_xs()
+        .font_semibold()
+        .child(label)
+}
+
+/// The most urgent status among `statuses`, and how many wait for you.
+fn summarize(statuses: impl IntoIterator<Item = Status>) -> (Status, usize) {
+    let statuses: Vec<Status> = statuses.into_iter().collect();
+    let waiting = statuses
+        .iter()
+        .filter(|s| **s == Status::NeedsInput)
+        .count();
+    let status = [Status::NeedsInput, Status::Error, Status::Working]
+        .into_iter()
+        .find(|s| statuses.contains(s))
+        .unwrap_or(Status::Idle);
+    (status, waiting)
+}
+
 impl Workspace {
+    /// What a project shows for its sessions while folded away: the most
+    /// urgent status, and how many sessions wait for you.
+    fn project_status(&self, project_id: &str, cx: &App) -> (Status, usize) {
+        summarize(
+            self.sessions
+                .iter()
+                .map(|s| s.read(cx))
+                .filter(|s| s.record.project_id.as_deref() == Some(project_id))
+                .map(|s| s.status()),
+        )
+    }
+
     pub(super) fn sidebar_width(&self) -> f32 {
         self.settings
             .sidebar_width
@@ -389,22 +442,15 @@ impl Workspace {
                     })
                     .child(assistant_icon(icon))
                     .child(div().flex_1().min_w_0().text_sm().truncate().child(name))
-                    .child(
-                        div()
-                            .w(px(44.))
-                            .flex_shrink_0()
-                            .flex()
-                            .justify_end()
-                            .when(status == Status::Working && !has_error, |d| {
-                                d.child(design::stepped_spinner(design::brand(cx).accent))
-                            })
-                            .when(status == Status::NeedsInput && !has_error, |d| {
-                                d.child(div().text_xs().child("Review"))
-                            })
-                            .when(status == Status::Error || has_error, |d| {
-                                d.child(div().text_xs().text_color(theme.danger).child("Error"))
-                            }),
-                    )
+                    .child(h_flex().w(px(44.)).flex_shrink_0().justify_end().map(|d| {
+                        if has_error {
+                            d.child(status_mark(Status::Error, cx))
+                        } else if status == Status::NeedsInput {
+                            d.child(review_badge("Review".into(), cx))
+                        } else {
+                            d.child(status_mark(status, cx))
+                        }
+                    }))
                     .children(wakeups)
                     .child(
                         crate::design::compact_button(SharedString::from(format!("settings-{id}")))
@@ -441,7 +487,11 @@ impl Workspace {
         }
         let mut spinning = false;
         for project in projects {
-            list = list.child(self.render_project_row(project, &theme, cx));
+            let folded = project
+                .collapsed
+                .then(|| self.project_status(&project.id, cx));
+            spinning |= folded.is_some_and(|(status, _)| status == Status::Working);
+            list = list.child(self.render_project_row(project, folded, &theme, cx));
             if project.collapsed {
                 continue;
             }
@@ -543,14 +593,30 @@ impl Workspace {
                 })
         };
 
+        // A corner badge for a tile's status: a filled dot while working, a
+        // ring while waiting for you, a danger dot on error.
+        let badge = |status: Status| {
+            let dot = div()
+                .absolute()
+                .top(px(3.))
+                .right(px(3.))
+                .size(px(7.))
+                .rounded_full();
+            match status {
+                Status::Working => Some(dot.bg(brand.accent)),
+                Status::NeedsInput => {
+                    Some(dot.border_1().border_color(brand.accent).bg(theme.sidebar))
+                }
+                Status::Error => Some(dot.bg(theme.danger)),
+                Status::Idle => None,
+            }
+        };
         let mut list = v_flex().items_center().gap_1().py_2();
         for row in self.assistant_rows(cx) {
-            let dot = if row.status == Status::Error || row.has_error {
-                Some(theme.danger)
-            } else if matches!(row.status, Status::Working | Status::NeedsInput) {
-                Some(brand.accent)
+            let status = if row.has_error {
+                Status::Error
             } else {
-                None
+                row.status
             };
             let session = row.session;
             list = list.child(
@@ -563,17 +629,7 @@ impl Workspace {
                     row.active,
                 )
                 .child(assistant_icon(row.icon))
-                .when_some(dot, |d, color| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .top(px(3.))
-                            .right(px(3.))
-                            .size(px(7.))
-                            .rounded_full()
-                            .bg(color),
-                    )
-                })
+                .children(badge(status))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if let Some(session) = &session {
                         this.activate(session.clone(), window, cx);
@@ -595,17 +651,39 @@ impl Workspace {
         for project in projects {
             let active = self.settings.active_board.as_deref() == Some(&project.id);
             let id = project.id.clone();
+            let (status, waiting) = self.project_status(&id, cx);
+            let tooltip = match waiting {
+                0 => project.name.clone(),
+                n => format!("{} · {n} waiting for you", project.name),
+            };
+            // The project's initial, so neighbouring projects tell apart.
+            let initial: String = project
+                .name
+                .chars()
+                .find(|c| c.is_alphanumeric())
+                .map(|c| c.to_uppercase().collect())
+                .unwrap_or_else(|| "·".into());
             list = list.child(
                 tile(
                     SharedString::from(format!("rail-project-{id}")),
-                    project.name.clone(),
+                    tooltip,
                     active,
                 )
                 .child(
-                    Icon::new(IconName::FolderClosed)
-                        .size(px(design::FOOTER_ICON))
-                        .text_color(theme.muted_foreground),
+                    div()
+                        .size(px(design::CONTROL - 8.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(theme.radius)
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_sm()
+                        .font_semibold()
+                        .text_color(theme.muted_foreground)
+                        .child(initial),
                 )
+                .children(badge(status))
                 .on_click(cx.listener(move |this, _, _, cx| this.open_board(&id, cx))),
             );
         }
@@ -670,15 +748,15 @@ impl Workspace {
             let path = path.clone();
             menu.item(
                 PopupMenuItem::new("Open Kanban")
-                    .icon(IconName::Plus)
+                    .icon(Icon::new(Lucide::Columns3))
                     .on_click(action(|this, id, _window, cx| this.open_board(&id, cx))),
             )
             .item(PopupMenuItem::new("Rename…").on_click(action(Workspace::rename_project)))
             .item(
-                PopupMenuItem::new("Reveal in Finder")
+                PopupMenuItem::new(crate::launch::REVEAL_LABEL)
                     .icon(IconName::FolderOpen)
                     .on_click(move |_, _, _| {
-                        crate::launch::open_url(&path);
+                        crate::launch::reveal(&path);
                     }),
             )
             .separator()
@@ -690,9 +768,11 @@ impl Workspace {
         }
     }
 
+    /// A project's row; `folded` is its sessions' summary while collapsed.
     pub(super) fn render_project_row(
         &self,
         project: &ProjectRecord,
+        folded: Option<(Status, usize)>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -750,31 +830,56 @@ impl Workspace {
                         move |this, _, _, cx| this.toggle_project(&id, cx)
                     })),
             )
+            // The folded sessions' status gives way to the actions on hover,
+            // as a session row's age does (visibility, not display: see there).
             .child(
-                h_flex()
-                    .invisible()
-                    .group_hover(group, |d| d.visible())
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .min_w(px(2. * design::COMPACT_CONTROL))
+                    .flex_shrink_0()
+                    .when_some(folded, |d, (status, waiting)| {
+                        d.child(
+                            h_flex()
+                                .pr_1()
+                                .group_hover(group.clone(), |d| d.invisible())
+                                .map(|d| match waiting {
+                                    0 => d.child(status_mark(status, cx)),
+                                    n => d.child(review_badge(format!("{n} Review"), cx)),
+                                }),
+                        )
+                    })
                     .child(
-                        crate::design::compact_button(SharedString::from(format!(
-                            "project-new-{id}"
-                        )))
-                        .icon(IconName::Plus)
-                        .xsmall()
-                        .ghost()
-                        .tooltip("Open Kanban")
-                        .on_click(cx.listener({
-                            let id = id.clone();
-                            move |this, _, _window, cx| this.open_board(&id, cx)
-                        })),
-                    )
-                    .child(
-                        crate::design::compact_button(SharedString::from(format!(
-                            "project-more-{id}"
-                        )))
-                        .icon(IconName::Ellipsis)
-                        .xsmall()
-                        .ghost()
-                        .dropdown_menu(self.project_menu(project, cx)),
+                        h_flex()
+                            .absolute()
+                            .right_0()
+                            .invisible()
+                            .group_hover(group, |d| d.visible())
+                            .child(
+                                crate::design::compact_button(SharedString::from(format!(
+                                    "project-new-{id}"
+                                )))
+                                .icon(Lucide::Columns3)
+                                .xsmall()
+                                .ghost()
+                                .tooltip("Open Kanban")
+                                .on_click(cx.listener({
+                                    let id = id.clone();
+                                    move |this, _, _window, cx| this.open_board(&id, cx)
+                                })),
+                            )
+                            .child(
+                                crate::design::compact_button(SharedString::from(format!(
+                                    "project-more-{id}"
+                                )))
+                                .icon(IconName::Ellipsis)
+                                .xsmall()
+                                .ghost()
+                                .tooltip("Project actions")
+                                .dropdown_menu(self.project_menu(project, cx)),
+                            ),
                     ),
             )
             .context_menu(self.project_menu(project, cx))
@@ -845,24 +950,9 @@ impl Workspace {
                 )
             });
         let status = s.status();
-        let brand = design::brand(cx);
         // Orange means "live": a spinner while working, a ring when the
         // session waits for you. Idle sessions show nothing.
-        let indicator: AnyElement = match status {
-            Status::Working => design::stepped_spinner(brand.accent).into_any_element(),
-            Status::NeedsInput => div()
-                .size(px(7.))
-                .rounded_full()
-                .border_1()
-                .border_color(brand.accent)
-                .into_any_element(),
-            Status::Error => div()
-                .size(px(7.))
-                .rounded_full()
-                .bg(theme.danger)
-                .into_any_element(),
-            Status::Idle => div().size(px(7.)).into_any_element(),
-        };
+        let indicator = status_mark(status, cx);
         let needs_input = status == Status::NeedsInput;
         let id = s.id().to_string();
         let wakeups = self.wakeup_indicator(&id, cx);
@@ -935,13 +1025,7 @@ impl Workspace {
                             })
                             .map(|d| {
                                 if needs_input {
-                                    d.px_1p5()
-                                        .rounded(px(4.))
-                                        .bg(brand.accent_soft)
-                                        .text_color(brand.accent_text)
-                                        .text_xs()
-                                        .font_semibold()
-                                        .child("Review")
+                                    d.child(review_badge("Review".into(), cx))
                                 } else {
                                     d.text_xs().text_color(theme.muted_foreground).child(age)
                                 }
@@ -994,6 +1078,15 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn summary_puts_waiting_first_and_counts_it() {
+        use Status::*;
+        assert_eq!(summarize([]), (Idle, 0));
+        assert_eq!(summarize([Idle, Working]), (Working, 0));
+        assert_eq!(summarize([Working, Error]), (Error, 0));
+        assert_eq!(summarize([NeedsInput, Error, NeedsInput]), (NeedsInput, 2));
+    }
 
     #[::core::prelude::v1::test]
     fn dragged_width_clamps_and_snaps_to_the_rail() {
