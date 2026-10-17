@@ -200,6 +200,10 @@ Rules:
   - A `background` box with a 1px `border` and 11px corners.
   - Slash-command tokens are mono `accent_text` on `accent_soft`.
   - Pickers are ghost buttons, and Send sits at the right.
+- **Dialogs.** Drag the title to move one. Drag its right edge, bottom edge or bottom-right
+  corner to resize it, down to 320×160px and up to the window less its margin; the left edge
+  stays put. Settings and Assistant settings stretch their content to the new height. The
+  size lasts until the dialog closes. Alerts move but don't resize.
 - **Popovers and menus.** `popover.background`, a 1px border, 11px corners and one soft shadow.
 - **Notices.** Tinted with the status color (8% fill, 50% border), with 7px corners.
 
