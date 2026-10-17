@@ -152,6 +152,12 @@ Rules:
       in place of the age
     - error: danger dot
     - idle: nothing
+  - Assistant rows use the same marks and the same **Review** badge.
+  - A collapsed project shows its sessions' most urgent status at the trailing edge: the
+    ring with an **n Review** badge when any wait for you, else the error dot or spinner.
+    The Kanban and actions buttons replace it on hover.
+  - The icon rail shows projects by their initial. Corner badges keep the shapes: a filled
+    orange dot while working, an orange ring while waiting for you, a danger dot on error.
 - **Canvas.**
   - A right-hand panel of tool tabs (Diff, Files, Markdown, Browser, Terminal), hidden by default. The
     toggle (panel-right icon) is the last button in the session and Kanban headers;
@@ -166,8 +172,10 @@ Rules:
     the name in `text_sm`, and a trailing git status letter in the diff colours (success for
     new, warning for modified, danger for conflicts). Folders with changes inside get a warning
     dot with a tooltip; ignored entries are muted. Selection and hover follow the sidebar rows.
-- **Header.** Session title (600) and path (muted), with hairline separation only. Session,
-  board and canvas headers are at least 60px tall so their hairlines line up.
+- **Header.** Session title (600) and path (muted, with the home folder as `~`; the full path
+  is in its tooltip), with hairline separation only. Outside tickets, a non-idle status shows
+  its word with the sidebar's mark. Session, board and canvas headers are at least 60px tall
+  so their hairlines line up.
 - **User message.** Right-aligned `muted.background` bubble with 11px corners and no border.
 - **Assistant message.** Plain prose with no container.
 - **Tool rows.** Borderless 7px-radius rows: status icon, tool name (600), and a mono
@@ -232,6 +240,8 @@ Keep it minimal: hover and active fills change instantly, the busy ring on Send 
 - Footer artwork is a centered child with zero button padding so component icon presets
   cannot override its 20px size. Every icon-only control keeps its tooltip.
 - Kanban columns are 272px wide, with equal-height headers and reserved action rows so
-  the first cards align. Cards keep their natural content height.
+  the first cards align. Cards keep their natural content height: the title (up to two
+  lines) with the activity badge beside it, then metadata, then one action row: the first
+  workflow action primary, any others secondary, and delete as a trailing icon.
 - Settings content heights are bounded by the viewport and scroll. Native window sizes,
   OS display scaling, palette, font family, and animation timing remain unchanged.

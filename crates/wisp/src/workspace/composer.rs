@@ -323,6 +323,45 @@ impl Workspace {
             .collect()
     }
 
+    /// The composer's placeholder for the conversation in view: who it talks
+    /// to, then [`COMPOSER_HINT`].
+    fn placeholder_for_view(&self, cx: &App) -> String {
+        let Some(session) = &self.active else {
+            return COMPOSER_HINT.into();
+        };
+        let r = &session.read(cx).record;
+        let lead = if r.ticket_stage == Some(crate::kanban::Stage::Planning) {
+            "Answer or refine the plan".to_string()
+        } else if let Some(name) = r
+            .assistant_id
+            .as_deref()
+            .and_then(|id| self.assistants.read(cx).entry_for(id))
+            .and_then(|e| e.snapshot.as_ref())
+            .map(|s| s.config.name.clone())
+        {
+            format!("Message {name}")
+        } else {
+            format!("Ask {}", r.harness.label())
+        };
+        format!("{lead}…  {COMPOSER_HINT}")
+    }
+
+    /// Keeps the composer's placeholder in step with the conversation in
+    /// view; it changes only when that conversation does.
+    pub(super) fn sync_composer_placeholder(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let placeholder = self.placeholder_for_view(cx);
+        if self.composer_placeholder != placeholder {
+            self.composer.update(cx, |c, cx| {
+                c.set_placeholder(placeholder.clone(), window, cx)
+            });
+            self.composer_placeholder = placeholder;
+        }
+    }
+
     /// Puts the cursor in the composer of the conversation in view.
     pub(crate) fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.active.is_some() && self.settings.active_board.is_none() {

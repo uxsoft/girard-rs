@@ -47,6 +47,7 @@ impl Workspace {
         }
         let theme = cx.theme().clone();
         let Some(session) = self.active.clone() else {
+            let unconnected = self.hub.read(cx).connected_count() == 0;
             return v_flex()
                 .flex_1()
                 .items_center()
@@ -85,6 +86,24 @@ impl Workspace {
                                 })),
                         ),
                 )
+                // Nothing runs without a model, so point there first.
+                .when(unconnected, |d| {
+                    d.child(
+                        h_flex()
+                            .gap_1()
+                            .text_xs()
+                            .child("No provider is connected yet.")
+                            .child(
+                                crate::design::compact_button("empty-connect")
+                                    .label("Connect one in Settings")
+                                    .xsmall()
+                                    .ghost()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_settings(window, cx)
+                                    })),
+                            ),
+                    )
+                })
                 .into_any_element();
         };
 
@@ -99,26 +118,42 @@ impl Workspace {
         let assistant_id = s.record.assistant_id.clone();
         let title = self.session_title(s, cx);
         let cwd = s.record.cwd.clone();
+        let path = super::display_path(&cwd);
         let location = match s
             .record
             .project_id
             .as_deref()
             .and_then(|id| self.project(id))
         {
-            Some(p) => format!("{} · {}", p.name, cwd.display()),
-            None => cwd.display().to_string(),
+            Some(p) => format!("{} · {path}", p.name),
+            None => path,
         };
+        let full_path = cwd.display().to_string();
+        let project_id = s.record.project_id.clone();
         let ticket = self
             .workflow
             .tickets
             .iter()
             .find(|ticket| ticket.session_id == s.id());
-        let status_text = match status {
-            Status::Idle => "Idle",
-            Status::Working => "Working",
-            Status::NeedsInput => "Needs input",
-            Status::Error => "Error",
-        };
+        let brand = design::brand(cx);
+        // Idle says nothing; the rest pair their word with the sidebar's
+        // shapes: a dot while working, a ring while waiting, red on error.
+        let status_badge = match status {
+            Status::Idle => None,
+            Status::Working => Some(("Working", div().bg(brand.accent))),
+            Status::NeedsInput => {
+                Some(("Needs input", div().border_1().border_color(brand.accent)))
+            }
+            Status::Error => Some(("Error", div().bg(theme.danger))),
+        }
+        .map(|(label, dot)| {
+            h_flex()
+                .gap_1p5()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(dot.size(px(7.)).rounded_full())
+                .child(label)
+        });
 
         let header = h_flex()
             .flex_wrap()
@@ -142,22 +177,20 @@ impl Workspace {
                     )
                     .child(
                         div()
+                            .id("session-location")
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .whitespace_nowrap()
                             .text_ellipsis()
                             .overflow_hidden()
-                            .child(location),
+                            .child(location)
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(full_path.clone())
+                                    .build(window, cx)
+                            }),
                     ),
             )
-            .when(ticket.is_none(), |header| {
-                header.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(status_text),
-                )
-            })
+            .when(ticket.is_none(), |header| header.children(status_badge))
             .when_some(assistant_id, |d, id| {
                 d.child(
                     crate::design::button("assistant-config")
@@ -231,6 +264,7 @@ impl Workspace {
                             .border_1()
                             .border_color(theme.border)
                             .bg(theme.background)
+                            .group("composer")
                             .drag_over::<ExternalPaths>(|style, _, _, cx| {
                                 style.border_color(cx.theme().ring)
                             })
@@ -325,6 +359,25 @@ impl Workspace {
                                                 }
                                             })),
                                     ),
+                            )
+                            // Last, to cover the box: says what a drop does while files
+                            // hover over it.
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .invisible()
+                                    .group_drag_over::<ExternalPaths>("composer", |s| s.visible())
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap_2()
+                                    .rounded(theme.radius_lg)
+                                    .bg(theme.background.opacity(0.92))
+                                    .text_sm()
+                                    .text_color(brand.accent_text)
+                                    .child(Icon::new(Lucide::Paperclip).xsmall())
+                                    .child("Drop to attach"),
                             ),
                     ),
             );
@@ -336,11 +389,27 @@ impl Workspace {
             .child(header)
             .child(transcript)
             .child(if session.read(cx).read_only() {
-                div()
+                h_flex()
                     .p_3()
+                    .gap_2()
+                    .justify_center()
+                    .flex_wrap()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("Session is read-only. Open Kanban for workflow status and recovery.")
+                    .child(
+                        "This session is read-only. Kanban shows its workflow status and recovery.",
+                    )
+                    .when_some(project_id, |d, id| {
+                        d.child(
+                            crate::design::button("read-only-kanban")
+                                .icon(Lucide::Columns3)
+                                .label("Open Kanban")
+                                .ghost()
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.open_board(&id, cx)),
+                                ),
+                        )
+                    })
                     .into_any_element()
             } else {
                 composer.into_any_element()

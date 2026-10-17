@@ -704,6 +704,7 @@ mod decisions;
 mod events;
 mod lifecycle;
 mod progress;
+pub(crate) use progress::tool_parts;
 pub use progress::{Activity, TurnIndicator};
 mod queue;
 mod search;

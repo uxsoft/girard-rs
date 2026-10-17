@@ -18,7 +18,8 @@ use crate::{
     mcp_card::McpCard,
     question_card::QuestionCard,
     session::{
-        Activity, PermissionChoice, Session, TextPart, TurnIndicator, part_text, tool_summary,
+        Activity, PermissionChoice, Session, TextPart, TurnIndicator, part_text, tool_parts,
+        tool_summary,
     },
     store::{
         ChatItem, ChatPresentation, Decision, NoticeAction, NoticeKind, SavedAttachment, SavedImage,
@@ -56,6 +57,11 @@ impl Render for Session {
                     "Describe a task and {} will work on it in this folder.",
                     self.record.harness.label()
                 ))
+                .child(
+                    div()
+                        .text_xs()
+                        .child("Type / for commands, or drop files to attach them."),
+                )
                 .into_any_element();
         }
 
@@ -294,9 +300,11 @@ pub fn render_item(
         ..
     }) = s.record.items.get(ix)
     {
+        let (server, label) = tool_parts(name);
         let row = ToolRow {
             summary: one_line(&tool_summary(name, input), 110),
-            name: name.clone(),
+            server: server.map(str::to_string),
+            name: label.to_string(),
             has_result: result.is_some(),
             images: images.clone(),
             is_error: *is_error,
@@ -425,18 +433,54 @@ pub fn render_item(
                 .into_any_element()
         }
 
-        ChatItem::Assistant { .. } => v_flex()
-            .gap_2()
-            .w_full()
-            .text_sm()
-            .children(
-                part_view(session, ix, TextPart::Body, cx)
-                    .map(|view| markdown_view(&view, &cwd, &session.read(cx).markdown_extensions)),
-            )
-            .when_some(ticket_plan_action(session, ix, cx), |row, action| {
-                row.child(h_flex().child(action))
-            })
-            .into_any_element(),
+        ChatItem::Assistant { .. } => {
+            let group = SharedString::from(format!("assistant-{sid}-{ix}"));
+            // Read when copied: rows draw every frame and `row_copy` leaves
+            // the text out.
+            let reply = move |session: &Entity<Session>, cx: &App| match session
+                .read(cx)
+                .record
+                .items
+                .get(ix)
+            {
+                Some(ChatItem::Assistant { text, .. }) => text.clone(),
+                _ => String::new(),
+            };
+            let has_text = matches!(
+                session.read(cx).record.items.get(ix),
+                Some(ChatItem::Assistant { text, .. }) if !text.trim().is_empty()
+            );
+            v_flex()
+                .group(group.clone())
+                .gap_2()
+                .w_full()
+                .text_sm()
+                .children(
+                    part_view(session, ix, TextPart::Body, cx).map(|view| {
+                        markdown_view(&view, &cwd, &session.read(cx).markdown_extensions)
+                    }),
+                )
+                .when_some(ticket_plan_action(session, ix, cx), |row, action| {
+                    row.child(h_flex().child(action))
+                })
+                // Shown while the pointer is over the reply, as for the user's messages.
+                .when(has_text, |row| {
+                    let session = session.clone();
+                    row.child(
+                        div()
+                            .opacity(0.)
+                            .group_hover(group, |s| s.opacity(1.))
+                            .child(
+                                Clipboard::new(SharedString::from(format!(
+                                    "assistant-copy-{sid}-{ix}"
+                                )))
+                                .tooltip("Copy reply")
+                                .value_fn(move |_, cx| reply(&session, cx).into()),
+                            ),
+                    )
+                })
+                .into_any_element()
+        }
 
         ChatItem::ImplementationRequest { text } => {
             let body = expanded
@@ -761,9 +805,19 @@ pub(crate) fn icon_tile(icon: IconName, brand: &design::Brand) -> Div {
 }
 
 pub(crate) fn decided(theme: &gpui_kit::component::Theme, decision: Decision) -> AnyElement {
-    div()
+    let icon = match decision {
+        Decision::Pending => None,
+        Decision::Allowed | Decision::AllowedAlways => {
+            Some(Icon::new(IconName::Check).text_color(theme.success))
+        }
+        Decision::Denied => Some(Icon::new(IconName::X).text_color(theme.danger)),
+        Decision::Cancelled => Some(Icon::new(IconName::Minus).text_color(theme.muted_foreground)),
+    };
+    h_flex()
+        .gap_1()
         .text_xs()
         .text_color(theme.muted_foreground)
+        .children(icon.map(|icon| icon.xsmall()))
         .child(decision_label(decision))
         .into_any_element()
 }
