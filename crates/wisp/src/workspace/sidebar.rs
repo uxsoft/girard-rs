@@ -155,6 +155,68 @@ impl Workspace {
             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
     }
 
+    /// A project's sessions as the sidebar lists them: Master, then the most
+    /// recently updated.
+    fn sidebar_project_sessions(&self, project_id: &str, cx: &App) -> Vec<Entity<Session>> {
+        let mut sessions = self.project_sessions(project_id, cx);
+        sessions.sort_by_key(|s| !s.read(cx).record.project_master);
+        sessions
+    }
+
+    /// Every session the expanded sidebar shows, top to bottom: assistants,
+    /// then the sessions of each expanded project.
+    pub(super) fn sidebar_sessions(&self, cx: &App) -> Vec<Entity<Session>> {
+        let mut sessions: Vec<_> = self
+            .assistant_rows(cx)
+            .into_iter()
+            .filter_map(|row| row.session)
+            .collect();
+        let mut projects: Vec<_> = self.projects.iter().filter(|p| !p.collapsed).collect();
+        projects.sort_by_key(|p| p.name.to_lowercase());
+        for project in projects {
+            sessions.extend(self.sidebar_project_sessions(&project.id, cx));
+        }
+        sessions
+    }
+
+    /// Moves `delta` sessions down the sidebar (up when negative), wrapping
+    /// around; without a session in view, starts at the top or bottom.
+    pub(crate) fn step_session(
+        &mut self,
+        delta: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sessions = self.sidebar_sessions(cx);
+        if sessions.is_empty() {
+            return;
+        }
+        let len = sessions.len() as isize;
+        let current = self
+            .active
+            .as_ref()
+            .filter(|_| self.settings.active_board.is_none())
+            .and_then(|active| sessions.iter().position(|s| s == active));
+        let ix = match current {
+            Some(ix) => (ix as isize + delta).rem_euclid(len),
+            None if delta < 0 => len - 1,
+            None => 0,
+        };
+        self.activate(sessions[ix as usize].clone(), window, cx);
+    }
+
+    /// Opens the `ix`th session of the sidebar, counting from 0.
+    pub(crate) fn open_nth_session(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = self.sidebar_sessions(cx).get(ix) {
+            self.activate(session.clone(), window, cx);
+        }
+    }
+
     pub(super) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.settings.sidebar_collapsed {
             return self.render_sidebar_rail(cx);
@@ -333,8 +395,7 @@ impl Workspace {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.open_board(&board_id, cx))),
             );
-            let mut sessions = self.project_sessions(&project.id, cx);
-            sessions.sort_by_key(|s| !s.read(cx).record.project_master);
+            let sessions = self.sidebar_project_sessions(&project.id, cx);
             if sessions.is_empty() {
                 list = list.child(hint("No sessions").pl(px(30.)));
             }

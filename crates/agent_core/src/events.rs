@@ -206,3 +206,43 @@ pub enum PermissionDecision {
         interrupt: bool,
     },
 }
+
+/// A task list reported outside a tool call (Codex's turn plan, an ACP
+/// plan), as a `TodoWrite` call and its result, so the transcript keeps it
+/// like Claude Code's. Items are `(content, status)`, with status
+/// `pending`, `in_progress` or `completed`.
+pub fn todo_write_events(items: impl IntoIterator<Item = (String, String)>) -> [Event; 2] {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    // Unique across restarts too: saved transcripts index tool rows by id.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let id = format!("todos-{nanos}-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    let todos: Vec<Value> = items
+        .into_iter()
+        .map(|(content, status)| {
+            serde_json::json!({"content": content, "status": status, "activeForm": content})
+        })
+        .collect();
+    [
+        Event::Assistant {
+            message_id: None,
+            parent_tool_use_id: None,
+            content: vec![ContentBlock::ToolUse {
+                id: id.clone(),
+                name: "TodoWrite".into(),
+                input: serde_json::json!({ "todos": todos }),
+            }],
+        },
+        Event::ToolResults {
+            parent_tool_use_id: None,
+            results: vec![ToolResult {
+                tool_use_id: id,
+                content: String::new(),
+                images: Vec::new(),
+                is_error: false,
+            }],
+        },
+    ]
+}
