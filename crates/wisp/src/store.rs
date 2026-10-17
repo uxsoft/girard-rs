@@ -525,45 +525,143 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 pub fn save_session(record: &SessionRecord) -> Result<()> {
-    let path = sessions_dir().join(format!("{}.json", record.id));
-    write_atomic(&path, &serde_json::to_vec_pretty(record)?)
+    write_session(&session_path(&record.id), record)
+}
+
+fn session_path(id: &str) -> PathBuf {
+    sessions_dir().join(format!("{id}.json"))
+}
+
+fn write_session(path: &Path, record: &SessionRecord) -> Result<()> {
+    write_atomic(path, &serde_json::to_vec_pretty(record)?)
         .with_context(|| format!("saving {}", path.display()))
 }
 
+/// Saves `record` on the session writer thread: a long transcript takes a
+/// while to serialize and write, too long for the UI thread. Saves are
+/// written in order; a save that a later one of the same file replaces
+/// before its turn is skipped.
+pub fn save_session_in_background(record: SessionRecord) {
+    let path = session_path(&record.id);
+    session_writer().send(WriteOp::Save(path, Box::new(record)));
+}
+
+/// Waits until the saves queued so far are on disk.
+pub fn flush_session_saves() {
+    let (done, finished) = std::sync::mpsc::channel();
+    session_writer().send(WriteOp::Flush(done));
+    finished.recv().ok();
+}
+
+/// Deletes the session's file after any saves of it queued before, so a
+/// late save can't bring it back.
 pub fn delete_session(id: &str) -> Result<()> {
-    let path = sessions_dir().join(format!("{id}.json"));
-    if path.exists() {
-        std::fs::remove_file(path)?;
+    let (done, finished) = std::sync::mpsc::channel();
+    session_writer().send(WriteOp::Delete(session_path(id), done));
+    finished
+        .recv()
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("The session writer stopped")))
+}
+
+enum WriteOp {
+    Save(PathBuf, Box<SessionRecord>),
+    Delete(PathBuf, std::sync::mpsc::Sender<Result<()>>),
+    Flush(std::sync::mpsc::Sender<()>),
+}
+
+struct SessionWriter(std::sync::mpsc::Sender<WriteOp>);
+
+impl SessionWriter {
+    fn send(&self, op: WriteOp) {
+        // The thread lives as long as the process.
+        let _ = self.0.send(op);
     }
-    Ok(())
+}
+
+fn session_writer() -> &'static SessionWriter {
+    static WRITER: std::sync::OnceLock<SessionWriter> = std::sync::OnceLock::new();
+    WRITER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<WriteOp>();
+        std::thread::Builder::new()
+            .name("wisp-session-writer".into())
+            .spawn(move || {
+                while let Ok(op) = rx.recv() {
+                    let mut batch = vec![op];
+                    batch.extend(rx.try_iter());
+                    run_write_batch(batch);
+                }
+            })
+            .expect("starting the session writer");
+        SessionWriter(tx)
+    })
+}
+
+fn run_write_batch(batch: Vec<WriteOp>) {
+    for (ix, op) in batch.iter().enumerate() {
+        match op {
+            WriteOp::Save(path, record) => {
+                let replaced = batch[ix + 1..]
+                    .iter()
+                    .any(|later| matches!(later, WriteOp::Save(p, _) if p == path));
+                if !replaced && let Err(err) = write_session(path, record) {
+                    tracing::warn!("{err:#}");
+                }
+            }
+            WriteOp::Delete(path, done) => {
+                let result = match std::fs::remove_file(path) {
+                    Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.into()),
+                    _ => Ok(()),
+                };
+                let _ = done.send(result);
+            }
+            WriteOp::Flush(done) => {
+                let _ = done.send(());
+            }
+        }
+    }
 }
 
 /// Copilot CLI's token use with the Copilot provider since `since`, from
 /// Wisp's transcripts (Copilot CLI keeps no token log of its own).
 pub fn copilot_tally(since: DateTime<Utc>) -> providers::api_cost::Tally {
     use providers::api_cost::{Tally, TokenCount};
+    flush_session_saves();
     let mut tally = Tally::default();
-    for record in load_sessions() {
+    let Ok(entries) = std::fs::read_dir(sessions_dir()) else {
+        return tally;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        // Only the turn footers count; the rest of each transcript is skipped
+        // rather than built.
+        let Some(record) = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<TallyRecord>(&bytes).ok())
+        else {
+            continue;
+        };
         if record.provider != providers::COPILOT_ID || record.harness != HarnessKind::CopilotCli {
             continue;
         }
-        let model = record.model.clone().unwrap_or_else(|| "unknown".into());
-        for item in &record.items {
-            if let ChatItem::Result {
+        let model = record.model.unwrap_or_else(|| "unknown".into());
+        for TallyItem(turn) in record.items {
+            if let Some(TallyTurn {
                 input_tokens,
                 output_tokens,
                 cached_tokens,
                 at: Some(at),
-                ..
-            } = item
-                && *at >= since
+            }) = turn
+                && at >= since
             {
                 tally.add(
                     &model,
                     TokenCount {
-                        input: input_tokens.saturating_sub(*cached_tokens),
-                        output: *output_tokens,
-                        cache_read: *cached_tokens,
+                        input: input_tokens.saturating_sub(cached_tokens),
+                        output: output_tokens,
+                        cache_read: cached_tokens,
                         ..Default::default()
                     },
                 );
@@ -573,42 +671,114 @@ pub fn copilot_tally(since: DateTime<Utc>) -> providers::api_cost::Tally {
     tally
 }
 
+/// The parts of a [`SessionRecord`] [`copilot_tally`] reads.
+#[derive(Deserialize)]
+struct TallyRecord {
+    #[serde(default)]
+    harness: HarnessKind,
+    #[serde(default = "default_provider")]
+    provider: String,
+    model: Option<String>,
+    #[serde(default)]
+    items: Vec<TallyItem>,
+}
+
+/// A [`ChatItem::Result`]'s token counts; `None` for any other item.
+struct TallyItem(Option<TallyTurn>);
+
+#[derive(Deserialize)]
+struct TallyTurn {
+    input_tokens: u64,
+    output_tokens: u64,
+    #[serde(default)]
+    cached_tokens: u64,
+    #[serde(default)]
+    at: Option<DateTime<Utc>>,
+}
+
+impl<'de> Deserialize<'de> for TallyItem {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{IgnoredAny, MapAccess, Visitor};
+        struct ItemVisitor;
+        impl<'de> Visitor<'de> for ItemVisitor {
+            type Value = TallyItem;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a transcript item")
+            }
+            // Variants without fields.
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<TallyItem, E> {
+                Ok(TallyItem(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<TallyItem, A::Error> {
+                let mut turn = None;
+                while let Some(variant) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    if variant == "Result" {
+                        turn = Some(map.next_value::<TallyTurn>()?);
+                    } else {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+                Ok(TallyItem(turn))
+            }
+        }
+        deserializer.deserialize_any(ItemVisitor)
+    }
+}
+
 pub fn load_sessions() -> Vec<SessionRecord> {
+    flush_session_saves();
     let Ok(entries) = std::fs::read_dir(sessions_dir()) else {
         return Vec::new();
     };
-    let mut out: Vec<SessionRecord> = entries
+    let paths: Vec<PathBuf> = entries
         .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-        .filter_map(|e| {
-            let bytes = std::fs::read(e.path()).ok()?;
-            match serde_json::from_slice::<SessionRecord>(&bytes) {
-                Ok(mut r) => {
-                    // Requests that were pending when the app quit can no longer be answered.
-                    for item in &mut r.items {
-                        match item {
-                            ChatItem::Permission { decision, .. }
-                            | ChatItem::Plan { decision, .. }
-                            | ChatItem::Question { decision, .. }
-                            | ChatItem::McpRequest { decision, .. }
-                                if *decision == Decision::Pending =>
-                            {
-                                *decision = Decision::Cancelled
-                            }
-                            _ => {}
-                        }
-                    }
-                    Some(r)
-                }
-                Err(err) => {
-                    tracing::warn!("skipping {}: {err}", e.path().display());
-                    None
-                }
-            }
-        })
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
         .collect();
+    // Long transcripts take a while to parse; spread the files over the cores.
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(paths.len().max(1));
+    let chunk = paths.len().div_ceil(threads).max(1);
+    let mut out: Vec<SessionRecord> = std::thread::scope(|scope| {
+        let workers: Vec<_> = paths
+            .chunks(chunk)
+            .map(|chunk| scope.spawn(move || chunk.iter().filter_map(|p| load_session_file(p)).collect::<Vec<_>>()))
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().unwrap_or_default())
+            .collect()
+    });
     out.sort_by_key(|r| std::cmp::Reverse(r.updated_at));
     out
+}
+
+fn load_session_file(path: &Path) -> Option<SessionRecord> {
+    let bytes = std::fs::read(path).ok()?;
+    match serde_json::from_slice::<SessionRecord>(&bytes) {
+        Ok(mut r) => {
+            // Requests that were pending when the app quit can no longer be answered.
+            for item in &mut r.items {
+                match item {
+                    ChatItem::Permission { decision, .. }
+                    | ChatItem::Plan { decision, .. }
+                    | ChatItem::Question { decision, .. }
+                    | ChatItem::McpRequest { decision, .. }
+                        if *decision == Decision::Pending =>
+                    {
+                        *decision = Decision::Cancelled
+                    }
+                    _ => {}
+                }
+            }
+            Some(r)
+        }
+        Err(err) => {
+            tracing::warn!("skipping {}: {err}", path.display());
+            None
+        }
+    }
 }
 
 impl Settings {
@@ -932,5 +1102,65 @@ mod tests {
         // Already assigned sessions keep their project even if folders differ.
         assert_eq!(sessions[3].project_id.as_ref(), Some(&existing.id));
         assert!(assign_projects(&mut projects, &mut sessions).is_empty());
+    }
+
+    #[test]
+    fn background_saves_keep_order_and_never_outlive_a_delete() {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = TestDataDir::new(temp.path().to_path_buf());
+        let mut record = session("/project", None);
+        for n in 0..20 {
+            record.title = format!("title {n}");
+            save_session_in_background(record.clone());
+        }
+        // Reading flushes what is queued: the last save wins.
+        let loaded = load_sessions();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].title, "title 19");
+
+        save_session_in_background(record.clone());
+        delete_session(&record.id).unwrap();
+        assert!(load_sessions().is_empty());
+        // Deleting what isn't there is fine.
+        delete_session(&record.id).unwrap();
+    }
+
+    #[test]
+    fn copilot_tally_counts_only_copilot_turns_since() {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = TestDataDir::new(temp.path().to_path_buf());
+        let since = Utc::now() - chrono::Duration::days(1);
+        let turn = |at: Option<DateTime<Utc>>| ChatItem::Result {
+            is_error: false,
+            duration_ms: 1,
+            num_turns: 1,
+            input_tokens: 100,
+            output_tokens: 7,
+            cached_tokens: 40,
+            at,
+        };
+        let mut copilot = session("/project", None);
+        copilot.provider = providers::COPILOT_ID.into();
+        copilot.harness = HarnessKind::CopilotCli;
+        copilot.model = Some("gpt-x".into());
+        copilot.items = vec![
+            ChatItem::Assistant {
+                text: "hi".into(),
+                presentation: None,
+            },
+            turn(Some(Utc::now())),
+            turn(Some(since - chrono::Duration::days(1))),
+            turn(None),
+        ];
+        let mut other = copilot.clone();
+        other.id = uuid::Uuid::new_v4().to_string();
+        other.harness = HarnessKind::ClaudeCode;
+        save_session(&copilot).unwrap();
+        save_session(&other).unwrap();
+
+        let tally = copilot_tally(since);
+        assert_eq!(tally.0.len(), 1);
+        let count = &tally.0["gpt-x"];
+        assert_eq!((count.input, count.output, count.cache_read), (60, 7, 40));
     }
 }

@@ -217,7 +217,62 @@ impl TranscriptSearch {
 /// transcript they show.
 pub(crate) type TextViews = HashMap<TextKey, OwnedTextView>;
 
+/// Text views kept for rows off screen, beyond which they're dropped.
+const KEPT_TEXT_VIEWS: usize = 256;
+
 impl Session {
+    /// Drops the text views of rows not drawn last time once there are many:
+    /// each holds its parsed text and two tasks, and a long conversation
+    /// scrolled through would keep them all. A search keeps its views.
+    pub(crate) fn trim_text_views(&mut self) {
+        if self.text_views.len() <= KEPT_TEXT_VIEWS || self.search.is_some() {
+            return;
+        }
+        let drawn = &self.laid_out;
+        self.text_views.retain(|(row, _), _| drawn.contains(row));
+        self.part_markdown.retain(|(row, _), _| drawn.contains(row));
+    }
+
+    /// What the text view of `part` of row `ix` shows. Rows draw on every
+    /// frame the transcript does, so a message's Markdown is prepared again
+    /// only when its text changed.
+    pub(crate) fn part_markdown(&mut self, ix: usize, part: TextPart) -> Option<SharedString> {
+        use std::hash::{Hash as _, Hasher as _};
+        let busy = self.is_busy();
+        let item = self.record.items.get(ix)?;
+        let source = match (item, part) {
+            (
+                ChatItem::User { text, .. }
+                | ChatItem::Assistant { text, .. }
+                | ChatItem::ImplementationRequest { text }
+                | ChatItem::Thinking { text },
+                TextPart::Body,
+            ) => text,
+            // Tool parts show only while expanded.
+            _ => return part_text(item, part, busy).map(|text| text.markdown.into()),
+        };
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        // A message from another session shows without its header.
+        let presented = matches!(
+            item,
+            ChatItem::User {
+                presentation: Some(_),
+                ..
+            }
+        );
+        (source, busy, presented, std::mem::discriminant(item)).hash(&mut hasher);
+        let stamp = hasher.finish();
+        if let Some((cached, markdown)) = self.part_markdown.get(&(ix, part))
+            && *cached == stamp
+        {
+            return Some(markdown.clone());
+        }
+        let markdown: SharedString = part_text(item, part, busy)?.markdown.into();
+        self.part_markdown
+            .insert((ix, part), (stamp, markdown.clone()));
+        Some(markdown)
+    }
+
     /// The text view showing `key`, created on first use and kept showing
     /// `markdown`. Doesn't re-render the session, so rows may call it.
     pub(crate) fn text_view(
@@ -321,6 +376,7 @@ impl Session {
     ) {
         if reset {
             self.text_views.clear();
+            self.part_markdown.clear();
             if let Some(search) = &mut self.search {
                 search.found.clear();
                 search.auto_expanded.clear();

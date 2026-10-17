@@ -1,6 +1,41 @@
 use super::*;
 
+/// How often the active provider's usage is checked; the hub fetches it
+/// again only once it is a few minutes old.
+const USAGE_CHECK: std::time::Duration = std::time::Duration::from_secs(30);
+
 impl Workspace {
+    /// Refreshes the active session's provider usage when it's stale.
+    pub(super) fn refresh_active_usage(&self, cx: &mut Context<Self>) {
+        let Some(id) = self
+            .active
+            .as_ref()
+            .map(|s| s.read(cx).record.provider.clone())
+        else {
+            return;
+        };
+        if self.hub.read(cx).connection(&id).is_some() {
+            self.hub
+                .update(cx, |hub, cx| hub.refresh_usage(&id, false, cx));
+        }
+    }
+
+    /// Keeps the sidebar's usage card current without checking on every draw.
+    pub(super) fn start_usage_checks(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                if this
+                    .update(cx, |this, cx| this.refresh_active_usage(cx))
+                    .is_err()
+                {
+                    break;
+                }
+                cx.background_executor().timer(USAGE_CHECK).await;
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn render_active_usage(
         &mut self,
         theme: &Theme,
@@ -20,11 +55,6 @@ impl Workspace {
         let connected = hub.connection(&id).is_some();
         let entry = hub.usage(&id).cloned().unwrap_or_default();
         let hub_entity = self.hub.clone();
-        if connected {
-            let id = id.clone();
-            let hub = hub_entity.clone();
-            cx.defer(move |cx| hub.update(cx, |hub, cx| hub.refresh_usage(&id, false, cx)));
-        }
         let panel = self
             .usage_panels
             .entry(id.clone())
