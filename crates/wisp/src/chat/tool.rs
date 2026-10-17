@@ -1,7 +1,10 @@
 use super::*;
 
 pub(super) struct ToolRow {
+    /// The tool's name, without any MCP prefix.
     pub name: String,
+    /// The MCP server the tool belongs to, if any.
+    pub server: Option<String>,
     /// One line describing the call's input.
     pub summary: String,
     pub has_result: bool,
@@ -19,6 +22,7 @@ pub(super) fn render(
     let theme = cx.theme().clone();
     let ToolRow {
         name,
+        server,
         summary,
         has_result,
         images,
@@ -64,8 +68,17 @@ pub(super) fn render(
                 .hover(|s| s.bg(theme.muted))
                 .text_xs()
                 .child(status)
+                .when_some(server, |d, server| {
+                    d.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{server} ·")),
+                    )
+                })
                 .child(
                     div()
+                        .flex_shrink_0()
                         .font_semibold()
                         .text_color(theme.foreground)
                         .child(name.clone()),

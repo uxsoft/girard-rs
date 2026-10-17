@@ -971,7 +971,10 @@ it was closed then.",
                     )
                 },
             );
+        // Fills a dialog resized taller or shorter; otherwise as tall as its
+        // content's starting height.
         v_flex()
+            .size_full()
             .gap_3()
             .child(
                 TabBar::new("assistant-settings-tabs")
@@ -992,6 +995,9 @@ it was closed then.",
                 div()
                     .id("assistant-settings-content")
                     .h(content_height)
+                    .flex_grow(1.)
+                    .flex_shrink(1.)
+                    .min_h(px(120.))
                     .overflow_y_scroll()
                     .pr_1()
                     .child(content),

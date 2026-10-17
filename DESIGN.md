@@ -152,13 +152,21 @@ Rules:
       in place of the age
     - error: danger dot
     - idle: nothing
+  - Assistant rows use the same marks and the same **Review** badge.
+  - A collapsed project shows its sessions' most urgent status at the trailing edge: the
+    ring with an **n Review** badge when any wait for you, else the error dot or spinner.
+    The Kanban and actions buttons replace it on hover.
+  - The icon rail shows projects by their initial. Corner badges keep the shapes: a filled
+    orange dot while working, an orange ring while waiting for you, a danger dot on error.
 - **Canvas.**
   - A right-hand panel of tool tabs (Diff, Files, Markdown, Browser, Terminal), hidden by default. The
     toggle (panel-right icon) is the last button in the session and Kanban headers;
     Cmd/Ctrl+Shift+B also toggles it.
-  - 420px wide; drag the left edge to resize it between 320px and 760px. Dragging below half the
-    minimum hides it completely, and double-clicking the edge restores 420px. Open state and width
-    persist.
+  - 420px wide; drag the left edge to resize it from 320px up to nearly the whole window: it
+    stops where the conversation or board would get narrower than 400px (`MAIN_MIN_WIDTH`).
+    A narrower window narrows a wide canvas to keep that room, down to the canvas's own 320px.
+    Dragging below half the minimum hides it completely, and double-clicking the edge restores
+    420px. Open state and width persist.
   - Tabs belong to the project (or to the agent outside one) and persist. Underlined tabs show the
     tool icon, label and an × to close; **+** at the right opens a menu of tools, and the same tool
     can be open more than once. With no tabs, the body offers a button per tool.
@@ -166,8 +174,10 @@ Rules:
     the name in `text_sm`, and a trailing git status letter in the diff colours (success for
     new, warning for modified, danger for conflicts). Folders with changes inside get a warning
     dot with a tooltip; ignored entries are muted. Selection and hover follow the sidebar rows.
-- **Header.** Session title (600) and path (muted), with hairline separation only. Session,
-  board and canvas headers are at least 60px tall so their hairlines line up.
+- **Header.** Session title (600) and path (muted, with the home folder as `~`; the full path
+  is in its tooltip), with hairline separation only. Outside tickets, a non-idle status shows
+  its word with the sidebar's mark. Session, board and canvas headers are at least 60px tall
+  so their hairlines line up.
 - **User message.** Right-aligned `muted.background` bubble with 11px corners and no border.
 - **Assistant message.** Plain prose with no container.
 - **Tool rows.** Borderless 7px-radius rows: status icon, tool name (600), and a mono
@@ -190,6 +200,10 @@ Rules:
   - A `background` box with a 1px `border` and 11px corners.
   - Slash-command tokens are mono `accent_text` on `accent_soft`.
   - Pickers are ghost buttons, and Send sits at the right.
+- **Dialogs.** Drag the title to move one. Drag its right edge, bottom edge or bottom-right
+  corner to resize it, down to 320×160px and up to the window less its margin; the left edge
+  stays put. Settings and Assistant settings stretch their content to the new height. The
+  size lasts until the dialog closes. Alerts move but don't resize.
 - **Popovers and menus.** `popover.background`, a 1px border, 11px corners and one soft shadow.
 - **Notices.** Tinted with the status color (8% fill, 50% border), with 7px corners.
 
@@ -232,6 +246,8 @@ Keep it minimal: hover and active fills change instantly, the busy ring on Send 
 - Footer artwork is a centered child with zero button padding so component icon presets
   cannot override its 20px size. Every icon-only control keeps its tooltip.
 - Kanban columns are 272px wide, with equal-height headers and reserved action rows so
-  the first cards align. Cards keep their natural content height.
+  the first cards align. Cards keep their natural content height: the title (up to two
+  lines) with the activity badge beside it, then metadata, then one action row: the first
+  workflow action primary, any others secondary, and delete as a trailing icon.
 - Settings content heights are bounded by the viewport and scroll. Native window sizes,
   OS display scaling, palette, font family, and animation timing remain unchanged.
