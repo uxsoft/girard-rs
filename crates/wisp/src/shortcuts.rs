@@ -3,8 +3,10 @@
 use crate::canvas::browser;
 use crate::canvas::terminal::{COPY_KEY, PASTE_KEY};
 use crate::{
-    FIND_KEY, FIND_NEXT_KEY, FIND_PREVIOUS_KEY, NEW_TICKET_KEY, OPEN_KANBAN_KEY, OPEN_SETTINGS_KEY,
-    QUIT_KEY, TOGGLE_CANVAS_KEY, TOGGLE_SIDEBAR_KEY,
+    FIND_KEY, FIND_NEXT_KEY, FIND_PREVIOUS_KEY, FOCUS_COMPOSER_KEY, NEW_TICKET_KEY,
+    NEXT_SESSION_ALT_KEY, NEXT_SESSION_KEY, OPEN_KANBAN_KEY, OPEN_SESSION_KEYS, OPEN_SETTINGS_KEY,
+    PREVIOUS_SESSION_ALT_KEY, PREVIOUS_SESSION_KEY, QUIT_KEY, TOGGLE_CANVAS_KEY,
+    TOGGLE_SIDEBAR_KEY,
 };
 
 pub(crate) struct Shortcut {
@@ -25,6 +27,21 @@ pub(crate) const GROUPS: &[(&str, &[Shortcut])] = &[
             shortcut(&[QUIT_KEY], "Quit Wisp"),
             shortcut(&[TOGGLE_SIDEBAR_KEY], "Collapse or expand the sidebar"),
             shortcut(&[TOGGLE_CANVAS_KEY], "Show or hide the canvas"),
+        ],
+    ),
+    (
+        "Navigation",
+        &[
+            shortcut(&[NEXT_SESSION_KEY, NEXT_SESSION_ALT_KEY], "Next session"),
+            shortcut(
+                &[PREVIOUS_SESSION_KEY, PREVIOUS_SESSION_ALT_KEY],
+                "Previous session",
+            ),
+            shortcut(
+                &[OPEN_SESSION_KEYS[0], OPEN_SESSION_KEYS[8]],
+                "Open session 1 to 9, top to bottom",
+            ),
+            shortcut(&[FOCUS_COMPOSER_KEY], "Focus the message box"),
         ],
     ),
     (
@@ -153,6 +170,14 @@ mod tests {
         assert_eq!(actions("find match"), ["Next match", "Previous match"]);
         assert!(actions("esc").contains(&"Cancel dragging a ticket"));
         assert!(actions("escape").contains(&"Close the dialog"));
+        assert_eq!(
+            actions("session"),
+            [
+                "Next session",
+                "Previous session",
+                "Open session 1 to 9, top to bottom",
+            ]
+        );
         assert!(search("no such shortcut").is_empty());
     }
 

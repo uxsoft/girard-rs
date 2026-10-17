@@ -2156,3 +2156,150 @@ fn files_preview() {
         std::fs::remove_file(checkout.join("src/later.rs")).unwrap();
     }
 }
+
+/// The task list above the composer, collapsed and expanded, in both
+/// appearances; the navigation keys move between the project's sessions.
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/todos-ui-test"]
+fn todos_ui_preview() {
+    use crate::{
+        session::Session,
+        store::{self, ChatItem},
+    };
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/todos-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Todos preview".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let now = chrono::Utc::now();
+        let records: Vec<_> = ["Master", "Older ticket", "Newer ticket"]
+            .into_iter()
+            .enumerate()
+            .map(|(ix, title)| {
+                let mut record =
+                    store::SessionRecord::new(&project, store::SessionDefaults::default());
+                record.title = title.into();
+                record.project_master = ix == 0;
+                record.updated_at = now - chrono::Duration::minutes(10 - ix as i64);
+                record
+            })
+            .collect();
+        let mut master = records[0].clone();
+        master.items = vec![
+            ChatItem::User {
+                text: "Fix the parser and add a test.".into(),
+                presentation: None,
+                attachments: Vec::new(),
+            },
+            ChatItem::Tool {
+                id: "todo-1".into(),
+                name: "TodoWrite".into(),
+                input: serde_json::json!({ "todos": [
+                    {"content": "Find where the last token is dropped", "status": "completed",
+                     "activeForm": "Finding where the last token is dropped"},
+                    {"content": "Move the push before the break", "status": "in_progress",
+                     "activeForm": "Moving the push before the break"},
+                    {"content": "Add a test with a trailing token", "status": "pending",
+                     "activeForm": "Adding a test with a trailing token"},
+                ]}),
+                result: Some(String::new()),
+                images: Vec::new(),
+                is_error: false,
+                nested: false,
+            },
+        ];
+        let mut parts = None;
+        let handle = cx
+            .open_window(size(px(1000.), px(760.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                view.update(cx, |w, cx| {
+                    let sessions: Vec<_> = std::iter::once(master)
+                        .chain(records.into_iter().skip(1))
+                        .map(|record| cx.new(|cx| Session::new(record, cx)))
+                        .collect();
+                    for session in &sessions {
+                        w._subscriptions
+                            .extend(Workspace::watch_session(session, window, cx));
+                    }
+                    w.sessions.extend(sessions.iter().cloned());
+                    w.active = Some(sessions[0].clone());
+                    w.settings.active_board = None;
+                    w.settings.canvas_open = false;
+                    cx.notify();
+                });
+                parts = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = parts.unwrap();
+        let shot = |cx: &mut HeadlessAppContext, name: &str| {
+            for _ in 0..6 {
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.advance_clock(Duration::from_millis(100));
+            }
+            cx.run_until_parked();
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        };
+        shot(&mut cx, "todos-collapsed");
+        cx.update(|cx| {
+            workspace.update(cx, |w, cx| {
+                let id = w.active.as_ref().unwrap().read(cx).id().to_string();
+                w.todos_expanded.insert(id);
+                cx.notify();
+            })
+        });
+        shot(&mut cx, "todos-expanded");
+
+        cx.update(|cx| {
+            cx.bind_keys(crate::navigation_bindings());
+            crate::register_navigation_actions(handle.into(), &workspace.downgrade(), cx);
+        });
+        let press = |cx: &mut HeadlessAppContext, key: &str| {
+            cx.update_window(handle.into(), |_, window, cx| {
+                workspace.update(cx, |w, cx| {
+                    w.composer.update(cx, |c, cx| c.focus(window, cx))
+                });
+                window.dispatch_keystroke(gpui_kit::Keystroke::parse(key).unwrap(), cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let active = |cx: &mut HeadlessAppContext| {
+            cx.update(|cx| {
+                let w = workspace.read(cx);
+                w.active.as_ref().unwrap().read(cx).record.title.clone()
+            })
+        };
+        // Master first, then the most recently updated.
+        press(&mut cx, crate::NEXT_SESSION_KEY);
+        assert_eq!(active(&mut cx), "Newer ticket");
+        press(&mut cx, crate::NEXT_SESSION_ALT_KEY);
+        assert_eq!(active(&mut cx), "Older ticket");
+        press(&mut cx, crate::NEXT_SESSION_KEY);
+        assert_eq!(active(&mut cx), "Master", "wraps around");
+        press(&mut cx, crate::PREVIOUS_SESSION_KEY);
+        assert_eq!(active(&mut cx), "Older ticket");
+        press(&mut cx, crate::OPEN_SESSION_KEYS[1]);
+        assert_eq!(active(&mut cx), "Newer ticket");
+        press(&mut cx, crate::OPEN_SESSION_KEYS[8]);
+        assert_eq!(active(&mut cx), "Newer ticket", "no ninth session");
+        shot(&mut cx, "todos-other-session");
+    }
+}

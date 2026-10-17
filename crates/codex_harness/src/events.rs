@@ -126,6 +126,20 @@ impl Driver {
             }
             "item/started" => self.item_started(&params["item"]),
             "item/completed" => self.item_completed(&params["item"]),
+            "turn/plan/updated" => {
+                let steps = params["plan"].as_array().into_iter().flatten();
+                let items = steps.filter_map(|s| {
+                    let status = match s["status"].as_str()? {
+                        "inProgress" => "in_progress",
+                        "completed" => "completed",
+                        _ => "pending",
+                    };
+                    Some((s["step"].as_str()?.to_string(), status.to_string()))
+                });
+                for event in agent_core::todo_write_events(items) {
+                    self.emit(event);
+                }
+            }
             _ => {}
         }
     }

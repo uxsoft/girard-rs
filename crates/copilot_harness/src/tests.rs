@@ -178,3 +178,54 @@ fn prompts_carry_images_only_when_supported() {
     );
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[tokio::test]
+async fn plan_updates_become_todo_lists() {
+    use futures::StreamExt;
+    let mut command = tokio::process::Command::new("sh");
+    command.arg("-c").arg("read -r line");
+    let (rpc, _incoming) = RpcClient::spawn(command).unwrap();
+    let (events, mut stream) = fmpsc::unbounded();
+    let (commands, _commands) = mpsc::unbounded_channel();
+    let mut driver = Driver {
+        rpc: rpc.clone(),
+        events,
+        commands,
+        session_id: "session".into(),
+        mode: "agent".into(),
+        prompt_images: false,
+        loading: false,
+        pending: HashMap::new(),
+        next_request: 0,
+        tools: HashMap::new(),
+        turn_started: None,
+        last_text: String::new(),
+        in_message: true,
+    };
+    driver.update(&json!({
+        "sessionUpdate": "plan",
+        "entries": [
+            {"content": "Read the code", "priority": "high", "status": "completed"},
+            {"content": "Write the fix", "priority": "high", "status": "in_progress"},
+        ],
+    }));
+    assert!(!driver.in_message);
+    assert!(matches!(
+        stream.next().await,
+        Some(Event::MessageStart { .. })
+    ));
+    let Some(Event::Assistant { content, .. }) = stream.next().await else {
+        panic!("missing tool use");
+    };
+    let [ContentBlock::ToolUse { name, input, .. }] = content.as_slice() else {
+        panic!("expected one tool use, got {content:?}");
+    };
+    assert_eq!(name, "TodoWrite");
+    assert_eq!(input["todos"][1]["content"], "Write the fix");
+    assert_eq!(input["todos"][1]["status"], "in_progress");
+    assert!(matches!(
+        stream.next().await,
+        Some(Event::ToolResults { .. })
+    ));
+    rpc.kill();
+}

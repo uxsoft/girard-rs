@@ -159,9 +159,37 @@ impl SettingsDialog {
                     }),
                 ),
             );
+        let prefs = crate::notifications::preference(cx);
+        let notifications = h_flex()
+            .gap_3()
+            .justify_between()
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(div().text_sm().font_medium().child("Notifications"))
+                    .child(div().text_sm().text_color(theme.muted_foreground).child(
+                        "Notify when a session finishes, needs your input or fails, \
+                         unless you're looking at it.",
+                    )),
+            )
+            .child(
+                gpui_kit::component::switch::Switch::new("notifications")
+                    .checked(prefs.enabled)
+                    .small()
+                    .tooltip(if prefs.enabled { "Enabled" } else { "Disabled" })
+                    .on_click(cx.listener(move |_, checked: &bool, window, cx| {
+                        crate::notifications::set(
+                            crate::notifications::NotificationPrefs { enabled: *checked },
+                            window,
+                            cx,
+                        );
+                        cx.notify();
+                    })),
+            );
         v_flex()
             .gap_6()
             .child(appearance)
+            .child(notifications)
             .child(self.render_terminal_font(theme, cx))
             .into_any_element()
     }

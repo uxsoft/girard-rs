@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 pub use events::{
     AgentEvent, ContentBlock, ContextCategory, ContextKind, ContextSection, ContextUsage, Event,
     ImageData, PermissionDecision, PermissionRequest, ResultInfo, SlashCommand, ToolResult, Usage,
+    todo_write_events,
 };
 pub use mcp::{McpServer, McpTransport, secret_var, unique_keys};
 pub use tools::find_tool;
