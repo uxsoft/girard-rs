@@ -443,10 +443,7 @@ fn write_pin(repo: &Path, account: &Account) -> Result<()> {
     // The empty entry drops the user's global helpers for this host.
     git(repo, &["config", "--local", "--add", &key, ""])?;
     git(repo, &["config", "--local", "--add", &key, &helper])?;
-    git(
-        repo,
-        &["config", "--local", ACCOUNT_KEY, &pin_value(account)],
-    )?;
+    git(repo, &["config", "--local", ACCOUNT_KEY, &pin_value(account)])?;
     Ok(())
 }
 
@@ -461,11 +458,7 @@ pub fn pin_account(repo: &Path, account: &Account) -> Result<()> {
 fn pin_is_current(repo: &Path, account: &Account) -> bool {
     let config = |args: &[&str]| {
         git_stdout(repo, args)
-            .map(|b| {
-                String::from_utf8_lossy(&b)
-                    .trim_end_matches('\n')
-                    .to_string()
-            })
+            .map(|b| String::from_utf8_lossy(&b).trim_end_matches('\n').to_string())
             .ok()
     };
     let Ok(helper) = credential_helper(account) else {
@@ -682,11 +675,7 @@ mod tests {
             ],
         )
         .unwrap();
-        git(
-            repo,
-            &["config", "--local", ACCOUNT_KEY, "dryk_merck@github.com"],
-        )
-        .unwrap();
+        git(repo, &["config", "--local", ACCOUNT_KEY, "dryk_merck@github.com"]).unwrap();
         assert!(!pin_is_current(repo, &me));
         write_pin(repo, &account("github.com", "work")).unwrap();
         assert!(!pin_is_current(repo, &me));
