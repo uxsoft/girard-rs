@@ -1,10 +1,12 @@
-//! Dialogs that move when their title is dragged, like windows.
+//! Dialogs that move when their title is dragged, and resize when their
+//! right or bottom edge is, like windows.
 
 use std::{cell::RefCell, rc::Rc};
 
 use gpui_kit::component::dialog::{AlertDialog, Dialog, DialogButtonProps};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{TITLE_BAR_HEIGHT, WindowExt as _};
+use gpui_kit::component::{ActiveTheme as _, TITLE_BAR_HEIGHT, WindowExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 const HANDLE_ID: &str = "dialog-drag-handle";
@@ -12,8 +14,20 @@ const HANDLE_ID: &str = "dialog-drag-handle";
 /// How much of the title stays on screen when it is dragged sideways.
 const KEEP: Pixels = px(64.);
 
+/// The dialog's padding (the component's default; no caller changes it) and
+/// border, between its edges and the title and the grips.
+const INSET: Pixels = px(17.);
+/// How far an edge grip reaches to each side of the edge.
+const GRIP: Pixels = px(4.);
+/// The smallest a dialog is dragged to.
+const MIN_SIZE: Size<Pixels> = Size {
+    width: px(320.),
+    height: px(160.),
+};
+
 pub trait MovableDialogExt {
-    /// Opens a dialog titled `title` that can be dragged by its title.
+    /// Opens a dialog titled `title` that can be dragged by its title and
+    /// resized by its right and bottom edges.
     fn open_movable_dialog(
         &mut self,
         cx: &mut App,
@@ -41,7 +55,7 @@ impl MovableDialogExt for Window {
         let drag = Drag::default();
         self.open_dialog(cx, move |dialog, window, cx| {
             let dialog = build(dialog, window, cx).title(drag.handle(title.clone()));
-            drag.apply(dialog, window)
+            drag.apply(drag.apply_size(dialog), window)
         });
     }
 
@@ -109,6 +123,66 @@ struct DragState {
     grab: Option<(Point<Pixels>, Point<Pixels>)>,
     /// Where the title was last painted, minus `offset`.
     rest: Option<Bounds<Pixels>>,
+    /// The width and height the edges were dragged to; each stays as the
+    /// dialog's builder asks until its edge is dragged.
+    width: Option<Pixels>,
+    height: Option<Pixels>,
+    /// Where the grips' strip along the bottom was last painted.
+    grips: Option<Bounds<Pixels>>,
+    /// An edge drag in progress.
+    resize: Option<Resize>,
+}
+
+impl DragState {
+    /// The dialog's bounds as last painted, from its title and its grips.
+    fn surface(&self) -> Option<Bounds<Pixels>> {
+        let (rest, grips) = (self.rest?, self.grips?);
+        let top = rest.top() + self.offset.y - INSET;
+        Some(Bounds::from_corners(
+            point(grips.left() - INSET, top),
+            point(grips.right() + INSET, grips.bottom() + px(1.)),
+        ))
+    }
+}
+
+/// Which edges a grip drags, and the dialog when the drag began.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Resize {
+    right: bool,
+    bottom: bool,
+    start: Point<Pixels>,
+    size: Size<Pixels>,
+    offset: Point<Pixels>,
+}
+
+impl Resize {
+    /// The width and height for the pointer at `pointer`, each `None` when
+    /// its edge isn't dragged, and the offset that keeps the left edge still
+    /// (the dialog centers itself on its width). The dialog stays at least
+    /// [`MIN_SIZE`] and inside `viewport` less `margin` around it.
+    fn to(
+        &self,
+        pointer: Point<Pixels>,
+        viewport: Size<Pixels>,
+        margin: Pixels,
+    ) -> (Option<Pixels>, Option<Pixels>, Point<Pixels>) {
+        let fit = |value: Pixels, min: Pixels, room: Pixels| {
+            value.min((room - margin * 2.).max(min)).max(min)
+        };
+        let delta = pointer - self.start;
+        let width = self
+            .right
+            .then(|| fit(self.size.width + delta.x, MIN_SIZE.width, viewport.width));
+        let height = self
+            .bottom
+            .then(|| fit(self.size.height + delta.y, MIN_SIZE.height, viewport.height));
+        let grown = width.map_or(px(0.), |width| width - self.size.width);
+        (
+            width,
+            height,
+            point(self.offset.x + grown / 2., self.offset.y),
+        )
+    }
 }
 
 /// One dialog's position. The dialog is rebuilt every frame, so the state
@@ -124,6 +198,123 @@ impl Drag {
         let mut state = self.0.borrow_mut();
         state.offset = clamp(state.offset, state.rest, window.viewport_size());
         dialog.relative().left(state.offset.x).top(state.offset.y)
+    }
+
+    /// Gives the dialog the size its edges were dragged to, and the grips
+    /// to drag them. The grips ride in the footer, which no caller uses;
+    /// the footer's gap takes the place of the bottom padding.
+    fn apply_size(&self, dialog: Dialog) -> Dialog {
+        let (width, height) = {
+            let state = self.0.borrow();
+            (state.width, state.height)
+        };
+        dialog
+            .pb_0()
+            .footer(self.grips())
+            .when_some(width, |dialog, width| dialog.w(width))
+            .when_some(height, |dialog, height| dialog.h(height))
+    }
+
+    /// A strip along the bottom, inside the padding, holding the grips for
+    /// the right edge, the bottom edge and their corner.
+    fn grips(&self) -> impl IntoElement + use<> {
+        let state = self.0.clone();
+        let height = state.borrow().surface().map(|s| s.size.height);
+        let grip = |id: &'static str, right: bool, bottom: bool| {
+            let press = state.clone();
+            div()
+                .id(id)
+                .absolute()
+                .occlude()
+                .cursor(match (right, bottom) {
+                    (true, true) => CursorStyle::ResizeUpLeftDownRight,
+                    (true, false) => CursorStyle::ResizeLeftRight,
+                    _ => CursorStyle::ResizeUpDown,
+                })
+                .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                    let mut state = press.borrow_mut();
+                    if let Some(surface) = state.surface() {
+                        state.resize = Some(Resize {
+                            right,
+                            bottom,
+                            start: event.position,
+                            size: surface.size,
+                            offset: state.offset,
+                        });
+                    }
+                    base::GlobalState::suppress_text_selection(cx);
+                    cx.stop_propagation();
+                })
+        };
+        div()
+            .relative()
+            .w_full()
+            .h(px(0.))
+            .child(
+                grip("dialog-resize-bottom", false, true)
+                    .left(-INSET)
+                    .right(-INSET)
+                    .top(-GRIP)
+                    .h(GRIP * 2.),
+            )
+            // Spans the dialog's height as last painted.
+            .when_some(height, |d, height| {
+                d.child(
+                    grip("dialog-resize-right", true, false)
+                        .right(-INSET - GRIP)
+                        .bottom(-GRIP)
+                        .w(GRIP * 2.)
+                        .h(height),
+                )
+            })
+            .child(
+                grip("dialog-resize-corner", true, true)
+                    .right(-INSET - GRIP)
+                    .top(-GRIP * 3.)
+                    .size(GRIP * 4.),
+            )
+            .child(
+                canvas(
+                    {
+                        let state = state.clone();
+                        move |bounds, _, _| state.borrow_mut().grips = Some(bounds)
+                    },
+                    // Follow the pointer at the window, as the title does.
+                    move |_, _, window, _| {
+                        let moved = state.clone();
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                            if !phase.capture() {
+                                return;
+                            }
+                            let mut state = moved.borrow_mut();
+                            let Some(resize) = state.resize else {
+                                return;
+                            };
+                            if event.pressed_button != Some(MouseButton::Left) {
+                                state.resize = None;
+                                return;
+                            }
+                            let margin = cx.theme().spacing_tokens().lg;
+                            let (width, height, offset) =
+                                resize.to(event.position, window.viewport_size(), margin);
+                            state.width = width.or(state.width);
+                            state.height = height.or(state.height);
+                            state.offset = offset;
+                            window.refresh();
+                        });
+                        let released = state.clone();
+                        window.on_mouse_event(move |_: &MouseUpEvent, phase, _, _| {
+                            if phase.capture() {
+                                released.borrow_mut().resize = None;
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
     }
 
     fn handle(&self, title: SharedString) -> impl IntoElement + use<> {
@@ -321,6 +512,42 @@ mod tests {
             title(cx),
             rest,
             "a reopened dialog starts where dialogs open"
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn resizing_keeps_the_left_edge_and_the_limits() {
+        use super::{MIN_SIZE, Resize};
+        let resize = |right, bottom| Resize {
+            right,
+            bottom,
+            start: point(px(500.), px(500.)),
+            size: size(px(600.), px(400.)),
+            offset: point(px(10.), px(20.)),
+        };
+        let viewport = size(px(1000.), px(800.));
+        let margin = px(16.);
+        // The right edge follows the pointer; half the growth moves the
+        // centered dialog back so its left edge stays.
+        assert_eq!(
+            resize(true, false).to(point(px(600.), px(900.)), viewport, margin),
+            (Some(px(700.)), None, point(px(60.), px(20.)))
+        );
+        // The bottom edge alone leaves the width and offset.
+        assert_eq!(
+            resize(false, true).to(point(px(0.), px(600.)), viewport, margin),
+            (None, Some(px(500.)), point(px(10.), px(20.)))
+        );
+        // The corner stops at the minimum and at the window less its margin.
+        assert_eq!(
+            resize(true, true)
+                .to(point(px(0.), px(0.)), viewport, margin)
+                .0,
+            Some(MIN_SIZE.width)
+        );
+        assert_eq!(
+            resize(true, true).to(point(px(5000.), px(5000.)), viewport, margin),
+            (Some(px(968.)), Some(px(768.)), point(px(194.), px(20.)))
         );
     }
 

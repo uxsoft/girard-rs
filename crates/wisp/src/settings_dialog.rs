@@ -258,7 +258,10 @@ impl Render for SettingsDialog {
             5 => self.render_general(&theme, cx),
             _ => self.render_shortcuts(&theme, cx),
         };
+        // Fills a dialog resized taller or shorter; otherwise as tall as its
+        // content's starting height.
         v_flex()
+            .size_full()
             .gap_3()
             .child(
                 TabBar::new("settings-tabs")
@@ -276,6 +279,9 @@ impl Render for SettingsDialog {
                     .h((window.viewport_size().height - px(220.))
                         .min(crate::design::layout_px(480.))
                         .max(px(120.)))
+                    .flex_grow(1.)
+                    .flex_shrink(1.)
+                    .min_h(px(120.))
                     .overflow_y_scroll()
                     .pr_1()
                     .child(content),

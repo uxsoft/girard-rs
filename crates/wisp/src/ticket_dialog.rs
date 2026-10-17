@@ -269,7 +269,8 @@ impl Render for TicketDialog {
                 }
             }))
             .child(v_flex().gap_1().child(field_label("Title")).child(Input::new(&self.title)))
-            .child(v_flex().gap_1().child(field_label("Prompt")).child(Textarea::new(&self.prompt)))
+            // The prompt spans the dialog, so it widens as the dialog is resized.
+            .child(v_flex().gap_1().child(field_label("Prompt")).child(Textarea::new(&self.prompt).w_full()))
             .child(h_flex().gap_2().flex_wrap()
                 .child(crate::design::button("ticket-harness").secondary().small().label(harness.label()).dropdown_caret(true).dropdown_menu(move |mut menu,_,_| {
                     for (kind,enabled) in &harnesses { let weak = weak_h.clone(); let kind = *kind; menu = menu.item(PopupMenuItem::new(kind.label()).disabled(!enabled).checked(kind == harness).on_click(move |_,_,cx| { weak.update(cx,|this,cx|this.select_harness(kind,cx)).ok(); })); } menu
