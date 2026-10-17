@@ -163,7 +163,12 @@ pub fn show(title: String, body: String) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    // Not `super::*`: it brings in gpui's `test` macro, which shadows the built-in one.
+    use super::{Alert, alert, first_line, message};
+    use crate::{
+        session::Status,
+        store::{ChatItem, Decision},
+    };
 
     #[test]
     fn alerts_on_the_transitions_that_matter() {
