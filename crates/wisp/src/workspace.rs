@@ -632,16 +632,18 @@ impl Render for Workspace {
                             this.save_settings()
                         }),
                     )
-                    .child(self.sidebar.clone().cached(
-                        StyleRefinement::default()
-                            .w(px(if self.settings.sidebar_collapsed {
-                                design::SIDEBAR_RAIL
-                            } else {
-                                self.sidebar_width()
-                            }))
-                            .h_full()
-                            .flex_shrink_0(),
-                    ))
+                    .child(
+                        self.sidebar.clone().cached(
+                            StyleRefinement::default()
+                                .w(px(if self.settings.sidebar_collapsed {
+                                    design::SIDEBAR_RAIL
+                                } else {
+                                    self.sidebar_width()
+                                }))
+                                .h_full()
+                                .flex_shrink_0(),
+                        ),
+                    )
                     .child(self.render_main(cx))
                     .children(self.render_canvas(window, cx)),
             ),

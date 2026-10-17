@@ -743,7 +743,14 @@ pub fn load_sessions() -> Vec<SessionRecord> {
     let mut out: Vec<SessionRecord> = std::thread::scope(|scope| {
         let workers: Vec<_> = paths
             .chunks(chunk)
-            .map(|chunk| scope.spawn(move || chunk.iter().filter_map(|p| load_session_file(p)).collect::<Vec<_>>()))
+            .map(|chunk| {
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .filter_map(|p| load_session_file(p))
+                        .collect::<Vec<_>>()
+                })
+            })
             .collect();
         workers
             .into_iter()

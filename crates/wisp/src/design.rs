@@ -196,21 +196,6 @@ pub fn category_color(ix: usize, cx: &App) -> Hsla {
     rgb(if cx.theme().is_dark() { dark } else { light }).into()
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn themes_parse() {
-        let set: serde_json::Value = serde_json::from_str(super::THEMES).unwrap();
-        let names: Vec<&str> = set["themes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["name"].as_str().unwrap())
-            .collect();
-        assert_eq!(names, [super::LIGHT, super::DARK]);
-    }
-}
-
 /// How often a [`stepped_spinner`]'s view redraws to turn it.
 pub const SPINNER_STEP: std::time::Duration = std::time::Duration::from_millis(80);
 
@@ -228,4 +213,19 @@ pub fn stepped_spinner(color: Hsla) -> gpui_kit::component::Icon {
         .xsmall()
         .text_color(color)
         .rotate(percentage(turn))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn themes_parse() {
+        let set: serde_json::Value = serde_json::from_str(super::THEMES).unwrap();
+        let names: Vec<&str> = set["themes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, [super::LIGHT, super::DARK]);
+    }
 }

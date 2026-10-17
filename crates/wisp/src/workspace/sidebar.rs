@@ -779,7 +779,11 @@ impl Workspace {
             .w_full()
             .justify_start()
             .pl(px(design::CHILD_INSET))
-            .accessibility_label(if open { "Hide Done tickets" } else { "Show Done tickets" })
+            .accessibility_label(if open {
+                "Hide Done tickets"
+            } else {
+                "Show Done tickets"
+            })
             .child(
                 h_flex()
                     .w_full()

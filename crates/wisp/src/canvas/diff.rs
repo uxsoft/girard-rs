@@ -103,6 +103,7 @@ pub enum Changes {
 }
 
 /// The uncommitted changes of the checkout `dir` is in. Blocks on git.
+#[cfg(test)]
 pub fn load(dir: &Path) -> Changes {
     load_in(dir, None)
 }
@@ -113,9 +114,7 @@ pub fn load_in(dir: &Path, known_root: Option<PathBuf>) -> Changes {
     let root = match known_root {
         Some(root) => root,
         None => match git_stdout(dir, &["rev-parse", "--show-toplevel"]) {
-            Ok(out) => {
-                PathBuf::from(String::from_utf8_lossy(&out).trim_end_matches(['\n', '\r']))
-            }
+            Ok(out) => PathBuf::from(String::from_utf8_lossy(&out).trim_end_matches(['\n', '\r'])),
             Err(_) => return Changes::NotARepo,
         },
     };

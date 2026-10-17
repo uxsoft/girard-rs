@@ -323,7 +323,9 @@ impl Workspace {
             };
             let merge_blocked = match ticket.stage {
                 Stage::InProgress => merge_busy,
-                Stage::Merge => master_busy || self.other_merge_running(project_id, Some(&ticket.id)),
+                Stage::Merge => {
+                    master_busy || self.other_merge_running(project_id, Some(&ticket.id))
+                }
                 _ => false,
             };
             let activity = self.ticket_activity(ticket, session, merge_blocked, deleting);

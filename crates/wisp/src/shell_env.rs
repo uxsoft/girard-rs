@@ -71,12 +71,14 @@ pub fn refresh_in_background() {
     let cache = cache_path();
     std::thread::Builder::new()
         .name("wisp-login-env".into())
-        .spawn(move || match probe(Some(original)).and_then(|out| {
-            vars_of(&out)?;
-            Ok(out)
-        }) {
-            Ok(out) => write_cache(&cache, &out),
-            Err(err) => tracing::warn!("login shell environment: {err:#}"),
+        .spawn(move || {
+            match probe(Some(original)).and_then(|out| {
+                vars_of(&out)?;
+                Ok(out)
+            }) {
+                Ok(out) => write_cache(&cache, &out),
+                Err(err) => tracing::warn!("login shell environment: {err:#}"),
+            }
         })
         .ok();
 }
