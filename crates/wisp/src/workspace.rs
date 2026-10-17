@@ -20,7 +20,6 @@ use gpui_kit::component::{
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     popover::Popover,
     scroll::ScrollableElement as _,
-    spinner::Spinner,
     v_flex,
 };
 use gpui_kit::component::{StyledExt as _, WindowExt as _};
@@ -135,6 +134,19 @@ pub struct Workspace {
     projects: Vec<ProjectRecord>,
     workflow: kanban_ui::WorkflowState,
     sessions: Vec<Entity<Session>>,
+    /// What each session last showed outside its transcript, by entity.
+    session_summaries: HashMap<EntityId, crate::session::SessionSummary>,
+    /// The sidebar, drawn as a cached view of its own.
+    sidebar: Entity<sidebar::SidebarView>,
+    /// Whether the sidebar drew a working session's spinner.
+    sidebar_spinning: bool,
+    /// Projects whose Done tickets the sidebar lists.
+    done_expanded: std::collections::HashSet<String>,
+    /// Counts the workspace's notifications; derived state built in render
+    /// remembers the revision it was built at.
+    revision: u64,
+    /// The revision `workflow.ticket_delete_reasons` was built at.
+    delete_reasons_revision: Option<u64>,
     active: Option<Entity<Session>>,
     /// The search box over the active conversation, while open.
     chat_search: Option<chat_search::ChatSearch>,
@@ -208,6 +220,7 @@ impl Workspace {
             ),
             // Blocks inside the callback: GPUI only waits 200 ms for the returned future.
             cx.on_app_quit(|this, cx| {
+                store::flush_session_saves();
                 this.assistants
                     .read(cx)
                     .sync_on_quit(std::time::Duration::from_secs(10));
@@ -240,6 +253,10 @@ impl Workspace {
         ];
 
         subs.push(Self::start_wakeups(&wakeup_store, window, cx));
+        Self::start_usage_checks(cx);
+        // Whatever the workspace notifies for may change the board's cards
+        // and the deletion checks.
+        subs.push(cx.observe_self(|this, _| this.revision += 1));
 
         let initialization::Restored {
             settings,
@@ -326,6 +343,15 @@ impl Workspace {
                 ..Default::default()
             },
             sessions,
+            session_summaries: HashMap::new(),
+            sidebar: {
+                let workspace = cx.entity();
+                cx.new(|cx| sidebar::SidebarView::new(&workspace, cx))
+            },
+            sidebar_spinning: false,
+            done_expanded: Default::default(),
+            revision: 0,
+            delete_reasons_revision: None,
             active,
             chat_search: None,
             settings,
@@ -359,6 +385,14 @@ impl Workspace {
         let mut last_status = session.read(cx).status();
         [
             cx.observe_in(session, window, move |this, session, window, cx| {
+                // Streaming, the turn clock and transcript scrolling notify the
+                // session many times a second; only redraw for what's shown here.
+                // Status is part of the summary, so status alerts still fire.
+                let summary = session.read(cx).summary();
+                if this.session_summaries.get(&session.entity_id()) == Some(&summary) {
+                    return;
+                }
+                this.session_summaries.insert(session.entity_id(), summary);
                 this.sync_ticket_effort(&session, cx);
                 let (id, busy, status) = {
                     let s = session.read(cx);
@@ -533,7 +567,12 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.refresh_ticket_delete_reasons(cx);
+        // Only what the workspace notifies for changes these; redraws for
+        // streaming and spinners reuse them.
+        if self.delete_reasons_revision != Some(self.revision) {
+            self.refresh_ticket_delete_reasons(cx);
+            self.delete_reasons_revision = Some(self.revision);
+        }
         let theme = cx.theme().clone();
         // The background leaves holes where web pages show through from
         // under the window.
@@ -593,7 +632,18 @@ impl Render for Workspace {
                             this.save_settings()
                         }),
                     )
-                    .child(self.render_sidebar(cx))
+                    .child(
+                        self.sidebar.clone().cached(
+                            StyleRefinement::default()
+                                .w(px(if self.settings.sidebar_collapsed {
+                                    design::SIDEBAR_RAIL
+                                } else {
+                                    self.sidebar_width()
+                                }))
+                                .h_full()
+                                .flex_shrink_0(),
+                        ),
+                    )
                     .child(self.render_main(cx))
                     .children(self.render_canvas(window, cx)),
             ),

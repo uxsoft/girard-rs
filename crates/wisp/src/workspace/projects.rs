@@ -13,6 +13,7 @@ impl Workspace {
         self.switch_chat_search(Some(&session), cx);
         self.active = Some(session);
         self.fill_missing_model(cx);
+        self.refresh_active_usage(cx);
         self.composer.update(cx, |c, cx| c.focus(window, cx));
         cx.notify();
     }

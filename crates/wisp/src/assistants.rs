@@ -70,8 +70,21 @@ pub struct AssistantEntry {
     fetch: bool,
     /// When the last turn started or finished; idle syncs wait from here.
     idle_since: Instant,
+    /// When the repository was last scanned.
+    last_scan: Option<Instant>,
+    /// A turn ended since the last scan, so the assistant may have changed
+    /// its files: scan on the next tick rather than after [`IDLE_SCAN`].
+    rescan: bool,
+    /// The hub notified while a scan ran; the workspace skips assistants that
+    /// are syncing, so it must hear again once the scan ends.
+    notify_after_scan: bool,
     _mcp_subscription: Subscription,
 }
+
+/// How often an untouched assistant's repository is scanned. Each scan
+/// starts several Git processes, so idle assistants aren't scanned on every
+/// tick; turns ending and syncs requested from the UI scan at once.
+const IDLE_SCAN: Duration = Duration::from_secs(30);
 
 /// Where new assistant checkouts go by default.
 pub fn checkouts_dir() -> PathBuf {
@@ -150,6 +163,9 @@ impl AssistantHub {
             requested: true,
             fetch: true,
             idle_since: Instant::now(),
+            last_scan: None,
+            rescan: false,
+            notify_after_scan: false,
             record,
             mcp,
             _mcp_subscription: subscription,
@@ -189,6 +205,8 @@ impl AssistantHub {
             }
             e.busy = busy;
             e.idle_since = Instant::now();
+            e.rescan |= !busy;
+            e.notify_after_scan |= e.syncing;
             cx.notify();
         }
     }
@@ -197,6 +215,7 @@ impl AssistantHub {
         if let Some(e) = self.entries.iter_mut().find(|e| e.record.id == id) {
             e.requested = true;
             e.fetch |= fetch;
+            e.notify_after_scan |= e.syncing;
         }
         self.tick(cx);
         cx.notify();
@@ -321,7 +340,16 @@ impl AssistantHub {
             if entry.busy || entry.syncing {
                 continue;
             }
+            let due = entry.requested
+                || entry.fetch
+                || entry.rescan
+                || entry.last_scan.is_none_or(|at| at.elapsed() >= IDLE_SCAN);
+            if !due {
+                continue;
+            }
             entry.syncing = true;
+            entry.rescan = false;
+            entry.last_scan = Some(Instant::now());
             let requested = std::mem::take(&mut entry.requested);
             let fetch = std::mem::take(&mut entry.fetch);
             let quiet_since = entry.idle_since;
@@ -348,23 +376,32 @@ impl AssistantHub {
                         return;
                     };
                     entry.syncing = false;
+                    // Most scans find nothing new; only redraw for a change.
+                    let mut changed = std::mem::take(&mut entry.notify_after_scan)
+                        || entry.sync_status != scan.status;
                     entry.sync_status = scan.status;
                     match scan.snapshot {
                         Ok(snapshot) => {
-                            entry.error = None;
+                            changed |= entry.error.take().is_some();
                             if entry.snapshot.as_ref() != Some(&snapshot) {
                                 entry
                                     .mcp
                                     .update(cx, |m, cx| m.reload(snapshot.mcp.clone(), cx));
                                 entry.snapshot = Some(snapshot);
+                                changed = true;
                             }
                         }
-                        Err(error) => entry.error = Some(error),
+                        Err(error) => {
+                            changed |= entry.error.as_ref() != Some(&error);
+                            entry.error = Some(error);
+                        }
                     }
                     if let Some(branch) = scan.conflict {
                         cx.emit(AssistantEvent::Conflict { id, branch });
                     }
-                    cx.notify();
+                    if changed {
+                        cx.notify();
+                    }
                 })
                 .ok();
             })

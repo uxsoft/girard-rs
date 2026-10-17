@@ -258,27 +258,53 @@ in again; the session restarts to load it."
         for r in results {
             if let Some(&ix) = self.tool_index.get(&r.tool_use_id)
                 && let Some(ChatItem::Tool {
-                    result,
-                    images,
-                    is_error,
-                    ..
+                    result, is_error, ..
                 }) = self.record.items.get_mut(ix)
             {
                 *result = Some(strip_reminders(&r.content));
-                *images = r
-                    .images
-                    .iter()
-                    .filter_map(|image| {
-                        store::save_image(image)
-                            .inspect_err(|err| tracing::warn!("{err:#}"))
-                            .ok()
-                    })
-                    .collect();
                 *is_error = r.is_error;
                 self.touch(ix);
+                if !r.images.is_empty() {
+                    self.save_tool_images(r.tool_use_id, r.images, cx);
+                }
             }
         }
         self.changed(cx);
+    }
+
+    /// Decodes and stores a tool's pictures off the UI thread, then shows them.
+    fn save_tool_images(
+        &mut self,
+        tool_use_id: String,
+        images: Vec<agent_core::ImageData>,
+        cx: &mut Context<Self>,
+    ) {
+        let saving = cx.background_spawn(async move {
+            images
+                .iter()
+                .filter_map(|image| {
+                    store::save_image(image)
+                        .inspect_err(|err| tracing::warn!("{err:#}"))
+                        .ok()
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let saved = saving.await;
+            this.update(cx, |this, cx| {
+                // The conversation may have been cleared meanwhile.
+                if let Some(&ix) = this.tool_index.get(&tool_use_id)
+                    && let Some(ChatItem::Tool { images, .. }) = this.record.items.get_mut(ix)
+                {
+                    *images = saved;
+                    this.touch(ix);
+                    this.save();
+                    this.changed(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn permission_requested(&mut self, req: agent_core::PermissionRequest, cx: &mut Context<Self>) {

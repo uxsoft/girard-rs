@@ -87,6 +87,35 @@ pub enum SessionEvent {
     },
 }
 
+/// See [`Session::summary`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionSummary {
+    status: Status,
+    busy: bool,
+    title: String,
+    updated_at: chrono::DateTime<Utc>,
+    ticket_stage: Option<crate::kanban::Stage>,
+    harness: agent_core::HarnessKind,
+    provider: String,
+    model: Option<String>,
+    mode: String,
+    effort: Option<String>,
+    project_id: Option<String>,
+    project_master: bool,
+    assistant_id: Option<String>,
+    workflow_blocked: bool,
+    workflow_running: bool,
+    read_only: bool,
+    deletion_idle: bool,
+    queue: Vec<QueuedMessage>,
+    error: Option<String>,
+    pending_action: bool,
+    plan_ready: bool,
+    merge_ready: bool,
+    has_process: bool,
+    search_status: Option<(Option<usize>, usize)>,
+}
+
 /// How [`Session::deliver`] got a message to the agent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delivery {
@@ -168,6 +197,9 @@ pub struct Session {
     pub scroller: Entity<MessageScrollerState>,
     /// Text views of messages, thinking and tool calls, which search reads.
     pub(crate) text_views: search::TextViews,
+    /// The Markdown last prepared for rows' text views, with a stamp of the
+    /// text it was prepared from.
+    part_markdown: HashMap<search::TextKey, (u64, SharedString)>,
     /// The conversation's Markdown plugins, whose images open in the viewer.
     pub(crate) markdown_extensions: gpui_kit::base::MarkdownExtensions,
     /// Rows the transcript laid out when it last rendered.
@@ -237,6 +269,7 @@ impl Session {
             expanded: HashSet::new(),
             scroller,
             text_views: HashMap::new(),
+            part_markdown: HashMap::new(),
             markdown_extensions,
             laid_out: HashSet::new(),
             search: None,
@@ -254,6 +287,39 @@ impl Session {
 
     pub fn id(&self) -> &str {
         &self.record.id
+    }
+
+    /// What the workspace shows of this session outside its transcript. The
+    /// workspace redraws only when this changes, not on every streamed token,
+    /// clock tick or scroll of the transcript.
+    pub fn summary(&self) -> SessionSummary {
+        let r = &self.record;
+        SessionSummary {
+            status: self.status(),
+            busy: self.busy,
+            title: r.title.clone(),
+            updated_at: r.updated_at,
+            ticket_stage: r.ticket_stage,
+            harness: r.harness,
+            provider: r.provider.clone(),
+            model: r.model.clone(),
+            mode: r.mode.clone(),
+            effort: r.effort.clone(),
+            project_id: r.project_id.clone(),
+            project_master: r.project_master,
+            assistant_id: r.assistant_id.clone(),
+            workflow_blocked: r.workflow_blocked,
+            workflow_running: self.workflow_running,
+            read_only: self.read_only(),
+            deletion_idle: self.deletion_idle(),
+            queue: self.queue.clone(),
+            error: self.last_error.clone(),
+            pending_action: self.has_pending_action(),
+            plan_ready: self.plan_ready(),
+            merge_ready: self.merge_ready(),
+            has_process: self.has_process(),
+            search_status: self.search_status(),
+        }
     }
 
     pub fn status(&self) -> Status {
@@ -420,6 +486,23 @@ impl Session {
         }
     }
 
+    /// A pending question or permission request, which the board shows as
+    /// waiting for input.
+    pub fn has_pending_action(&self) -> bool {
+        self.record.items.iter().rev().any(|item| {
+            matches!(
+                item,
+                ChatItem::Question {
+                    decision: Decision::Pending,
+                    ..
+                } | ChatItem::Permission {
+                    decision: Decision::Pending,
+                    ..
+                }
+            )
+        })
+    }
+
     fn has_pending(&self) -> bool {
         self.record.items.iter().rev().any(|it| {
             matches!(
@@ -563,9 +646,9 @@ impl Session {
         if self.deletion_detached {
             return;
         }
-        if let Err(err) = store::save_session(&self.record) {
-            tracing::warn!("{err:#}");
-        }
+        // Written on the session writer thread; a long transcript takes too
+        // long to serialize here.
+        store::save_session_in_background(self.record.clone());
     }
 }
 

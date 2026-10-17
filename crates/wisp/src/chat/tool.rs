@@ -2,8 +2,9 @@ use super::*;
 
 pub(super) struct ToolRow {
     pub name: String,
-    pub input: Value,
-    pub result: Option<String>,
+    /// One line describing the call's input.
+    pub summary: String,
+    pub has_result: bool,
     pub images: Vec<SavedImage>,
     pub is_error: bool,
     pub nested: bool,
@@ -18,8 +19,8 @@ pub(super) fn render(
     let theme = cx.theme().clone();
     let ToolRow {
         name,
-        input,
-        result,
+        summary,
+        has_result,
         images,
         is_error,
         nested,
@@ -32,18 +33,17 @@ pub(super) fn render(
             session.update(cx, |s, cx| s.toggle_expanded(ix, cx));
         }
     };
-    let summary = one_line(&tool_summary(&name, &input), 110);
-    let status: AnyElement = match (&result, is_error) {
-        (None, _) if busy => Spinner::new().xsmall().into_any_element(),
-        (None, _) => Icon::new(IconName::Minus)
+    let status: AnyElement = match (has_result, is_error) {
+        (false, _) if busy => Spinner::new().xsmall().into_any_element(),
+        (false, _) => Icon::new(IconName::Minus)
             .xsmall()
             .text_color(theme.muted_foreground)
             .into_any_element(),
-        (Some(_), true) => Icon::new(IconName::CircleX)
+        (true, true) => Icon::new(IconName::CircleX)
             .xsmall()
             .text_color(theme.danger)
             .into_any_element(),
-        (Some(_), false) => Icon::new(IconName::Check)
+        (true, false) => Icon::new(IconName::Check)
             .xsmall()
             .text_color(theme.success)
             .into_any_element(),

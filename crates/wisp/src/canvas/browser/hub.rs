@@ -282,10 +282,27 @@ pub fn remove_forgotten_profiles() {
     let Ok(text) = std::fs::read_to_string(&list) else {
         return;
     };
+    // Moving a profile out of the way is quick and leaves Chromium nothing
+    // half-deleted; deleting it can take a while, so that happens on its own
+    // thread.
+    let trash = super::cef_dir().join("trash");
+    let mut moved = Vec::new();
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
-        std::fs::remove_dir_all(PathBuf::from(line)).ok();
+        let profile = PathBuf::from(line);
+        let target = trash.join(uuid::Uuid::new_v4().to_string());
+        let renamed = std::fs::create_dir_all(&trash)
+            .and_then(|_| std::fs::rename(&profile, &target))
+            .is_ok();
+        moved.push(if renamed { target } else { profile });
     }
     std::fs::remove_file(list).ok();
+    std::thread::spawn(move || {
+        for dir in moved {
+            std::fs::remove_dir_all(dir).ok();
+        }
+        // Left over from a launch that quit before it finished deleting.
+        std::fs::remove_dir_all(trash).ok();
+    });
 }
 
 /// Chromium's DevTools: the pipe Wisp reserved at start, else the port

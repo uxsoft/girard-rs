@@ -15,6 +15,10 @@ const SKIPPED: &[&str] = &["PWD", "OLDPWD", "SHLVL", "_"];
 
 /// Must run before any other thread starts: it changes the process
 /// environment.
+///
+/// Starting a login shell can take seconds with heavy startup files, so the
+/// environment found last time is used when there is one, and
+/// [`refresh_in_background`] probes again for the next launch.
 #[cfg(unix)]
 pub fn load_login_env() {
     use std::io::IsTerminal;
@@ -22,24 +26,96 @@ pub fn load_login_env() {
         tracing::debug!("started from a terminal; keeping its environment");
         return;
     }
-    match read_login_env() {
-        Ok(vars) => {
-            tracing::info!("loaded {} variables from the login shell", vars.len());
-            for (key, value) in vars {
-                // SAFETY: called first thing in `main`, before any other
-                // thread exists that could read the environment.
-                unsafe { std::env::set_var(key, value) };
-            }
+    let cache = cache_path();
+    let cached = std::fs::read(&cache)
+        .ok()
+        .map(|out| parse_env(&out))
+        .filter(|vars| !vars.is_empty());
+    let vars = match cached {
+        Some(vars) => {
+            // Probed again later from the environment the app started with,
+            // so the shell's additions don't pile up launch after launch.
+            let _ = ORIGINAL.set(std::env::vars_os().collect());
+            vars
         }
-        Err(err) => tracing::warn!("login shell environment: {err:#}"),
+        None => match probe(None).and_then(|out| {
+            write_cache(&cache, &out);
+            vars_of(&out)
+        }) {
+            Ok(vars) => vars,
+            Err(err) => {
+                tracing::warn!("login shell environment: {err:#}");
+                return;
+            }
+        },
+    };
+    tracing::info!("loaded {} variables from the login shell", vars.len());
+    for (key, value) in vars {
+        // SAFETY: called first thing in `main`, before any other
+        // thread exists that could read the environment.
+        unsafe { std::env::set_var(key, value) };
     }
 }
 
 #[cfg(not(unix))]
 pub fn load_login_env() {}
 
+/// Probes the login shell again when [`load_login_env`] used the cached
+/// environment, saving it for the next launch; this process keeps the
+/// cached one.
 #[cfg(unix)]
-fn read_login_env() -> anyhow::Result<Vec<(OsString, OsString)>> {
+pub fn refresh_in_background() {
+    let Some(original) = ORIGINAL.get() else {
+        return;
+    };
+    let cache = cache_path();
+    std::thread::Builder::new()
+        .name("wisp-login-env".into())
+        .spawn(move || {
+            match probe(Some(original)).and_then(|out| {
+                vars_of(&out)?;
+                Ok(out)
+            }) {
+                Ok(out) => write_cache(&cache, &out),
+                Err(err) => tracing::warn!("login shell environment: {err:#}"),
+            }
+        })
+        .ok();
+}
+
+#[cfg(not(unix))]
+pub fn refresh_in_background() {}
+
+/// The environment the app started with, when the cached one replaced it.
+#[cfg(unix)]
+static ORIGINAL: std::sync::OnceLock<Vec<(OsString, OsString)>> = std::sync::OnceLock::new();
+
+#[cfg(unix)]
+fn cache_path() -> std::path::PathBuf {
+    crate::store::data_dir().join("login-env.bin")
+}
+
+#[cfg(unix)]
+fn write_cache(path: &std::path::Path, out: &[u8]) {
+    if let Err(err) = crate::store::write_atomic(path, out) {
+        tracing::warn!("saving the login shell environment: {err:#}");
+    }
+}
+
+#[cfg(unix)]
+fn vars_of(out: &[u8]) -> anyhow::Result<Vec<(OsString, OsString)>> {
+    let vars = parse_env(out);
+    if vars.is_empty() {
+        anyhow::bail!("the login shell printed no environment");
+    }
+    Ok(vars)
+}
+
+/// Runs the login shell and returns what it printed: its startup files'
+/// output, [`MARKER`], then its environment. `base` replaces the inherited
+/// environment.
+#[cfg(unix)]
+fn probe(base: Option<&[(OsString, OsString)]>) -> anyhow::Result<Vec<u8>> {
     use anyhow::Context as _;
     use std::{
         io::Read as _,
@@ -61,6 +137,9 @@ fn read_login_env() -> anyhow::Result<Vec<(OsString, OsString)>> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    if let Some(base) = base {
+        cmd.env_clear().envs(base.iter().cloned());
+    }
     if let Some(home) = std::env::var_os("HOME") {
         cmd.current_dir(home);
     }
@@ -73,9 +152,9 @@ fn read_login_env() -> anyhow::Result<Vec<(OsString, OsString)>> {
         stdout.read_to_end(&mut out).map(|_| out)
     });
     let started = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
+    loop {
+        if child.try_wait()?.is_some() {
+            break;
         }
         if started.elapsed() > TIMEOUT {
             child.kill().ok();
@@ -83,19 +162,12 @@ fn read_login_env() -> anyhow::Result<Vec<(OsString, OsString)>> {
             anyhow::bail!("{} timed out", shell.to_string_lossy());
         }
         std::thread::sleep(Duration::from_millis(20));
-    };
+    }
     // Joined before returning, so no other thread is left once `set_var` runs.
     let out = reader
         .join()
         .map_err(|_| anyhow::anyhow!("reader panicked"))??;
-    let vars = parse_env(&out);
-    if vars.is_empty() {
-        anyhow::bail!(
-            "{} printed no environment ({status})",
-            shell.to_string_lossy()
-        );
-    }
-    Ok(vars)
+    Ok(out)
 }
 
 #[cfg(unix)]
