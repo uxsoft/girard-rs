@@ -103,6 +103,22 @@ pub(crate) fn ago(at: chrono::DateTime<chrono::Utc>) -> String {
     }
 }
 
+/// How to use the composer, after whom it addresses.
+const COMPOSER_HINT: &str = "/ for commands · Shift+Enter for a new line";
+
+/// `path` as headers show it, with the home folder as `~`.
+pub(crate) fn display_path(path: &std::path::Path) -> String {
+    abbreviate_home(path, dirs::home_dir().as_deref())
+}
+
+fn abbreviate_home(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
+    match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
 /// What the slash-command popup above the composer offers.
 enum Completion {
     Commands(Vec<SlashCommand>),
@@ -181,6 +197,8 @@ pub struct Workspace {
     wakeup_retries: HashMap<String, wakeups::WakeupRetry>,
     /// Agents' MCP requests waiting for the user, by request id.
     pending_mcp: HashMap<String, peer_mcp::PendingMcp>,
+    /// The placeholder last given to the composer.
+    composer_placeholder: String,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -193,9 +211,7 @@ impl Workspace {
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 12)
-                .placeholder(
-                    "Ask the agent to do something…  (Enter to send, Shift+Enter for a new line)",
-                )
+                .placeholder(COMPOSER_HINT)
                 .submit_on_enter(true)
         });
         let browser_hub = crate::canvas::browser::hub::hub(cx);
@@ -371,6 +387,7 @@ impl Workspace {
             wakeups: wakeup_store,
             wakeup_retries: HashMap::new(),
             pending_mcp: HashMap::new(),
+            composer_placeholder: COMPOSER_HINT.into(),
             _subscriptions: subs,
         }
     }
@@ -567,6 +584,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_composer_placeholder(window, cx);
         // Only what the workspace notifies for changes these; redraws for
         // streaming and spinners reuse them.
         if self.delete_reasons_revision != Some(self.revision) {
@@ -714,3 +732,24 @@ mod peer_mcp;
 mod peer_tickets;
 mod peers;
 mod wakeups;
+
+#[cfg(test)]
+mod path_tests {
+    use std::path::Path;
+
+    #[test]
+    fn home_is_abbreviated_to_a_tilde() {
+        let home = Some(Path::new("/home/me"));
+        let sep = std::path::MAIN_SEPARATOR;
+        assert_eq!(super::abbreviate_home(Path::new("/home/me"), home), "~");
+        assert_eq!(
+            super::abbreviate_home(Path::new("/home/me/code/wisp"), home),
+            format!("~{sep}code/wisp")
+        );
+        assert_eq!(
+            super::abbreviate_home(Path::new("/home/meg"), home),
+            "/home/meg"
+        );
+        assert_eq!(super::abbreviate_home(Path::new("/srv/x"), None), "/srv/x");
+    }
+}

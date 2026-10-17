@@ -136,10 +136,19 @@ fn card_surface(
         })
         .child(
             h_flex()
-                .justify_end()
+                .items_start()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .font_semibold()
+                        .line_clamp(2)
+                        .child(card.title.clone()),
+                )
                 .child(card.activity.render(&card.id, cx)),
         )
-        .child(div().text_sm().font_semibold().child(card.title.clone()))
         .child(
             div()
                 .text_xs()
@@ -161,24 +170,36 @@ fn card_surface(
         .when_some(card.error.clone(), |d, error| {
             d.child(div().text_xs().text_color(theme.danger).child(error))
         });
+    // One row: the workflow actions, the first of them primary, then delete
+    // as an icon at the trailing edge.
+    let mut actions = h_flex().gap_1().flex_wrap().items_center();
+    let mut delete = None;
+    let mut primary = true;
     for (index, (action, disabled)) in card.actions.iter().enumerate() {
         let id = card.id.clone();
         let action = action.clone();
         let mut button =
             crate::design::button(SharedString::from(format!("ticket-action-{id}-{index}")))
-                .secondary()
                 .small()
-                .disabled(*disabled)
-                .label(action.label());
-        if matches!(action, CardAction::Delete | CardAction::RetryDeletion) {
+                .disabled(*disabled);
+        let is_delete = matches!(action, CardAction::Delete | CardAction::RetryDeletion);
+        if is_delete {
             button = button
                 .ghost()
                 .icon(Icon::new(gpui_kit::assets::IconName::Trash).text_color(theme.danger))
-                .tooltip(
-                    card.delete_blocked
-                        .clone()
-                        .unwrap_or_else(|| "Delete ticket and session".into()),
-                );
+                .accessibility_label(action.label())
+                .tooltip(match (&card.delete_blocked, &action) {
+                    (Some(reason), _) => reason.clone(),
+                    (None, CardAction::RetryDeletion) => "Retry deleting the ticket".into(),
+                    (None, _) => "Delete ticket and session".into(),
+                });
+        } else {
+            button = if std::mem::take(&mut primary) {
+                button.primary()
+            } else {
+                button.secondary()
+            }
+            .label(action.label());
         }
         if let CardAction::Move(_) = action {
             button = button.tooltip(
@@ -218,14 +239,18 @@ fn card_surface(
             });
         }
         // Stop the parent card from arming a drag, including disabled buttons.
-        surface = surface.child(
-            div()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                })
-                .child(button),
-        );
+        let button = div()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .child(button);
+        if is_delete {
+            delete = Some(button);
+        } else {
+            actions = actions.child(button);
+        }
     }
+    surface = surface.child(actions.child(div().flex_1()).children(delete));
     surface
 }
 
@@ -821,7 +846,10 @@ impl Render for Board {
                 }
             }))
             .child(header)
-            .when_some(self.model.error.clone(), |d, error| d.child(div().p_3().text_sm().text_color(theme.danger)
+            // A notice: tinted with the status color, as in the transcript.
+            .when_some(self.model.error.clone(), |d, error| d.child(div().mx_4().mt_3().px_3().py_2()
+                .rounded(theme.radius).border_1().border_color(theme.danger.opacity(0.5)).bg(theme.danger.opacity(0.08))
+                .text_sm().text_color(theme.foreground)
                 .child(format!("{error}. Project sessions are locked to preserve existing data. Repair the metadata and restart Wisp."))))
             // A flex row, so the columns keep their content width. Vertical wheel
             // stays with the column lists instead of sliding the board sideways.
@@ -846,8 +874,11 @@ impl Render for Board {
                 }))
                 .child(columns)
                 .when_some(self.target.as_ref().and_then(|t| t.blocked.clone()), |d, reason| {
-                    d.cursor(CursorStyle::OperationNotAllowed).child(div().absolute().bottom_2().left_2().p_2()
-                        .rounded_md().bg(theme.background).text_xs().text_color(theme.muted_foreground).child(reason))
+                    d.cursor(CursorStyle::OperationNotAllowed).child(h_flex().absolute().bottom_3().left_4().gap_2().px_3().py_2()
+                        .rounded(theme.radius_lg).border_1().border_color(theme.border).bg(theme.popover).shadow_md()
+                        .text_xs().text_color(theme.popover_foreground)
+                        .child(Icon::new(IconName::CircleAlert).xsmall().text_color(theme.muted_foreground))
+                        .child(reason))
                 }))
     }
 }

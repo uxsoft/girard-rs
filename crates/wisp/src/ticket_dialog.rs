@@ -256,25 +256,45 @@ impl Render for TicketDialog {
                         menu
                     })
             });
+        let field_label = |text: &'static str| div().text_sm().font_medium().child(text);
+        let (selected_provider, selected_model) =
+            (self.ticket.provider.clone(), self.ticket.model.clone());
+        let selected_mode = self.ticket.execution_mode.clone();
         v_flex().gap_3()
-            .child("Title").child(Input::new(&self.title))
-            .child("Prompt").child(Textarea::new(&self.prompt))
+            // Cmd+Enter (Ctrl+Enter elsewhere) saves from anywhere in the form.
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "enter" && event.keystroke.modifiers.secondary() {
+                    cx.stop_propagation();
+                    this.submit(window, cx);
+                }
+            }))
+            .child(v_flex().gap_1().child(field_label("Title")).child(Input::new(&self.title)))
+            .child(v_flex().gap_1().child(field_label("Prompt")).child(Textarea::new(&self.prompt)))
             .child(h_flex().gap_2().flex_wrap()
                 .child(crate::design::button("ticket-harness").secondary().small().label(harness.label()).dropdown_caret(true).dropdown_menu(move |mut menu,_,_| {
                     for (kind,enabled) in &harnesses { let weak = weak_h.clone(); let kind = *kind; menu = menu.item(PopupMenuItem::new(kind.label()).disabled(!enabled).checked(kind == harness).on_click(move |_,_,cx| { weak.update(cx,|this,cx|this.select_harness(kind,cx)).ok(); })); } menu
                 }))
                 .child(crate::design::button("ticket-model").secondary().small().label(model_label).dropdown_caret(true).dropdown_menu(move |mut menu,_,_| {
-                    for model in &models { let weak = weak_m.clone(); let provider = model.provider_id.clone(); let id = model.model.id.clone(); menu = menu.item(PopupMenuItem::new(format!("{} · {}",model.provider_name,model.model.display_name())).on_click(move |_,_,cx| { weak.update(cx,|this,cx| { this.ticket.provider=provider.clone(); this.ticket.model=Some(id.clone()); this.normalize_effort(cx); cx.notify(); }).ok(); })); } menu
+                    // Grouped by provider, as in the composer's model picker.
+                    let mut group: Option<&str> = None;
+                    for model in &models {
+                        if group != Some(model.provider_id.as_str()) {
+                            if group.is_some() { menu = menu.separator(); }
+                            menu = menu.label(model.provider_name.clone());
+                            group = Some(&model.provider_id);
+                        }
+                        let checked = model.provider_id == selected_provider && Some(&model.model.id) == selected_model.as_ref();
+                        let weak = weak_m.clone(); let provider = model.provider_id.clone(); let id = model.model.id.clone(); menu = menu.item(PopupMenuItem::new(model.model.display_name().to_string()).checked(checked).on_click(move |_,_,cx| { weak.update(cx,|this,cx| { this.ticket.provider=provider.clone(); this.ticket.model=Some(id.clone()); this.normalize_effort(cx); cx.notify(); }).ok(); })); } menu
                 }))
                 .children(effort)
                 .child(crate::design::button("ticket-mode").secondary().small().label(format!("Execution: {mode_label}")).dropdown_caret(true).dropdown_menu(move |mut menu,_,_| {
-                    for mode in &modes { let weak=weak.clone(); let id=mode.id.clone(); menu=menu.item(PopupMenuItem::new(mode.label.clone()).on_click(move |_,_,cx|{ weak.update(cx,|this,cx|{this.ticket.execution_mode=id.clone();cx.notify();}).ok(); })); } menu
+                    for mode in &modes { let weak=weak.clone(); let id=mode.id.clone(); menu=menu.item(PopupMenuItem::new(mode.label.clone()).checked(mode.id == selected_mode).on_click(move |_,_,cx|{ weak.update(cx,|this,cx|{this.ticket.execution_mode=id.clone();cx.notify();}).ok(); })); } menu
                 })))
             .when(self.effort_notice, |view| view.child(div().text_xs().text_color(cx.theme().muted_foreground).child("Effort reset to Default for this model.")))
             .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Planning always starts in plan mode. Execution settings apply when you move to In Progress."))
             .child(h_flex().gap_2().justify_end()
-                .child(crate::design::button("cancel-ticket").ghost().label("Cancel").on_click(cx.listener(|this,_,window,cx| if this.confirm_close(window,cx) { window.close_dialog(cx) })))
-                .child(crate::design::button("save-ticket").primary().label(if self.editing { "Save" } else { "Add" }).on_click(cx.listener(|this,_,window,cx| this.submit(window,cx)))))
+                .child(crate::design::button("cancel-ticket").secondary().label("Cancel").on_click(cx.listener(|this,_,window,cx| if this.confirm_close(window,cx) { window.close_dialog(cx) })))
+                .child(crate::design::button("save-ticket").primary().label(if self.editing { "Save" } else { "Add" }).tooltip(if cfg!(target_os = "macos") { "⌘Enter" } else { "Ctrl+Enter" }).on_click(cx.listener(|this,_,window,cx| this.submit(window,cx)))))
     }
 }
 

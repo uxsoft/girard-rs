@@ -163,9 +163,18 @@ impl Session {
 
 /// A tool's name without its `mcp__<server>__` prefix.
 fn tool_label(name: &str) -> &str {
+    tool_parts(name).1
+}
+
+/// A tool's MCP server, if it has one, and its name without the
+/// `mcp__<server>__` prefix.
+pub(crate) fn tool_parts(name: &str) -> (Option<&str>, &str) {
     match name.strip_prefix("mcp__") {
-        Some(rest) => rest.split_once("__").map_or(rest, |(_, tool)| tool),
-        None => name,
+        Some(rest) => match rest.split_once("__") {
+            Some((server, tool)) => (Some(server), tool),
+            None => (None, rest),
+        },
+        None => (None, name),
     }
 }
 
@@ -178,5 +187,10 @@ mod tests {
         assert_eq!(tool_label("Bash"), "Bash");
         assert_eq!(tool_label("mcp__figma__use_figma"), "use_figma");
         assert_eq!(tool_label("mcp__solo"), "solo");
+        assert_eq!(
+            tool_parts("mcp__github__get_me"),
+            (Some("github"), "get_me")
+        );
+        assert_eq!(tool_parts("Read"), (None, "Read"));
     }
 }
