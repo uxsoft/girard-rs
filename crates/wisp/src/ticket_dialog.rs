@@ -4,7 +4,7 @@ use crate::{
 };
 use agent_core::HarnessKind;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Sizable as _, StyledExt as _, WindowExt as _,
     button::{ButtonVariant, ButtonVariants as _},
     h_flex,
     input::{Input, InputState, Textarea, TextareaState},
