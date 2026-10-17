@@ -744,9 +744,12 @@ mod tests {
         let out = fill(&format!("{}:/usr/bin:/bin", on_path.display()), &empty_home);
         assert!(out.contains("password=token-me"), "{out}");
 
+        // Without system directories on PATH: CI runners have a real gh in /usr/bin.
         let home = temp.path().join("home");
         fake_gh(&home.join(".local/share/mise/shims"));
-        let out = fill("/usr/bin:/bin", &home);
+        let no_gh = temp.path().join("no-gh");
+        std::fs::create_dir(&no_gh).unwrap();
+        let out = fill(&no_gh.display().to_string(), &home);
         assert!(out.contains("password=token-me"), "{out}");
     }
 
