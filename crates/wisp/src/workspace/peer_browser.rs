@@ -43,9 +43,7 @@ impl Workspace {
             ));
         }
         let Some(record) = self
-            .sessions
-            .iter()
-            .find(|s| s.read(cx).id() == caller)
+            .session_by_id(caller, cx)
             .map(|s| s.read(cx).record.clone())
         else {
             return Task::ready(Err("Your session is no longer open in Wisp.".into()));
@@ -120,9 +118,7 @@ impl Workspace {
             reply,
         } = request;
         let Some(record) = self
-            .sessions
-            .iter()
-            .find(|s| s.read(cx).id() == session)
+            .session_by_id(&session, cx)
             .map(|s| s.read(cx).record.clone())
         else {
             reply

@@ -44,10 +44,7 @@ impl Workspace {
             .iter()
             .filter(|e| e.record.session_id != caller)
             .filter_map(|e| {
-                self.sessions
-                    .iter()
-                    .find(|s| s.read(cx).id() == e.record.session_id)
-                    .cloned()
+                self.session_by_id(&e.record.session_id, cx)
             })
             .filter(|s| !s.read(cx).read_only())
             .collect()
@@ -136,11 +133,7 @@ impl Workspace {
         else {
             return;
         };
-        let Some(session) = self
-            .sessions
-            .iter()
-            .find(|s| s.read(cx).id() == session_id)
-            .cloned()
+        let Some(session) = self.session_by_id(&session_id, cx)
         else {
             return;
         };

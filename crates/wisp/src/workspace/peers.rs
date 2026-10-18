@@ -71,12 +71,7 @@ impl Workspace {
         call: PeerCall,
         cx: &mut Context<Self>,
     ) -> PeerReply {
-        let Some(caller_session) = self
-            .sessions
-            .iter()
-            .find(|s| s.read(cx).id() == caller)
-            .cloned()
-        else {
+        let Some(caller_session) = self.session_by_id(caller, cx) else {
             return PeerReply::Now(Err("Your session is no longer open in Wisp.".into()));
         };
         let assistant = caller_session.read(cx).record.assistant_id.is_some();
@@ -417,19 +412,15 @@ fn markdown_file(path: &str, cwd: &std::path::Path) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{ProjectRecord, SessionDefaults};
+    use crate::store::{AgentSetup, ProjectRecord};
 
     #[::core::prelude::v1::test]
     fn merge_notice_goes_to_active_tickets_of_the_same_project() {
         let project = ProjectRecord::new("P".into(), "/tmp/p".into());
         let other = ProjectRecord::new("Q".into(), "/tmp/q".into());
         let ticket = |project: &ProjectRecord, title: &str, stage| {
-            let mut t = kanban::Ticket::new(
-                project,
-                title.into(),
-                String::new(),
-                SessionDefaults::default(),
-            );
+            let mut t =
+                kanban::Ticket::new(project, title.into(), String::new(), AgentSetup::default());
             t.stage = stage;
             t
         };
@@ -455,7 +446,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn plan_prefers_the_proposal_then_the_approved_item() {
         let project = ProjectRecord::new("P".into(), "/tmp/p".into());
-        let mut r = store::SessionRecord::new(&project, SessionDefaults::default());
+        let mut r = store::SessionRecord::new(&project, AgentSetup::default());
         assert_eq!(session_plan(&r), None);
         r.items.push(ChatItem::Plan {
             request_id: "p".into(),

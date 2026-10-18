@@ -68,10 +68,7 @@ impl Workspace {
         ticket: &Ticket,
         cx: &App,
     ) -> Option<Entity<Session>> {
-        self.sessions
-            .iter()
-            .find(|s| s.read(cx).id() == ticket.session_id)
-            .cloned()
+        self.session_by_id(&ticket.session_id, cx)
     }
     /// The settings a new ticket starts with: those of the last ticket created
     /// while still available, else the workspace defaults; never plan mode

@@ -195,11 +195,7 @@ impl Workspace {
             .entries
             .iter()
             .map(|e| {
-                let session = self
-                    .sessions
-                    .iter()
-                    .find(|s| s.read(cx).id() == e.record.session_id)
-                    .cloned();
+                let session = self.session_by_id(&e.record.session_id, cx);
                 let snapshot = e.snapshot.as_ref();
                 AssistantRow {
                     id: e.record.id.clone(),

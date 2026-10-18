@@ -92,11 +92,7 @@ impl Workspace {
                 mcp_revision,
                 self.mcp.read(cx).revision(),
             );
-            let Some(session) = self
-                .sessions
-                .iter()
-                .find(|s| s.read(cx).id() == assistant.session_id)
-                .cloned()
+            let Some(session) = self.session_by_id(&assistant.session_id, cx)
             else {
                 continue;
             };
@@ -188,11 +184,7 @@ impl Workspace {
             .find(|a| a.record.path == path)
             .map(|a| a.record.session_id.clone())
         {
-            if let Some(s) = self
-                .sessions
-                .iter()
-                .find(|s| s.read(cx).id() == id)
-                .cloned()
+            if let Some(s) = self.session_by_id(&id, cx)
             {
                 self.activate(s, window, cx);
             }
@@ -299,10 +291,7 @@ impl Workspace {
                     .entry_for(&id)
                     .map(|a| a.record.session_id.clone());
                 let session = session_id.and_then(|sid| {
-                    this.sessions
-                        .iter()
-                        .find(|s| s.read(cx).id() == sid)
-                        .cloned()
+                    this.session_by_id(&sid, cx)
                 });
                 match event {
                     AssistantSettingsEvent::GenerateIcon(prompt) => {
