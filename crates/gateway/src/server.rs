@@ -17,10 +17,9 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use crate::{
-    CHAT_PATH, Flavor, MESSAGES_PATH, RESPONSES_PATH, Upstream, UpstreamCredentials, responses,
-    translate,
+    CHAT_PATH, MESSAGES_PATH, RESPONSES_PATH, Upstream, UpstreamCredentials, UpstreamModel,
+    responses, translate,
 };
-use copilot_auth::Model;
 
 /// A running gateway. Dropping it shuts the server down.
 pub struct ProxyHandle {
@@ -94,12 +93,22 @@ struct AppState {
 
 type Shared = Arc<AppState>;
 
+/// The client upstream requests go out on. Upstreams that need their own
+/// user agent (Copilot) send it with their credentials.
+fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent(concat!("wisp/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .build()
+        .unwrap_or_default()
+}
+
 /// Binds the gateway on a random localhost port. Must be called inside a tokio runtime.
 pub async fn start() -> Result<ProxyHandle> {
     let secret = format!("zp-{}", uuid::Uuid::new_v4().simple());
     let state = Arc::new(AppState {
         upstreams: Default::default(),
-        http: copilot_auth::http_client(),
+        http: http_client(),
         secret: secret.clone(),
     });
     let app = Router::new()
@@ -156,18 +165,16 @@ async fn messages(
         Ok(p) => p,
         Err(r) => return r,
     };
-    let flavor = p.upstream.flavor();
     let Prepared {
         creds,
         models,
         mut req,
         registration,
-        ..
+        upstream,
     } = p;
+    let upstream = upstream.as_ref();
     let requested = req["model"].as_str().unwrap_or_default().to_string();
-    if flavor == Flavor::Copilot
-        && let Some(mapped) = resolve_model(&requested, &models)
-    {
+    if let Some(mapped) = upstream.map_model(&requested, &models) {
         tracing::debug!("mapping model {requested} -> {mapped}");
         req["model"] = Value::String(mapped);
     }
@@ -175,12 +182,12 @@ async fn messages(
     let initiator = initiator(&req);
     let streaming = req["stream"].as_bool().unwrap_or(false);
 
-    if !serves(flavor, &model, &models, MESSAGES_PATH) {
-        return chat_completions_fallback(&st, flavor, &creds, req, initiator, streaming, &model)
+    if !serves(upstream, &model, &models, MESSAGES_PATH) {
+        return chat_completions_fallback(&st, upstream, &creds, req, initiator, streaming, &model)
             .await;
     }
 
-    let mut up = upstream_request(&st, flavor, &creds, MESSAGES_PATH, initiator).header(
+    let mut up = upstream_request(&st, upstream, &creds, MESSAGES_PATH, initiator).header(
         "anthropic-version",
         headers
             .get("anthropic-version")
@@ -254,13 +261,13 @@ async fn responses_route(
         Ok(p) => p,
         Err(r) => return r,
     };
-    let flavor = p.upstream.flavor();
+    let upstream = p.upstream.as_ref();
     let model = p.req["model"].as_str().unwrap_or_default().to_string();
     let initiator = responses_initiator(&p.req);
-    if serves(flavor, &model, &p.models, RESPONSES_PATH) {
+    if serves(upstream, &model, &p.models, RESPONSES_PATH) {
         return forward_openai(
             &st,
-            flavor,
+            upstream,
             &p.creds,
             RESPONSES_PATH,
             headers
@@ -274,7 +281,7 @@ async fn responses_route(
     let streaming = p.req["stream"].as_bool().unwrap_or(false);
     let (body, ctx) = responses::request_to_chat(&p.req);
     let chat_initiator = initiator;
-    let resp = match upstream_request(&st, flavor, &p.creds, CHAT_PATH, chat_initiator)
+    let resp = match upstream_request(&st, upstream, &p.creds, CHAT_PATH, chat_initiator)
         .json(&body)
         .send()
         .await
@@ -321,7 +328,7 @@ async fn chat(
     let initiator = initiator(&p.req);
     forward_openai(
         &st,
-        p.upstream.flavor(),
+        p.upstream.as_ref(),
         &p.creds,
         CHAT_PATH,
         headers
@@ -379,7 +386,7 @@ async fn models(
     };
     let data: Vec<Value> = models
         .iter()
-        .filter(|m| m.is_enabled() && m.model_picker_enabled)
+        .filter(|m| m.enabled && m.listed)
         .map(|m| {
             json!({
                 "type": "model",
@@ -418,7 +425,7 @@ use prepare::authorized;
 use prepare::explicit_effort;
 use prepare::initiator;
 use prepare::prepare;
-pub(crate) use prepare::resolve_model;
+pub use prepare::resolve_claude_model;
 use prepare::responses_initiator;
 use prepare::serves;
 mod forward;

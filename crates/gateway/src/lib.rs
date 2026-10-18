@@ -1,0 +1,146 @@
+//! Wisp's local model gateway.
+//!
+//! One localhost server, many upstreams: each signed-in provider registers an
+//! [`Upstream`] under an id and is served at `/p/<id>/v1/...` in whichever wire
+//! format a harness speaks:
+//!
+//! * `/v1/messages` — Anthropic Messages (Claude Code). Passed through when the
+//!   upstream serves Messages for the model, otherwise translated to Chat
+//!   Completions (see [`translate`]).
+//! * `/v1/responses` — OpenAI Responses (Codex). Passed through when served,
+//!   otherwise translated to Chat Completions (see [`responses`]).
+//! * `/v1/chat/completions` — passed through.
+//!
+//! Requests are authenticated with a per-launch secret; upstream credentials
+//! (refreshed Copilot tokens, API keys) never leave the app.
+
+pub mod responses;
+mod server;
+pub mod translate;
+
+use anyhow::Result;
+use futures::future::BoxFuture;
+
+pub use server::{ProxyHandle, resolve_claude_model, start};
+
+/// Endpoint paths, relative to [`UpstreamCredentials::api_base`].
+pub const MESSAGES_PATH: &str = "/v1/messages";
+pub const CHAT_PATH: &str = "/chat/completions";
+pub const RESPONSES_PATH: &str = "/responses";
+
+/// Where to send upstream requests and how to authenticate them.
+#[derive(Clone, Debug)]
+pub struct UpstreamCredentials {
+    pub api_base: String,
+    pub headers: Vec<(String, String)>,
+}
+
+/// A model an upstream serves, as far as the gateway needs to know it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UpstreamModel {
+    pub id: String,
+    /// Shown to clients that list models; the id when empty.
+    pub name: String,
+    pub vendor: String,
+    /// The endpoint paths (the `*_PATH` constants) it is served on; empty
+    /// when the upstream doesn't say.
+    pub endpoints: Vec<String>,
+    /// The upstream offers it for use (Copilot lists models an account's
+    /// policy has turned off).
+    pub enabled: bool,
+    /// Offered in model lists, rather than only reachable by id.
+    pub listed: bool,
+}
+
+impl UpstreamModel {
+    /// An enabled, listed model served on `endpoints`.
+    pub fn new(id: impl Into<String>, endpoints: &[&str]) -> Self {
+        let id = id.into();
+        Self {
+            vendor: id.split('/').next().unwrap_or_default().to_string(),
+            name: id.clone(),
+            id,
+            endpoints: endpoints.iter().map(|e| e.to_string()).collect(),
+            enabled: true,
+            listed: true,
+        }
+    }
+
+    pub fn display_name(&self) -> &str {
+        if self.name.is_empty() {
+            &self.id
+        } else {
+            &self.name
+        }
+    }
+}
+
+/// Something that can produce fresh upstream credentials and model metadata.
+/// The provided methods describe a plain OpenAI-compatible API; providers
+/// with their own conventions (GitHub Copilot) override them.
+pub trait Upstream: Send + Sync + 'static {
+    fn credentials(&self) -> BoxFuture<'_, Result<UpstreamCredentials>>;
+    fn models(&self) -> BoxFuture<'_, Result<Vec<UpstreamModel>>>;
+
+    /// Extra headers for a request, given whether the user (`"user"`) or
+    /// the agent (`"agent"`) initiated it.
+    fn request_headers(&self, initiator: &str) -> Vec<(String, String)> {
+        let _ = initiator;
+        Vec::new()
+    }
+
+    /// The upstream's id for a model a client asked for by another name.
+    fn map_model(&self, requested: &str, models: &[UpstreamModel]) -> Option<String> {
+        let _ = (requested, models);
+        None
+    }
+
+    /// Whether a model whose endpoints aren't listed is served on `path`.
+    fn serves_unlisted(&self, path: &str) -> bool {
+        path == CHAT_PATH
+    }
+}
+
+/// [`Upstream`] for an OpenAI-compatible endpoint (OpenRouter, a local
+/// server, ...), serving the models its provider listed.
+pub struct OpenAiUpstream {
+    api_base: String,
+    api_key: String,
+    models: Vec<UpstreamModel>,
+}
+
+impl OpenAiUpstream {
+    /// `api_base` is the URL the API paths hang off, e.g. `https://openrouter.ai/api/v1`.
+    pub fn new(api_base: &str, api_key: &str, models: Vec<UpstreamModel>) -> Self {
+        Self {
+            api_base: api_base.trim_end_matches('/').to_string(),
+            api_key: api_key.to_string(),
+            models,
+        }
+    }
+}
+
+impl Upstream for OpenAiUpstream {
+    fn credentials(&self) -> BoxFuture<'_, Result<UpstreamCredentials>> {
+        Box::pin(async move {
+            let mut headers = Vec::new();
+            if !self.api_key.is_empty() {
+                headers.push((
+                    "authorization".to_string(),
+                    format!("Bearer {}", self.api_key),
+                ));
+            }
+            Ok(UpstreamCredentials {
+                api_base: self.api_base.clone(),
+                headers,
+            })
+        })
+    }
+
+    fn models(&self) -> BoxFuture<'_, Result<Vec<UpstreamModel>>> {
+        Box::pin(async move { Ok(self.models.clone()) })
+    }
+}
+
+#[cfg(test)]
+mod stream_tests;
