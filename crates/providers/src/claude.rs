@@ -59,8 +59,7 @@ const FIRST_PARTY: &str = r#"{"env":{"CLAUDE_CODE_USE_BEDROCK":"0","CLAUDE_CODE_
 pub struct ClaudeProvider;
 
 fn claude(args: &[&str]) -> Result<tokio::process::Command> {
-    let binary = claude_harness::find_claude_binary()
-        .context("Claude Code not found. Install it or set WISP_CLAUDE_PATH.")?;
+    let binary = agent_core::HarnessKind::ClaudeCode.locate()?;
     let mut cmd = tokio::process::Command::new(binary);
     cmd.arg("--settings")
         .arg(FIRST_PARTY)

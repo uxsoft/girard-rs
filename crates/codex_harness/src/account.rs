@@ -11,8 +11,6 @@ use anyhow::{Context as _, Result, bail};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use crate::find_codex_binary;
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum Account {
     ChatGpt {
@@ -54,9 +52,7 @@ pub(crate) async fn initialize(rpc: &RpcClient) -> Result<()> {
 impl AppServer {
     /// Must be called within a tokio runtime.
     pub async fn start() -> Result<Self> {
-        let binary = find_codex_binary().context(
-            "Codex not found. Install it (npm i -g @openai/codex) or set WISP_CODEX_PATH.",
-        )?;
+        let binary = agent_core::HarnessKind::Codex.locate()?;
         let (rpc, incoming) = RpcClient::spawn(command(&binary, &[]))?;
         initialize(&rpc).await?;
         Ok(Self { rpc, incoming })

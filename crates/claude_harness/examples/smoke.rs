@@ -71,7 +71,7 @@ async fn main() -> Result<()> {
     println!("model={model:?} mode={mode:?} cwd={}", cwd.display());
 
     let (proc, mut events) = ClaudeProcess::spawn(SpawnOptions {
-        claude_path: find_claude_binary().context("claude not found")?,
+        claude_path: agent_core::HarnessKind::ClaudeCode.locate()?,
         cwd: cwd.clone(),
         model: model.clone(),
         mode,

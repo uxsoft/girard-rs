@@ -19,10 +19,6 @@ use futures::channel::mpsc as fmpsc;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-pub fn find_copilot_binary() -> Option<PathBuf> {
-    agent_core::find_tool("copilot", "WISP_COPILOT_PATH")
-}
-
 const MODE_URI: &str = "https://agentclientprotocol.com/protocol/session-modes#";
 
 const MODES: [(&str, &str, &str); 3] = [
@@ -47,10 +43,6 @@ impl Harness for CopilotHarness {
         HarnessKind::CopilotCli
     }
 
-    fn binary(&self) -> Option<PathBuf> {
-        find_copilot_binary()
-    }
-
     fn modes(&self) -> Vec<ModeInfo> {
         MODES
             .iter()
@@ -73,9 +65,7 @@ impl Harness for CopilotHarness {
     }
 
     fn spawn(&self, req: SpawnRequest) -> Result<(Box<dyn AgentProcess>, EventStream)> {
-        let binary = self.binary().ok_or_else(|| {
-            anyhow::anyhow!("Copilot CLI not found. Install it or set WISP_COPILOT_PATH.")
-        })?;
+        let binary = HarnessKind::CopilotCli.locate()?;
         let cmd = launch_command(binary, &req)?;
         let (rpc, incoming) = RpcClient::spawn(cmd)?;
         let (events_tx, events_rx) = fmpsc::unbounded();

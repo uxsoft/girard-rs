@@ -2,7 +2,7 @@
 //! local gateway that serves their models to harnesses that can't reach them
 //! natively.
 
-use agent_core::models::{ClaudeFamily, claude_family};
+use agent_core::models::claude_family;
 use std::{
     collections::HashMap,
     sync::Arc,
@@ -582,7 +582,7 @@ impl ProviderHub {
             return Err(format!(
                 "{} isn't installed. {}",
                 harness.label(),
-                harnesses::install_hint(harness)
+                harness.spec().install_hint()
             ));
         }
         let Some(p) = self.registry.get(provider) else {
@@ -633,18 +633,17 @@ pub fn signs_in(kind: ProviderKind) -> bool {
     kind != ProviderKind::OpenAiCompatible
 }
 
-/// The model `harness` starts on when nothing was chosen before: Claude Code
-/// gets the newest Opus (not the `opusplan` hybrid).
+/// The model `harness` starts on when nothing was chosen before: the newest
+/// of its preferred family, if it has one (Claude Code: Opus, not the
+/// `opusplan` hybrid).
 fn harness_preferred<'a>(
     harness: HarnessKind,
     choices: impl Iterator<Item = &'a ModelChoice>,
 ) -> Option<&'a ModelChoice> {
-    match harness {
-        HarnessKind::ClaudeCode => choices
-            .filter(|c| claude_family(&c.model.id) == Some(ClaudeFamily::Opus))
-            .max_by(|a, b| a.model.id.cmp(&b.model.id)),
-        _ => None,
-    }
+    let family = harness.spec().preferred_family?;
+    choices
+        .filter(|c| claude_family(&c.model.id) == Some(family))
+        .max_by(|a, b| a.model.id.cmp(&b.model.id))
 }
 
 #[cfg(test)]

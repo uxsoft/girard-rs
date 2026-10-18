@@ -58,7 +58,7 @@ impl SettingsDialog {
                         })
                         .child(match &binary {
                             Some(path) => path.display().to_string(),
-                            None => harnesses::install_hint(kind).to_string(),
+                            None => kind.spec().install_hint(),
                         }),
                 )
                 .child(
