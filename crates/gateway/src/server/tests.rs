@@ -58,8 +58,11 @@ fn explicit_effort_survives_learned_and_new_repairs() {
 
 use super::*;
 
-fn model(id: &str) -> Model {
-    serde_json::from_value(json!({"id": id, "vendor": "Anthropic"})).unwrap()
+fn model(id: &str) -> UpstreamModel {
+    UpstreamModel {
+        vendor: "Anthropic".into(),
+        ..UpstreamModel::new(id, &[])
+    }
 }
 
 #[test]
@@ -86,17 +89,17 @@ fn resolves_anthropic_ids_to_copilot_ids() {
         model("claude-haiku-4.5"),
         model("claude-opus-4.1"),
     ];
-    assert_eq!(resolve_model("claude-sonnet-4.5", &models), None);
+    assert_eq!(resolve_claude_model("claude-sonnet-4.5", &models), None);
     assert_eq!(
-        resolve_model("claude-sonnet-4-5-20250929", &models).as_deref(),
+        resolve_claude_model("claude-sonnet-4-5-20250929", &models).as_deref(),
         Some("claude-sonnet-4.5")
     );
     assert_eq!(
-        resolve_model("claude-3-5-haiku-20241022", &models).as_deref(),
+        resolve_claude_model("claude-3-5-haiku-20241022", &models).as_deref(),
         Some("claude-haiku-4.5")
     );
     assert_eq!(
-        resolve_model("claude-opus-4-1", &models).as_deref(),
+        resolve_claude_model("claude-opus-4-1", &models).as_deref(),
         Some("claude-opus-4.1")
     );
 }
@@ -212,15 +215,8 @@ impl Upstream for FakeUpstream {
             })
         })
     }
-    fn models(&self) -> futures::future::BoxFuture<'_, Result<Vec<Model>>> {
-        Box::pin(async {
-            Ok(vec![
-                serde_json::from_value(json!({
-                    "id": "same-model", "supported_endpoints": [MESSAGES_PATH]
-                }))
-                .unwrap(),
-            ])
-        })
+    fn models(&self) -> futures::future::BoxFuture<'_, Result<Vec<UpstreamModel>>> {
+        Box::pin(async { Ok(vec![UpstreamModel::new("same-model", &[MESSAGES_PATH])]) })
     }
 }
 

@@ -165,7 +165,7 @@ flowchart LR
 | `providers` | The `Provider` trait (sign in/out, connect → account + models + optional gateway `Upstream`), the four implementations, the endpoint `Registry`, and `launch`, which turns a provider connection plus a route into a harness `Binding`. |
 | `secrets` | The OS keychain (`keyring`), with the Linux kernel-keyring fallback. |
 | `copilot_auth` | GitHub device-flow login, keychain storage, Copilot token exchange/refresh, user and model listing. |
-| `copilot_proxy` | The local gateway (secret-protected). Serves `/v1/messages`, `/v1/responses` and `/v1/chat/completions` for every connected upstream, translating between the Messages, Responses and Chat Completions wire formats where an upstream lacks one. |
+| `gateway` | The local gateway (secret-protected). Serves `/v1/messages`, `/v1/responses` and `/v1/chat/completions` for every connected upstream, translating between the Messages, Responses and Chat Completions wire formats where an upstream lacks one. |
 | `claude_harness` | Drives `claude -p` in stream-json mode: permission prompts over the control protocol, interrupt / set-model / set-mode. |
 | `codex_harness` | Drives `codex app-server` (JSON-RPC). |
 | `copilot_harness` | Drives `copilot --acp` (Agent Client Protocol). |
@@ -184,7 +184,7 @@ Through the gateway, Claude Code is configured with a private `--settings` file 
 | `GPUI_WEB_PRESENTER=cpu` | Draws canvas browser pages through the CPU instead of compositing them under the window (troubleshooting). |
 | `GPUI_WEB_RENDER_NODE` | The GPU (`/dev/dri/renderD…`) Chromium renders on in Linux; `none` lets Chromium pick. By default it uses the compositor's GPU, or another Mesa GPU when that one is NVIDIA's. |
 | `WISP_NPX_PATH` | The `npx` that runs the agents' browser tools. |
-| `RUST_LOG` | Log filter, e.g. `wisp=debug,providers=debug,copilot_proxy=debug`. |
+| `RUST_LOG` | Log filter, e.g. `wisp=debug,providers=debug,gateway=debug`. |
 
 When stdin isn't a terminal (started from the Dock, Finder or an app launcher), Wisp first runs `$SHELL -l -i` once and takes its environment, with a 5-second limit. Started from a terminal, it keeps the terminal's environment.
 

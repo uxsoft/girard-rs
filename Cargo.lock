@@ -1199,8 +1199,9 @@ dependencies = [
  "agent_core",
  "anyhow",
  "copilot_auth",
- "copilot_proxy",
  "futures",
+ "gateway",
+ "providers",
  "serde",
  "serde_json",
  "tokio",
@@ -1295,8 +1296,9 @@ dependencies = [
  "agent_core",
  "anyhow",
  "copilot_auth",
- "copilot_proxy",
  "futures",
+ "gateway",
+ "providers",
  "serde_json",
  "tokio",
  "tracing",
@@ -1463,26 +1465,6 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
-]
-
-[[package]]
-name = "copilot_proxy"
-version = "0.1.0"
-dependencies = [
- "agent_core",
- "anyhow",
- "async-stream",
- "axum",
- "bytes",
- "copilot_auth",
- "futures",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "uuid",
 ]
 
 [[package]]
@@ -2677,6 +2659,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c31b6d751ae2c7f11320402d34e41349dd1016f8d5d45e48c4312bc8625af50c"
 dependencies = [
  "byteorder",
+]
+
+[[package]]
+name = "gateway"
+version = "0.1.0"
+dependencies = [
+ "agent_core",
+ "anyhow",
+ "async-stream",
+ "axum",
+ "bytes",
+ "futures",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -6398,9 +6399,9 @@ dependencies = [
  "codex_harness",
  "copilot_auth",
  "copilot_harness",
- "copilot_proxy",
  "dirs 6.0.0",
  "futures",
+ "gateway",
  "reqwest",
  "secrets",
  "serde",
@@ -10509,9 +10510,9 @@ dependencies = [
  "codex_harness",
  "copilot_auth",
  "copilot_harness",
- "copilot_proxy",
  "dirs 6.0.0",
  "futures",
+ "gateway",
  "gpui-component",
  "gpui-kit",
  "gpui-pre-wgpu",

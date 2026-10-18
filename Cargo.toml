@@ -20,7 +20,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 agent_core = { path = "crates/agent_core" }
 copilot_auth = { path = "crates/copilot_auth" }
-copilot_proxy = { path = "crates/copilot_proxy" }
+gateway = { path = "crates/gateway" }
 claude_harness = { path = "crates/claude_harness" }
 codex_harness = { path = "crates/codex_harness" }
 copilot_harness = { path = "crates/copilot_harness" }

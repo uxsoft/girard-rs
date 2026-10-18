@@ -24,10 +24,10 @@ async fn main() -> anyhow::Result<()> {
         copilot_auth::http_client(),
         oauth,
     ));
-    let gateway = copilot_proxy::start().await?;
+    let gateway = gateway::start().await?;
     gateway.set_upstream(
         "copilot",
-        Arc::new(copilot_proxy::CopilotUpstream::new(session)),
+        Arc::new(providers::CopilotUpstream::new(session)),
     );
 
     let cwd = std::env::temp_dir().join("wisp-codex-smoke");

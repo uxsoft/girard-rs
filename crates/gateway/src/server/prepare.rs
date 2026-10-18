@@ -18,7 +18,7 @@ pub(super) struct Prepared {
     pub(super) registration: Arc<UpstreamRegistration>,
     pub(super) upstream: Arc<dyn Upstream>,
     pub(super) creds: UpstreamCredentials,
-    pub(super) models: Vec<Model>,
+    pub(super) models: Vec<UpstreamModel>,
     pub(super) req: Value,
 }
 
@@ -123,12 +123,18 @@ pub(super) fn explicit_effort(headers: &HeaderMap, requested: &str, model: &str)
 }
 
 /// Maps whatever model id Claude Code sends (Anthropic-style ids such as
-/// `claude-sonnet-4-5-20250929`, aliases, or Copilot ids) to a Copilot model id.
-pub(crate) fn resolve_model(requested: &str, models: &[Model]) -> Option<String> {
+/// `claude-sonnet-4-5-20250929`, or aliases) to the id of the Claude model
+/// in `models` it means, for upstreams that name Claude models their own way
+/// (GitHub Copilot's `claude-sonnet-4.5`). `None` when `requested` is served
+/// as it is or isn't a Claude model.
+pub fn resolve_claude_model(requested: &str, models: &[UpstreamModel]) -> Option<String> {
     if models.iter().any(|m| m.id == requested) {
         return None;
     }
-    let claude: Vec<&Model> = models.iter().filter(|m| m.is_claude()).collect();
+    let claude: Vec<&UpstreamModel> = models
+        .iter()
+        .filter(|m| m.vendor.eq_ignore_ascii_case("anthropic") || claude_family(&m.id).is_some())
+        .collect();
     let family = claude_family(requested)?;
     if claude.is_empty() {
         return None;
@@ -146,25 +152,24 @@ pub(crate) fn resolve_model(requested: &str, models: &[Model]) -> Option<String>
         return Some(m.id.clone());
     }
     let family = Some(family).filter(|f| *f != ClaudeFamily::Other);
-    let mut candidates: Vec<&&Model> = claude
+    let mut candidates: Vec<&&UpstreamModel> = claude
         .iter()
-        .filter(|m| m.is_enabled() && family.is_none_or(|f| claude_family(&m.id) == Some(f)))
+        .filter(|m| m.enabled && family.is_none_or(|f| claude_family(&m.id) == Some(f)))
         .collect();
     candidates.sort_by(|a, b| a.id.cmp(&b.id));
     candidates.last().map(|m| m.id.clone())
 }
 
 /// Whether the upstream serves `model` on `path` natively.
-pub(super) fn serves(flavor: Flavor, model: &str, models: &[Model], path: &str) -> bool {
+pub(super) fn serves(
+    upstream: &dyn Upstream,
+    model: &str,
+    models: &[UpstreamModel],
+    path: &str,
+) -> bool {
     match models.iter().find(|m| m.id == model) {
-        Some(m) if !m.supported_endpoints.is_empty() => {
-            m.supported_endpoints.iter().any(|e| e == path)
-        }
-        // Copilot lists endpoints for every model it can route; assume the
-        // native API for unknown models there, Chat Completions elsewhere.
-        _ => match flavor {
-            Flavor::Copilot => path != CHAT_PATH,
-            Flavor::OpenAi => path == CHAT_PATH,
-        },
+        Some(m) if !m.endpoints.is_empty() => m.endpoints.iter().any(|e| e == path),
+        // The upstream knows what it serves unlisted models on.
+        _ => upstream.serves_unlisted(path),
     }
 }

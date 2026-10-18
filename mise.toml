@@ -5,7 +5,7 @@ claude = "latest"
 "npm:@github/copilot" = "latest"
 
 [env]
-RUST_LOG = "wisp=info,copilot_proxy=info,claude_harness=info"
+RUST_LOG = "wisp=info,gateway=info,claude_harness=info"
 
 [tasks.run]
 run = "cargo run -p wisp"

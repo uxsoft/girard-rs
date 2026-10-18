@@ -46,15 +46,20 @@ async fn main() -> Result<()> {
             copilot_auth::http_client(),
             oauth,
         ));
-        let upstream = Arc::new(copilot_proxy::CopilotUpstream::new(session));
+        let upstream = Arc::new(providers::CopilotUpstream::new(session));
         if model.is_none() {
-            let models = copilot_proxy::Upstream::models(upstream.as_ref()).await?;
-            model = copilot_auth::claude_models(&models)
+            let models = gateway::Upstream::models(upstream.as_ref()).await?;
+            model = models
                 .iter()
-                .find(|m| m.id.contains("sonnet"))
-                .map(|m| m.id.clone());
+                .filter(|m| m.enabled)
+                .filter(|m| {
+                    agent_core::models::claude_family(&m.id)
+                        == Some(agent_core::models::ClaudeFamily::Sonnet)
+                })
+                .map(|m| m.id.clone())
+                .max();
         }
-        _proxy = copilot_proxy::start().await?;
+        _proxy = gateway::start().await?;
         _proxy.set_upstream("copilot", upstream);
         ProxyEndpoint {
             base_url: _proxy.anthropic_base("copilot"),
