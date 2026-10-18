@@ -311,7 +311,7 @@ impl Session {
     }
 
     pub fn set_mode(&mut self, mode: String, cx: &mut Context<Self>) {
-        if self.record.ticket_stage == Some(crate::kanban::Stage::Planning)
+        if self.record.ticket == Some(TicketPhase::Planning)
             && Some(mode.clone()) != harnesses::get(self.record.setup.harness).plan_mode()
         {
             return;

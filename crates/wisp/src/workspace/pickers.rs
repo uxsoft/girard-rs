@@ -121,7 +121,7 @@ impl Workspace {
             });
 
         let mode_button = crate::design::button("mode-picker")
-            .disabled(record.ticket_stage == Some(crate::kanban::Stage::Planning))
+            .disabled(record.ticket == Some(crate::session::TicketPhase::Planning))
             .ghost()
             .small()
             .icon(mode_icon(&mode))

@@ -51,7 +51,7 @@ impl Session {
 
     /// Approve the plan (switching to `mode`) or reject it to keep planning.
     pub fn respond_plan(&mut self, ix: usize, approve: Option<String>, cx: &mut Context<Self>) {
-        if approve.is_some() && self.record.ticket_stage == Some(crate::kanban::Stage::Planning) {
+        if approve.is_some() && self.record.ticket == Some(TicketPhase::Planning) {
             return;
         }
         if approve.is_none() {
@@ -198,7 +198,7 @@ impl Session {
 
     pub(super) fn capture_merge_ready(&mut self) {
         let Some(start) = self.turn_start else { return };
-        if self.record.ticket_stage != Some(crate::kanban::Stage::Merge) {
+        if self.record.ticket != Some(TicketPhase::Merging) {
             return;
         }
         let Some(ix) = self
@@ -229,7 +229,7 @@ impl Session {
     }
 
     pub(super) fn capture_plan(&mut self) {
-        if self.record.ticket_stage != Some(crate::kanban::Stage::Planning) {
+        if self.record.ticket != Some(TicketPhase::Planning) {
             return;
         }
         for item in self.record.items.iter().rev().take_while(|i| {
@@ -250,12 +250,20 @@ impl Session {
         }
     }
 
-    /// Only the workspace ticket transition may approve ticket implementation.
-    pub fn implement_ticket(&mut self, mode: String, spawn: &SpawnContext, cx: &mut Context<Self>) {
+    /// Only the workspace ticket transition may approve ticket implementation,
+    /// after moving the session to [`TicketPhase::Implementing`].
+    /// `lead` introduces the approved plan in the message that starts the
+    /// implementation.
+    pub fn implement_ticket(
+        &mut self,
+        mode: String,
+        lead: &str,
+        spawn: &SpawnContext,
+        cx: &mut Context<Self>,
+    ) {
         if self.record.approved_plan_item.is_none() {
             self.record.approved_plan_item = self.current_plan_item();
         }
-        self.record.ticket_stage = Some(crate::kanban::Stage::InProgress);
         if self.has_process()
             && let Some(ix) = self.record.items.iter().rposition(|i| {
                 matches!(
@@ -272,12 +280,7 @@ impl Session {
         }
         self.set_mode(mode, cx);
         let plan = self.record.final_plan.clone().unwrap_or_default();
-        self.dispatch_message(
-            format!("{}{plan}", crate::kanban::IMPLEMENT_PREFIX).into(),
-            true,
-            spawn,
-            cx,
-        );
+        self.dispatch_message(format!("{lead}{plan}").into(), true, spawn, cx);
         self.save();
     }
 

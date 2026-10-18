@@ -124,7 +124,7 @@ impl Session {
         let harness = harnesses::get(self.record.setup.harness);
         let requested = harness.normalize_mode(&self.record.setup.mode);
         let known = harness.modes().iter().any(|m| m.id == permission_mode);
-        if self.record.ticket_stage == Some(crate::kanban::Stage::Planning)
+        if self.record.ticket == Some(TicketPhase::Planning)
             && Some(permission_mode.clone()) != harness.plan_mode()
         {
             self.stop(cx);
@@ -180,7 +180,7 @@ in again; the session restarts to load it."
 
     fn mode_changed(&mut self, mode: String, cx: &mut Context<Self>) {
         let harness = harnesses::get(self.record.setup.harness);
-        if self.record.ticket_stage == Some(crate::kanban::Stage::Planning)
+        if self.record.ticket == Some(TicketPhase::Planning)
             && Some(mode.clone()) != harness.plan_mode()
         {
             self.stop(cx);
@@ -308,9 +308,7 @@ in again; the session restarts to load it."
     }
 
     fn permission_requested(&mut self, req: agent_core::PermissionRequest, cx: &mut Context<Self>) {
-        if self.record.ticket_stage == Some(crate::kanban::Stage::Planning)
-            && req.tool_name == "ExitPlanMode"
-        {
+        if self.record.ticket == Some(TicketPhase::Planning) && req.tool_name == "ExitPlanMode" {
             if let Some(plan) = req.input["plan"].as_str().filter(|p| !p.trim().is_empty()) {
                 self.record.final_plan = Some(plan.to_string());
             } else {
@@ -400,7 +398,7 @@ in again; the session restarts to load it."
     }
 
     fn conversation_reset(&mut self, cx: &mut Context<Self>) {
-        if self.record.ticket_stage.is_some() {
+        if self.record.ticket.is_some() {
             self.info(
                 "Harness context cleared. Ticket history is retained locally.".into(),
                 cx,

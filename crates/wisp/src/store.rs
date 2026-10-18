@@ -7,6 +7,8 @@ use std::{
 };
 
 use agent_core::{HarnessKind, ImageData, SlashCommand};
+
+use crate::session::TicketPhase;
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -130,8 +132,11 @@ pub enum NoticeAction {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SessionRecord {
-    #[serde(default)]
-    pub ticket_stage: Option<crate::kanban::Stage>,
+    /// Where the ticket this session works on is, set from the Kanban board,
+    /// which owns ticket stages, when sessions load and tickets move. Never
+    /// saved: older files' `ticket_stage` is ignored.
+    #[serde(skip)]
+    pub ticket: Option<TicketPhase>,
     #[serde(default)]
     pub final_plan: Option<String>,
     /// Transcript row approved by the ticket transition, retained across restarts.
@@ -194,7 +199,7 @@ impl SessionRecord {
         Self {
             id: uuid::Uuid::new_v4().to_string(),
             title: "New session".into(),
-            ticket_stage: None,
+            ticket: None,
             final_plan: None,
             approved_plan_item: None,
             project_master: false,
@@ -889,6 +894,10 @@ mod tests {
         assert_eq!(json["effort"], "low");
         assert_eq!(json["mode"], "auto");
         assert!(json.get("setup").is_none());
+        // The Kanban board owns ticket stages; sessions don't save them.
+        record.ticket = Some(TicketPhase::Planning);
+        let saved = serde_json::to_value(&record).unwrap();
+        assert!(saved.get("ticket").is_none() && saved.get("ticket_stage").is_none());
         let mut old = json.clone();
         let old = old.as_object_mut().unwrap();
         old.remove("harness");

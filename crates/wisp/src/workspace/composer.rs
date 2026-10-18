@@ -79,14 +79,14 @@ impl Workspace {
         {
             ctx.mcp_servers.push(peers.browser_mcp_server(&r.id, &npx));
         }
-        if r.ticket_stage == Some(crate::kanban::Stage::Planning) {
+        if r.ticket == Some(crate::session::TicketPhase::Planning) {
             ctx.agent_context = Some(crate::kanban::PLAN_INSTRUCTIONS.into());
-        } else if r.ticket_stage == Some(crate::kanban::Stage::Merge) {
+        } else if r.ticket == Some(crate::session::TicketPhase::Merging) {
             ctx.agent_context = Some(crate::kanban::MERGE_INSTRUCTIONS.into());
         }
         ctx.agent_context =
             crate::skills::with_context(ctx.agent_context, &crate::skills::context(cx));
-        if r.ticket_stage.is_some() && r.harness_session_id.is_none() && !r.items.is_empty() {
+        if r.ticket.is_some() && r.harness_session_id.is_none() && !r.items.is_empty() {
             let history = r
                 .items
                 .iter()
@@ -333,7 +333,7 @@ impl Workspace {
             return COMPOSER_HINT.into();
         };
         let r = &session.read(cx).record;
-        let lead = if r.ticket_stage == Some(crate::kanban::Stage::Planning) {
+        let lead = if r.ticket == Some(crate::session::TicketPhase::Planning) {
             "Answer or refine the plan".to_string()
         } else if let Some(name) = r
             .assistant_id

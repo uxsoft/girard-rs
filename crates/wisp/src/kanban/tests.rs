@@ -557,6 +557,7 @@ fn migration_preserves_history_and_uncommitted_files() {
 }
 #[test]
 fn explicit_plan_only() {
+    let extract_plan = |text| crate::plan_text::parse(text, false).plan;
     assert_eq!(extract_plan("ordinary response"), None);
     assert_eq!(extract_plan("<wisp_plan>unfinished"), None);
     assert_eq!(extract_plan("<wisp_plan> </wisp_plan>"), None);

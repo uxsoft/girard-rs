@@ -11,7 +11,7 @@ fn ticket_activity_tracks_session_requests(cx: &mut TestAppContext) {
     use store::{ChatItem, Decision};
     let project = ProjectRecord::new("Preview".into(), "/tmp".into());
     let mut record = SessionRecord::new(&project, AgentSetup::default());
-    record.ticket_stage = Some(Stage::Planning);
+    record.ticket = Some(crate::session::TicketPhase::Planning);
     record.final_plan = Some("Approved implementation outline".into());
     let session = cx.new(|cx| Session::new(record, cx));
     session.update(cx, |s, _| {

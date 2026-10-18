@@ -41,13 +41,15 @@ pub(super) fn render(
             h_flex()
                 .gap_2()
                 .child(icon_tile(IconName::Map, &brand))
-                .child(div().font_semibold().child(
-                    if session.read(cx).record.ticket_stage.is_some() {
-                        "Plan"
-                    } else {
-                        "Plan ready for review"
-                    },
-                )),
+                .child(
+                    div()
+                        .font_semibold()
+                        .child(if session.read(cx).record.ticket.is_some() {
+                            "Plan"
+                        } else {
+                            "Plan ready for review"
+                        }),
+                ),
         )
         .child(div().text_sm().child(conversation_markdown(
             SharedString::from(format!("plan-{sid}-{ix}")),
@@ -66,7 +68,7 @@ pub(super) fn render(
                 .rev()
                 .filter(|m| Some(&m.id) != plan_mode.as_ref())
                 .filter(|_| {
-                    session.read(cx).record.ticket_stage != Some(crate::kanban::Stage::Planning)
+                    session.read(cx).record.ticket != Some(crate::session::TicketPhase::Planning)
                 })
                 .collect();
             h_flex()

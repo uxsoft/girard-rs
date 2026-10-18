@@ -271,7 +271,7 @@ impl Workspace {
         sessions.sort_by_key(|s| !s.read(cx).record.project_master);
         let (done, live) = sessions
             .into_iter()
-            .partition(|s| s.read(cx).record.ticket_stage == Some(crate::kanban::Stage::Done));
+            .partition(|s| s.read(cx).record.ticket == Some(crate::session::TicketPhase::Done));
         (live, done)
     }
 
@@ -1046,7 +1046,7 @@ impl Workspace {
                                     .ghost()
                                     .disabled(delete_reason.is_some())
                                     .tooltip(delete_reason.unwrap_or(
-                                        if s.record.ticket_stage.is_some() {
+                                        if s.record.ticket.is_some() {
                                             "Delete ticket and session"
                                         } else {
                                             "Delete session"

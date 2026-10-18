@@ -167,7 +167,7 @@ with cancel_wakeup first."
             .sessions
             .iter()
             .map(|s| &s.read(cx).record)
-            .filter(|r| r.ticket_stage != Some(crate::kanban::Stage::Done))
+            .filter(|r| r.ticket != Some(crate::session::TicketPhase::Done))
             .map(|r| r.id.clone())
             .collect();
         self.wakeups.update(cx, |w, cx| {

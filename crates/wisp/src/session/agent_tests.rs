@@ -1,6 +1,5 @@
 #[gpui_kit::test]
 fn effort_changes_wait_for_turn_and_survive_queue_resume_and_stages(cx: &mut TestAppContext) {
-    use crate::kanban::Stage;
     use agent_core::EffortCapabilities;
     let temp = tempfile::tempdir().unwrap();
     let _data = TestDataDir::new(temp.path().join("data"));
@@ -15,7 +14,7 @@ fn effort_changes_wait_for_turn_and_survive_queue_resume_and_stages(cx: &mut Tes
                 ..Default::default()
             },
         );
-        record.ticket_stage = Some(Stage::Planning);
+        record.ticket = Some(crate::session::TicketPhase::Planning);
         record.harness_session_id = Some("existing-session".into());
         let spawn = SpawnContext {
             effort: Some(EffortCapabilities::new(&["low", "high"], Some("low"))),
@@ -41,9 +40,10 @@ fn effort_changes_wait_for_turn_and_survive_queue_resume_and_stages(cx: &mut Tes
             assert_eq!(requests[1].effort.as_deref(), Some("high"));
             assert_eq!(requests[1].resume.as_deref(), Some("existing-session"));
             s.handle_event(result(false), cx);
-            s.implement_ticket("auto".into(), &spawn, cx);
+            // As the Kanban transition does before approving the plan.
+            s.record.ticket = Some(crate::session::TicketPhase::Implementing);
+            s.implement_ticket("auto".into(), crate::kanban::IMPLEMENT_PREFIX, &spawn, cx);
             assert_eq!(s.record.setup.effort.as_deref(), Some("high"));
-            assert_eq!(s.record.ticket_stage, Some(Stage::InProgress));
             s.handle_event(result(false), cx);
             s.set_effort(None, cx);
             s.send("Default", &spawn, cx);
@@ -179,7 +179,7 @@ fn result(error: bool) -> Event {
 
 #[gpui_kit::test]
 fn ticket_approval_tracks_latest_plan_and_restores_generated_messages(cx: &mut TestAppContext) {
-    use crate::{kanban::Stage, store::Decision};
+    use crate::store::Decision;
     let temp = tempfile::tempdir().unwrap();
     let _data = TestDataDir::new(temp.path().join("data"));
     let project = ProjectRecord::new("Test".into(), temp.path().into());
@@ -195,7 +195,7 @@ fn ticket_approval_tracks_latest_plan_and_restores_generated_messages(cx: &mut T
     };
     let mut record = SessionRecord::new(&project, AgentSetup::default());
     record.setup.harness = HarnessKind::Codex;
-    record.ticket_stage = Some(Stage::Planning);
+    record.ticket = Some(crate::session::TicketPhase::Planning);
     record.final_plan = Some("# Plan\nDo it".into());
     record.items.push(ChatItem::Assistant {
         text: "<proposed_plan>\n<wisp_plan>\n# Plan\nDo it\n</wisp_plan>\n</proposed_plan>".into(),
@@ -230,7 +230,7 @@ fn ticket_approval_tracks_latest_plan_and_restores_generated_messages(cx: &mut T
         assert_eq!(s.plan_approval_item(), Some(native));
         s.request_plan_approval(0, cx); // The duplicate assistant proposal is not actionable.
         s.request_plan_approval(native, cx);
-        assert_eq!(s.record.ticket_stage, Some(Stage::Planning)); // Requests alone do not transition.
+        assert_eq!(s.record.ticket, Some(crate::session::TicketPhase::Planning)); // Requests alone do not transition.
     });
     cx.run_until_parked();
     assert_eq!(*requests.lock().unwrap(), vec![1]);
@@ -243,8 +243,9 @@ fn ticket_approval_tracks_latest_plan_and_restores_generated_messages(cx: &mut T
         let revised = s.push(ChatItem::Assistant { text: "<wisp_plan>Revised</wisp_plan>".into(), presentation: None });
         s.handle_event(result(false), cx);
         assert_eq!(s.plan_approval_item(), Some(revised));
-        s.implement_ticket("auto".into(), &spawn, cx);
-        assert_eq!(s.record.ticket_stage, Some(Stage::InProgress));
+        // As the Kanban transition does before approving the plan.
+        s.record.ticket = Some(crate::session::TicketPhase::Implementing);
+        s.implement_ticket("auto".into(), crate::kanban::IMPLEMENT_PREFIX, &spawn, cx);
         assert_eq!(s.record.approved_plan_item, Some(revised));
         assert_eq!(s.plan_approval_item(), None);
         s.request_plan_approval(revised, cx); // A repeated chat click cannot restart implementation.
@@ -342,7 +343,7 @@ fn merge_messages_preserve_payloads_and_tag_only_successful_new_responses(cx: &m
                 mode: "auto".into(),
             },
         );
-        record.ticket_stage = Some(Stage::Merge);
+        record.ticket = Some(crate::session::TicketPhase::Merging);
         record.items.push(ChatItem::Assistant {
             text: "Old <wisp_merge_ready/>".into(),
             presentation: None,
@@ -410,7 +411,7 @@ fn merge_messages_preserve_payloads_and_tag_only_successful_new_responses(cx: &m
                 ("Quoted <wisp_merge_ready/> marker", false, false, Stage::Merge, false),
                 ("<wisp_merge_ready/>", false, false, Stage::InProgress, false),
             ] {
-                s.record.ticket_stage = Some(stage);
+                s.record.ticket = stage.phase();
                 s.send(prompt, &spawn, cx);
                 assert!(matches!(s.record.items.last(), Some(ChatItem::User { presentation: None, .. })));
                 let ix = s.push(ChatItem::Assistant { text: text.into(), presentation: None });
@@ -426,7 +427,7 @@ fn merge_messages_preserve_payloads_and_tag_only_successful_new_responses(cx: &m
 
 #[gpui_kit::test]
 fn kanban_plan_gate_and_read_only_sessions(cx: &mut TestAppContext) {
-    use crate::{kanban::Stage, store::Decision};
+    use crate::store::Decision;
     let temp = tempfile::tempdir().unwrap();
     let _data = TestDataDir::new(temp.path().join("data"));
     for kind in HarnessKind::ALL {
@@ -442,7 +443,7 @@ fn kanban_plan_gate_and_read_only_sessions(cx: &mut TestAppContext) {
                 mode: "plan".into(),
             },
         );
-        record.ticket_stage = Some(Stage::Planning);
+        record.ticket = Some(crate::session::TicketPhase::Planning);
         record.title = "Ticket title".into();
         let spawn = SpawnContext {
             effort: None,
@@ -478,7 +479,7 @@ fn kanban_plan_gate_and_read_only_sessions(cx: &mut TestAppContext) {
                 decision: Decision::Pending,
             });
             s.respond_plan(ix, Some("auto".into()), cx);
-            assert_eq!(s.record.ticket_stage, Some(Stage::Planning));
+            assert_eq!(s.record.ticket, Some(crate::session::TicketPhase::Planning));
             assert_eq!(s.record.setup.mode, "plan");
             s.send("Revise the scope", &spawn, cx);
             assert!(!s.plan_ready());
@@ -504,12 +505,13 @@ fn kanban_plan_gate_and_read_only_sessions(cx: &mut TestAppContext) {
             });
             s.handle_event(result(false), cx);
             assert!(s.plan_ready());
-            s.implement_ticket("auto".into(), &spawn, cx);
-            assert_eq!(s.record.ticket_stage, Some(Stage::InProgress));
+            // As the Kanban transition does before approving the plan.
+            s.record.ticket = Some(crate::session::TicketPhase::Implementing);
+            s.implement_ticket("auto".into(), crate::kanban::IMPLEMENT_PREFIX, &spawn, cx);
             assert_eq!(s.record.setup.mode, "auto");
             s.handle_event(result(false), cx);
             s.stop(cx);
-            s.record.ticket_stage = Some(Stage::Merge);
+            s.record.ticket = Some(crate::session::TicketPhase::Merging);
             s.record.workflow_blocked = false;
             s.send("Merge this ticket in this chat", &spawn, cx);
             assert!(!s.read_only());
@@ -562,7 +564,7 @@ fn kanban_plan_gate_and_read_only_sessions(cx: &mut TestAppContext) {
                 "an earlier ready marker cannot approve a new turn"
             );
             s.stop(cx);
-            s.record.ticket_stage = Some(Stage::Done);
+            s.record.ticket = Some(crate::session::TicketPhase::Done);
             let before = observed.lock().unwrap().messages.len();
             s.send("Do more", &spawn, cx);
             assert_eq!(observed.lock().unwrap().messages.len(), before);
@@ -663,7 +665,7 @@ fn clearing_a_ticket_session_keeps_its_transcript(cx: &mut TestAppContext) {
     let _data = TestDataDir::new(temp.path().into());
     let project = ProjectRecord::new("Project".into(), temp.path().into());
     let mut record = SessionRecord::new(&project, AgentSetup::default());
-    record.ticket_stage = Some(crate::kanban::Stage::InProgress);
+    record.ticket = Some(crate::session::TicketPhase::Implementing);
     record.items.push(ChatItem::User {
         text: "Implement it".into(),
         presentation: None,
@@ -891,7 +893,7 @@ fn stop_kills_a_harness_that_ignores_the_interrupt(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn approving_a_native_plan_leaves_plan_mode_before_resuming(cx: &mut TestAppContext) {
-    use crate::{kanban::Stage, store::Decision};
+    use crate::store::Decision;
     let temp = tempfile::tempdir().unwrap();
     let _data = TestDataDir::new(temp.path().join("data"));
     let project = ProjectRecord::new("Test".into(), temp.path().into());
@@ -913,7 +915,7 @@ fn approving_a_native_plan_leaves_plan_mode_before_resuming(cx: &mut TestAppCont
                 ..Default::default()
             },
         );
-        record.ticket_stage = Some(Stage::Planning);
+        record.ticket = Some(crate::session::TicketPhase::Planning);
         let session = cx.new(|cx| Session::new(record, cx));
         session.update(cx, |s, cx| {
             s.send("Plan", &spawn, cx);
@@ -922,7 +924,9 @@ fn approving_a_native_plan_leaves_plan_mode_before_resuming(cx: &mut TestAppCont
                 input: serde_json::json!({"plan": "# Plan\nDo it"}),
                 decision: Decision::Pending,
             });
-            s.implement_ticket("auto".into(), &spawn, cx);
+            // As the Kanban transition does before approving the plan.
+            s.record.ticket = Some(crate::session::TicketPhase::Implementing);
+            s.implement_ticket("auto".into(), crate::kanban::IMPLEMENT_PREFIX, &spawn, cx);
             assert_eq!(
                 observed.lock().unwrap().controls,
                 ["mode:auto", "allow:plan"],
@@ -971,7 +975,6 @@ fn context_usage_follows_harness_reports(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn peer_messages_start_turns_steer_or_interrupt_and_respect_locks(cx: &mut TestAppContext) {
     use crate::{
-        kanban::Stage,
         session::{Delivery, QueuedMessage},
         store::ChatPresentation,
     };
@@ -986,7 +989,7 @@ fn peer_messages_start_turns_steer_or_interrupt_and_respect_locks(cx: &mut TestA
             ..Default::default()
         },
     );
-    record.ticket_stage = Some(Stage::InProgress);
+    record.ticket = Some(crate::session::TicketPhase::Implementing);
     let spawn = SpawnContext {
         effort: None,
         harness: Arc::new(FakeHarness(HarnessKind::Codex, observed.clone())),
