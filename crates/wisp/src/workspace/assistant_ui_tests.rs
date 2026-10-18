@@ -435,7 +435,7 @@ fn assistant_ui_preview() {
 #[test]
 #[ignore = "requires Vulkan; writes isolated screenshots under target/wisp-tools-ui-test"]
 fn wisp_tools_ui_preview() {
-    use crate::{peers::Scope, settings_dialog::SettingsDialog, store, wisp_tools};
+    use crate::{local_server::Scope, settings_dialog::SettingsDialog, store, wisp_tools};
     let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/wisp-tools-ui-test");
     std::fs::create_dir_all(&output).unwrap();
     let temp = tempfile::tempdir().unwrap();
@@ -530,9 +530,9 @@ fn wisp_tools_ui_preview() {
         let saved = std::fs::read_to_string(store::data_dir().join("wisp_tools.json")).unwrap();
         assert!(saved.contains("intercom") && saved.contains("send_message"));
         // The Web Search group picks the provider; Serper asks for its key.
-        let search = crate::peers::TOOL_GROUPS
+        let search = crate::local_server::TOOL_GROUPS
             .iter()
-            .position(|g| g.id == crate::peers::SEARCH_GROUP)
+            .position(|g| g.id == crate::local_server::SEARCH_GROUP)
             .unwrap();
         cx.update_window(handle.into(), |_, window, cx| {
             settings.update(cx, |s, _| s.preview_wisp_tools(&[search]));
@@ -581,8 +581,8 @@ fn wisp_tools_ui_preview() {
 fn mcp_card_ui_preview() {
     use super::peer_mcp::PeerReply;
     use crate::{
+        local_server::{McpCall, McpChange},
         mcp::McpKind,
-        peers::{McpCall, McpChange},
         session::{Session, Status},
         store::{self, ChatItem, Decision},
     };

@@ -361,7 +361,7 @@ pub fn render_item(
                 _ => None,
             };
             let body = if from.is_some() {
-                crate::peers::message_body(&text)
+                crate::local_server::message_body(&text)
             } else {
                 &text
             };

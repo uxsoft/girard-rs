@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::{
-    peers::{self, PeerCall, Sender},
+    local_server::{self, Sender, ToolCall},
     wakeups::{self, MAX_PER_SESSION, Wakeup, WakeupStore},
 };
 
@@ -51,13 +51,13 @@ impl Workspace {
     pub(super) fn wakeup_call(
         &mut self,
         caller: &Entity<Session>,
-        call: PeerCall,
+        call: ToolCall,
         cx: &mut Context<Self>,
     ) -> Result<Value, String> {
         let session_id = caller.read(cx).id().to_string();
         let now = Utc::now();
         match call {
-            PeerCall::ScheduleWakeup {
+            ToolCall::ScheduleWakeup {
                 at,
                 in_minutes,
                 message,
@@ -85,7 +85,7 @@ with cancel_wakeup first."
                         format!(
                             "Wake-up call scheduled for {}: {}",
                             wakeups::format_local(due),
-                            peers::excerpt(&wakeup.message, 120)
+                            local_server::excerpt(&wakeup.message, 120)
                         ),
                         cx,
                     )
@@ -97,7 +97,7 @@ with cancel_wakeup first."
                     "pending": pending + 1,
                 }))
             }
-            PeerCall::ListWakeups => {
+            ToolCall::ListWakeups => {
                 let list: Vec<Value> = self
                     .wakeups
                     .read(cx)
@@ -114,7 +114,7 @@ with cancel_wakeup first."
                     .collect();
                 Ok(json!({ "now": wakeups::rfc3339_local(now), "wakeups": list }))
             }
-            PeerCall::CancelWakeup { id } => {
+            ToolCall::CancelWakeup { id } => {
                 let own = self
                     .wakeups
                     .read(cx)
@@ -259,7 +259,7 @@ will keep trying."
                     PopupMenuItem::new(format!(
                         "Cancel · {} · {}",
                         wakeups::format_local(w.due_at),
-                        peers::excerpt(&w.message, 40)
+                        local_server::excerpt(&w.message, 40)
                     ))
                     .icon(IconName::CircleX)
                     .on_click(move |_, _, cx| {

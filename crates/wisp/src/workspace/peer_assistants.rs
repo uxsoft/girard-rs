@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use super::peers::{last_request, peer_message, status_name};
 use super::*;
 use crate::{
-    peers::{self, PeerCall, Sender},
+    local_server::{self, Sender, ToolCall},
     session::Delivery,
 };
 
@@ -14,17 +14,17 @@ impl Workspace {
     pub(super) fn assistant_call(
         &mut self,
         caller: &Entity<Session>,
-        call: PeerCall,
+        call: ToolCall,
         cx: &mut Context<Self>,
     ) -> Result<Value, String> {
         let caller_id = caller.read(cx).id().to_string();
         let name = self.assistant_name(caller.read(cx), cx);
         let peers = self.assistant_sessions(&caller_id, cx);
         match call {
-            PeerCall::List => Ok(Value::Array(
+            ToolCall::List => Ok(Value::Array(
                 peers.iter().map(|s| self.assistant_entry(s, cx)).collect(),
             )),
-            PeerCall::Send { to, message } => {
+            ToolCall::Send { to, message } => {
                 let from = Sender::Assistant {
                     name: &name,
                     id: &caller_id,
@@ -72,7 +72,7 @@ impl Workspace {
             "folder": s.record.cwd,
         });
         if let Some(snapshot) = self.assistant_snapshot(s, cx) {
-            entry["about"] = peers::excerpt(&snapshot.instructions, 500).into();
+            entry["about"] = local_server::excerpt(&snapshot.instructions, 500).into();
         }
         if let Some(request) = last_request(&s.record) {
             entry["last_request"] = request.into();

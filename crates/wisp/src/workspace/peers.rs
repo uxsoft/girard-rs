@@ -9,16 +9,16 @@ use super::peer_mcp::PeerReply;
 use super::*;
 use crate::{
     kanban::{self, Stage},
-    peers::{self, PeerCall, PeerRequest, PeerServer, Scope, Sender},
+    local_server::{self, LocalServer, Scope, Sender, ToolCall, ToolRequest},
     session::{Delivery, QueuedMessage},
     store::{ChatItem, ChatPresentation},
 };
 
 impl Workspace {
     /// Starts the server and the loop handing its requests to the workspace.
-    pub(super) fn start_peers(cx: &mut Context<Self>) -> Option<PeerServer> {
-        let (tx, mut rx) = futures::channel::mpsc::unbounded::<PeerRequest>();
-        let server = match PeerServer::start(tx, crate::wisp_tools::shared(cx)) {
+    pub(super) fn start_peers(cx: &mut Context<Self>) -> Option<LocalServer> {
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<ToolRequest>();
+        let server = match LocalServer::start(tx, crate::wisp_tools::shared(cx)) {
             Ok(server) => server,
             Err(err) => {
                 tracing::error!("session messaging server failed to start: {err:#}");
@@ -26,7 +26,7 @@ impl Workspace {
             }
         };
         cx.spawn(async move |this, cx| {
-            while let Some(PeerRequest {
+            while let Some(ToolRequest {
                 caller,
                 scope,
                 call,
@@ -68,7 +68,7 @@ impl Workspace {
         &mut self,
         caller: &str,
         scope: Scope,
-        call: PeerCall,
+        call: ToolCall,
         cx: &mut Context<Self>,
     ) -> PeerReply {
         let Some(caller_session) = self.session_by_id(caller, cx) else {
@@ -82,8 +82,8 @@ impl Workspace {
             }
         }
         match call {
-            PeerCall::Mcp(call) => self.mcp_call(&caller_session, call, cx),
-            PeerCall::WebSearch { query, max_results } => {
+            ToolCall::Mcp(call) => self.mcp_call(&caller_session, call, cx),
+            ToolCall::WebSearch { query, max_results } => {
                 PeerReply::Later(crate::search_tool::search_call(
                     crate::search_tool::provider(cx),
                     query,
@@ -99,30 +99,27 @@ impl Workspace {
         caller_session: &Entity<Session>,
         caller: &str,
         scope: Scope,
-        call: PeerCall,
+        call: ToolCall,
         cx: &mut Context<Self>,
     ) -> Result<Value, String> {
-        if matches!(
-            call,
-            PeerCall::ScheduleWakeup { .. } | PeerCall::ListWakeups | PeerCall::CancelWakeup { .. }
-        ) {
-            return self.wakeup_call(caller_session, call, cx);
-        }
-        let caller_record = &caller_session.read(cx).record;
-        // Projects and assistants each have a canvas of their own.
-        if let PeerCall::OpenMarkdown { path } = call {
-            let path = markdown_file(&path, &caller_record.cwd)?;
-            let canvas = super::canvas_panel::session_canvas_scope(caller_record);
-            let visible = self.open_markdown(canvas, path.clone(), cx);
-            return Ok(json!({ "opened": path, "visible": visible }));
-        }
-        // Global skills are the same for every session.
         match call {
-            PeerCall::ListSkills => {
+            ToolCall::ScheduleWakeup { .. }
+            | ToolCall::ListWakeups
+            | ToolCall::CancelWakeup { .. } => self.wakeup_call(caller_session, call, cx),
+            // Projects and assistants each have a canvas of their own.
+            ToolCall::OpenMarkdown { path } => {
+                let caller_record = &caller_session.read(cx).record;
+                let path = markdown_file(&path, &caller_record.cwd)?;
+                let canvas = super::canvas_panel::session_canvas_scope(caller_record);
+                let visible = self.open_markdown(canvas, path.clone(), cx);
+                Ok(json!({ "opened": path, "visible": visible }))
+            }
+            // Global skills are the same for every session.
+            ToolCall::ListSkills => {
                 let hub = crate::skills::hub(cx);
                 hub.update(cx, |hub, cx| hub.reload(cx));
                 let skills = hub.read(cx).skills();
-                return Ok(Value::Array(
+                Ok(Value::Array(
                     skills
                         .iter()
                         .map(|s| {
@@ -134,9 +131,9 @@ impl Workspace {
                             })
                         })
                         .collect(),
-                ));
+                ))
             }
-            PeerCall::SaveSkill {
+            ToolCall::SaveSkill {
                 name,
                 description,
                 body,
@@ -144,31 +141,49 @@ impl Workspace {
                 let path =
                     crate::skills::change(cx, || crate::skills::save(&name, &description, &body))
                         .map_err(|e| format!("{e:#}"))?;
-                return Ok(json!({ "saved": name, "path": path }));
+                Ok(json!({ "saved": name, "path": path }))
             }
-            _ => {}
+            ToolCall::List | ToolCall::Send { .. } if scope == Scope::Assistants => {
+                self.assistant_call(caller_session, call, cx)
+            }
+            ToolCall::List | ToolCall::Send { .. } => {
+                self.intercom_call(caller_session, caller, call, cx)
+            }
+            ToolCall::ListTickets { .. }
+            | ToolCall::CreateTicket { .. }
+            | ToolCall::EditTicket { .. } => {
+                let project_id = project_of(caller_session, cx)?;
+                self.ticket_call(&project_id, call, cx)
+            }
+            // Answered later, in `peer_call`.
+            ToolCall::Mcp(_) | ToolCall::WebSearch { .. } => {
+                Err("This tool is not available to your session.".into())
+            }
         }
-        if scope == Scope::Assistants {
-            return self.assistant_call(caller_session, call, cx);
-        }
-        let project_id = caller_record
-            .project_id
-            .clone()
-            .ok_or("Your session does not belong to a project.")?;
-        let from_label = caller_record.title.clone();
+    }
+
+    /// Agent Intercom: the other sessions of the caller's project.
+    fn intercom_call(
+        &mut self,
+        caller_session: &Entity<Session>,
+        caller: &str,
+        call: ToolCall,
+        cx: &mut Context<Self>,
+    ) -> Result<Value, String> {
+        let project_id = project_of(caller_session, cx)?;
+        let from_label = caller_session.read(cx).record.title.clone();
         let peers = self.peer_sessions(&project_id, caller, cx);
         match call {
-            PeerCall::List => Ok(Value::Array(
-                peers.iter().map(|s| self.peer_entry(s, cx)).collect(),
-            )),
-            PeerCall::Send { to, message } => {
+            ToolCall::Send { to, message } => {
                 let from = Sender::Session {
                     name: &from_label,
                     id: caller,
                 };
                 self.send_to_peers(&peers, to, from, &message, cx)
             }
-            call => self.ticket_call(&project_id, call, cx),
+            _ => Ok(Value::Array(
+                peers.iter().map(|s| self.peer_entry(s, cx)).collect(),
+            )),
         }
     }
 
@@ -262,10 +277,10 @@ impl Workspace {
         if let Some(ticket) = ticket {
             entry["stage"] = ticket.stage.id().into();
             entry["branch"] = ticket.branch.clone().into();
-            entry["description"] = peers::excerpt(&ticket.prompt, 1000).into();
+            entry["description"] = local_server::excerpt(&ticket.prompt, 1000).into();
         }
         if let Some(plan) = session_plan(r) {
-            entry["plan"] = peers::excerpt(&plan, 1500).into();
+            entry["plan"] = local_server::excerpt(&plan, 1500).into();
         }
         if let Some(request) = last_request(r) {
             entry["last_request"] = request.into();
@@ -337,9 +352,19 @@ fn rebase_targets<'a>(
 }
 
 /// `body` as delivered from `from`: headed for the agent, labelled in the chat.
+/// The project of a session calling the project tools.
+fn project_of(session: &Entity<Session>, cx: &App) -> Result<String, String> {
+    session
+        .read(cx)
+        .record
+        .project_id
+        .clone()
+        .ok_or_else(|| "Your session does not belong to a project.".into())
+}
+
 pub(super) fn peer_message(from: Sender, body: &str) -> QueuedMessage {
     QueuedMessage {
-        text: format!("{}\n{body}", peers::message_header(from)),
+        text: format!("{}\n{body}", local_server::message_header(from)),
         presentation: Some(match from {
             Sender::Wakeup => ChatPresentation::WakeupCall,
             from => ChatPresentation::SessionMessage {
@@ -363,7 +388,7 @@ pub(super) fn status_name(status: Status) -> &'static str {
 pub(super) fn last_request(r: &store::SessionRecord) -> Option<String> {
     r.items.iter().rev().find_map(|i| match i {
         ChatItem::User { text, .. } | ChatItem::ImplementationRequest { text } => {
-            Some(peers::excerpt(peers::message_body(text), 300))
+            Some(local_server::excerpt(local_server::message_body(text), 300))
         }
         _ => None,
     })

@@ -9,11 +9,11 @@ use super::*;
 use crate::canvas::CanvasTool;
 use crate::canvas::browser::host::{BrowserHost, OpenPage};
 use crate::canvas::browser::{Owner, hub};
-use crate::peers::{BROWSER_GROUP, BrowserConnect, PeerServer};
+use crate::local_server::{BROWSER_GROUP, BrowserConnect, LocalServer};
 
 impl Workspace {
     /// Answers `server`'s requests for the canvas browser.
-    pub(super) fn serve_browser_connections(server: &PeerServer, cx: &mut Context<Self>) {
+    pub(super) fn serve_browser_connections(server: &LocalServer, cx: &mut Context<Self>) {
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<BrowserConnect>();
         server.set_browser(tx);
         cx.spawn(async move |this, cx| {

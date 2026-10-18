@@ -14,7 +14,7 @@ use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::{mcp::McpCheck, peers::PROTOCOL_VERSIONS};
+use crate::{local_server::PROTOCOL_VERSIONS, mcp::McpCheck};
 
 /// Generous, since `npx -y` downloads the package on its first run.
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -62,7 +62,7 @@ pub async fn report(server: McpServer) -> Value {
                 .map(|t| {
                     json!({
                         "name": t["name"],
-                        "description": crate::peers::excerpt(
+                        "description": crate::local_server::excerpt(
                             t["description"].as_str().unwrap_or_default(),
                             MAX_DESCRIPTION_CHARS,
                         ),
