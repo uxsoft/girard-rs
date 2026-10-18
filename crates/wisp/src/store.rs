@@ -504,6 +504,37 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// The JSON file at `path`, or `None` when it is missing or unreadable.
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+}
+
+/// Writes `value` to `path` as pretty JSON, atomically.
+pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    write_atomic(path, &serde_json::to_vec_pretty(value)?)
+}
+
+/// Saves a settings file of the data directory from the settings UI. A
+/// failure is logged and shown: the change still applies until restart.
+pub(crate) fn save_setting(
+    file: &str,
+    value: &impl Serialize,
+    what: &str,
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+) {
+    use gpui_kit::component::WindowExt as _;
+    if let Err(err) = write_json(&data_dir().join(file), value) {
+        tracing::warn!("saving {what}: {err:#}");
+        window.push_notification(
+            format!("Couldn't save {what}. The change applies until restart."),
+            cx,
+        );
+    }
+}
+
 pub fn save_session(record: &SessionRecord) -> Result<()> {
     write_session(&session_path(&record.id), record)
 }
@@ -787,32 +818,21 @@ impl Settings {
 }
 
 pub fn load_settings() -> Settings {
-    std::fs::read(data_dir().join("settings.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Settings>(&b).ok())
+    read_json::<Settings>(&data_dir().join("settings.json"))
         .unwrap_or_default()
         .migrate()
 }
 
 pub fn save_settings(settings: &Settings) -> Result<()> {
-    write_atomic(
-        &data_dir().join("settings.json"),
-        &serde_json::to_vec_pretty(settings)?,
-    )
+    write_json(&data_dir().join("settings.json"), settings)
 }
 
 pub fn load_projects() -> Vec<ProjectRecord> {
-    std::fs::read(data_dir().join("projects.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    read_json(&data_dir().join("projects.json")).unwrap_or_default()
 }
 
 pub fn save_projects(projects: &[ProjectRecord]) -> Result<()> {
-    write_atomic(
-        &data_dir().join("projects.json"),
-        &serde_json::to_vec_pretty(projects)?,
-    )
+    write_json(&data_dir().join("projects.json"), &projects)
 }
 
 #[cfg(test)]

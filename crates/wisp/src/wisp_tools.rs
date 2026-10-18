@@ -4,7 +4,6 @@
 
 use std::collections::BTreeSet;
 
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
@@ -84,16 +83,7 @@ pub fn set_enabled(id: &str, on: bool, window: &mut Window, cx: &mut App) {
             disabled: disabled.clone(),
         }
     };
-    let result = serde_json::to_vec_pretty(&saved)
-        .map_err(anyhow::Error::from)
-        .and_then(|bytes| crate::store::write_atomic(&crate::store::data_dir().join(FILE), &bytes));
-    if let Err(err) = result {
-        tracing::warn!("saving Wisp tools: {err:#}");
-        window.push_notification(
-            "Couldn't save Wisp tools. The change applies until restart.",
-            cx,
-        );
-    }
+    crate::store::save_setting(FILE, &saved, "Wisp tools", window, cx);
 }
 
 #[cfg(test)]
