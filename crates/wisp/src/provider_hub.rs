@@ -2,6 +2,7 @@
 //! local gateway that serves their models to harnesses that can't reach them
 //! natively.
 
+use agent_core::models::{ClaudeFamily, claude_family};
 use std::{
     collections::HashMap,
     sync::Arc,
@@ -640,7 +641,7 @@ fn harness_preferred<'a>(
 ) -> Option<&'a ModelChoice> {
     match harness {
         HarnessKind::ClaudeCode => choices
-            .filter(|c| c.model.id.contains("opus") && !c.model.id.contains("opusplan"))
+            .filter(|c| claude_family(&c.model.id) == Some(ClaudeFamily::Opus))
             .max_by(|a, b| a.model.id.cmp(&b.model.id)),
         _ => None,
     }

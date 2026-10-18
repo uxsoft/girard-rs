@@ -1441,6 +1441,7 @@ dependencies = [
 name = "copilot_auth"
 version = "0.1.0"
 dependencies = [
+ "agent_core",
  "anyhow",
  "reqwest",
  "secrets",
@@ -1468,6 +1469,7 @@ dependencies = [
 name = "copilot_proxy"
 version = "0.1.0"
 dependencies = [
+ "agent_core",
  "anyhow",
  "async-stream",
  "axum",
