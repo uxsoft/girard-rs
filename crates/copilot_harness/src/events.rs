@@ -1,7 +1,7 @@
 use super::*;
 
 impl Driver {
-    pub(super) fn handle(&mut self, msg: Incoming) {
+    pub(super) fn on_message(&mut self, msg: Incoming) {
         match msg {
             Incoming::Notification { method, params } if method == "session/update" => {
                 if !self.loading {

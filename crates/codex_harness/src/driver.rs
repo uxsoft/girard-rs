@@ -1,5 +1,21 @@
 use super::*;
 
+impl agent_core::rpc::Driver for Driver {
+    type Command = Command;
+
+    fn emit(&self, event: Event) {
+        let _ = self.events.unbounded_send(event);
+    }
+
+    fn handle(&mut self, msg: Incoming) {
+        self.on_message(msg);
+    }
+
+    async fn command(&mut self, cmd: Command) {
+        self.on_command(cmd).await;
+    }
+}
+
 impl Driver {
     pub(super) fn emit(&self, event: Event) {
         let _ = self.events.unbounded_send(event);
@@ -8,32 +24,14 @@ impl Driver {
     pub(super) async fn run(
         mut self,
         req: SpawnRequest,
-        mut incoming: mpsc::UnboundedReceiver<Incoming>,
-        mut commands: mpsc::UnboundedReceiver<Command>,
+        incoming: mpsc::UnboundedReceiver<Incoming>,
+        commands: mpsc::UnboundedReceiver<Command>,
     ) {
         if let Err(e) = self.start(&req).await {
             self.emit(Event::Stderr(format!("{e:#}")));
             self.rpc.kill();
         }
-        loop {
-            tokio::select! {
-                msg = incoming.recv() => match msg {
-                    Some(Incoming::Closed { code, stderr }) => {
-                        for line in stderr.lines().filter(|l| !l.trim().is_empty()) {
-                            self.emit(Event::Stderr(line.to_string()));
-                        }
-                        self.emit(Event::Exited { code });
-                        return;
-                    }
-                    None => {
-                        self.emit(Event::Exited { code: None });
-                        return;
-                    }
-                    Some(msg) => self.handle(msg),
-                },
-                Some(cmd) = commands.recv() => self.command(cmd).await,
-            }
-        }
+        agent_core::rpc::drive(self, incoming, commands).await;
     }
 
     pub(super) async fn start(&mut self, req: &SpawnRequest) -> Result<()> {
@@ -101,7 +99,7 @@ impl Driver {
         Ok(())
     }
 
-    pub(super) async fn command(&mut self, cmd: Command) {
+    pub(super) async fn on_command(&mut self, cmd: Command) {
         match cmd {
             Command::Send(text, attachments) => self.send(text, attachments).await,
             Command::Steer(text, attachments) => self.steer(text, attachments).await,

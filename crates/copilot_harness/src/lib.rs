@@ -11,7 +11,7 @@ use agent_core::{
     AgentProcess, Attachment, Binding, ContentBlock, Event, EventStream, Harness, HarnessKind,
     ImageData, McpServer, McpTransport, ModeInfo, PermissionDecision, PermissionRequest,
     ResultInfo, SlashCommand, SpawnRequest, ToolResult, Usage, WireApi,
-    rpc::{Incoming, RpcClient},
+    rpc::{ChannelProcess, Incoming, ProcessCommand, RpcClient},
     unique_keys,
 };
 use anyhow::{Result, bail};
@@ -96,23 +96,20 @@ impl Harness for CopilotHarness {
             in_message: false,
         };
         tokio::spawn(driver.run(req, incoming, cmd_rx));
-        Ok((
-            Box::new(CopilotProcess {
-                rpc,
-                commands: cmd_tx,
-            }),
-            events_rx,
-        ))
+        Ok((Box::new(ChannelProcess::new(rpc, cmd_tx)), events_rx))
     }
 }
 
 enum Command {
-    Send(String, Vec<Attachment>),
-    Permission(String, PermissionDecision),
-    Interrupt,
-    Mode(String),
-    Model(String),
+    Process(ProcessCommand),
+    /// `session/prompt` answered: the turn is over.
     PromptDone(Result<Value>),
+}
+
+impl From<ProcessCommand> for Command {
+    fn from(cmd: ProcessCommand) -> Self {
+        Self::Process(cmd)
+    }
 }
 
 struct Driver {
@@ -155,6 +152,3 @@ use items::tool_content;
 use items::tool_images;
 #[cfg(test)]
 mod tests;
-
-mod process;
-pub use process::CopilotProcess;
