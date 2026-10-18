@@ -16,7 +16,7 @@ fn kanban_ui_preview() {
     let _data = store::TestDataDir::new(temp.path().join("data"));
     let mut project = ProjectRecord::new("Wisp".into(), temp.path().into());
     project.target_branch = Some("main".into());
-    let mut master = SessionRecord::new(&project, SessionDefaults::default());
+    let mut master = SessionRecord::new(&project, AgentSetup::default());
     master.project_master = true;
     master.title = "Master".into();
     project.master_session_id = Some(master.id.clone());
@@ -34,7 +34,7 @@ fn kanban_ui_preview() {
             &project,
             title.into(),
             "Explore the current behavior and prepare a plan for this change.".into(),
-            SessionDefaults {
+            AgentSetup {
                 effort: None,
                 harness: HarnessKind::Codex,
                 provider: "chatgpt".into(),
@@ -46,10 +46,10 @@ fn kanban_ui_preview() {
         if stage != Stage::Todo {
             ticket.prepared = true;
             ticket.initial_sent = true;
-            let mut r = SessionRecord::new(&project, ticket.defaults());
+            let mut r = SessionRecord::new(&project, ticket.setup.clone());
             r.id = ticket.session_id.clone();
             r.title = ticket.title.clone();
-            r.ticket_stage = Some(stage);
+            r.ticket = stage.phase();
             r.items.push(store::ChatItem::Assistant {
                 presentation: None,
                 text: "Ready for review.".into(),
@@ -71,17 +71,17 @@ fn kanban_ui_preview() {
                 &project,
                 format!("Benchmark ticket {index}: a longer title to exercise wrapping"),
                 "Plan this task".into(),
-                SessionDefaults::default(),
+                AgentSetup::default(),
             );
             if std::env::var("WISP_KANBAN_BENCH").as_deref() == Ok("distributed") {
                 ticket.stage = Stage::ALL[index % Stage::ALL.len()];
                 if ticket.stage != Stage::Todo {
                     ticket.prepared = true;
                     ticket.initial_sent = true;
-                    let mut record = SessionRecord::new(&project, ticket.defaults());
+                    let mut record = SessionRecord::new(&project, ticket.setup.clone());
                     record.id = ticket.session_id.clone();
                     record.title = ticket.title.clone();
-                    record.ticket_stage = Some(ticket.stage);
+                    record.ticket = ticket.stage.phase();
                     if ticket.stage == Stage::Planning {
                         record.final_plan = Some("Benchmark plan".into());
                     }
@@ -490,7 +490,7 @@ fn kanban_ui_preview() {
                         assert_eq!(w.active.as_ref(), Some(&session));
                         w.open_board(&project.id, cx);
                         session.update(cx, |s, cx| {
-                            s.record.ticket_stage = Some(Stage::InProgress);
+                            s.record.ticket = Some(crate::session::TicketPhase::Implementing);
                             s.save();
                             cx.notify();
                         });
@@ -576,7 +576,7 @@ fn kanban_ui_preview() {
                         cx,
                     );
                     let session = workspace.as_ref().unwrap().read(cx).sessions.iter()
-                        .find(|session| session.read(cx).record.ticket_stage == Some(Stage::Planning)).unwrap().clone();
+                        .find(|session| session.read(cx).record.ticket == Some(crate::session::TicketPhase::Planning)).unwrap().clone();
                     let mut times = Vec::new();
                     for frame in 0..120 {
                         let time = std::time::Instant::now();
@@ -759,14 +759,14 @@ fn kanban_ui_preview() {
                         ("Clarify keyboard behavior for very long ticket titles", true, false),
                         ("Prepare the ticket worktree", false, true),
                     ] {
-                        let mut ticket = Ticket::new(&project, title.into(), "Preview".into(), SessionDefaults::default());
+                        let mut ticket = Ticket::new(&project, title.into(), "Preview".into(), AgentSetup::default());
                         ticket.stage = Stage::Planning;
                         ticket.prepared = true;
                         ticket.initial_sent = true;
-                        let mut record = SessionRecord::new(&project, ticket.defaults());
+                        let mut record = SessionRecord::new(&project, ticket.setup.clone());
                         record.id = ticket.session_id.clone();
                         record.title = title.into();
-                        record.ticket_stage = Some(Stage::Planning);
+                        record.ticket = Some(crate::session::TicketPhase::Planning);
                         record.final_plan = Some("Add project search with keyboard navigation".into());
                         if waiting {
                             record.items.push(store::ChatItem::Question {

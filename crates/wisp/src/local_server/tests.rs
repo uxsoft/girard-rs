@@ -3,14 +3,14 @@ use futures::StreamExt as _;
 use super::*;
 
 /// Answers every request with the call it carried, as JSON.
-fn echo() -> PeerSender {
-    let (tx, mut rx) = mpsc::unbounded::<PeerRequest>();
+fn echo() -> ToolSender {
+    let (tx, mut rx) = mpsc::unbounded::<ToolRequest>();
     crate::runtime::rt().spawn(async move {
         while let Some(req) = rx.next().await {
             if req.scope == Scope::Assistants {
                 let call = match req.call {
-                    PeerCall::List => json!("list"),
-                    PeerCall::Send { to, message } => json!({ "to": to, "message": message }),
+                    ToolCall::List => json!("list"),
+                    ToolCall::Send { to, message } => json!({ "to": to, "message": message }),
                     _ => json!("other"),
                 };
                 let value = json!({ "caller": req.caller, "scope": "assistants", "call": call });
@@ -18,40 +18,40 @@ fn echo() -> PeerSender {
                 continue;
             }
             let value = match req.call {
-                PeerCall::List => json!({ "caller": req.caller, "call": "list" }),
-                PeerCall::Send { to, message } => {
+                ToolCall::List => json!({ "caller": req.caller, "call": "list" }),
+                ToolCall::Send { to, message } => {
                     json!({ "caller": req.caller, "to": to, "message": message })
                 }
-                PeerCall::ListTickets { stages } => {
+                ToolCall::ListTickets { stages } => {
                     let stages: Vec<_> = stages.into_iter().map(Stage::id).collect();
                     json!({ "caller": req.caller, "stages": stages })
                 }
-                PeerCall::CreateTicket { title, description } => {
+                ToolCall::CreateTicket { title, description } => {
                     json!({ "caller": req.caller, "title": title, "description": description })
                 }
-                PeerCall::EditTicket {
+                ToolCall::EditTicket {
                     id,
                     title,
                     description,
                 } => json!({ "id": id, "title": title, "description": description }),
-                PeerCall::OpenMarkdown { path } => json!({ "caller": req.caller, "path": path }),
-                PeerCall::ListSkills => json!({ "caller": req.caller, "call": "list_skills" }),
-                PeerCall::SaveSkill {
+                ToolCall::OpenMarkdown { path } => json!({ "caller": req.caller, "path": path }),
+                ToolCall::ListSkills => json!({ "caller": req.caller, "call": "list_skills" }),
+                ToolCall::SaveSkill {
                     name,
                     description,
                     body,
                 } => json!({ "name": name, "description": description, "body": body }),
-                PeerCall::ScheduleWakeup {
+                ToolCall::ScheduleWakeup {
                     at,
                     in_minutes,
                     message,
                 } => json!({ "at": at, "in_minutes": in_minutes, "message": message }),
-                PeerCall::ListWakeups => json!("list_wakeups"),
-                PeerCall::CancelWakeup { id } => json!({ "cancel": id }),
-                PeerCall::WebSearch { query, max_results } => {
+                ToolCall::ListWakeups => json!("list_wakeups"),
+                ToolCall::CancelWakeup { id } => json!({ "cancel": id }),
+                ToolCall::WebSearch { query, max_results } => {
                     json!({ "query": query, "max_results": max_results })
                 }
-                PeerCall::Mcp(call) => json!({ "caller": req.caller, "mcp": format!("{call:?}") }),
+                ToolCall::Mcp(call) => json!({ "caller": req.caller, "mcp": format!("{call:?}") }),
             };
             req.reply.send(Ok(value)).ok();
         }
@@ -217,7 +217,7 @@ async fn forwards_tool_calls_with_the_caller() {
 
 #[tokio::test]
 async fn server_requires_the_secret() {
-    let server = PeerServer::start(echo(), none()).unwrap();
+    let server = LocalServer::start(echo(), none()).unwrap();
     let McpTransport::Http { url, headers } = server.mcp_server("s1", Scope::Project).transport
     else {
         panic!()
@@ -617,7 +617,7 @@ async fn assistant_intercom_turns_off_apart_from_project_tools() {
 
 #[tokio::test]
 async fn assistants_reach_the_server_at_their_own_path() {
-    let server = PeerServer::start(echo(), none()).unwrap();
+    let server = LocalServer::start(echo(), none()).unwrap();
     let McpTransport::Http { url, headers } = server.mcp_server("a1", Scope::Assistants).transport
     else {
         panic!()
@@ -982,7 +982,7 @@ async fn forwards_and_checks_wakeup_calls() {
     );
 }
 
-async fn call_tool(name: &str, args: Value, scope: Scope, tx: &PeerSender) -> Value {
+async fn call_tool(name: &str, args: Value, scope: Scope, tx: &ToolSender) -> Value {
     handle_rpc(
         call(1, "tools/call", json!({ "name": name, "arguments": args })),
         "me",
@@ -1005,7 +1005,7 @@ async fn mcp_tools_reach_both_scopes_and_turn_off_together() {
         assert!(
             mcp_tools::TOOLS
                 .iter()
-                .all(|t| tool_names(&list).contains(t))
+                .all(|t| tool_names(&list).contains(&t.name))
         );
         let init = handle_rpc(call(2, "initialize", json!({})), "me", scope, &tx, &none())
             .await
@@ -1207,7 +1207,7 @@ async fn parses_and_checks_mcp_calls() {
 
 #[tokio::test]
 async fn approval_calls_wait_for_the_answer() {
-    let (tx, mut rx) = mpsc::unbounded::<PeerRequest>();
+    let (tx, mut rx) = mpsc::unbounded::<ToolRequest>();
     let pending = tokio::spawn(async move {
         call_tool(
             "delete_mcp_server",
@@ -1220,7 +1220,7 @@ async fn approval_calls_wait_for_the_answer() {
     let request = rx.next().await.unwrap();
     assert_eq!(
         request.call,
-        PeerCall::Mcp(McpCall::Delete {
+        ToolCall::Mcp(McpCall::Delete {
             id: "github".into(),
             reason: None
         })
@@ -1242,7 +1242,7 @@ async fn approval_calls_wait_for_the_answer() {
 
 #[::core::prelude::v1::test]
 fn browser_tools_reach_their_sessions_endpoint_with_its_own_token() {
-    let server = PeerServer::start(echo(), none()).unwrap();
+    let server = LocalServer::start(echo(), none()).unwrap();
     let npx = std::path::Path::new("/usr/bin/npx");
     let first = server.browser_mcp_server("s1", npx);
     let McpTransport::Stdio { command, args, env } = &first.transport else {
@@ -1288,7 +1288,7 @@ fn browser_tools_reach_their_sessions_endpoint_with_its_own_token() {
 #[tokio::test]
 async fn browser_connections_need_their_sessions_token() {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
-    let server = PeerServer::start(echo(), none()).unwrap();
+    let server = LocalServer::start(echo(), none()).unwrap();
     let npx = std::path::Path::new("npx");
     let McpTransport::Stdio { args, .. } = server.browser_mcp_server("s1", npx).transport else {
         panic!()

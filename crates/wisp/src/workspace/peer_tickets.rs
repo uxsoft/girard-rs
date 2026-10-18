@@ -7,19 +7,19 @@ use serde_json::{Value, json};
 use super::*;
 use crate::{
     kanban::{Stage, Ticket},
-    peers::{self, PeerCall},
+    local_server::{self, ToolCall},
 };
 
 impl Workspace {
     pub(super) fn ticket_call(
         &mut self,
         project_id: &str,
-        call: PeerCall,
+        call: ToolCall,
         cx: &mut Context<Self>,
     ) -> Result<Value, String> {
         match call {
-            PeerCall::ListTickets { stages } => Ok(self.list_tickets(project_id, &stages)),
-            PeerCall::CreateTicket { title, description } => {
+            ToolCall::ListTickets { stages } => Ok(self.list_tickets(project_id, &stages)),
+            ToolCall::CreateTicket { title, description } => {
                 self.check_ticket_writes(project_id)?;
                 let project = self
                     .project(project_id)
@@ -36,7 +36,7 @@ impl Workspace {
                 cx.notify();
                 Ok(entry)
             }
-            PeerCall::EditTicket {
+            ToolCall::EditTicket {
                 id,
                 title,
                 description,
@@ -69,16 +69,16 @@ impl Workspace {
                 cx.notify();
                 Ok(entry)
             }
-            PeerCall::List
-            | PeerCall::Send { .. }
-            | PeerCall::OpenMarkdown { .. }
-            | PeerCall::ListSkills
-            | PeerCall::SaveSkill { .. }
-            | PeerCall::ScheduleWakeup { .. }
-            | PeerCall::ListWakeups
-            | PeerCall::CancelWakeup { .. }
-            | PeerCall::WebSearch { .. }
-            | PeerCall::Mcp(_) => Err("Not a ticket tool.".into()),
+            ToolCall::List
+            | ToolCall::Send { .. }
+            | ToolCall::OpenMarkdown { .. }
+            | ToolCall::ListSkills
+            | ToolCall::SaveSkill { .. }
+            | ToolCall::ScheduleWakeup { .. }
+            | ToolCall::ListWakeups
+            | ToolCall::CancelWakeup { .. }
+            | ToolCall::WebSearch { .. }
+            | ToolCall::Mcp(_) => Err("Not a ticket tool.".into()),
         }
     }
 
@@ -131,7 +131,7 @@ fn ticket_entry(ticket: &Ticket, editable: bool) -> Value {
     if ticket.stage == Stage::Todo {
         entry["description"] = ticket.prompt.clone().into();
     } else {
-        entry["description"] = peers::excerpt(&ticket.prompt, 1000).into();
+        entry["description"] = local_server::excerpt(&ticket.prompt, 1000).into();
         entry["session_id"] = ticket.session_id.clone().into();
         entry["branch"] = ticket.branch.clone().into();
     }
@@ -154,16 +154,11 @@ board is up to the user.",
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{ProjectRecord, SessionDefaults};
+    use crate::store::{AgentSetup, ProjectRecord};
 
     fn ticket(stage: Stage, prompt: &str) -> Ticket {
         let project = ProjectRecord::new("P".into(), "/tmp/p".into());
-        let mut t = Ticket::new(
-            &project,
-            "T".into(),
-            prompt.into(),
-            SessionDefaults::default(),
-        );
+        let mut t = Ticket::new(&project, "T".into(), prompt.into(), AgentSetup::default());
         t.stage = stage;
         t
     }

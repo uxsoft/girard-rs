@@ -38,17 +38,17 @@ impl Workspace {
         };
         match destination {
             Stage::Planning => {
-                if !self.hub.read(cx).harness_usable(ticket.harness)
-                    || ticket.model.is_none()
-                    || harnesses::binary(ticket.harness).is_none()
+                if !self.hub.read(cx).harness_usable(ticket.setup.harness)
+                    || ticket.setup.model.is_none()
+                    || harnesses::binary(ticket.setup.harness).is_none()
                 {
                     window.push_notification("Choose an installed harness and a connected provider/model before planning.",cx);
                     return;
                 }
                 if let Err(error) = self.hub.read(cx).spawn_context(
-                    ticket.harness,
-                    &ticket.provider,
-                    ticket.model.as_deref(),
+                    ticket.setup.harness,
+                    &ticket.setup.provider,
+                    ticket.setup.model.as_deref(),
                 ) {
                     window.push_notification(error, cx);
                     return;
@@ -81,7 +81,8 @@ impl Workspace {
                 }
                 self.replace_ticket(changed.clone());
                 session.update(cx, |s, cx| {
-                    s.implement_ticket(changed.execution_mode, &ctx, cx)
+                    s.record.ticket = changed.stage.phase();
+                    s.implement_ticket(changed.setup.mode, kanban::IMPLEMENT_PREFIX, &ctx, cx)
                 });
                 self.activate_workflow_session(session, window, cx);
             }
@@ -169,7 +170,8 @@ impl Workspace {
         {
             ctx.agent_context = None;
             session.update(cx, |s, cx| {
-                s.implement_ticket(ticket.execution_mode, &ctx, cx)
+                s.record.ticket = ticket.stage.phase();
+                s.implement_ticket(ticket.setup.mode, kanban::IMPLEMENT_PREFIX, &ctx, cx)
             });
         }
         self.activate(session, window, cx);
@@ -220,7 +222,7 @@ impl Workspace {
             }
         };
         session.update(cx, |s, cx| {
-            s.record.ticket_stage = Some(Stage::Merge);
+            s.record.ticket = Some(crate::session::TicketPhase::Merging);
             s.record.workflow_blocked = false;
             s.save();
             cx.notify();
@@ -321,8 +323,8 @@ impl Workspace {
         } else {
             match ticket.stage {
                 Stage::Todo
-                    if ticket.model.is_none()
-                        || !self.hub.read(cx).harness_usable(ticket.harness) =>
+                    if ticket.setup.model.is_none()
+                        || !self.hub.read(cx).harness_usable(ticket.setup.harness) =>
                 {
                     "Choose an installed harness and a connected provider/model before planning"
                 }

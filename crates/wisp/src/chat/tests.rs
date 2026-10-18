@@ -1,5 +1,5 @@
 use super::*;
-use crate::store::{ProjectRecord, SessionDefaults, SessionRecord};
+use crate::store::{AgentSetup, ProjectRecord, SessionRecord};
 use gpui_kit::component::input::{Textarea, TextareaState};
 use std::{cell::Cell, prelude::v1::test};
 
@@ -34,8 +34,8 @@ fn merge_details_preserve_full_content_and_hide_only_terminal_marker() {
 fn merge_disclosure_supports_keyboard_and_read_only_history(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let project = ProjectRecord::new("Test".into(), "/tmp".into());
-    let mut record = SessionRecord::new(&project, SessionDefaults::default());
-    record.ticket_stage = Some(crate::kanban::Stage::Done);
+    let mut record = SessionRecord::new(&project, AgentSetup::default());
+    record.ticket = Some(crate::session::TicketPhase::Done);
     record.items.push(ChatItem::Assistant {
         text: "Ready. <wisp_merge_ready/>".into(),
         presentation: Some(ChatPresentation::MergeReady),
@@ -137,7 +137,7 @@ fn card_and_notice_text_is_selectable(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt as _;
     cx.update(gpui_kit::init);
     let project = ProjectRecord::new("Test".into(), "/tmp".into());
-    let mut record = SessionRecord::new(&project, SessionDefaults::default());
+    let mut record = SessionRecord::new(&project, AgentSetup::default());
     record.items.push(ChatItem::Notice {
         kind: NoticeKind::Info,
         text: "A notice worth copying".into(),
@@ -192,7 +192,7 @@ fn card_and_notice_text_is_selectable(cx: &mut TestAppContext) {
 #[test]
 #[ignore = "requires Vulkan; writes isolated screenshots under target/plan-ui-test"]
 fn plan_ui_preview() {
-    use crate::{kanban::Stage, session::SessionEvent};
+    use crate::session::SessionEvent;
     use gpui_kit::{
         HeadlessAppContext,
         component::{Theme, ThemeMode},
@@ -227,8 +227,8 @@ fn plan_ui_preview() {
             let mut session = None;
             let handle = cx.open_window(size(px(760.), px(560.)), |window, cx| {
                 let project = ProjectRecord::new("Test".into(), temp.path().into());
-                let mut record = SessionRecord::new(&project, SessionDefaults::default());
-                record.ticket_stage = Some(if approved { Stage::InProgress } else { Stage::Planning });
+                let mut record = SessionRecord::new(&project, AgentSetup::default());
+                record.ticket = Some(if approved { crate::session::TicketPhase::Implementing } else { crate::session::TicketPhase::Planning });
                 record.final_plan = Some("# Improve project search\n\n- Add keyboard navigation.\n- Keep the current selection visible.\n- Verify both appearances.".into());
                 record.items.push(ChatItem::Plan {
                     request_id: "preview".into(),
@@ -330,7 +330,7 @@ fn typing_reuses_transcript_but_session_and_viewport_changes_refresh_it(cx: &mut
                 |window, cx| {
                     cx.new(|cx| {
                         let project = ProjectRecord::new("Test".into(), "/tmp".into());
-                        let mut record = SessionRecord::new(&project, SessionDefaults::default());
+                        let mut record = SessionRecord::new(&project, AgentSetup::default());
                         record.items.push(ChatItem::Assistant {
                             presentation: None,
                             text: "# Conversation\n\nA response with **markdown**.".repeat(50),
@@ -423,7 +423,7 @@ fn clicking_a_tool_image_opens_the_conversation_gallery(cx: &mut TestAppContext)
         }
     };
     let project = ProjectRecord::new("Test".into(), dir.path().to_path_buf());
-    let mut record = SessionRecord::new(&project, SessionDefaults::default());
+    let mut record = SessionRecord::new(&project, AgentSetup::default());
     record.cwd = dir.path().to_path_buf();
     record.items.push(ChatItem::User {
         text: "Look".into(),

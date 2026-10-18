@@ -51,21 +51,6 @@ pub fn rescan() {
     *binaries().write().unwrap_or_else(PoisonError::into_inner) = scan();
 }
 
-/// How to install a missing CLI.
-pub fn install_hint(kind: HarnessKind) -> &'static str {
-    match kind {
-        HarnessKind::ClaudeCode => {
-            "Install with `npm i -g @anthropic-ai/claude-code` (or `mise install` in the Wisp repo), or set WISP_CLAUDE_PATH."
-        }
-        HarnessKind::Codex => {
-            "Install with `npm i -g @openai/codex` (or `mise install` in the Wisp repo), or set WISP_CODEX_PATH."
-        }
-        HarnessKind::CopilotCli => {
-            "Install with `npm i -g @github/copilot` (or `mise install` in the Wisp repo), or set WISP_COPILOT_PATH."
-        }
-    }
-}
-
 /// The label of `mode` in `kind`'s modes, or the id itself.
 pub fn mode_label(kind: HarnessKind, mode: &str) -> String {
     get(kind)

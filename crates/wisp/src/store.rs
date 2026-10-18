@@ -7,6 +7,8 @@ use std::{
 };
 
 use agent_core::{HarnessKind, ImageData, SlashCommand};
+
+use crate::session::TicketPhase;
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -130,8 +132,11 @@ pub enum NoticeAction {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SessionRecord {
-    #[serde(default)]
-    pub ticket_stage: Option<crate::kanban::Stage>,
+    /// Where the ticket this session works on is, set from the Kanban board,
+    /// which owns ticket stages, when sessions load and tickets move. Never
+    /// saved: older files' `ticket_stage` is ignored.
+    #[serde(skip)]
+    pub ticket: Option<TicketPhase>,
     #[serde(default)]
     pub final_plan: Option<String>,
     /// Transcript row approved by the ticket transition, retained across restarts.
@@ -150,19 +155,9 @@ pub struct SessionRecord {
     /// Persistent assistant ownership; assistant transcripts remain local.
     #[serde(default, alias = "agent_id")]
     pub assistant_id: Option<String>,
-    /// The agent CLI; fixed once the conversation has started.
-    #[serde(default)]
-    pub harness: HarnessKind,
-    /// The provider id the model comes from (sessions predating providers
-    /// used GitHub Copilot).
-    #[serde(default = "default_provider")]
-    pub provider: String,
-    pub model: Option<String>,
-    #[serde(default)]
-    pub effort: Option<String>,
-    /// A mode id of the harness (older sessions stored Claude Code's
-    /// `PermissionMode` names, which the Claude harness still accepts).
-    pub mode: String,
+    /// Harness, provider, model, effort and mode.
+    #[serde(flatten)]
+    pub setup: AgentSetup,
     /// The harness's own conversation id, used to resume it.
     #[serde(alias = "claude_session_id")]
     pub harness_session_id: Option<String>,
@@ -176,45 +171,35 @@ fn default_provider() -> String {
     providers::COPILOT_ID.to_string()
 }
 
-/// What a new session starts with.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SessionDefaults {
-    pub effort: Option<String>,
-    pub harness: HarnessKind,
-    pub provider: String,
-    pub model: Option<String>,
-    pub mode: String,
-}
-
-/// The settings the user last created a ticket with.
+/// What an agent runs on: the harness and its mode, and the provider, model
+/// and effort it uses. Sessions, tickets and the last ticket's preferences
+/// store it under these field names.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct TicketPreferences {
+pub struct AgentSetup {
+    /// The agent CLI; fixed once a session's conversation has started.
+    #[serde(default)]
     pub harness: HarnessKind,
+    /// The provider id the model comes from (sessions predating providers
+    /// used GitHub Copilot).
+    #[serde(default = "default_provider")]
     pub provider: String,
+    #[serde(default)]
     pub model: Option<String>,
+    #[serde(default)]
     pub effort: Option<String>,
+    /// A mode id of the harness (older sessions stored Claude Code's
+    /// `PermissionMode` names, which the Claude harness still accepts).
+    #[serde(default)]
     pub mode: String,
-}
-
-impl From<SessionDefaults> for TicketPreferences {
-    fn from(d: SessionDefaults) -> Self {
-        Self {
-            harness: d.harness,
-            provider: d.provider,
-            model: d.model,
-            effort: d.effort,
-            mode: d.mode,
-        }
-    }
 }
 
 impl SessionRecord {
-    pub fn new(project: &ProjectRecord, defaults: SessionDefaults) -> Self {
+    pub fn new(project: &ProjectRecord, setup: AgentSetup) -> Self {
         let now = Utc::now();
         Self {
             id: uuid::Uuid::new_v4().to_string(),
             title: "New session".into(),
-            ticket_stage: None,
+            ticket: None,
             final_plan: None,
             approved_plan_item: None,
             project_master: false,
@@ -222,11 +207,7 @@ impl SessionRecord {
             cwd: project.path.clone(),
             project_id: Some(project.id.clone()),
             assistant_id: None,
-            harness: defaults.harness,
-            provider: defaults.provider,
-            model: defaults.model,
-            effort: defaults.effort,
-            mode: defaults.mode,
+            setup,
             harness_session_id: None,
             created_at: now,
             updated_at: now,
@@ -338,7 +319,7 @@ pub struct Settings {
     /// Harness, provider, model, effort and execution mode of the last ticket
     /// created, offered for the next one.
     #[serde(default)]
-    pub last_ticket: Option<TicketPreferences>,
+    pub last_ticket: Option<AgentSetup>,
     pub active_session: Option<String>,
     #[serde(default)]
     pub active_board: Option<String>,
@@ -430,15 +411,30 @@ pub fn save_image(image: &ImageData) -> Result<SavedImage> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(image.data.trim())
         .context("Image isn't valid base64")?;
-    let ext = match image.media_type.as_str() {
+    save_image_bytes(&bytes, image_ext(&image.media_type))
+}
+
+/// The file extension images of MIME type `media_type` are saved with.
+fn image_ext(media_type: &str) -> &'static str {
+    match media_type {
         "image/jpeg" | "image/jpg" => "jpg",
         "image/gif" => "gif",
         "image/webp" => "webp",
         "image/svg+xml" => "svg",
         "image/bmp" => "bmp",
         _ => "png",
-    };
-    save_image_bytes(&bytes, ext)
+    }
+}
+
+/// The MIME type of an image saved with extension `ext`, as sent to models
+/// (which take PNG, JPEG, GIF and WebP).
+fn image_media_type(ext: &str) -> &'static str {
+    match ext.to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        _ => "image/png",
+    }
 }
 
 /// Saves `bytes` under [`images_dir`] with extension `ext`, named by their
@@ -488,21 +484,10 @@ impl SavedAttachment {
     pub fn to_agent(&self) -> agent_core::Attachment {
         match self {
             Self::Image(image) => {
-                let ext = image
-                    .path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                let media_type = match ext.as_str() {
-                    "jpg" | "jpeg" => "image/jpeg",
-                    "gif" => "image/gif",
-                    "webp" => "image/webp",
-                    _ => "image/png",
-                };
+                let ext = image.path.extension().and_then(|e| e.to_str());
                 agent_core::Attachment::Image {
                     path: image.path.clone(),
-                    media_type: media_type.into(),
+                    media_type: image_media_type(ext.unwrap_or_default()).into(),
                 }
             }
             Self::File { path } => agent_core::Attachment::File { path: path.clone() },
@@ -522,6 +507,37 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
+}
+
+/// The JSON file at `path`, or `None` when it is missing or unreadable.
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+}
+
+/// Writes `value` to `path` as pretty JSON, atomically.
+pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    write_atomic(path, &serde_json::to_vec_pretty(value)?)
+}
+
+/// Saves a settings file of the data directory from the settings UI. A
+/// failure is logged and shown: the change still applies until restart.
+pub(crate) fn save_setting(
+    file: &str,
+    value: &impl Serialize,
+    what: &str,
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+) {
+    use gpui_kit::component::WindowExt as _;
+    if let Err(err) = write_json(&data_dir().join(file), value) {
+        tracing::warn!("saving {what}: {err:#}");
+        window.push_notification(
+            format!("Couldn't save {what}. The change applies until restart."),
+            cx,
+        );
+    }
 }
 
 pub fn save_session(record: &SessionRecord) -> Result<()> {
@@ -807,32 +823,21 @@ impl Settings {
 }
 
 pub fn load_settings() -> Settings {
-    std::fs::read(data_dir().join("settings.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Settings>(&b).ok())
+    read_json::<Settings>(&data_dir().join("settings.json"))
         .unwrap_or_default()
         .migrate()
 }
 
 pub fn save_settings(settings: &Settings) -> Result<()> {
-    write_atomic(
-        &data_dir().join("settings.json"),
-        &serde_json::to_vec_pretty(settings)?,
-    )
+    write_json(&data_dir().join("settings.json"), settings)
 }
 
 pub fn load_projects() -> Vec<ProjectRecord> {
-    std::fs::read(data_dir().join("projects.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    read_json(&data_dir().join("projects.json")).unwrap_or_default()
 }
 
 pub fn save_projects(projects: &[ProjectRecord]) -> Result<()> {
-    write_atomic(
-        &data_dir().join("projects.json"),
-        &serde_json::to_vec_pretty(projects)?,
-    )
+    write_json(&data_dir().join("projects.json"), &projects)
 }
 
 #[cfg(test)]
@@ -873,6 +878,37 @@ mod tests {
     }
 
     #[test]
+    fn sessions_keep_their_setup_fields_on_disk() {
+        let mut record = session("/project", None);
+        record.setup = AgentSetup {
+            harness: HarnessKind::Codex,
+            provider: "chatgpt".into(),
+            model: Some("gpt-5".into()),
+            effort: Some("low".into()),
+            mode: "auto".into(),
+        };
+        let json = serde_json::to_value(&record).unwrap();
+        assert_eq!(json["harness"], "codex");
+        assert_eq!(json["provider"], "chatgpt");
+        assert_eq!(json["model"], "gpt-5");
+        assert_eq!(json["effort"], "low");
+        assert_eq!(json["mode"], "auto");
+        assert!(json.get("setup").is_none());
+        // The Kanban board owns ticket stages; sessions don't save them.
+        record.ticket = Some(TicketPhase::Planning);
+        let saved = serde_json::to_value(&record).unwrap();
+        assert!(saved.get("ticket").is_none() && saved.get("ticket_stage").is_none());
+        let mut old = json.clone();
+        let old = old.as_object_mut().unwrap();
+        old.remove("harness");
+        old.remove("provider");
+        let loaded: SessionRecord = serde_json::from_value(old.clone().into()).unwrap();
+        assert_eq!(loaded.setup.harness, HarnessKind::ClaudeCode);
+        assert_eq!(loaded.setup.provider, providers::COPILOT_ID);
+        assert_eq!(loaded.setup.mode, "auto");
+    }
+
+    #[test]
     fn effort_defaults_and_backward_compatible_persistence() {
         let mut record = session("/project", None);
         let mut old = serde_json::to_value(&record).unwrap();
@@ -880,14 +916,15 @@ mod tests {
         assert!(
             serde_json::from_value::<SessionRecord>(old)
                 .unwrap()
+                .setup
                 .effort
                 .is_none()
         );
-        record.effort = Some("xhigh".into());
+        record.setup.effort = Some("xhigh".into());
         let loaded: SessionRecord =
             serde_json::from_value(serde_json::to_value(&record).unwrap()).unwrap();
-        assert_eq!(loaded.effort, record.effort);
-        assert!(session("/another", None).effort.is_none());
+        assert_eq!(loaded.setup.effort, record.setup.effort);
+        assert!(session("/another", None).setup.effort.is_none());
     }
 
     use super::*;
@@ -914,7 +951,7 @@ mod tests {
     fn last_ticket_persists_and_defaults_to_none() {
         let legacy: Settings = serde_json::from_str(r#"{"last_model":null}"#).unwrap();
         assert_eq!(legacy.last_ticket, None);
-        let prefs = TicketPreferences {
+        let prefs = AgentSetup {
             harness: HarnessKind::ClaudeCode,
             provider: "claude".into(),
             model: Some("opus".into()),
@@ -958,7 +995,7 @@ mod tests {
         let project = ProjectRecord::new("x".into(), cwd.into());
         SessionRecord {
             project_id: project_id.map(str::to_string),
-            ..SessionRecord::new(&project, SessionDefaults::default())
+            ..SessionRecord::new(&project, AgentSetup::default())
         }
     }
 
@@ -1042,9 +1079,9 @@ mod tests {
             "created_at": "2025-01-01T00:00:00Z", "updated_at": "2025-01-01T00:00:00Z"
         }"#;
         let r: SessionRecord = serde_json::from_str(json).unwrap();
-        assert_eq!(r.harness, HarnessKind::ClaudeCode);
-        assert_eq!(r.provider, "copilot");
-        assert_eq!(r.mode, "AcceptEdits");
+        assert_eq!(r.setup.harness, HarnessKind::ClaudeCode);
+        assert_eq!(r.setup.provider, "copilot");
+        assert_eq!(r.setup.mode, "AcceptEdits");
         assert_eq!(r.harness_session_id.as_deref(), Some("abc"));
         assert!(r.started());
         let back = serde_json::to_value(&r).unwrap();
@@ -1147,9 +1184,9 @@ mod tests {
             at,
         };
         let mut copilot = session("/project", None);
-        copilot.provider = providers::COPILOT_ID.into();
-        copilot.harness = HarnessKind::CopilotCli;
-        copilot.model = Some("gpt-x".into());
+        copilot.setup.provider = providers::COPILOT_ID.into();
+        copilot.setup.harness = HarnessKind::CopilotCli;
+        copilot.setup.model = Some("gpt-x".into());
         copilot.items = vec![
             ChatItem::Assistant {
                 text: "hi".into(),
@@ -1161,7 +1198,7 @@ mod tests {
         ];
         let mut other = copilot.clone();
         other.id = uuid::Uuid::new_v4().to_string();
-        other.harness = HarnessKind::ClaudeCode;
+        other.setup.harness = HarnessKind::ClaudeCode;
         save_session(&copilot).unwrap();
         save_session(&other).unwrap();
 

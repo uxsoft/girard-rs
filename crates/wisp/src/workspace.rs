@@ -44,7 +44,7 @@ use crate::{
     send_button::SendButton,
     session::{Session, SessionEvent, SpawnContext, Status},
     settings_dialog::SettingsDialog,
-    store::{self, ProjectRecord, SessionDefaults, SessionRecord, Settings},
+    store::{self, AgentSetup, ProjectRecord, SessionRecord, Settings},
     usage_panel::{UsagePanel, provider_icon},
 };
 
@@ -142,7 +142,7 @@ pub struct Workspace {
     assistant_revisions: HashMap<String, (u64, u64, u64)>,
     /// The global MCP revision project sessions' processes were last restarted for.
     mcp_revision: u64,
-    pending_assistant_defaults: HashMap<String, SessionDefaults>,
+    pending_assistant_defaults: HashMap<String, AgentSetup>,
     /// Plan usage popovers of the sidebar's provider logos.
     usage_panels: HashMap<String, Entity<UsagePanel>>,
     /// The context window popover of the active session.
@@ -190,7 +190,7 @@ pub struct Workspace {
     /// and page.
     browser_targets: HashMap<String, (String, Entity<gpui_web::WebView>)>,
     /// Lets project sessions and assistants list and message their peers.
-    peers: Option<crate::peers::PeerServer>,
+    peers: Option<crate::local_server::LocalServer>,
     /// Wake-up calls sessions scheduled for themselves.
     wakeups: Entity<crate::wakeups::WakeupStore>,
     /// Failed deliveries, by wake-up call id.
@@ -465,7 +465,7 @@ impl Workspace {
                     SessionEvent::CommandsChanged => {
                         let (harness, commands) = {
                             let s = session.read(cx);
-                            (s.record.harness, s.commands.clone())
+                            (s.record.setup.harness, s.commands.clone())
                         };
                         if !commands.is_empty()
                             && this.settings.commands.get(&harness) != Some(&commands)
@@ -671,6 +671,14 @@ impl Render for Workspace {
 }
 
 impl Workspace {
+    /// The open session with id `id`.
+    pub(crate) fn session_by_id(&self, id: &str, cx: &App) -> Option<Entity<Session>> {
+        self.sessions
+            .iter()
+            .find(|s| s.read(cx).id() == id)
+            .cloned()
+    }
+
     /// What keeps the active session from running, if anything; and whether
     /// it's an error rather than setup to do.
     fn banner(&self, cx: &App) -> Option<(String, bool)> {
@@ -696,7 +704,7 @@ impl Workspace {
                 format!(
                     "{} isn't installed. {}",
                     harness.label(),
-                    harnesses::install_hint(harness)
+                    harness.spec().install_hint()
                 ),
                 true,
             ));

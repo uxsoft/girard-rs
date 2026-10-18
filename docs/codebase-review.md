@@ -17,9 +17,9 @@ Tests/preview fixtures are now separate from the main production orchestration.
 
 | Priority | Finding and trigger | Expected behavior and impact | Resolution / evidence |
 | --- | --- | --- | --- |
-| P1 | Messages request repairs were cached globally by model name. Two providers exposing the same model, provider replacement, or a late response from a replaced provider shared those repairs. | A provider accepting a parameter must receive it even if another provider rejected it. Previously, parameters could silently disappear. | **Implemented.** Each upstream registration owns its model repair cache; requests retain that registration through an `Arc`. Replacement/removal separates old in-flight repairs from new registrations. Three loopback HTTP regressions failed before the fix and pass afterward. See [registration ownership](../crates/copilot_proxy/src/server.rs), [request preparation](../crates/copilot_proxy/src/server/prepare.rs), and [tests](../crates/copilot_proxy/src/server/tests.rs). |
+| P1 | Messages request repairs were cached globally by model name. Two providers exposing the same model, provider replacement, or a late response from a replaced provider shared those repairs. | A provider accepting a parameter must receive it even if another provider rejected it. Previously, parameters could silently disappear. | **Implemented.** Each upstream registration owns its model repair cache; requests retain that registration through an `Arc`. Replacement/removal separates old in-flight repairs from new registrations. Three loopback HTTP regressions failed before the fix and pass afterward. See [registration ownership](../crates/gateway/src/server.rs), [request preparation](../crates/gateway/src/server/prepare.rs), and [tests](../crates/gateway/src/server/tests.rs). |
 | P1 | `RpcClient::request` inserted a new pending request after the stdout reader had already drained the map on child exit. The failed outbound send was ignored. | Calls after process exit must fail promptly. Previously, the receiver waited indefinitely and could strand a harness operation. | **Implemented.** A closed flag and pending requests share one lock; reader closure, writer failure, and failed enqueue close pending requests. The bounded post-exit regression timed out before the fix and passes afterward. See [RPC transport](../crates/agent_core/src/rpc.rs). |
-| P2 | Both streaming translators decoded individual network chunks with `from_utf8_lossy`. A chunk ending inside a multibyte character corrupted otherwise valid Unicode. | Streaming text and tool JSON must preserve bytes across HTTP chunk boundaries. | **Implemented.** Shared byte-oriented line framing decodes only completed lines. The integration regression failed before the fix and passes for both APIs afterward; framing tests cover every byte split and CRLF. See [framer](../crates/copilot_proxy/src/sse.rs) and [translator regressions](../crates/copilot_proxy/src/stream_tests.rs). |
+| P2 | Both streaming translators decoded individual network chunks with `from_utf8_lossy`. A chunk ending inside a multibyte character corrupted otherwise valid Unicode. | Streaming text and tool JSON must preserve bytes across HTTP chunk boundaries. | **Implemented.** Shared byte-oriented line framing decodes only completed lines. The integration regression failed before the fix and passes for both APIs afterward; framing tests cover every byte split and CRLF. See [framer](../crates/agent_core/src/sse.rs) and [translator regressions](../crates/gateway/src/stream_tests.rs). |
 | P1 | RPC trace logging recorded complete outbound/inbound JSON lines. ACP setup can include MCP environment/header secrets in those payloads. | Enabling RPC trace diagnostics should not itself dump those credentials or conversation payloads. | **Implemented, verified by inspection.** Wire trace events now contain direction and byte count, not raw payloads. The Claude adapter likewise omits raw protocol payloads from trace/unparsed-message diagnostics. This is not a general redaction guarantee for child stderr, which remains diagnostic output. See [RPC transport](../crates/agent_core/src/rpc.rs) and [Claude process handling](../crates/claude_harness/src/process.rs). |
 
 ### Structural findings implemented
@@ -177,3 +177,37 @@ retained. No product decision conflicts were found.
 Post-integration validation: **140 regular workspace tests and all five native UI
 previews passed**. Workspace Clippy, formatting, and whitespace checks passed.
 The same opt-in external-service/keychain and cross-platform limitations apply.
+
+## Follow-up: generalisation and layering (2026-10-18)
+
+A second pass looked for code fitted to one harness, provider or model,
+duplicated infrastructure, and modules that owned other layers' state. Behaviour,
+saved file formats, MCP tool names and wire protocols are unchanged except where
+noted below.
+
+| Change | Before | After |
+| --- | --- | --- |
+| Harness facts | Route matrix, effort levels, tool lookup, install hints and the preferred model were separate matches across `agent_core`, the harness crates and the app. | One [`HarnessSpec`](../crates/agent_core/src/harness_spec.rs) per harness; `route()` is derived from it. A test pins all twelve harness/provider routes. |
+| Model gateway | `copilot_proxy` served every provider but used Copilot's model type and a `Flavor::Copilot` switch. | Renamed [`gateway`](../crates/gateway/src/lib.rs): `UpstreamModel`, plus `Upstream` hooks (`request_headers`, `map_model`, `serves_unlisted`). `CopilotUpstream` lives in `providers`; the gateway no longer depends on `copilot_auth`. |
+| Claude model names | Six different substring rules (small model, gateway mapping, `/model` aliases, preferred model, default, brand icon) and an unused `ModelInfo::is_claude`. | One classifier: [`agent_core::models`](../crates/agent_core/src/models.rs). |
+| Local MCP server | `peers.rs` described each tool in five matches on its name, and dispatch was a chain of early returns. | [`local_server`](../crates/wisp/src/local_server.rs): one `Tool` entry per tool in its `ToolGroup` (description, schema, parsing, instructions); MCP and DevTools routes are separate modules; the workspace dispatches with one flat match. |
+| Ticket stages | Session records saved a copy of the ticket's stage. Kanban synced it by hand, and `implement_ticket` changed it itself. | Kanban owns the stage. Sessions get a runtime [`TicketPhase`](../crates/wisp/src/session.rs) from `Stage::phase`, which is never saved. The session layer no longer depends on `kanban`. |
+| Agent setup | Harness, provider, model, effort and mode were declared on sessions, tickets, `SessionDefaults` and `TicketPreferences`. | One `AgentSetup`, flattened so the files keep their field names (tickets still write `execution_mode`). |
+| RPC harness drivers | Codex and Copilot each had their own select loop, command enum and process wrapper. | `agent_core::rpc::{drive, ChannelProcess, ProcessCommand}`. |
+| Smaller duplication | Two SSE parsers, a second stdio JSON-RPC client in the MCP probe, 13 inlined session lookups, repeated JSON settings load/save code, a two-way image MIME mapping, `x-wisp-*` header literals, and git found through `claude_harness`. | Shared `agent_core::sse`, `RpcClient`, `Workspace::session_by_id`, `store::{read_json, write_json, save_setting}`, a single MIME mapping, `agent_core::gateway_headers`, and `agent_core::find_tool`. |
+
+Intentional behaviour changes: OpenAI-compatible upstreams receive Wisp's user
+agent rather than Copilot's (Copilot still sends its own with its credentials). Old
+session files' `ticket_stage` is ignored, since startup has always taken the stage
+from the tickets. The Assistant Intercom instructions lost one comma.
+
+Left as before: `workflow_blocked` stays a saved session flag, because session
+lifecycle and merge operations set it as well as Kanban. The git runner's
+temp-file polling, the per-module `reqwest` clients, and the Claude Code
+tool-name vocabulary in `PermissionRequest` are unchanged.
+
+Validation: `cargo clippy --workspace --all-targets` and `cargo fmt --check` pass.
+Workspace tests pass: 307 `wisp` tests and every other crate's suite. This
+environment cannot download CEF, so `gpui_web` was type-checked with its `dox`
+feature, and the `wisp` tests were run against a stub `libcef` that was not
+committed. The macOS and Windows builds are left to CI.

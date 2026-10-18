@@ -1,14 +1,13 @@
-//! Which of Wisp's own tools ([`peers::TOOL_GROUPS`]) agents get.
+//! Which of Wisp's own tools ([`local_server::TOOL_GROUPS`]) agents get.
 //! Kept in its own file, like the appearance, so stale workspace saves cannot
 //! overwrite a change made in the settings dialog.
 
 use std::collections::BTreeSet;
 
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
-use crate::peers::{DisabledTools, Scope, TOOL_GROUPS, enabled_tools};
+use crate::local_server::{DisabledTools, Scope, TOOL_GROUPS, enabled_tools};
 
 const FILE: &str = "wisp_tools.json";
 
@@ -31,11 +30,7 @@ fn parse(bytes: &[u8]) -> BTreeSet<String> {
     saved
         .disabled
         .into_iter()
-        .filter(|id| {
-            TOOL_GROUPS
-                .iter()
-                .any(|g| g.id == id || g.tools.contains(&id.as_str()))
-        })
+        .filter(|id| TOOL_GROUPS.iter().any(|g| g.id == id || g.has(id)))
         .collect()
 }
 
@@ -84,16 +79,7 @@ pub fn set_enabled(id: &str, on: bool, window: &mut Window, cx: &mut App) {
             disabled: disabled.clone(),
         }
     };
-    let result = serde_json::to_vec_pretty(&saved)
-        .map_err(anyhow::Error::from)
-        .and_then(|bytes| crate::store::write_atomic(&crate::store::data_dir().join(FILE), &bytes));
-    if let Err(err) = result {
-        tracing::warn!("saving Wisp tools: {err:#}");
-        window.push_notification(
-            "Couldn't save Wisp tools. The change applies until restart.",
-            cx,
-        );
-    }
+    crate::store::save_setting(FILE, &saved, "Wisp tools", window, cx);
 }
 
 #[cfg(test)]

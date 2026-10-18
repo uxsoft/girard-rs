@@ -11,7 +11,7 @@ impl Workspace {
         let harness = if s.commands.is_empty() {
             self.settings
                 .commands
-                .get(&s.record.harness)
+                .get(&s.record.setup.harness)
                 .map(Vec::as_slice)
                 .unwrap_or_default()
         } else {

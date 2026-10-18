@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn upstream_request(
     st: &AppState,
-    flavor: Flavor,
+    upstream: &dyn Upstream,
     creds: &UpstreamCredentials,
     path: &str,
     initiator: &str,
@@ -11,11 +11,8 @@ pub(super) fn upstream_request(
     for (k, v) in &creds.headers {
         req = req.header(k.as_str(), v.as_str());
     }
-    if flavor == Flavor::Copilot {
-        req = req
-            .header("x-initiator", initiator)
-            .header("openai-intent", "conversation-agent")
-            .header("x-request-id", uuid::Uuid::new_v4().to_string());
+    for (k, v) in upstream.request_headers(initiator) {
+        req = req.header(k, v);
     }
     req
 }
@@ -29,7 +26,7 @@ pub(super) fn error_message(text: &str) -> String {
 
 pub(super) async fn forward_openai(
     st: &AppState,
-    flavor: Flavor,
+    upstream: &dyn Upstream,
     creds: &UpstreamCredentials,
     path: &str,
     explicit_effort: bool,
@@ -38,7 +35,7 @@ pub(super) async fn forward_openai(
 ) -> Response {
     let model = req["model"].as_str().unwrap_or_default().to_string();
     for attempt in 0..5 {
-        let resp = match upstream_request(st, flavor, creds, path, initiator)
+        let resp = match upstream_request(st, upstream, creds, path, initiator)
             .json(&req)
             .send()
             .await
@@ -135,7 +132,7 @@ pub(super) async fn relay(resp: reqwest::Response, model: &str, api: Api) -> Res
 
 pub(super) async fn chat_completions_fallback(
     st: &AppState,
-    flavor: Flavor,
+    upstream: &dyn Upstream,
     creds: &UpstreamCredentials,
     req: Value,
     initiator: &str,
@@ -143,7 +140,7 @@ pub(super) async fn chat_completions_fallback(
     model: &str,
 ) -> Response {
     let body = translate::request_to_openai(&req);
-    let resp = match upstream_request(st, flavor, creds, CHAT_PATH, initiator)
+    let resp = match upstream_request(st, upstream, creds, CHAT_PATH, initiator)
         .json(&body)
         .send()
         .await

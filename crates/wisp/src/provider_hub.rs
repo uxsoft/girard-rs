@@ -2,6 +2,7 @@
 //! local gateway that serves their models to harnesses that can't reach them
 //! natively.
 
+use agent_core::models::claude_family;
 use std::{
     collections::HashMap,
     sync::Arc,
@@ -10,8 +11,8 @@ use std::{
 
 use agent_core::{HarnessKind, ModelInfo, ProviderKind};
 use anyhow::Result;
-use copilot_proxy::ProxyHandle;
 use futures::{FutureExt as _, StreamExt as _, channel::mpsc};
+use gateway::ProxyHandle;
 use gpui_kit::*;
 use providers::{Connection, EndpointConfig, LoginPrompt, PromptFn, Provider, Registry, Usage};
 
@@ -79,7 +80,7 @@ impl ProviderHub {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let registry = Registry::load(&store::data_dir().join("providers.json"));
         let gateway_task = cx.spawn(async move |this, cx| {
-            let result = on_tokio(copilot_proxy::start()).await;
+            let result = on_tokio(gateway::start()).await;
             this.update(cx, |this, cx| {
                 match result {
                     Ok(gateway) => {
@@ -581,7 +582,7 @@ impl ProviderHub {
             return Err(format!(
                 "{} isn't installed. {}",
                 harness.label(),
-                harnesses::install_hint(harness)
+                harness.spec().install_hint()
             ));
         }
         let Some(p) = self.registry.get(provider) else {
@@ -632,18 +633,17 @@ pub fn signs_in(kind: ProviderKind) -> bool {
     kind != ProviderKind::OpenAiCompatible
 }
 
-/// The model `harness` starts on when nothing was chosen before: Claude Code
-/// gets the newest Opus (not the `opusplan` hybrid).
+/// The model `harness` starts on when nothing was chosen before: the newest
+/// of its preferred family, if it has one (Claude Code: Opus, not the
+/// `opusplan` hybrid).
 fn harness_preferred<'a>(
     harness: HarnessKind,
     choices: impl Iterator<Item = &'a ModelChoice>,
 ) -> Option<&'a ModelChoice> {
-    match harness {
-        HarnessKind::ClaudeCode => choices
-            .filter(|c| c.model.id.contains("opus") && !c.model.id.contains("opusplan"))
-            .max_by(|a, b| a.model.id.cmp(&b.model.id)),
-        _ => None,
-    }
+    let family = harness.spec().preferred_family?;
+    choices
+        .filter(|c| claude_family(&c.model.id) == Some(family))
+        .max_by(|a, b| a.model.id.cmp(&b.model.id))
 }
 
 #[cfg(test)]

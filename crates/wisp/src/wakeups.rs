@@ -46,9 +46,7 @@ impl WakeupStore {
     }
 
     fn load(path: PathBuf) -> Self {
-        let wakeups = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).ok())
+        let wakeups = store::read_json::<Saved>(&path)
             .map(|saved| saved.wakeups)
             .unwrap_or_default();
         Self { path, wakeups }
@@ -58,9 +56,7 @@ impl WakeupStore {
         let saved = Saved {
             wakeups: self.wakeups.clone(),
         };
-        let result = serde_json::to_vec_pretty(&saved)
-            .map_err(anyhow::Error::from)
-            .and_then(|bytes| store::write_atomic(&self.path, &bytes));
+        let result = store::write_json(&self.path, &saved);
         if let Err(err) = &result {
             tracing::warn!("saving wake-up calls: {err:#}");
         }

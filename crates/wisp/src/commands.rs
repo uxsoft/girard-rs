@@ -2,6 +2,7 @@
 //! Wisp runs itself so its mode and model pickers stay in sync.
 
 use agent_core::SlashCommand;
+use agent_core::models::{ClaudeFamily, claude_family};
 
 use crate::provider_hub::ModelChoice;
 
@@ -121,13 +122,11 @@ pub fn resolve_model<'a>(
         .collect();
     preferred(exact)
         .or_else(|| {
-            if !["sonnet", "opus", "haiku"].contains(&lower.as_str()) {
-                return None;
-            }
+            let family = ClaudeFamily::from_alias(&lower)?;
             // The newest of the family, per provider.
             let mut family: Vec<&ModelChoice> = models
                 .iter()
-                .filter(|m| m.model.id.contains(&lower))
+                .filter(|m| claude_family(&m.model.id) == Some(family))
                 .collect();
             family.sort_by(|a, b| b.model.id.cmp(&a.model.id));
             preferred(family)

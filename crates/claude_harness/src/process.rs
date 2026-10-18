@@ -129,14 +129,6 @@ pub struct ClaudeProcess {
     context_requests: Arc<Mutex<HashSet<String>>>,
 }
 
-/// Locates the `claude` binary. GUI apps don't inherit the shell PATH, so
-/// common install locations (mise, npm, native installer) are probed too.
-pub fn find_claude_binary() -> Option<PathBuf> {
-    find_tool("claude", "WISP_CLAUDE_PATH")
-}
-
-pub use agent_core::find_tool;
-
 /// Claude Code's `--mcp-config` for `servers`. Secret values are `${VAR}`
 /// references Claude Code expands from its environment (see
 /// [`McpServer::secret_env`]), so the file never holds them.

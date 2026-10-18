@@ -5,11 +5,12 @@ use std::sync::Arc;
 
 use agent_core::{ModelInfo, ProviderKind, WireApi};
 use anyhow::{Context as _, Result};
-use copilot_proxy::{MESSAGES_PATH, OpenAiUpstream, Upstream};
 use futures::future::BoxFuture;
+use gateway::{CHAT_PATH, MESSAGES_PATH, OpenAiUpstream, RESPONSES_PATH};
 
 use crate::{
-    Connection, DEV_ID, Provider, USAGE_TIMEOUT, Usage, model_info, registry::EndpointConfig, usage,
+    Connection, DEV_ID, Provider, USAGE_TIMEOUT, Usage, model_info, registry::EndpointConfig,
+    upstream_model, usage,
 };
 
 const KEY_ACCOUNT: &str = "api-key";
@@ -65,22 +66,18 @@ impl Provider for OpenAiCompatibleProvider {
             let key = crate::blocking(move || load_key(&id))
                 .await?
                 .unwrap_or_default();
+            let listed = fetch_models(&self.config.base_url, &key, self.config.supports_responses)
+                .await
+                .with_context(|| format!("Could not reach {}", self.config.base_url))?;
             let upstream = Arc::new(OpenAiUpstream::new(
                 &self.config.base_url,
                 &key,
-                self.config.supports_responses,
+                listed.iter().map(upstream_model).collect(),
             ));
-            let models: Vec<ModelInfo> = upstream
-                .models()
-                .await
-                .with_context(|| format!("Could not reach {}", self.config.base_url))?
-                .iter()
-                .map(model_info)
-                .collect();
             Ok(Some(Connection {
                 account: host(&self.config.base_url),
                 detail: None,
-                models,
+                models: listed.iter().map(model_info).collect(),
                 upstream: Some(upstream),
                 direct: Some((self.config.base_url.clone(), key)),
                 env: Vec::new(),
@@ -122,6 +119,82 @@ impl Provider for OpenAiCompatibleProvider {
 
     fn removable(&self) -> bool {
         true
+    }
+}
+
+/// The models `GET /models` lists at `api_base`, each assumed served on
+/// Chat Completions, and on Responses when the endpoint `supports_responses`.
+async fn fetch_models(
+    api_base: &str,
+    api_key: &str,
+    supports_responses: bool,
+) -> Result<Vec<copilot_auth::Model>> {
+    let mut endpoints = vec![CHAT_PATH.to_string()];
+    if supports_responses {
+        endpoints.push(RESPONSES_PATH.to_string());
+    }
+    let mut req = http().get(format!("{}/models", api_base.trim_end_matches('/')));
+    if !api_key.is_empty() {
+        req = req.bearer_auth(api_key);
+    }
+    let resp = req.send().await?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        anyhow::bail!("listing models failed ({status}): {}", truncate(&body, 300));
+    }
+    let body: serde_json::Value = resp.json().await?;
+    let list = body["data"]
+        .as_array()
+        .or_else(|| body.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut models: Vec<copilot_auth::Model> = list
+        .into_iter()
+        .filter_map(|m| {
+            let id = m["id"].as_str()?.to_string();
+            Some(copilot_auth::Model {
+                name: m["name"].as_str().unwrap_or(&id).to_string(),
+                vendor: id.split('/').next().unwrap_or_default().to_string(),
+                id,
+                preview: false,
+                model_picker_enabled: true,
+                supported_endpoints: endpoints.clone(),
+                capabilities: serde_json::from_value(m["capabilities"].clone()).ok(),
+                supported_reasoning_efforts: serde_json::from_value(
+                    m.get("supported_reasoning_efforts")
+                        .or_else(|| m.get("supportedReasoningEfforts"))
+                        .cloned()
+                        .unwrap_or_default(),
+                )
+                .ok(),
+                default_reasoning_effort: m
+                    .get("default_reasoning_effort")
+                    .or_else(|| m.get("defaultReasoningEffort"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                policy: None,
+                billing: None,
+            })
+        })
+        .collect();
+    models.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(models)
+}
+
+fn http() -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent(concat!("wisp/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .build()
+        .unwrap_or_default()
+}
+
+fn truncate(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        format!("{}…", s.chars().take(n).collect::<String>())
     }
 }
 
@@ -180,10 +253,10 @@ impl Provider for DevProvider {
                 account: self.base_url.clone(),
                 detail: Some("offline fake".into()),
                 models: infos,
-                upstream: Some(Arc::new(OpenAiUpstream::with_models(
+                upstream: Some(Arc::new(OpenAiUpstream::new(
                     &self.base_url,
                     "dev",
-                    models,
+                    models.iter().map(upstream_model).collect(),
                 ))),
                 direct: None,
                 env: Vec::new(),

@@ -9,7 +9,7 @@ async fn effort_is_sent_in_plan_and_execution_and_default_clears_override() {
     "#;
     let (mut driver, _events, mut incoming) = test_driver(script);
     driver
-        .command(Command::Effort(Some("high".into()), Some("medium".into())))
+        .on_command(Command::Effort(Some("high".into()), Some("medium".into())))
         .await;
     for mode in ["plan", "auto"] {
         driver.mode = mode.into();
@@ -22,7 +22,7 @@ async fn effort_is_sent_in_plan_and_execution_and_default_clears_override() {
         );
     }
     driver
-        .command(Command::Effort(None, Some("medium".into())))
+        .on_command(Command::Effort(None, Some("medium".into())))
         .await;
     driver.send("Use default".into(), Vec::new()).await;
     let req = captured_request(&mut incoming).await;
@@ -90,7 +90,7 @@ async fn plan_approval_exposes_the_exact_generated_prompt_once() {
             updated_input: json!({}),
         },
     );
-    driver.command(Command::Mode("auto".into())).await;
+    driver.on_command(Command::Mode("auto".into())).await;
     let request = captured_request(&mut incoming).await;
     let Event::ImplementationRequest { text } = events.next().await.unwrap() else {
         panic!("missing implementation prompt event");
@@ -99,7 +99,7 @@ async fn plan_approval_exposes_the_exact_generated_prompt_once() {
     assert_eq!(request["method"], "turn/start");
     assert_eq!(request["params"]["input"][0]["text"], text);
     assert_eq!(request["params"]["collaborationMode"]["mode"], "default");
-    driver.command(Command::Mode("auto".into())).await;
+    driver.on_command(Command::Mode("auto".into())).await;
     assert!(!driver.implement_plan);
     assert!(events.next().now_or_never().is_none());
     driver.rpc.kill();

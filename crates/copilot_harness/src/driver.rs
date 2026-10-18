@@ -1,11 +1,27 @@
 use super::*;
 
+impl agent_core::rpc::Driver for Driver {
+    type Command = Command;
+
+    fn emit(&self, event: Event) {
+        let _ = self.events.unbounded_send(event);
+    }
+
+    fn handle(&mut self, msg: Incoming) {
+        self.on_message(msg);
+    }
+
+    async fn command(&mut self, cmd: Command) {
+        self.on_command(cmd);
+    }
+}
+
 impl Driver {
     pub(super) async fn run(
         mut self,
         req: SpawnRequest,
         mut incoming: mpsc::UnboundedReceiver<Incoming>,
-        mut commands: mpsc::UnboundedReceiver<Command>,
+        commands: mpsc::UnboundedReceiver<Command>,
     ) {
         // Notifications that arrive while we wait on start-up requests are
         // handled in order by `start` itself.
@@ -14,25 +30,7 @@ impl Driver {
             self.emit(Event::Stderr(format!("{e:#}")));
             self.rpc.kill();
         }
-        loop {
-            tokio::select! {
-                msg = incoming.recv() => match msg {
-                    Some(Incoming::Closed { code, stderr }) => {
-                        for line in stderr.lines().filter(|l| !l.trim().is_empty()) {
-                            self.emit(Event::Stderr(line.to_string()));
-                        }
-                        self.emit(Event::Exited { code });
-                        return;
-                    }
-                    None => {
-                        self.emit(Event::Exited { code: None });
-                        return;
-                    }
-                    Some(msg) => self.handle(msg),
-                },
-                Some(cmd) = commands.recv() => self.command(cmd),
-            }
-        }
+        agent_core::rpc::drive(self, incoming, commands).await;
     }
 
     /// Runs `fut` while still dispatching incoming messages.
@@ -58,7 +56,7 @@ impl Driver {
                         bail!("Copilot CLI exited during start-up: {tail}");
                     }
                     None => bail!("Copilot CLI exited during start-up"),
-                    Some(msg) => self.handle(msg),
+                    Some(msg) => self.on_message(msg),
                 },
             }
         }
@@ -149,9 +147,13 @@ impl Driver {
         Ok(())
     }
 
-    pub(super) fn command(&mut self, cmd: Command) {
+    pub(super) fn on_command(&mut self, cmd: Command) {
+        let cmd = match cmd {
+            Command::PromptDone(r) => return self.finish_turn(r),
+            Command::Process(cmd) => cmd,
+        };
         match cmd {
-            Command::Send(text, attachments) => {
+            ProcessCommand::Send(text, attachments) => {
                 if self.session_id.is_empty() {
                     return;
                 }
@@ -169,25 +171,26 @@ impl Driver {
                     let _ = tx.send(Command::PromptDone(r));
                 });
             }
-            Command::PromptDone(r) => self.finish_turn(r),
-            Command::Permission(id, decision) => self.respond(&id, decision),
-            Command::Interrupt => {
+            ProcessCommand::Permission(id, decision) => self.respond(&id, decision),
+            ProcessCommand::Interrupt => {
                 self.rpc
                     .notify("session/cancel", json!({"sessionId": self.session_id}));
             }
-            Command::Mode(mode) => {
+            ProcessCommand::Mode(mode) => {
                 self.mode = CopilotHarness.normalize_mode(&mode);
                 self.rpc.request_detached(
                     "session/set_mode",
                     json!({"sessionId": self.session_id, "modeId": format!("{MODE_URI}{}", self.mode)}),
                 );
             }
-            Command::Model(model) => {
+            ProcessCommand::Model(model) => {
                 self.rpc.request_detached(
                     "session/set_model",
                     json!({"sessionId": self.session_id, "modelId": model}),
                 );
             }
+            // The process isn't built with steering or in-place effort.
+            ProcessCommand::Steer(..) | ProcessCommand::Effort(..) => {}
         }
     }
 

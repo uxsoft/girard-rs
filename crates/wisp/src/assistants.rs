@@ -35,6 +35,36 @@ pub struct AssistantConfig {
     pub mode: Option<String>,
 }
 
+impl AssistantConfig {
+    /// Makes `setup` the repository defaults; effort stays per session.
+    pub fn remember(&mut self, setup: &crate::store::AgentSetup) {
+        self.harness = setup.harness;
+        self.provider = Some(setup.provider.clone());
+        self.model = setup.model.clone();
+        self.mode = Some(setup.mode.clone());
+    }
+
+    /// Applies these defaults to a session's `setup`. True when the harness
+    /// changed, so the session's harness conversation can't continue.
+    pub fn apply(&self, setup: &mut crate::store::AgentSetup) -> bool {
+        let new_harness = setup.harness != self.harness;
+        if new_harness {
+            setup.harness = self.harness;
+            setup.mode = crate::harnesses::get(self.harness).default_mode();
+        }
+        if let Some(provider) = &self.provider {
+            setup.provider = provider.clone();
+        }
+        if let Some(model) = &self.model {
+            setup.model = Some(model.clone());
+        }
+        if let Some(mode) = &self.mode {
+            setup.mode = mode.clone();
+        }
+        new_harness
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AssistantRecord {
     pub id: String,
