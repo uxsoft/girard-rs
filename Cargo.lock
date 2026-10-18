@@ -3538,6 +3538,7 @@ checksum = "d337c9acf058238e45ce0570d8a5958439242889492f91ae2d8e324211a61ccd"
 [[package]]
 name = "gpui_web"
 version = "0.1.0"
+source = "git+https://github.com/uxsoft/gpui-web#ebd847507ebc2c7c17fd72295ead0c70e94147b4"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -3546,7 +3547,6 @@ dependencies = [
  "core-video",
  "futures",
  "glow",
- "gpui-kit",
  "gpui-pre",
  "image",
  "khronos-egl",
@@ -3559,7 +3559,6 @@ dependencies = [
  "raw-window-handle",
  "serde_json",
  "tracing",
- "tracing-subscriber",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",

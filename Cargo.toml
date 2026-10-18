@@ -26,7 +26,8 @@ codex_harness = { path = "crates/codex_harness" }
 copilot_harness = { path = "crates/copilot_harness" }
 providers = { path = "crates/providers" }
 secrets = { path = "crates/secrets" }
-gpui_web = { path = "crates/gpui_web" }
+# The canvas browser; its CEF build is wisp's `browser` feature.
+gpui_web = { git = "https://github.com/uxsoft/gpui-web", default-features = false }
 web_search = { path = "crates/web_search" }
 
 # GPUI's layout, text shaping, and painting run on every interaction frame.
