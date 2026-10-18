@@ -2,7 +2,7 @@ use super::{ActivitySignals, TicketActivity, resolve_activity};
 use crate::{
     kanban::Stage,
     session::Session,
-    store::{self, ProjectRecord, SessionDefaults, SessionRecord},
+    store::{self, AgentSetup, ProjectRecord, SessionRecord},
 };
 use gpui_kit::{AppContext as _, TestAppContext};
 
@@ -10,7 +10,7 @@ use gpui_kit::{AppContext as _, TestAppContext};
 fn ticket_activity_tracks_session_requests(cx: &mut TestAppContext) {
     use store::{ChatItem, Decision};
     let project = ProjectRecord::new("Preview".into(), "/tmp".into());
-    let mut record = SessionRecord::new(&project, SessionDefaults::default());
+    let mut record = SessionRecord::new(&project, AgentSetup::default());
     record.ticket_stage = Some(Stage::Planning);
     record.final_plan = Some("Approved implementation outline".into());
     let session = cx.new(|cx| Session::new(record, cx));

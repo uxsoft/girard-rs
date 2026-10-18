@@ -108,7 +108,7 @@ impl Workspace {
     ) {
         self.workflow.ticket_operations.remove(&ticket.id);
         if let Some(session) = self.ticket_session(&ticket, cx) {
-            ticket.effort = session.read(cx).record.effort.clone();
+            ticket.setup.effort = session.read(cx).record.setup.effort.clone();
             if let Err(e) = ticket.save() {
                 window.push_notification(format!("Could not save ticket effort: {e:#}"), cx);
             }
@@ -145,13 +145,13 @@ impl Workspace {
             let Some(project) = self.project(&ticket.project_id) else {
                 return;
             };
-            let mut record = SessionRecord::new(project, ticket.defaults());
+            let mut record = SessionRecord::new(project, ticket.setup.clone());
             record.id = ticket.session_id.clone();
             record.title = ticket.title.clone();
             record.cwd = ticket.worktree.clone();
             record.ticket_stage = Some(ticket.stage);
             if ticket.stage == Stage::Planning {
-                record.mode = harnesses::get(ticket.harness)
+                record.setup.mode = harnesses::get(ticket.setup.harness)
                     .plan_mode()
                     .unwrap_or_else(|| "plan".into());
             }

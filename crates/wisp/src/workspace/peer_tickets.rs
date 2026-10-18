@@ -154,16 +154,11 @@ board is up to the user.",
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{ProjectRecord, SessionDefaults};
+    use crate::store::{AgentSetup, ProjectRecord};
 
     fn ticket(stage: Stage, prompt: &str) -> Ticket {
         let project = ProjectRecord::new("P".into(), "/tmp/p".into());
-        let mut t = Ticket::new(
-            &project,
-            "T".into(),
-            prompt.into(),
-            SessionDefaults::default(),
-        );
+        let mut t = Ticket::new(&project, "T".into(), prompt.into(), AgentSetup::default());
         t.stage = stage;
         t
     }

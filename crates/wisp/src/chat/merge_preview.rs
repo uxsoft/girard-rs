@@ -1,5 +1,5 @@
 use super::*;
-use crate::store::{ProjectRecord, SessionDefaults, SessionRecord, TestDataDir};
+use crate::store::{AgentSetup, ProjectRecord, SessionRecord, TestDataDir};
 use gpui_kit::{
     HeadlessAppContext,
     component::{Theme, ThemeMode},
@@ -29,7 +29,7 @@ fn merge_message_ui_preview() {
                 Theme::change(mode, None, cx);
             });
             let project = ProjectRecord::new("Preview".into(), temp.path().into());
-            let mut record = SessionRecord::new(&project, SessionDefaults::default());
+            let mut record = SessionRecord::new(&project, AgentSetup::default());
             record.ticket_stage = Some(crate::kanban::Stage::Done);
             record.items = vec![
                 ChatItem::User { text: "Please merge this ticket.".into(), presentation: None, attachments: Vec::new() },

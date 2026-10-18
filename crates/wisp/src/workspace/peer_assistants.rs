@@ -43,9 +43,7 @@ impl Workspace {
             .entries
             .iter()
             .filter(|e| e.record.session_id != caller)
-            .filter_map(|e| {
-                self.session_by_id(&e.record.session_id, cx)
-            })
+            .filter_map(|e| self.session_by_id(&e.record.session_id, cx))
             .filter(|s| !s.read(cx).read_only())
             .collect()
     }
@@ -133,8 +131,7 @@ impl Workspace {
         else {
             return;
         };
-        let Some(session) = self.session_by_id(&session_id, cx)
-        else {
+        let Some(session) = self.session_by_id(&session_id, cx) else {
             return;
         };
         let body = format!(

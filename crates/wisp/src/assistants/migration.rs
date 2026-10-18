@@ -122,11 +122,11 @@ fn move_checkouts(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{ProjectRecord, SessionDefaults, SessionRecord, Settings};
+    use crate::store::{AgentSetup, ProjectRecord, SessionRecord, Settings};
 
     fn session(id: &str, cwd: &Path) -> SessionRecord {
         let project = ProjectRecord::new("A".into(), cwd.to_path_buf());
-        let mut r = SessionRecord::new(&project, SessionDefaults::default());
+        let mut r = SessionRecord::new(&project, AgentSetup::default());
         r.id = id.into();
         r.project_id = None;
         r.assistant_id = Some(format!("{id}-assistant"));

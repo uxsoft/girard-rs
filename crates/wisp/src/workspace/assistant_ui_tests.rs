@@ -36,7 +36,7 @@ fn effort_ui_preview() {
                         w.hub.update(cx, |h, _| h.seed_effort_preview());
                         let mut record = store::SessionRecord::new(
                             &project,
-                            store::SessionDefaults {
+                            store::AgentSetup {
                                 harness: HarnessKind::Codex,
                                 provider: providers::CHATGPT_ID.into(),
                                 model: Some("effort-model".into()),
@@ -50,7 +50,7 @@ fn effort_ui_preview() {
                             &project,
                             "Effort ticket".into(),
                             "Prompt".into(),
-                            store::SessionDefaults::default(),
+                            store::AgentSetup::default(),
                         );
                         ticket.session_id = record.id.clone();
                         ticket.save().unwrap();
@@ -94,7 +94,14 @@ fn effort_ui_preview() {
             cx.update_window(handle.into(), |_, window, cx| {
                 workspace.update(cx, |w, cx| {
                     assert_eq!(
-                        w.active.as_ref().unwrap().read(cx).record.effort.as_deref(),
+                        w.active
+                            .as_ref()
+                            .unwrap()
+                            .read(cx)
+                            .record
+                            .setup
+                            .effort
+                            .as_deref(),
                         Some("high")
                     );
                     let id = &w.active.as_ref().unwrap().read(cx).record.id;
@@ -104,6 +111,7 @@ fn effort_ui_preview() {
                             .iter()
                             .find(|t| &t.session_id == id)
                             .unwrap()
+                            .setup
                             .effort
                             .as_deref(),
                         Some("high")
@@ -114,6 +122,7 @@ fn effort_ui_preview() {
                             .iter()
                             .find(|t| &t.session_id == id)
                             .unwrap()
+                            .setup
                             .effort
                             .as_deref(),
                         Some("high")
@@ -134,7 +143,7 @@ fn effort_ui_preview() {
                         &project,
                         "Configure model effort".into(),
                         "Plan and implement this ticket.".into(),
-                        store::SessionDefaults {
+                        store::AgentSetup {
                             harness: HarnessKind::Codex,
                             provider: providers::CHATGPT_ID.into(),
                             model: Some("effort-model".into()),
@@ -185,7 +194,16 @@ fn effort_ui_preview() {
                         },
                         cx,
                     );
-                    assert!(w.active.as_ref().unwrap().read(cx).record.effort.is_none());
+                    assert!(
+                        w.active
+                            .as_ref()
+                            .unwrap()
+                            .read(cx)
+                            .record
+                            .setup
+                            .effort
+                            .is_none()
+                    );
                 });
             })
             .unwrap();
@@ -219,7 +237,7 @@ fn assistant_ui_preview() {
     .enumerate()
     {
         let mut session =
-            crate::store::SessionRecord::new(&project, crate::store::SessionDefaults::default());
+            crate::store::SessionRecord::new(&project, crate::store::AgentSetup::default());
         session.id = format!("preview-project-session-{ix}");
         session.title = title.into();
         session.project_master = ix == 0;
@@ -256,7 +274,15 @@ fn assistant_ui_preview() {
             cx.run_until_parked();
             cx.update_window(handle.into(), |_, window, cx| {
                 workspace.update(cx, |w, cx| {
-                    let id = w.active.as_ref().unwrap().read(cx).record.provider.clone();
+                    let id = w
+                        .active
+                        .as_ref()
+                        .unwrap()
+                        .read(cx)
+                        .record
+                        .setup
+                        .provider
+                        .clone();
                     w.hub.update(cx, |h, _| h.seed_usage_preview(&id));
                 });
                 window.render_frame(cx);
@@ -584,7 +610,7 @@ fn mcp_card_ui_preview() {
                 let view = cx.new(|cx| Workspace::new(window, cx));
                 let session = view.update(cx, |w, cx| {
                     let mut record =
-                        store::SessionRecord::new(&project, store::SessionDefaults::default());
+                        store::SessionRecord::new(&project, store::AgentSetup::default());
                     record.project_master = true;
                     record.title = "Master".into();
                     let session = cx.new(|cx| Session::new(record, cx));
@@ -724,7 +750,7 @@ fn canvas_ui_preview() {
                 let view = cx.new(|cx| Workspace::new(window, cx));
                 view.update(cx, |w, cx| {
                     let mut record =
-                        store::SessionRecord::new(&project, store::SessionDefaults::default());
+                        store::SessionRecord::new(&project, store::AgentSetup::default());
                     record.project_master = true;
                     record.title = "Master".into();
                     let session = cx.new(|cx| Session::new(record, cx));
@@ -878,7 +904,7 @@ fn terminal_preview() {
                 let view = cx.new(|cx| Workspace::new(window, cx));
                 view.update(cx, |w, cx| {
                     let mut record =
-                        store::SessionRecord::new(&project, store::SessionDefaults::default());
+                        store::SessionRecord::new(&project, store::AgentSetup::default());
                     record.project_master = true;
                     record.title = "Master".into();
                     let session = cx.new(|cx| Session::new(record, cx));
@@ -1070,8 +1096,7 @@ fn browser_preview() {
         .open_window(size(px(1240.), px(820.)), |window, cx| {
             let view = cx.new(|cx| Workspace::new(window, cx));
             view.update(cx, |w, cx| {
-                let mut record =
-                    store::SessionRecord::new(&project, store::SessionDefaults::default());
+                let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
                 record.project_master = true;
                 record.title = "Master".into();
                 let session = cx.new(|cx| Session::new(record, cx));
@@ -1294,8 +1319,7 @@ fn browser_agent_tools() {
         .open_window(size(px(1240.), px(820.)), |window, cx| {
             let view = cx.new(|cx| Workspace::new(window, cx));
             view.update(cx, |w, cx| {
-                let mut record =
-                    store::SessionRecord::new(&project, store::SessionDefaults::default());
+                let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
                 record.project_master = true;
                 record.title = "Master".into();
                 session_id = record.id.clone();
@@ -1505,7 +1529,7 @@ fn markdown_viewer_preview() {
                 let view = cx.new(|cx| Workspace::new(window, cx));
                 view.update(cx, |w, cx| {
                     let mut record =
-                        store::SessionRecord::new(&project, store::SessionDefaults::default());
+                        store::SessionRecord::new(&project, store::AgentSetup::default());
                     record.title = "Report".into();
                     let session = cx.new(|cx| Session::new(record, cx));
                     w.sessions.push(session.clone());
@@ -1607,7 +1631,7 @@ fn image_viewer_preview() {
                 let view = cx.new(|cx| Workspace::new(window, cx));
                 view.update(cx, |w, cx| {
                     let mut record =
-                        store::SessionRecord::new(&project, store::SessionDefaults::default());
+                        store::SessionRecord::new(&project, store::AgentSetup::default());
                     record.title = "Pictures".into();
                     record.items.push(store::ChatItem::Tool {
                         id: "t1".into(),
@@ -1751,7 +1775,7 @@ fn find_ui_preview() {
             design::init(cx);
             Theme::change(mode, None, cx);
         });
-        let mut record = store::SessionRecord::new(&project, store::SessionDefaults::default());
+        let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
         record.title = "Search".into();
         record.items = vec![
             ChatItem::User {
@@ -1939,7 +1963,7 @@ fn diff_preview() {
                 let view = cx.new(|cx| Workspace::new(window, cx));
                 view.update(cx, |w, cx| {
                     let mut record =
-                        store::SessionRecord::new(&project, store::SessionDefaults::default());
+                        store::SessionRecord::new(&project, store::AgentSetup::default());
                     record.project_master = true;
                     record.title = "Master".into();
                     let session = cx.new(|cx| Session::new(record, cx));
@@ -2059,7 +2083,7 @@ fn files_preview() {
                 let view = cx.new(|cx| Workspace::new(window, cx));
                 view.update(cx, |w, cx| {
                     let mut record =
-                        store::SessionRecord::new(&project, store::SessionDefaults::default());
+                        store::SessionRecord::new(&project, store::AgentSetup::default());
                     record.project_master = true;
                     record.title = "Master".into();
                     let session = cx.new(|cx| Session::new(record, cx));
@@ -2188,8 +2212,7 @@ fn todos_ui_preview() {
             .into_iter()
             .enumerate()
             .map(|(ix, title)| {
-                let mut record =
-                    store::SessionRecord::new(&project, store::SessionDefaults::default());
+                let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
                 record.title = title.into();
                 record.project_master = ix == 0;
                 record.updated_at = now - chrono::Duration::minutes(10 - ix as i64);

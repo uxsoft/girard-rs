@@ -150,19 +150,9 @@ pub struct SessionRecord {
     /// Persistent assistant ownership; assistant transcripts remain local.
     #[serde(default, alias = "agent_id")]
     pub assistant_id: Option<String>,
-    /// The agent CLI; fixed once the conversation has started.
-    #[serde(default)]
-    pub harness: HarnessKind,
-    /// The provider id the model comes from (sessions predating providers
-    /// used GitHub Copilot).
-    #[serde(default = "default_provider")]
-    pub provider: String,
-    pub model: Option<String>,
-    #[serde(default)]
-    pub effort: Option<String>,
-    /// A mode id of the harness (older sessions stored Claude Code's
-    /// `PermissionMode` names, which the Claude harness still accepts).
-    pub mode: String,
+    /// Harness, provider, model, effort and mode.
+    #[serde(flatten)]
+    pub setup: AgentSetup,
     /// The harness's own conversation id, used to resume it.
     #[serde(alias = "claude_session_id")]
     pub harness_session_id: Option<String>,
@@ -176,40 +166,30 @@ fn default_provider() -> String {
     providers::COPILOT_ID.to_string()
 }
 
-/// What a new session starts with.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SessionDefaults {
-    pub effort: Option<String>,
-    pub harness: HarnessKind,
-    pub provider: String,
-    pub model: Option<String>,
-    pub mode: String,
-}
-
-/// The settings the user last created a ticket with.
+/// What an agent runs on: the harness and its mode, and the provider, model
+/// and effort it uses. Sessions, tickets and the last ticket's preferences
+/// store it under these field names.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct TicketPreferences {
+pub struct AgentSetup {
+    /// The agent CLI; fixed once a session's conversation has started.
+    #[serde(default)]
     pub harness: HarnessKind,
+    /// The provider id the model comes from (sessions predating providers
+    /// used GitHub Copilot).
+    #[serde(default = "default_provider")]
     pub provider: String,
+    #[serde(default)]
     pub model: Option<String>,
+    #[serde(default)]
     pub effort: Option<String>,
+    /// A mode id of the harness (older sessions stored Claude Code's
+    /// `PermissionMode` names, which the Claude harness still accepts).
+    #[serde(default)]
     pub mode: String,
-}
-
-impl From<SessionDefaults> for TicketPreferences {
-    fn from(d: SessionDefaults) -> Self {
-        Self {
-            harness: d.harness,
-            provider: d.provider,
-            model: d.model,
-            effort: d.effort,
-            mode: d.mode,
-        }
-    }
 }
 
 impl SessionRecord {
-    pub fn new(project: &ProjectRecord, defaults: SessionDefaults) -> Self {
+    pub fn new(project: &ProjectRecord, setup: AgentSetup) -> Self {
         let now = Utc::now();
         Self {
             id: uuid::Uuid::new_v4().to_string(),
@@ -222,11 +202,7 @@ impl SessionRecord {
             cwd: project.path.clone(),
             project_id: Some(project.id.clone()),
             assistant_id: None,
-            harness: defaults.harness,
-            provider: defaults.provider,
-            model: defaults.model,
-            effort: defaults.effort,
-            mode: defaults.mode,
+            setup,
             harness_session_id: None,
             created_at: now,
             updated_at: now,
@@ -338,7 +314,7 @@ pub struct Settings {
     /// Harness, provider, model, effort and execution mode of the last ticket
     /// created, offered for the next one.
     #[serde(default)]
-    pub last_ticket: Option<TicketPreferences>,
+    pub last_ticket: Option<AgentSetup>,
     pub active_session: Option<String>,
     #[serde(default)]
     pub active_board: Option<String>,
@@ -877,6 +853,33 @@ mod tests {
     }
 
     #[test]
+    fn sessions_keep_their_setup_fields_on_disk() {
+        let mut record = session("/project", None);
+        record.setup = AgentSetup {
+            harness: HarnessKind::Codex,
+            provider: "chatgpt".into(),
+            model: Some("gpt-5".into()),
+            effort: Some("low".into()),
+            mode: "auto".into(),
+        };
+        let json = serde_json::to_value(&record).unwrap();
+        assert_eq!(json["harness"], "codex");
+        assert_eq!(json["provider"], "chatgpt");
+        assert_eq!(json["model"], "gpt-5");
+        assert_eq!(json["effort"], "low");
+        assert_eq!(json["mode"], "auto");
+        assert!(json.get("setup").is_none());
+        let mut old = json.clone();
+        let old = old.as_object_mut().unwrap();
+        old.remove("harness");
+        old.remove("provider");
+        let loaded: SessionRecord = serde_json::from_value(old.clone().into()).unwrap();
+        assert_eq!(loaded.setup.harness, HarnessKind::ClaudeCode);
+        assert_eq!(loaded.setup.provider, providers::COPILOT_ID);
+        assert_eq!(loaded.setup.mode, "auto");
+    }
+
+    #[test]
     fn effort_defaults_and_backward_compatible_persistence() {
         let mut record = session("/project", None);
         let mut old = serde_json::to_value(&record).unwrap();
@@ -884,14 +887,15 @@ mod tests {
         assert!(
             serde_json::from_value::<SessionRecord>(old)
                 .unwrap()
+                .setup
                 .effort
                 .is_none()
         );
-        record.effort = Some("xhigh".into());
+        record.setup.effort = Some("xhigh".into());
         let loaded: SessionRecord =
             serde_json::from_value(serde_json::to_value(&record).unwrap()).unwrap();
-        assert_eq!(loaded.effort, record.effort);
-        assert!(session("/another", None).effort.is_none());
+        assert_eq!(loaded.setup.effort, record.setup.effort);
+        assert!(session("/another", None).setup.effort.is_none());
     }
 
     use super::*;
@@ -918,7 +922,7 @@ mod tests {
     fn last_ticket_persists_and_defaults_to_none() {
         let legacy: Settings = serde_json::from_str(r#"{"last_model":null}"#).unwrap();
         assert_eq!(legacy.last_ticket, None);
-        let prefs = TicketPreferences {
+        let prefs = AgentSetup {
             harness: HarnessKind::ClaudeCode,
             provider: "claude".into(),
             model: Some("opus".into()),
@@ -962,7 +966,7 @@ mod tests {
         let project = ProjectRecord::new("x".into(), cwd.into());
         SessionRecord {
             project_id: project_id.map(str::to_string),
-            ..SessionRecord::new(&project, SessionDefaults::default())
+            ..SessionRecord::new(&project, AgentSetup::default())
         }
     }
 
@@ -1046,9 +1050,9 @@ mod tests {
             "created_at": "2025-01-01T00:00:00Z", "updated_at": "2025-01-01T00:00:00Z"
         }"#;
         let r: SessionRecord = serde_json::from_str(json).unwrap();
-        assert_eq!(r.harness, HarnessKind::ClaudeCode);
-        assert_eq!(r.provider, "copilot");
-        assert_eq!(r.mode, "AcceptEdits");
+        assert_eq!(r.setup.harness, HarnessKind::ClaudeCode);
+        assert_eq!(r.setup.provider, "copilot");
+        assert_eq!(r.setup.mode, "AcceptEdits");
         assert_eq!(r.harness_session_id.as_deref(), Some("abc"));
         assert!(r.started());
         let back = serde_json::to_value(&r).unwrap();
@@ -1151,9 +1155,9 @@ mod tests {
             at,
         };
         let mut copilot = session("/project", None);
-        copilot.provider = providers::COPILOT_ID.into();
-        copilot.harness = HarnessKind::CopilotCli;
-        copilot.model = Some("gpt-x".into());
+        copilot.setup.provider = providers::COPILOT_ID.into();
+        copilot.setup.harness = HarnessKind::CopilotCli;
+        copilot.setup.model = Some("gpt-x".into());
         copilot.items = vec![
             ChatItem::Assistant {
                 text: "hi".into(),
@@ -1165,7 +1169,7 @@ mod tests {
         ];
         let mut other = copilot.clone();
         other.id = uuid::Uuid::new_v4().to_string();
-        other.harness = HarnessKind::ClaudeCode;
+        other.setup.harness = HarnessKind::ClaudeCode;
         save_session(&copilot).unwrap();
         save_session(&other).unwrap();
 

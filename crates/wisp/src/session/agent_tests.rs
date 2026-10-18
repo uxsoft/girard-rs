@@ -9,7 +9,7 @@ fn effort_changes_wait_for_turn_and_survive_queue_resume_and_stages(cx: &mut Tes
         let project = ProjectRecord::new("Project".into(), temp.path().into());
         let mut record = SessionRecord::new(
             &project,
-            SessionDefaults {
+            AgentSetup {
                 harness: kind,
                 effort: Some("low".into()),
                 ..Default::default()
@@ -42,7 +42,7 @@ fn effort_changes_wait_for_turn_and_survive_queue_resume_and_stages(cx: &mut Tes
             assert_eq!(requests[1].resume.as_deref(), Some("existing-session"));
             s.handle_event(result(false), cx);
             s.implement_ticket("auto".into(), &spawn, cx);
-            assert_eq!(s.record.effort.as_deref(), Some("high"));
+            assert_eq!(s.record.setup.effort.as_deref(), Some("high"));
             assert_eq!(s.record.ticket_stage, Some(Stage::InProgress));
             s.handle_event(result(false), cx);
             s.set_effort(None, cx);
@@ -69,24 +69,24 @@ fn effort_changes_wait_for_turn_and_survive_queue_resume_and_stages(cx: &mut Tes
                     .as_deref(),
                 Some("high")
             );
-            assert!(s.record.effort.is_none());
+            assert!(s.record.setup.effort.is_none());
             s.handle_event(result(false), cx);
             s.set_effort(Some("high".into()), cx);
             let mut unavailable = spawn.clone();
             unavailable.effort = None;
             assert!(s.ensure_started(&unavailable, cx).is_err());
-            assert_eq!(s.record.effort.as_deref(), Some("high"));
+            assert_eq!(s.record.setup.effort.as_deref(), Some("high"));
             s.revalidate_effort(spawn.effort.as_ref(), cx);
-            assert_eq!(s.record.effort.as_deref(), Some("high"));
+            assert_eq!(s.record.setup.effort.as_deref(), Some("high"));
             s.revalidate_effort(Some(&EffortCapabilities::new(&["low"], Some("low"))), cx);
-            assert!(s.record.effort.is_none());
+            assert!(s.record.setup.effort.is_none());
             s.stop(cx);
         });
     }
 }
 
 use super::{ContextState, Session, SessionEvent, SpawnContext};
-use crate::store::{self, ChatItem, ProjectRecord, SessionDefaults, SessionRecord, TestDataDir};
+use crate::store::{self, AgentSetup, ChatItem, ProjectRecord, SessionRecord, TestDataDir};
 use agent_core::{
     AgentProcess, Binding, Event, EventStream, Harness, HarnessKind, McpServer, McpTransport,
     ModeInfo, PermissionDecision, ResultInfo, SpawnRequest, Usage,
@@ -193,8 +193,8 @@ fn ticket_approval_tracks_latest_plan_and_restores_generated_messages(cx: &mut T
         mcp_skipped: vec![],
         agent_context: None,
     };
-    let mut record = SessionRecord::new(&project, SessionDefaults::default());
-    record.harness = HarnessKind::Codex;
+    let mut record = SessionRecord::new(&project, AgentSetup::default());
+    record.setup.harness = HarnessKind::Codex;
     record.ticket_stage = Some(Stage::Planning);
     record.final_plan = Some("# Plan\nDo it".into());
     record.items.push(ChatItem::Assistant {
@@ -290,7 +290,7 @@ fn deletion_requires_idle_and_detached_sessions_cannot_recreate_records(cx: &mut
     let temp = tempfile::tempdir().unwrap();
     let _data = TestDataDir::new(temp.path().join("data"));
     let project = ProjectRecord::new("Project".into(), temp.path().into());
-    let record = SessionRecord::new(&project, SessionDefaults::default());
+    let record = SessionRecord::new(&project, AgentSetup::default());
     let session = cx.new(|cx| Session::new(record, cx));
     session.update(cx, |s, cx| {
         assert!(s.deletion_idle());
@@ -334,7 +334,7 @@ fn merge_messages_preserve_payloads_and_tag_only_successful_new_responses(cx: &m
         let project = ProjectRecord::new("Project".into(), temp.path().into());
         let mut record = SessionRecord::new(
             &project,
-            SessionDefaults {
+            AgentSetup {
                 effort: None,
                 harness: kind,
                 provider: "test".into(),
@@ -434,7 +434,7 @@ fn kanban_plan_gate_and_read_only_sessions(cx: &mut TestAppContext) {
         let project = ProjectRecord::new("Project".into(), temp.path().into());
         let mut record = SessionRecord::new(
             &project,
-            SessionDefaults {
+            AgentSetup {
                 effort: None,
                 harness: kind,
                 provider: "test".into(),
@@ -471,7 +471,7 @@ fn kanban_plan_gate_and_read_only_sessions(cx: &mut TestAppContext) {
             s.handle_event(result(false), cx);
             assert!(s.plan_ready());
             s.set_mode("auto".into(), cx);
-            assert_eq!(s.record.mode, "plan");
+            assert_eq!(s.record.setup.mode, "plan");
             let ix = s.push(ChatItem::Plan {
                 request_id: "approval".into(),
                 input: serde_json::json!({"plan":"Build it"}),
@@ -479,7 +479,7 @@ fn kanban_plan_gate_and_read_only_sessions(cx: &mut TestAppContext) {
             });
             s.respond_plan(ix, Some("auto".into()), cx);
             assert_eq!(s.record.ticket_stage, Some(Stage::Planning));
-            assert_eq!(s.record.mode, "plan");
+            assert_eq!(s.record.setup.mode, "plan");
             s.send("Revise the scope", &spawn, cx);
             assert!(!s.plan_ready());
             s.handle_event(result(false), cx);
@@ -506,7 +506,7 @@ fn kanban_plan_gate_and_read_only_sessions(cx: &mut TestAppContext) {
             assert!(s.plan_ready());
             s.implement_ticket("auto".into(), &spawn, cx);
             assert_eq!(s.record.ticket_stage, Some(Stage::InProgress));
-            assert_eq!(s.record.mode, "auto");
+            assert_eq!(s.record.setup.mode, "auto");
             s.handle_event(result(false), cx);
             s.stop(cx);
             s.record.ticket_stage = Some(Stage::Merge);
@@ -580,7 +580,7 @@ fn persistent_assistant_context_resume_and_clear_work_for_every_harness(cx: &mut
         let project = ProjectRecord::new("Archivist".into(), temp.path().into());
         let mut record = SessionRecord::new(
             &project,
-            SessionDefaults {
+            AgentSetup {
                 effort: None,
                 harness: kind,
                 provider: "test".into(),
@@ -640,7 +640,7 @@ fn persistent_assistant_context_resume_and_clear_work_for_every_harness(cx: &mut
         );
         let restored = store::load_sessions()
             .into_iter()
-            .find(|r| r.harness == kind)
+            .find(|r| r.setup.harness == kind)
             .unwrap();
         assert_eq!(restored.assistant_id.as_deref(), Some("assistant"));
         assert!(
@@ -662,7 +662,7 @@ fn clearing_a_ticket_session_keeps_its_transcript(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let _data = TestDataDir::new(temp.path().into());
     let project = ProjectRecord::new("Project".into(), temp.path().into());
-    let mut record = SessionRecord::new(&project, SessionDefaults::default());
+    let mut record = SessionRecord::new(&project, AgentSetup::default());
     record.ticket_stage = Some(crate::kanban::Stage::InProgress);
     record.items.push(ChatItem::User {
         text: "Implement it".into(),
@@ -686,7 +686,7 @@ fn failed_or_stopped_turn_does_not_automatically_resume_assistant_queue(cx: &mut
     let temp = tempfile::tempdir().unwrap();
     let _data = TestDataDir::new(temp.path().into());
     let project = ProjectRecord::new("Assistant".into(), temp.path().into());
-    let mut record = SessionRecord::new(&project, SessionDefaults::default());
+    let mut record = SessionRecord::new(&project, AgentSetup::default());
     record.assistant_id = Some("assistant".into());
     let session = cx.new(|cx| Session::new(record, cx));
     session.update(cx, |s, cx| {
@@ -706,7 +706,7 @@ fn enqueued_messages_wait_for_the_workspace_to_send_them(cx: &mut TestAppContext
     let temp = tempfile::tempdir().unwrap();
     let _data = TestDataDir::new(temp.path().into());
     let project = ProjectRecord::new("Assistant".into(), temp.path().into());
-    let mut record = SessionRecord::new(&project, SessionDefaults::default());
+    let mut record = SessionRecord::new(&project, AgentSetup::default());
     record.assistant_id = Some("assistant".into());
     let session = cx.new(|cx| Session::new(record, cx));
     session.update(cx, |s, cx| {
@@ -731,7 +731,7 @@ fn streamed_messages_replace_deltas_and_keep_nested_tools(cx: &mut TestAppContex
     let _data = TestDataDir::new(temp.path().join("data"));
     let project = ProjectRecord::new("Test".into(), temp.path().into());
     let session =
-        cx.new(|cx| Session::new(SessionRecord::new(&project, SessionDefaults::default()), cx));
+        cx.new(|cx| Session::new(SessionRecord::new(&project, AgentSetup::default()), cx));
     session.update(cx, |s, cx| {
         for event in [
             Event::MessageStart { parent_tool_use_id: None },
@@ -774,8 +774,8 @@ fn restart_reconnects_mcp_and_reports_each_failure_once_per_process(cx: &mut Tes
         mcp_skipped: vec![],
         agent_context: None,
     };
-    let mut record = SessionRecord::new(&project, SessionDefaults::default());
-    record.harness = HarnessKind::Codex;
+    let mut record = SessionRecord::new(&project, AgentSetup::default());
+    record.setup.harness = HarnessKind::Codex;
     let session = cx.new(|cx| Session::new(record, cx));
     let init = || Event::Init {
         session_id: "thread".into(),
@@ -834,8 +834,8 @@ fn stop_kills_a_harness_that_ignores_the_interrupt(cx: &mut TestAppContext) {
         mcp_skipped: vec![],
         agent_context: None,
     };
-    let mut record = SessionRecord::new(&project, SessionDefaults::default());
-    record.harness = HarnessKind::Codex;
+    let mut record = SessionRecord::new(&project, AgentSetup::default());
+    record.setup.harness = HarnessKind::Codex;
     let session = cx.new(|cx| Session::new(record, cx));
     let finished = Arc::new(Mutex::new(0));
     let count = finished.clone();
@@ -908,7 +908,7 @@ fn approving_a_native_plan_leaves_plan_mode_before_resuming(cx: &mut TestAppCont
         };
         let mut record = SessionRecord::new(
             &project,
-            SessionDefaults {
+            AgentSetup {
                 harness: kind,
                 ..Default::default()
             },
@@ -939,7 +939,7 @@ fn context_usage_follows_harness_reports(cx: &mut TestAppContext) {
     let _data = TestDataDir::new(temp.path().join("data"));
     let project = ProjectRecord::new("Test".into(), temp.path().into());
     let session =
-        cx.new(|cx| Session::new(SessionRecord::new(&project, SessionDefaults::default()), cx));
+        cx.new(|cx| Session::new(SessionRecord::new(&project, AgentSetup::default()), cx));
     session.update(cx, |s, cx| {
         // Claude Code with no process to ask.
         s.request_context(cx);
@@ -981,7 +981,7 @@ fn peer_messages_start_turns_steer_or_interrupt_and_respect_locks(cx: &mut TestA
     let project = ProjectRecord::new("Project".into(), temp.path().into());
     let mut record = SessionRecord::new(
         &project,
-        SessionDefaults {
+        AgentSetup {
             harness: HarnessKind::Codex,
             ..Default::default()
         },
@@ -1106,7 +1106,7 @@ fn attachments_reach_the_harness_and_the_transcript(cx: &mut TestAppContext) {
         presentation: None,
         attachments: attachments.clone(),
     };
-    let record = SessionRecord::new(&project, SessionDefaults::default());
+    let record = SessionRecord::new(&project, AgentSetup::default());
     let session = cx.new(|cx| Session::new(record, cx));
     session.update(cx, |s, cx| {
         s.send(message(""), &spawn, cx);
@@ -1154,7 +1154,7 @@ fn working_row_tracks_activity_tokens_and_turn_end(cx: &mut TestAppContext) {
         mcp_skipped: vec![],
         agent_context: None,
     };
-    let record = SessionRecord::new(&project, SessionDefaults::default());
+    let record = SessionRecord::new(&project, AgentSetup::default());
     let session = cx.new(|cx| Session::new(record, cx));
     session.update(cx, |s, cx| {
         let rows = |s: &Session, cx: &gpui_kit::App| s.scroller.read(cx).item_count();

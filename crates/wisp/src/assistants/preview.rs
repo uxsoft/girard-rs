@@ -50,7 +50,7 @@ pub(crate) fn seed_preview(data: &Path) -> Result<()> {
     let project = store::ProjectRecord::new(config.name.clone(), checkout.clone());
     let mut session = store::SessionRecord::new(
         &project,
-        store::SessionDefaults {
+        store::AgentSetup {
             effort: None,
             harness: config.harness,
             provider: providers::COPILOT_ID.into(),

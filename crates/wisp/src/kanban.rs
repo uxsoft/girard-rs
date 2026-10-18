@@ -4,9 +4,8 @@ pub mod order;
 
 use crate::{
     git::git,
-    store::{self, ChatItem, ProjectRecord, SessionDefaults, SessionRecord},
+    store::{self, AgentSetup, ChatItem, ProjectRecord, SessionRecord},
 };
-use agent_core::HarnessKind;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -93,12 +92,10 @@ pub struct Ticket {
     pub project_id: String,
     pub title: String,
     pub prompt: String,
-    pub harness: HarnessKind,
-    pub provider: String,
-    pub model: Option<String>,
-    #[serde(default)]
-    pub effort: Option<String>,
-    pub execution_mode: String,
+    /// The setup its session runs with; `mode` is the execution mode,
+    /// stored as `execution_mode`.
+    #[serde(flatten, with = "ticket_setup")]
+    pub setup: AgentSetup,
     pub stage: Stage,
     pub session_id: String,
     #[serde(default)]
@@ -115,13 +112,48 @@ pub struct Ticket {
     pub target: Option<String>,
     pub error: Option<String>,
 }
+/// Ticket files name the mode `execution_mode`.
+mod ticket_setup {
+    use agent_core::HarnessKind;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use crate::store::AgentSetup;
+
+    #[derive(Serialize, Deserialize)]
+    struct Stored {
+        harness: HarnessKind,
+        provider: String,
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
+        execution_mode: String,
+    }
+
+    pub fn serialize<S: Serializer>(setup: &AgentSetup, s: S) -> Result<S::Ok, S::Error> {
+        Stored {
+            harness: setup.harness,
+            provider: setup.provider.clone(),
+            model: setup.model.clone(),
+            effort: setup.effort.clone(),
+            execution_mode: setup.mode.clone(),
+        }
+        .serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<AgentSetup, D::Error> {
+        let stored = Stored::deserialize(d)?;
+        Ok(AgentSetup {
+            harness: stored.harness,
+            provider: stored.provider,
+            model: stored.model,
+            effort: stored.effort,
+            mode: stored.execution_mode,
+        })
+    }
+}
+
 impl Ticket {
-    pub fn new(
-        project: &ProjectRecord,
-        title: String,
-        prompt: String,
-        defaults: SessionDefaults,
-    ) -> Self {
+    pub fn new(project: &ProjectRecord, title: String, prompt: String, setup: AgentSetup) -> Self {
         let id = uuid::Uuid::new_v4().to_string();
         Self {
             worktree: store::data_dir()
@@ -133,11 +165,7 @@ impl Ticket {
             project_id: project.id.clone(),
             title,
             prompt,
-            harness: defaults.harness,
-            provider: defaults.provider,
-            model: defaults.model,
-            effort: defaults.effort,
-            execution_mode: defaults.mode,
+            setup,
             stage: Stage::Todo,
             session_id: uuid::Uuid::new_v4().to_string(),
             deletion_pending: false,
@@ -149,15 +177,6 @@ impl Ticket {
             integration: None,
             target: None,
             error: None,
-        }
-    }
-    pub fn defaults(&self) -> SessionDefaults {
-        SessionDefaults {
-            effort: self.effort.clone(),
-            harness: self.harness,
-            provider: self.provider.clone(),
-            model: self.model.clone(),
-            mode: self.execution_mode.clone(),
         }
     }
     pub fn save(&self) -> Result<()> {

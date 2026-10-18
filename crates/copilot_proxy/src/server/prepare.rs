@@ -115,7 +115,8 @@ pub(super) fn responses_initiator(req: &Value) -> &'static str {
 pub(super) fn explicit_effort(headers: &HeaderMap, requested: &str, model: &str) -> bool {
     let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
     header(gateway_headers::EXPLICIT_EFFORT) == Some("true")
-        && !header(gateway_headers::SMALL_MODEL).is_some_and(|small| small == requested || small == model)
+        && !header(gateway_headers::SMALL_MODEL)
+            .is_some_and(|small| small == requested || small == model)
 }
 
 /// Maps whatever model id Claude Code sends (Anthropic-style ids such as

@@ -44,7 +44,7 @@ use crate::{
     send_button::SendButton,
     session::{Session, SessionEvent, SpawnContext, Status},
     settings_dialog::SettingsDialog,
-    store::{self, ProjectRecord, SessionDefaults, SessionRecord, Settings},
+    store::{self, AgentSetup, ProjectRecord, SessionRecord, Settings},
     usage_panel::{UsagePanel, provider_icon},
 };
 
@@ -142,7 +142,7 @@ pub struct Workspace {
     assistant_revisions: HashMap<String, (u64, u64, u64)>,
     /// The global MCP revision project sessions' processes were last restarted for.
     mcp_revision: u64,
-    pending_assistant_defaults: HashMap<String, SessionDefaults>,
+    pending_assistant_defaults: HashMap<String, AgentSetup>,
     /// Plan usage popovers of the sidebar's provider logos.
     usage_panels: HashMap<String, Entity<UsagePanel>>,
     /// The context window popover of the active session.
@@ -465,7 +465,7 @@ impl Workspace {
                     SessionEvent::CommandsChanged => {
                         let (harness, commands) = {
                             let s = session.read(cx);
-                            (s.record.harness, s.commands.clone())
+                            (s.record.setup.harness, s.commands.clone())
                         };
                         if !commands.is_empty()
                             && this.settings.commands.get(&harness) != Some(&commands)

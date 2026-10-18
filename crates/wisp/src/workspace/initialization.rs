@@ -29,7 +29,7 @@ pub(super) fn restore() -> Restored {
                 ProjectRecord::new(store::folder_name(&assistant.path), assistant.path.clone());
             let mut recovered = SessionRecord::new(
                 &project,
-                SessionDefaults {
+                AgentSetup {
                     effort: None,
                     harness: settings.last_harness.unwrap_or_default(),
                     provider: settings
@@ -43,7 +43,7 @@ pub(super) fn restore() -> Restored {
             recovered.id = assistant.session_id.clone();
             recovered.project_id = None;
             recovered.assistant_id = Some(assistant.id.clone());
-            recovered.mode = harnesses::get(recovered.harness).default_mode();
+            recovered.setup.mode = harnesses::get(recovered.setup.harness).default_mode();
             recovered.title = project.name;
             if let Err(e) = store::save_session(&recovered) {
                 tracing::warn!("Cannot recover assistant chat: {e:#}");
@@ -75,7 +75,7 @@ pub(super) fn restore() -> Restored {
             Some(format!("Cannot load Kanban records: {error:#}")),
         ),
     };
-    let defaults = SessionDefaults {
+    let defaults = AgentSetup {
         effort: None,
         harness: settings.last_harness.unwrap_or_default(),
         provider: settings

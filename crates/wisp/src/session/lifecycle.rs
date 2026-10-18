@@ -16,12 +16,12 @@ impl Session {
             "Repository synchronization is still running"
         );
         anyhow::ensure!(
-            self.record.effort.is_none() || spawn.effort.is_some(),
+            self.record.setup.effort.is_none() || spawn.effort.is_some(),
             "Effort capabilities are temporarily unavailable. Reconnect the provider or choose another model before sending."
         );
         self.revalidate_effort(spawn.effort.as_ref(), cx);
         let effort = (
-            self.record.effort.clone(),
+            self.record.setup.effort.clone(),
             spawn.effort.as_ref().and_then(|c| c.default.clone()),
         );
         if effort != self.process_effort
@@ -41,10 +41,10 @@ impl Session {
 
     /// Effort is a conversation preference; a running turn keeps its old setting.
     pub fn set_effort(&mut self, effort: Option<String>, cx: &mut Context<Self>) {
-        if self.read_only() || self.record.effort == effort {
+        if self.read_only() || self.record.setup.effort == effort {
             return;
         }
-        self.record.effort = effort;
+        self.record.setup.effort = effort;
         // Restarting also clears launch-time flags and gateway headers when returning to Default.
         self.configuration_changed(cx);
         self.save();
@@ -61,6 +61,7 @@ impl Session {
         }
         if self
             .record
+            .setup
             .effort
             .as_deref()
             .is_some_and(|e| !caps.is_some_and(|c| c.supports(e)))
@@ -86,17 +87,17 @@ impl Session {
             anyhow::bail!("folder {} does not exist", self.record.cwd.display());
         }
         anyhow::ensure!(
-            spawn.harness.kind() == self.record.harness,
+            spawn.harness.kind() == self.record.setup.harness,
             "spawn context is for {}, not {}",
             spawn.harness.kind().label(),
             self.harness_label()
         );
         let req = SpawnRequest {
-            effort: self.record.effort.clone(),
+            effort: self.record.setup.effort.clone(),
             default_effort: spawn.effort.as_ref().and_then(|c| c.default.clone()),
             cwd: self.record.cwd.clone(),
-            model: self.record.model.clone(),
-            mode: spawn.harness.normalize_mode(&self.record.mode),
+            model: self.record.setup.model.clone(),
+            mode: spawn.harness.normalize_mode(&self.record.setup.mode),
             resume: self.record.harness_session_id.clone(),
             binding: spawn.binding.clone(),
             runtime_dir: store::runtime_dir(),
@@ -123,7 +124,7 @@ impl Session {
         };
         self.process = Some(process);
         self.process_effort = process_effort;
-        self.process_provider = self.record.provider.clone();
+        self.process_provider = self.record.setup.provider.clone();
         self.restart_after_turn = false;
         self.killing = false;
         self.got_init = false;
@@ -229,7 +230,8 @@ impl Session {
     /// switch in place it is restarted (resuming the conversation) after the
     /// current turn.
     pub fn set_model(&mut self, provider: String, model: String, cx: &mut Context<Self>) {
-        if self.record.provider == provider && self.record.model.as_deref() == Some(model.as_str())
+        if self.record.setup.provider == provider
+            && self.record.setup.model.as_deref() == Some(model.as_str())
         {
             return;
         }
@@ -237,8 +239,8 @@ impl Session {
             Some(p) => provider == self.process_provider && p.set_model(&model),
             None => true,
         };
-        self.record.provider = provider;
-        self.record.model = Some(model);
+        self.record.setup.provider = provider;
+        self.record.setup.model = Some(model);
         if !in_place {
             if self.busy {
                 self.restart_after_turn = true;
@@ -257,12 +259,12 @@ impl Session {
         mode: String,
         cx: &mut Context<Self>,
     ) {
-        if self.record.harness == harness || self.record.started() {
+        if self.record.setup.harness == harness || self.record.started() {
             return;
         }
         self.restart();
-        self.record.harness = harness;
-        self.record.mode = mode;
+        self.record.setup.harness = harness;
+        self.record.setup.mode = mode;
         self.commands.clear();
         self.save();
         cx.emit(SessionEvent::ModeChanged);
@@ -310,17 +312,17 @@ impl Session {
 
     pub fn set_mode(&mut self, mode: String, cx: &mut Context<Self>) {
         if self.record.ticket_stage == Some(crate::kanban::Stage::Planning)
-            && Some(mode.clone()) != harnesses::get(self.record.harness).plan_mode()
+            && Some(mode.clone()) != harnesses::get(self.record.setup.harness).plan_mode()
         {
             return;
         }
-        if self.record.mode == mode {
+        if self.record.setup.mode == mode {
             return;
         }
         if let Some(p) = &self.process {
             p.set_mode(&mode);
         }
-        self.record.mode = mode;
+        self.record.setup.mode = mode;
         self.save();
         cx.emit(SessionEvent::ModeChanged);
         cx.notify();
