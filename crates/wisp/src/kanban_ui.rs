@@ -353,8 +353,8 @@ impl Workspace {
                 && !session.is_busy()
                 && ((ticket.stage == Stage::Planning && !session.plan_ready())
                     || (ticket.stage == Stage::InProgress
-                        && Some(session.record.mode.clone())
-                            == harnesses::get(ticket.harness).plan_mode()))
+                        && Some(session.record.setup.mode.clone())
+                            == harnesses::get(ticket.setup.harness).plan_mode()))
             {
                 actions.push((
                     if ticket.stage == Stage::Planning {
@@ -387,8 +387,8 @@ impl Workspace {
                     title: ticket.title.clone(),
                     metadata: format!(
                         "{} · {}",
-                        ticket.harness.label(),
-                        ticket.model.as_deref().unwrap_or("Choose model")
+                        ticket.setup.harness.label(),
+                        ticket.setup.model.as_deref().unwrap_or("Choose model")
                     ),
                     stage: ticket.stage,
                     state,

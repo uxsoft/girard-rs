@@ -15,6 +15,4 @@ pub use agent_core::{
     ToolResult, Usage,
 };
 pub use harness::ClaudeHarness;
-pub use process::{
-    ClaudeProcess, PermissionMode, ProxyEndpoint, SpawnOptions, find_claude_binary,
-};
+pub use process::{ClaudeProcess, PermissionMode, ProxyEndpoint, SpawnOptions, find_claude_binary};

@@ -5,7 +5,7 @@ pub fn migrate(
     projects: &mut [ProjectRecord],
     records: &mut Vec<SessionRecord>,
     tickets: &mut Vec<Ticket>,
-    defaults: SessionDefaults,
+    defaults: AgentSetup,
 ) -> Result<()> {
     if !projects.iter().any(|p| p.master_session_id.is_none()) {
         return Ok(());
@@ -65,23 +65,13 @@ pub fn migrate(
                             }
                         })
                         .unwrap_or_else(|| record.title.clone());
-                    let mut ticket = Ticket::new(
-                        project,
-                        record.title.clone(),
-                        prompt,
-                        SessionDefaults {
-                            effort: record.effort.clone(),
-                            harness: record.harness,
-                            provider: record.provider.clone(),
-                            model: record.model.clone(),
-                            mode: record.mode.clone(),
-                        },
-                    );
-                    if Some(ticket.execution_mode.clone())
-                        == crate::harnesses::get(ticket.harness).plan_mode()
+                    let mut ticket =
+                        Ticket::new(project, record.title.clone(), prompt, record.setup.clone());
+                    if Some(ticket.setup.mode.clone())
+                        == crate::harnesses::get(ticket.setup.harness).plan_mode()
                     {
-                        ticket.execution_mode =
-                            crate::harnesses::get(ticket.harness).default_mode();
+                        ticket.setup.mode =
+                            crate::harnesses::get(ticket.setup.harness).default_mode();
                     }
                     ticket.stage = Stage::InProgress;
                     ticket.session_id = record.id.clone();
@@ -101,7 +91,7 @@ pub fn migrate(
                 record.ticket_stage = Some(Stage::InProgress);
                 record.workflow_blocked = true;
                 record.harness_session_id = None;
-                record.mode = ticket.execution_mode.clone();
+                record.setup.mode = ticket.setup.mode.clone();
             }
             store::save_session(record)?;
         }

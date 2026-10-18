@@ -26,7 +26,7 @@ pub(super) fn render(
     let sid = s.record.id.clone();
     let theme = cx.theme().clone();
     let brand = design::brand(cx);
-    let harness = s.record.harness;
+    let harness = s.record.setup.harness;
     let cwd = s.record.cwd.clone();
     let pending = decision == Decision::Pending;
     let plan = plan_markdown(s, ix, &input);

@@ -5,21 +5,43 @@ fn ticket_effort_initializes_session_and_old_tickets_default() {
         &project,
         "Ticket".into(),
         "Prompt".into(),
-        SessionDefaults {
+        AgentSetup {
             effort: Some("high".into()),
             ..Default::default()
         },
     );
-    let record = SessionRecord::new(&project, ticket.defaults());
-    assert_eq!(record.effort.as_deref(), Some("high"));
+    let record = SessionRecord::new(&project, ticket.setup.clone());
+    assert_eq!(record.setup.effort.as_deref(), Some("high"));
     let mut json = serde_json::to_value(&ticket).unwrap();
     json.as_object_mut().unwrap().remove("effort");
     assert!(
         serde_json::from_value::<Ticket>(json)
             .unwrap()
+            .setup
             .effort
             .is_none()
     );
+}
+
+#[test]
+fn tickets_keep_their_setup_fields_on_disk() {
+    let project = ProjectRecord::new("Project".into(), "/project".into());
+    let setup = AgentSetup {
+        harness: agent_core::HarnessKind::Codex,
+        provider: "chatgpt".into(),
+        model: Some("gpt-5".into()),
+        effort: Some("high".into()),
+        mode: "auto".into(),
+    };
+    let ticket = Ticket::new(&project, "T".into(), "P".into(), setup.clone());
+    let json = serde_json::to_value(&ticket).unwrap();
+    assert_eq!(json["harness"], "codex");
+    assert_eq!(json["provider"], "chatgpt");
+    assert_eq!(json["model"], "gpt-5");
+    assert_eq!(json["effort"], "high");
+    assert_eq!(json["execution_mode"], "auto");
+    assert!(json.get("mode").is_none() && json.get("setup").is_none());
+    assert_eq!(serde_json::from_value::<Ticket>(json).unwrap().setup, setup);
 }
 
 #[test]
@@ -84,7 +106,7 @@ impl Repo {
             &self.project,
             "Build feature".into(),
             "Implement feature".into(),
-            SessionDefaults::default(),
+            AgentSetup::default(),
         )
     }
 }
@@ -97,7 +119,7 @@ fn prepare_and_merge_without_git_state_error_instead_of_panicking() {
         &project,
         "Ticket".into(),
         "Prompt".into(),
-        SessionDefaults::default(),
+        AgentSetup::default(),
     );
     assert!(ticket.base.is_none());
     assert!(prepare(&project, &mut ticket).is_err());
@@ -114,7 +136,7 @@ fn deletion_discards_dirty_worktree_and_branch_but_preserves_master() {
     let mut t = r.ticket();
     prepare(&r.project, &mut t).unwrap();
     let master_head = head(&r.project.path).unwrap();
-    let mut record = SessionRecord::new(&r.project, SessionDefaults::default());
+    let mut record = SessionRecord::new(&r.project, AgentSetup::default());
     record.id = t.session_id.clone();
     store::save_session(&record).unwrap();
     std::fs::write(t.worktree.join(".gitignore"), "ignored\n").unwrap();
@@ -170,7 +192,7 @@ fn deletion_protects_master_and_rejects_unmanaged_resources() {
     r.project.master_session_id = Some(t.session_id.clone());
     assert!(delete_ticket(&r.project, &t).is_err());
     r.project.master_session_id = None;
-    let mut record = SessionRecord::new(&r.project, SessionDefaults::default());
+    let mut record = SessionRecord::new(&r.project, AgentSetup::default());
     record.id = t.session_id.clone();
     record.project_master = true;
     store::save_session(&record).unwrap();
@@ -493,7 +515,7 @@ fn two_tickets_integrate_sequentially_from_the_same_base() {
 #[test]
 fn migration_preserves_history_and_uncommitted_files() {
     let r = Repo::new();
-    let mut old = SessionRecord::new(&r.project, SessionDefaults::default());
+    let mut old = SessionRecord::new(&r.project, AgentSetup::default());
     old.title = "Old task".into();
     old.items.push(ChatItem::User {
         presentation: None,
@@ -501,7 +523,7 @@ fn migration_preserves_history_and_uncommitted_files() {
         attachments: Vec::new(),
     });
     old.harness_session_id = Some("old-resume".into());
-    let recent = SessionRecord::new(&r.project, SessionDefaults::default());
+    let recent = SessionRecord::new(&r.project, AgentSetup::default());
     let master_id = recent.id.clone();
     let old_id = old.id.clone();
     let mut records = vec![old, recent];
@@ -512,7 +534,7 @@ fn migration_preserves_history_and_uncommitted_files() {
         &mut projects,
         &mut records,
         &mut tickets,
-        SessionDefaults::default(),
+        AgentSetup::default(),
     )
     .unwrap();
     assert_eq!(projects[0].master_session_id.as_ref(), Some(&master_id));
@@ -527,7 +549,7 @@ fn migration_preserves_history_and_uncommitted_files() {
         &mut projects,
         &mut records,
         &mut tickets,
-        SessionDefaults::default(),
+        AgentSetup::default(),
     )
     .unwrap();
     assert_eq!(tickets.len(), 1);

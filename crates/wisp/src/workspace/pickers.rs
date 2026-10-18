@@ -7,12 +7,12 @@ impl Workspace {
             return Vec::new();
         };
         let record = &session.read(cx).record;
-        let (harness, started) = (record.harness, record.started());
+        let (harness, started) = (record.setup.harness, record.started());
         let current = ModelKey {
-            provider: record.provider.clone().into(),
-            model: record.model.clone().unwrap_or_default().into(),
+            provider: record.setup.provider.clone().into(),
+            model: record.setup.model.clone().unwrap_or_default().into(),
         };
-        let mode = record.mode.clone();
+        let mode = record.setup.mode.clone();
         let hub = self.hub.read(cx);
         let harnesses: Vec<(HarnessKind, String, bool)> = HarnessKind::ALL
             .into_iter()
@@ -32,7 +32,7 @@ impl Workspace {
             .iter()
             .find(|c| c.provider_id == *current.provider && c.model.id == *current.model)
             .map(|c| c.model.display_name().to_string())
-            .or_else(|| record.model.clone())
+            .or_else(|| record.setup.model.clone())
             .unwrap_or_else(|| "Model".into());
         let modes = harnesses::get(harness).modes();
         let mode_label = modes
@@ -150,10 +150,14 @@ impl Workspace {
             model_button.into_any_element(),
         ];
         if let Some(caps) = hub
-            .effort_capabilities(harness, &record.provider, record.model.as_deref())
+            .effort_capabilities(
+                harness,
+                &record.setup.provider,
+                record.setup.model.as_deref(),
+            )
             .filter(|c| !c.levels.is_empty())
         {
-            let selected = record.effort.clone();
+            let selected = record.setup.effort.clone();
             let label = selected
                 .as_deref()
                 .map(|e| caps.label(e))

@@ -95,11 +95,7 @@ pub struct SessionSummary {
     title: String,
     updated_at: chrono::DateTime<Utc>,
     ticket_stage: Option<crate::kanban::Stage>,
-    harness: agent_core::HarnessKind,
-    provider: String,
-    model: Option<String>,
-    mode: String,
-    effort: Option<String>,
+    setup: crate::store::AgentSetup,
     project_id: Option<String>,
     project_master: bool,
     assistant_id: Option<String>,
@@ -300,11 +296,7 @@ impl Session {
             title: r.title.clone(),
             updated_at: r.updated_at,
             ticket_stage: r.ticket_stage,
-            harness: r.harness,
-            provider: r.provider.clone(),
-            model: r.model.clone(),
-            mode: r.mode.clone(),
-            effort: r.effort.clone(),
+            setup: r.setup.clone(),
             project_id: r.project_id.clone(),
             project_master: r.project_master,
             assistant_id: r.assistant_id.clone(),
@@ -340,7 +332,7 @@ impl Session {
         match &self.process {
             Some(p) if p.request_context_usage() => self.context = ContextState::Loading,
             Some(_) => {}
-            None if self.record.harness == agent_core::HarnessKind::ClaudeCode => {
+            None if self.record.setup.harness == agent_core::HarnessKind::ClaudeCode => {
                 self.context = ContextState::Unavailable
             }
             None => {}
@@ -527,7 +519,7 @@ impl Session {
     // MARK: Commands
 
     fn harness_label(&self) -> &'static str {
-        self.record.harness.label()
+        self.record.setup.harness.label()
     }
 
     /// Sends `text`, or queues it while the agent is working.

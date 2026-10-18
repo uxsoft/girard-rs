@@ -987,7 +987,7 @@ impl Workspace {
                 if s.record.project_master {
                     Icon::new(Lucide::House)
                 } else {
-                    harness_icon(s.record.harness)
+                    harness_icon(s.record.setup.harness)
                 }
                 .size(px(design::ROW_ICON))
                 .flex_shrink_0(),

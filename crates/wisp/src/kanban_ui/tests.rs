@@ -16,7 +16,7 @@ fn kanban_ui_preview() {
     let _data = store::TestDataDir::new(temp.path().join("data"));
     let mut project = ProjectRecord::new("Wisp".into(), temp.path().into());
     project.target_branch = Some("main".into());
-    let mut master = SessionRecord::new(&project, SessionDefaults::default());
+    let mut master = SessionRecord::new(&project, AgentSetup::default());
     master.project_master = true;
     master.title = "Master".into();
     project.master_session_id = Some(master.id.clone());
@@ -34,7 +34,7 @@ fn kanban_ui_preview() {
             &project,
             title.into(),
             "Explore the current behavior and prepare a plan for this change.".into(),
-            SessionDefaults {
+            AgentSetup {
                 effort: None,
                 harness: HarnessKind::Codex,
                 provider: "chatgpt".into(),
@@ -46,7 +46,7 @@ fn kanban_ui_preview() {
         if stage != Stage::Todo {
             ticket.prepared = true;
             ticket.initial_sent = true;
-            let mut r = SessionRecord::new(&project, ticket.defaults());
+            let mut r = SessionRecord::new(&project, ticket.setup.clone());
             r.id = ticket.session_id.clone();
             r.title = ticket.title.clone();
             r.ticket_stage = Some(stage);
@@ -71,14 +71,14 @@ fn kanban_ui_preview() {
                 &project,
                 format!("Benchmark ticket {index}: a longer title to exercise wrapping"),
                 "Plan this task".into(),
-                SessionDefaults::default(),
+                AgentSetup::default(),
             );
             if std::env::var("WISP_KANBAN_BENCH").as_deref() == Ok("distributed") {
                 ticket.stage = Stage::ALL[index % Stage::ALL.len()];
                 if ticket.stage != Stage::Todo {
                     ticket.prepared = true;
                     ticket.initial_sent = true;
-                    let mut record = SessionRecord::new(&project, ticket.defaults());
+                    let mut record = SessionRecord::new(&project, ticket.setup.clone());
                     record.id = ticket.session_id.clone();
                     record.title = ticket.title.clone();
                     record.ticket_stage = Some(ticket.stage);
@@ -759,11 +759,11 @@ fn kanban_ui_preview() {
                         ("Clarify keyboard behavior for very long ticket titles", true, false),
                         ("Prepare the ticket worktree", false, true),
                     ] {
-                        let mut ticket = Ticket::new(&project, title.into(), "Preview".into(), SessionDefaults::default());
+                        let mut ticket = Ticket::new(&project, title.into(), "Preview".into(), AgentSetup::default());
                         ticket.stage = Stage::Planning;
                         ticket.prepared = true;
                         ticket.initial_sent = true;
-                        let mut record = SessionRecord::new(&project, ticket.defaults());
+                        let mut record = SessionRecord::new(&project, ticket.setup.clone());
                         record.id = ticket.session_id.clone();
                         record.title = title.into();
                         record.ticket_stage = Some(Stage::Planning);

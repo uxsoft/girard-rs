@@ -13,16 +13,17 @@ impl Workspace {
         if session.read(cx).read_only() {
             return Err("This session is locked. Open Kanban to continue its workflow.".into());
         }
-        if r.model.is_none() {
+        if r.setup.model.is_none() {
             return Err(match self.hub.read(cx).connected_count() {
                 0 => "Connect a provider in Settings → Providers first.".to_string(),
-                _ => format!("Pick a model {} can use.", r.harness.label()),
+                _ => format!("Pick a model {} can use.", r.setup.harness.label()),
             });
         }
-        let mut ctx =
-            self.hub
-                .read(cx)
-                .spawn_context(r.harness, &r.provider, r.model.as_deref())?;
+        let mut ctx = self.hub.read(cx).spawn_context(
+            r.setup.harness,
+            &r.setup.provider,
+            r.setup.model.as_deref(),
+        )?;
         if let Some(id) = &r.assistant_id {
             let assistant = self
                 .assistants
@@ -341,7 +342,7 @@ impl Workspace {
         {
             format!("Message {name}")
         } else {
-            format!("Ask {}", r.harness.label())
+            format!("Ask {}", r.setup.harness.label())
         };
         format!("{lead}…  {COMPOSER_HINT}")
     }
@@ -492,7 +493,7 @@ impl Workspace {
     ) {
         match name {
             "plan" => {
-                let harness = session.read(cx).record.harness;
+                let harness = session.read(cx).record.setup.harness;
                 let Some(plan) = harnesses::get(harness).plan_mode() else {
                     window.push_notification(format!("{} has no plan mode.", harness.label()), cx);
                     return;
@@ -509,7 +510,7 @@ impl Workspace {
             "model" => {
                 let (harness, provider) = {
                     let r = &session.read(cx).record;
-                    (r.harness, r.provider.clone())
+                    (r.setup.harness, r.setup.provider.clone())
                 };
                 let models = self.hub.read(cx).models_for(harness);
                 let choices = || {

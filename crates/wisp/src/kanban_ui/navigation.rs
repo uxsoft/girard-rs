@@ -73,7 +73,7 @@ impl Workspace {
     /// The settings a new ticket starts with: those of the last ticket created
     /// while still available, else the workspace defaults; never plan mode
     /// since planning always starts there anyway.
-    pub(in crate::workspace) fn new_ticket_defaults(&self, cx: &App) -> SessionDefaults {
+    pub(in crate::workspace) fn new_ticket_defaults(&self, cx: &App) -> AgentSetup {
         if let Some(last) = &self.settings.last_ticket {
             let hub = self.hub.read(cx);
             let h = harnesses::get(last.harness);
@@ -98,7 +98,7 @@ impl Workspace {
                     .effort
                     .clone()
                     .filter(|e| caps.as_ref().is_some_and(|c| c.supports(e)));
-                return SessionDefaults {
+                return AgentSetup {
                     effort,
                     harness: last.harness,
                     provider,
@@ -168,7 +168,7 @@ impl Workspace {
                     return;
                 }
                 if !editing {
-                    this.settings.last_ticket = Some(saved.0.defaults().into());
+                    this.settings.last_ticket = Some(saved.0.setup.clone());
                     this.save_settings();
                 }
                 if let Some(t) = this

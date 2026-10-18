@@ -55,7 +55,7 @@ impl Render for Session {
                 .text_color(cx.theme().muted_foreground)
                 .child(format!(
                     "Describe a task and {} will work on it in this folder.",
-                    self.record.harness.label()
+                    self.record.setup.harness.label()
                 ))
                 .child(
                     div()
