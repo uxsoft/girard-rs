@@ -315,7 +315,7 @@ where
 {
     async_stream::stream! {
         let mut state = StreamState::default();
-        let mut lines = crate::sse::Lines::default();
+        let mut lines = agent_core::sse::Lines::default();
         let mut done = false;
         futures::pin_mut!(input);
         while let Some(chunk) = input.next().await {

@@ -233,8 +233,13 @@ impl RpcClient {
         });
     }
 
+    /// Sends a notification; `Value::Null` sends it without `params`.
     pub fn notify(&self, method: &str, params: Value) {
-        self.send(json!({"jsonrpc": "2.0", "method": method, "params": params}));
+        let mut msg = json!({"jsonrpc": "2.0", "method": method});
+        if !params.is_null() {
+            msg["params"] = params;
+        }
+        self.send(msg);
     }
 
     pub fn respond(&self, id: Value, result: Value) {
@@ -243,6 +248,14 @@ impl RpcClient {
 
     pub fn respond_error(&self, id: Value, code: i64, message: &str) {
         self.send(json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}));
+    }
+
+    /// Whether the process has stopped talking: requests fail from now on.
+    pub fn is_closed(&self) -> bool {
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .closed
     }
 
     pub fn kill(&self) {
