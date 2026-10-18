@@ -430,15 +430,30 @@ pub fn save_image(image: &ImageData) -> Result<SavedImage> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(image.data.trim())
         .context("Image isn't valid base64")?;
-    let ext = match image.media_type.as_str() {
+    save_image_bytes(&bytes, image_ext(&image.media_type))
+}
+
+/// The file extension images of MIME type `media_type` are saved with.
+fn image_ext(media_type: &str) -> &'static str {
+    match media_type {
         "image/jpeg" | "image/jpg" => "jpg",
         "image/gif" => "gif",
         "image/webp" => "webp",
         "image/svg+xml" => "svg",
         "image/bmp" => "bmp",
         _ => "png",
-    };
-    save_image_bytes(&bytes, ext)
+    }
+}
+
+/// The MIME type of an image saved with extension `ext`, as sent to models
+/// (which take PNG, JPEG, GIF and WebP).
+fn image_media_type(ext: &str) -> &'static str {
+    match ext.to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        _ => "image/png",
+    }
 }
 
 /// Saves `bytes` under [`images_dir`] with extension `ext`, named by their
@@ -488,21 +503,10 @@ impl SavedAttachment {
     pub fn to_agent(&self) -> agent_core::Attachment {
         match self {
             Self::Image(image) => {
-                let ext = image
-                    .path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                let media_type = match ext.as_str() {
-                    "jpg" | "jpeg" => "image/jpeg",
-                    "gif" => "image/gif",
-                    "webp" => "image/webp",
-                    _ => "image/png",
-                };
+                let ext = image.path.extension().and_then(|e| e.to_str());
                 agent_core::Attachment::Image {
                     path: image.path.clone(),
-                    media_type: media_type.into(),
+                    media_type: image_media_type(ext.unwrap_or_default()).into(),
                 }
             }
             Self::File { path } => agent_core::Attachment::File { path: path.clone() },
