@@ -10,7 +10,7 @@ impl Workspace {
         let Some(id) = self
             .active
             .as_ref()
-            .map(|s| s.read(cx).record.provider.clone())
+            .map(|s| s.read(cx).record.setup.provider.clone())
         else {
             return;
         };
@@ -42,15 +42,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let record = &self.active.as_ref()?.read(cx).record;
-        let id = record.provider.clone();
+        let id = record.setup.provider.clone();
         let hub = self.hub.read(cx);
         let provider = hub.providers().iter().find(|p| p.id() == id)?.clone();
         let model = hub
-            .models_for(record.harness)
+            .models_for(record.setup.harness)
             .iter()
-            .find(|c| c.provider_id == id && Some(&c.model.id) == record.model.as_ref())
+            .find(|c| c.provider_id == id && Some(&c.model.id) == record.setup.model.as_ref())
             .map(|c| c.model.display_name().to_string())
-            .or_else(|| record.model.clone())
+            .or_else(|| record.setup.model.clone())
             .unwrap_or_else(|| "Default model".into());
         let connected = hub.connection(&id).is_some();
         let entry = hub.usage(&id).cloned().unwrap_or_default();

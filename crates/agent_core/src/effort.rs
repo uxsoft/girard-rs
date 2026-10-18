@@ -63,19 +63,13 @@ impl ModelInfo {
         {
             return Some(EffortCapabilities::default());
         }
-        caps.levels.retain(|l| match harness {
-            HarnessKind::ClaudeCode => {
-                matches!(l.id.as_str(), "low" | "medium" | "high" | "xhigh" | "max")
-            }
-            HarnessKind::Codex | HarnessKind::CopilotCli => matches!(
-                l.id.as_str(),
-                "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
-            ),
-        });
+        let spec = harness.spec();
+        caps.levels
+            .retain(|l| spec.effort_levels.contains(&l.id.as_str()));
         if caps.default.as_deref().is_some_and(|d| !caps.supports(d)) {
             caps.default = None;
         }
-        if harness != HarnessKind::ClaudeCode && caps.default.is_none() {
+        if spec.effort_needs_default && caps.default.is_none() {
             return Some(EffortCapabilities::default());
         }
         Some(caps)

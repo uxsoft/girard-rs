@@ -11,9 +11,9 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::{
+    local_server::{DECISION_TIMEOUT, McpCall, McpChange},
     mcp::{McpDraft, McpFile, McpKind, McpServerConfig, validate_file},
     mcp_card::{FieldChange, McpAction, McpRequestView},
-    peers::{DECISION_TIMEOUT, McpCall, McpChange},
 };
 
 /// What a peer call answers: now, or once the user or a probe has.

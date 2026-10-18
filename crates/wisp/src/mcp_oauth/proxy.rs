@@ -1,6 +1,6 @@
 //! Forwards harnesses' requests to OAuth MCP servers, adding the signed-in
 //! user's access token, so harnesses never hold it and it can be refreshed
-//! while a session runs. Served by [`crate::peers::PeerServer`] at
+//! while a session runs. Served by [`crate::local_server::LocalServer`] at
 //! `/oauth-mcp/{key}`, behind its bearer secret.
 
 use std::collections::HashMap;

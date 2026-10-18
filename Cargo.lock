@@ -1199,8 +1199,9 @@ dependencies = [
  "agent_core",
  "anyhow",
  "copilot_auth",
- "copilot_proxy",
  "futures",
+ "gateway",
+ "providers",
  "serde",
  "serde_json",
  "tokio",
@@ -1295,8 +1296,9 @@ dependencies = [
  "agent_core",
  "anyhow",
  "copilot_auth",
- "copilot_proxy",
  "futures",
+ "gateway",
+ "providers",
  "serde_json",
  "tokio",
  "tracing",
@@ -1441,6 +1443,7 @@ dependencies = [
 name = "copilot_auth"
 version = "0.1.0"
 dependencies = [
+ "agent_core",
  "anyhow",
  "reqwest",
  "secrets",
@@ -1462,25 +1465,6 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
-]
-
-[[package]]
-name = "copilot_proxy"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-stream",
- "axum",
- "bytes",
- "copilot_auth",
- "futures",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "uuid",
 ]
 
 [[package]]
@@ -2678,6 +2662,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "gateway"
+version = "0.1.0"
+dependencies = [
+ "agent_core",
+ "anyhow",
+ "async-stream",
+ "axum",
+ "bytes",
+ "futures",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3535,6 +3538,7 @@ checksum = "d337c9acf058238e45ce0570d8a5958439242889492f91ae2d8e324211a61ccd"
 [[package]]
 name = "gpui_web"
 version = "0.1.0"
+source = "git+https://github.com/uxsoft/gpui-web#ebd847507ebc2c7c17fd72295ead0c70e94147b4"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -3543,7 +3547,6 @@ dependencies = [
  "core-video",
  "futures",
  "glow",
- "gpui-kit",
  "gpui-pre",
  "image",
  "khronos-egl",
@@ -3556,7 +3559,6 @@ dependencies = [
  "raw-window-handle",
  "serde_json",
  "tracing",
- "tracing-subscriber",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
@@ -6396,9 +6398,9 @@ dependencies = [
  "codex_harness",
  "copilot_auth",
  "copilot_harness",
- "copilot_proxy",
  "dirs 6.0.0",
  "futures",
+ "gateway",
  "reqwest",
  "secrets",
  "serde",
@@ -10507,9 +10509,9 @@ dependencies = [
  "codex_harness",
  "copilot_auth",
  "copilot_harness",
- "copilot_proxy",
  "dirs 6.0.0",
  "futures",
+ "gateway",
  "gpui-component",
  "gpui-kit",
  "gpui-pre-wgpu",

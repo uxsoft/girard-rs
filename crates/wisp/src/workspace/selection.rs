@@ -4,7 +4,7 @@ impl Workspace {
     /// Stops the sessions using provider `id`, which was signed out of.
     pub(super) fn provider_disconnected(&mut self, id: &str, cx: &mut Context<Self>) {
         for s in &self.sessions {
-            if s.read(cx).record.provider == id && s.read(cx).has_process() {
+            if s.read(cx).record.setup.provider == id && s.read(cx).has_process() {
                 s.update(cx, |s, cx| s.stop(cx));
             }
         }
@@ -15,7 +15,7 @@ impl Workspace {
     /// The harness of the active session, or the one new sessions get.
     pub(super) fn active_harness(&self, cx: &App) -> HarnessKind {
         match &self.active {
-            Some(s) => s.read(cx).record.harness,
+            Some(s) => s.read(cx).record.setup.harness,
             None => self.default_harness(cx),
         }
     }
@@ -44,7 +44,7 @@ impl Workspace {
 
     /// Harness, model and mode for a new session: the last ones used, when
     /// still available.
-    pub(super) fn defaults(&self, cx: &App) -> SessionDefaults {
+    pub(super) fn defaults(&self, cx: &App) -> AgentSetup {
         let harness = self.default_harness(cx);
         let choice = self.hub.read(cx).default_choice(
             harness,
@@ -61,7 +61,7 @@ impl Workspace {
                 None,
             ),
         };
-        SessionDefaults {
+        AgentSetup {
             effort: None,
             harness,
             provider,
@@ -77,7 +77,11 @@ impl Workspace {
         };
         let (harness, provider, missing) = {
             let r = &session.read(cx).record;
-            (r.harness, r.provider.clone(), r.model.is_none())
+            (
+                r.setup.harness,
+                r.setup.provider.clone(),
+                r.setup.model.is_none(),
+            )
         };
         if !missing {
             return;
@@ -100,7 +104,7 @@ impl Workspace {
         if let Some(session) = self.active.clone() {
             let (started, provider, model) = {
                 let r = &session.read(cx).record;
-                (r.started(), r.provider.clone(), r.model.clone())
+                (r.started(), r.setup.provider.clone(), r.setup.model.clone())
             };
             if !started {
                 let mode = self.mode_for(kind);
@@ -143,9 +147,9 @@ impl Workspace {
             .tickets
             .iter_mut()
             .find(|t| t.session_id == r.id)
-            && ticket.effort != r.effort
+            && ticket.setup.effort != r.setup.effort
         {
-            ticket.effort = r.effort.clone();
+            ticket.setup.effort = r.setup.effort.clone();
             if let Err(e) = ticket.save() {
                 tracing::warn!("Could not save ticket effort: {e:#}");
             }
@@ -155,13 +159,15 @@ impl Workspace {
     pub(super) fn revalidate_efforts(&mut self, cx: &mut Context<Self>) {
         for session in self.sessions.clone() {
             let r = &session.read(cx).record;
-            if r.effort.is_none() || !self.hub.read(cx).provider_connected(&r.provider) {
+            if r.setup.effort.is_none() || !self.hub.read(cx).provider_connected(&r.setup.provider)
+            {
                 continue;
             }
-            let caps =
-                self.hub
-                    .read(cx)
-                    .effort_capabilities(r.harness, &r.provider, r.model.as_deref());
+            let caps = self.hub.read(cx).effort_capabilities(
+                r.setup.harness,
+                &r.setup.provider,
+                r.setup.model.as_deref(),
+            );
             // Missing discovery data can be transient; validate known capabilities only.
             if let Some(caps) = caps {
                 session.update(cx, |s, cx| s.revalidate_effort(Some(&caps), cx));
@@ -172,10 +178,11 @@ impl Workspace {
     pub(super) fn revalidate_active_effort(&mut self, cx: &mut Context<Self>) {
         if let Some(session) = self.active.clone() {
             let r = &session.read(cx).record;
-            let caps =
-                self.hub
-                    .read(cx)
-                    .effort_capabilities(r.harness, &r.provider, r.model.as_deref());
+            let caps = self.hub.read(cx).effort_capabilities(
+                r.setup.harness,
+                &r.setup.provider,
+                r.setup.model.as_deref(),
+            );
             session.update(cx, |s, cx| s.revalidate_effort(caps.as_ref(), cx));
         }
     }
@@ -183,10 +190,11 @@ impl Workspace {
     pub(super) fn apply_effort(&mut self, effort: Option<String>, cx: &mut Context<Self>) {
         if let Some(session) = self.active.clone() {
             let r = &session.read(cx).record;
-            let caps =
-                self.hub
-                    .read(cx)
-                    .effort_capabilities(r.harness, &r.provider, r.model.as_deref());
+            let caps = self.hub.read(cx).effort_capabilities(
+                r.setup.harness,
+                &r.setup.provider,
+                r.setup.model.as_deref(),
+            );
             if effort
                 .as_deref()
                 .is_some_and(|e| !caps.as_ref().is_some_and(|c| c.supports(e)))

@@ -2,7 +2,7 @@ use gpui_kit::component::{accordion::Accordion, switch::Switch};
 
 use super::*;
 use crate::{
-    peers::{SEARCH_GROUP, TOOL_GROUPS, tool_description},
+    local_server::{SEARCH_GROUP, TOOL_GROUPS},
     wisp_tools,
 };
 
@@ -76,7 +76,8 @@ impl SettingsDialog {
                             item.child(self.render_search_settings(theme, cx))
                         })
                         .child(v_flex().gap_2().children(group.tools.iter().map(|tool| {
-                            let tool = *tool;
+                            let description = tool.description;
+                            let tool = tool.name;
                             let tool_on = wisp_tools::enabled(tool, cx);
                             h_flex()
                                 .gap_3()
@@ -100,7 +101,7 @@ impl SettingsDialog {
                                             div()
                                                 .text_xs()
                                                 .text_color(theme.muted_foreground)
-                                                .child(tool_description(tool)),
+                                                .child(description),
                                         ),
                                 )
                                 .child(

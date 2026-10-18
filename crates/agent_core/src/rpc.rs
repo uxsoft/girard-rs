@@ -11,8 +11,10 @@ use std::{
     },
 };
 
+use crate::{AgentProcess, Attachment, Event, PermissionDecision};
 use anyhow::{Context as _, Result, anyhow};
 use serde_json::{Value, json};
+
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, Command},
@@ -233,8 +235,13 @@ impl RpcClient {
         });
     }
 
+    /// Sends a notification; `Value::Null` sends it without `params`.
     pub fn notify(&self, method: &str, params: Value) {
-        self.send(json!({"jsonrpc": "2.0", "method": method, "params": params}));
+        let mut msg = json!({"jsonrpc": "2.0", "method": method});
+        if !params.is_null() {
+            msg["params"] = params;
+        }
+        self.send(msg);
     }
 
     pub fn respond(&self, id: Value, result: Value) {
@@ -243,6 +250,14 @@ impl RpcClient {
 
     pub fn respond_error(&self, id: Value, code: i64, message: &str) {
         self.send(json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}));
+    }
+
+    /// Whether the process has stopped talking: requests fail from now on.
+    pub fn is_closed(&self) -> bool {
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .closed
     }
 
     pub fn kill(&self) {
@@ -260,6 +275,144 @@ impl RpcClient {
 impl Drop for RpcClient {
     fn drop(&mut self) {
         self.kill();
+    }
+}
+
+/// What a session asks a running harness to do: the [`AgentProcess`] calls,
+/// for a driver task to carry out.
+#[derive(Debug)]
+pub enum ProcessCommand {
+    Send(String, Vec<Attachment>),
+    Steer(String, Vec<Attachment>),
+    Permission(String, PermissionDecision),
+    Interrupt,
+    Mode(String),
+    Model(String),
+    /// The session's effort and the model's default.
+    Effort(Option<String>, Option<String>),
+}
+
+/// An [`AgentProcess`] that hands every call to a driver task (see
+/// [`drive`]) as a [`ProcessCommand`]. Dropping it kills the process.
+pub struct ChannelProcess<C> {
+    rpc: Arc<RpcClient>,
+    commands: mpsc::UnboundedSender<C>,
+    steers: bool,
+    sets_effort: bool,
+}
+
+impl<C: From<ProcessCommand> + Send> ChannelProcess<C> {
+    pub fn new(rpc: Arc<RpcClient>, commands: mpsc::UnboundedSender<C>) -> Self {
+        Self {
+            rpc,
+            commands,
+            steers: false,
+            sets_effort: false,
+        }
+    }
+
+    /// The driver adds messages to a running turn ([`ProcessCommand::Steer`]).
+    pub fn steering(mut self) -> Self {
+        self.steers = true;
+        self
+    }
+
+    /// The driver changes effort in place ([`ProcessCommand::Effort`]).
+    pub fn setting_effort(mut self) -> Self {
+        self.sets_effort = true;
+        self
+    }
+
+    fn send(&self, cmd: ProcessCommand) {
+        let _ = self.commands.send(cmd.into());
+    }
+}
+
+impl<C: From<ProcessCommand> + Send> AgentProcess for ChannelProcess<C> {
+    fn send_user_message(&self, text: &str, attachments: &[Attachment]) {
+        self.send(ProcessCommand::Send(text.into(), attachments.to_vec()));
+    }
+
+    fn steer(&self, text: &str, attachments: &[Attachment]) -> bool {
+        if self.steers {
+            self.send(ProcessCommand::Steer(text.into(), attachments.to_vec()));
+        }
+        self.steers
+    }
+
+    fn respond_permission(&self, request_id: &str, decision: PermissionDecision) {
+        self.send(ProcessCommand::Permission(request_id.into(), decision));
+    }
+
+    fn interrupt(&self) {
+        self.send(ProcessCommand::Interrupt);
+    }
+
+    fn set_mode(&self, mode: &str) {
+        self.send(ProcessCommand::Mode(mode.into()));
+    }
+
+    fn set_model(&self, model: &str) -> bool {
+        self.send(ProcessCommand::Model(model.into()));
+        true
+    }
+
+    fn set_effort(&self, effort: Option<&str>, default: Option<&str>) -> bool {
+        if self.sets_effort {
+            self.send(ProcessCommand::Effort(
+                effort.map(str::to_string),
+                default.map(str::to_string),
+            ));
+        }
+        self.sets_effort
+    }
+
+    fn kill(&self) {
+        self.rpc.kill();
+    }
+}
+
+impl<C> Drop for ChannelProcess<C> {
+    fn drop(&mut self) {
+        self.rpc.kill();
+    }
+}
+
+/// A harness's protocol state: translates the agent's messages into
+/// [`Event`]s and carries out the session's commands. Run by [`drive`].
+pub trait Driver: Send {
+    type Command: Send;
+    fn emit(&self, event: Event);
+    /// A notification or request from the agent.
+    fn handle(&mut self, msg: Incoming);
+    fn command(&mut self, cmd: Self::Command) -> impl Future<Output = ()> + Send;
+}
+
+/// Feeds `driver` the agent's messages and the session's commands until the
+/// process exits, then reports its stderr and exit.
+pub async fn drive<D: Driver>(
+    mut driver: D,
+    mut incoming: mpsc::UnboundedReceiver<Incoming>,
+    mut commands: mpsc::UnboundedReceiver<D::Command>,
+) {
+    loop {
+        tokio::select! {
+            msg = incoming.recv() => match msg {
+                Some(Incoming::Closed { code, stderr }) => {
+                    for line in stderr.lines().filter(|l| !l.trim().is_empty()) {
+                        driver.emit(Event::Stderr(line.to_string()));
+                    }
+                    driver.emit(Event::Exited { code });
+                    return;
+                }
+                None => {
+                    driver.emit(Event::Exited { code: None });
+                    return;
+                }
+                Some(msg) => driver.handle(msg),
+            },
+            Some(cmd) = commands.recv() => driver.command(cmd).await,
+        }
     }
 }
 

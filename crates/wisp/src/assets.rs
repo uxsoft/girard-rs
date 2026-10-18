@@ -55,12 +55,8 @@ brand_icons! {
 /// Substrings of a model id (or an OpenRouter-style `vendor/` prefix) and
 /// whose logo they mean, most specific first.
 const MODEL_BRANDS: &[(&str, BrandIcon)] = &[
-    ("claude", BrandIcon::Claude),
+    // Claude models are recognised by `agent_core::models::claude_family`.
     ("anthropic", BrandIcon::Claude),
-    // Claude Code's aliases: sonnet, opus, haiku, opusplan.
-    ("sonnet", BrandIcon::Claude),
-    ("opus", BrandIcon::Claude),
-    ("haiku", BrandIcon::Claude),
     ("gemma", BrandIcon::Gemma),
     ("gemini", BrandIcon::Gemini),
     ("google", BrandIcon::Gemini),
@@ -103,6 +99,9 @@ impl BrandIcon {
         let name = id.rsplit('/').next().unwrap_or(&id);
         if name.starts_with('o') && name[1..].starts_with(|c: char| c.is_ascii_digit()) {
             return Some(Self::OpenAi);
+        }
+        if agent_core::models::claude_family(&id).is_some() {
+            return Some(Self::Claude);
         }
         MODEL_BRANDS
             .iter()

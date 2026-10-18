@@ -93,19 +93,15 @@ impl BoardOrder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{ProjectRecord, SessionDefaults};
+    use crate::store::{AgentSetup, ProjectRecord};
 
     fn tickets() -> (ProjectRecord, Vec<Ticket>) {
         let project = ProjectRecord::new("Board".into(), "/unused".into());
         let tickets = ["a", "b", "c"]
             .into_iter()
             .map(|id| {
-                let mut ticket = Ticket::new(
-                    &project,
-                    id.into(),
-                    String::new(),
-                    SessionDefaults::default(),
-                );
+                let mut ticket =
+                    Ticket::new(&project, id.into(), String::new(), AgentSetup::default());
                 ticket.id = id.into();
                 ticket
             })

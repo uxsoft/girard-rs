@@ -17,4 +17,5 @@ uuid.workspace = true
 [dev-dependencies]
 tracing-subscriber.workspace = true
 copilot_auth.workspace = true
-copilot_proxy.workspace = true
+gateway.workspace = true
+providers.workspace = true

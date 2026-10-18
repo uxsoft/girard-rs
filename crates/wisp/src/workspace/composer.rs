@@ -13,16 +13,17 @@ impl Workspace {
         if session.read(cx).read_only() {
             return Err("This session is locked. Open Kanban to continue its workflow.".into());
         }
-        if r.model.is_none() {
+        if r.setup.model.is_none() {
             return Err(match self.hub.read(cx).connected_count() {
                 0 => "Connect a provider in Settings → Providers first.".to_string(),
-                _ => format!("Pick a model {} can use.", r.harness.label()),
+                _ => format!("Pick a model {} can use.", r.setup.harness.label()),
             });
         }
-        let mut ctx =
-            self.hub
-                .read(cx)
-                .spawn_context(r.harness, &r.provider, r.model.as_deref())?;
+        let mut ctx = self.hub.read(cx).spawn_context(
+            r.setup.harness,
+            &r.setup.provider,
+            r.setup.model.as_deref(),
+        )?;
         if let Some(id) = &r.assistant_id {
             let assistant = self
                 .assistants
@@ -58,9 +59,11 @@ impl Workspace {
             (ctx.mcp_servers, ctx.mcp_skipped) = self.mcp.read(cx).resolved();
         }
         let scope = if r.assistant_id.is_some() {
-            Some(crate::peers::Scope::Assistants)
+            Some(crate::local_server::Scope::Assistants)
         } else {
-            r.project_id.as_ref().map(|_| crate::peers::Scope::Project)
+            r.project_id
+                .as_ref()
+                .map(|_| crate::local_server::Scope::Project)
         };
         if let Some(scope) = scope
             && crate::wisp_tools::any_enabled(scope, cx)
@@ -70,20 +73,20 @@ impl Workspace {
         }
         // Chrome DevTools in the canvas browser of the session's scope.
         if scope.is_some()
-            && crate::wisp_tools::enabled(crate::peers::BROWSER_GROUP, cx)
+            && crate::wisp_tools::enabled(crate::local_server::BROWSER_GROUP, cx)
             && let Some(peers) = &self.peers
             && let Some(npx) = crate::canvas::browser::npx()
         {
             ctx.mcp_servers.push(peers.browser_mcp_server(&r.id, &npx));
         }
-        if r.ticket_stage == Some(crate::kanban::Stage::Planning) {
+        if r.ticket == Some(crate::session::TicketPhase::Planning) {
             ctx.agent_context = Some(crate::kanban::PLAN_INSTRUCTIONS.into());
-        } else if r.ticket_stage == Some(crate::kanban::Stage::Merge) {
+        } else if r.ticket == Some(crate::session::TicketPhase::Merging) {
             ctx.agent_context = Some(crate::kanban::MERGE_INSTRUCTIONS.into());
         }
         ctx.agent_context =
             crate::skills::with_context(ctx.agent_context, &crate::skills::context(cx));
-        if r.ticket_stage.is_some() && r.harness_session_id.is_none() && !r.items.is_empty() {
+        if r.ticket.is_some() && r.harness_session_id.is_none() && !r.items.is_empty() {
             let history = r
                 .items
                 .iter()
@@ -251,12 +254,12 @@ impl Workspace {
                                     Some(store::ChatPresentation::SessionMessage { from }) => {
                                         format!(
                                             "From {from}: {}",
-                                            crate::peers::message_body(&text.text)
+                                            crate::local_server::message_body(&text.text)
                                         )
                                     }
                                     Some(store::ChatPresentation::WakeupCall) => format!(
                                         "Wake-up call: {}",
-                                        crate::peers::message_body(&text.text)
+                                        crate::local_server::message_body(&text.text)
                                     ),
                                     _ => text.text.clone(),
                                 },
@@ -330,7 +333,7 @@ impl Workspace {
             return COMPOSER_HINT.into();
         };
         let r = &session.read(cx).record;
-        let lead = if r.ticket_stage == Some(crate::kanban::Stage::Planning) {
+        let lead = if r.ticket == Some(crate::session::TicketPhase::Planning) {
             "Answer or refine the plan".to_string()
         } else if let Some(name) = r
             .assistant_id
@@ -341,7 +344,7 @@ impl Workspace {
         {
             format!("Message {name}")
         } else {
-            format!("Ask {}", r.harness.label())
+            format!("Ask {}", r.setup.harness.label())
         };
         format!("{lead}…  {COMPOSER_HINT}")
     }
@@ -492,7 +495,7 @@ impl Workspace {
     ) {
         match name {
             "plan" => {
-                let harness = session.read(cx).record.harness;
+                let harness = session.read(cx).record.setup.harness;
                 let Some(plan) = harnesses::get(harness).plan_mode() else {
                     window.push_notification(format!("{} has no plan mode.", harness.label()), cx);
                     return;
@@ -509,7 +512,7 @@ impl Workspace {
             "model" => {
                 let (harness, provider) = {
                     let r = &session.read(cx).record;
-                    (r.harness, r.provider.clone())
+                    (r.setup.harness, r.setup.provider.clone())
                 };
                 let models = self.hub.read(cx).models_for(harness);
                 let choices = || {

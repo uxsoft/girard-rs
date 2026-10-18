@@ -19,12 +19,9 @@ impl Workspace {
             if let Some(id) = &r.assistant_id {
                 self.pending_assistant_defaults.insert(
                     id.clone(),
-                    SessionDefaults {
+                    AgentSetup {
                         effort: None,
-                        harness: r.harness,
-                        provider: r.provider.clone(),
-                        model: r.model.clone(),
-                        mode: r.mode.clone(),
+                        ..r.setup.clone()
                     },
                 );
             }
@@ -41,10 +38,7 @@ impl Workspace {
                     return None;
                 }
                 let mut config = assistant.snapshot.as_ref()?.config.clone();
-                config.harness = defaults.harness;
-                config.provider = Some(defaults.provider.clone());
-                config.model = defaults.model.clone();
-                config.mode = Some(defaults.mode.clone());
+                config.remember(defaults);
                 let original =
                     std::fs::read_to_string(assistant.record.path.join("assistant.json")).ok()?;
                 Some((id.clone(), config, original))
@@ -92,12 +86,7 @@ impl Workspace {
                 mcp_revision,
                 self.mcp.read(cx).revision(),
             );
-            let Some(session) = self
-                .sessions
-                .iter()
-                .find(|s| s.read(cx).id() == assistant.session_id)
-                .cloned()
-            else {
+            let Some(session) = self.session_by_id(&assistant.session_id, cx) else {
                 continue;
             };
             if !syncing && !busy && self.assistant_revisions.get(&assistant.id) != Some(&revision) {
@@ -105,22 +94,13 @@ impl Workspace {
                     .insert(assistant.id.clone(), revision);
                 session.update(cx, |s, cx| {
                     let config = &snapshot.config;
-                    if s.record.harness != config.harness {
+                    let mut setup = s.record.setup.clone();
+                    if config.apply(&mut setup) {
                         // Different CLIs cannot share a harness conversation ID.
                         s.stop(cx);
                         s.record.harness_session_id = None;
-                        s.record.harness = config.harness;
-                        s.record.mode = harnesses::get(config.harness).default_mode();
                     }
-                    if let Some(provider) = &config.provider {
-                        s.record.provider = provider.clone();
-                    }
-                    if let Some(model) = &config.model {
-                        s.record.model = Some(model.clone());
-                    }
-                    if let Some(mode) = &config.mode {
-                        s.record.mode = mode.clone();
-                    }
+                    s.record.setup = setup;
                     s.record.title = config.name.clone();
                     s.configuration_changed(cx);
                     s.save();
@@ -188,12 +168,7 @@ impl Workspace {
             .find(|a| a.record.path == path)
             .map(|a| a.record.session_id.clone())
         {
-            if let Some(s) = self
-                .sessions
-                .iter()
-                .find(|s| s.read(cx).id() == id)
-                .cloned()
-            {
+            if let Some(s) = self.session_by_id(&id, cx) {
                 self.activate(s, window, cx);
             }
             return;
@@ -298,12 +273,7 @@ impl Workspace {
                     .read(cx)
                     .entry_for(&id)
                     .map(|a| a.record.session_id.clone());
-                let session = session_id.and_then(|sid| {
-                    this.sessions
-                        .iter()
-                        .find(|s| s.read(cx).id() == sid)
-                        .cloned()
-                });
+                let session = session_id.and_then(|sid| this.session_by_id(&sid, cx));
                 match event {
                     AssistantSettingsEvent::GenerateIcon(prompt) => {
                         let sent = match session {

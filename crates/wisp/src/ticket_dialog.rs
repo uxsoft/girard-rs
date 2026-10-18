@@ -1,6 +1,6 @@
 use crate::{
     harnesses, kanban::Ticket, movable_dialog::MovableDialogExt as _, provider_hub::ProviderHub,
-    store::SessionDefaults,
+    store::AgentSetup,
 };
 use agent_core::HarnessKind;
 use gpui_kit::component::{
@@ -22,7 +22,7 @@ pub struct TicketDialog {
     editing: bool,
     effort_notice: bool,
     /// The settings the form opened with, to tell whether the user changed any.
-    opened: SessionDefaults,
+    opened: AgentSetup,
     _hub_subscription: Subscription,
 }
 pub struct Saved(pub Ticket);
@@ -47,18 +47,22 @@ impl TicketDialog {
                 .placeholder("What should the agent work on?")
         });
         let subscription = cx.observe(&hub, |this, _, cx| {
-            if this.hub.read(cx).provider_connected(&this.ticket.provider) {
+            if this
+                .hub
+                .read(cx)
+                .provider_connected(&this.ticket.setup.provider)
+            {
                 let caps = this.hub.read(cx).effort_capabilities(
-                    this.ticket.harness,
-                    &this.ticket.provider,
-                    this.ticket.model.as_deref(),
+                    this.ticket.setup.harness,
+                    &this.ticket.setup.provider,
+                    this.ticket.setup.model.as_deref(),
                 );
                 if caps.is_some() {
                     // Resetting an unsupported effort is not the user's change.
-                    let untouched = this.ticket.defaults() == this.opened;
+                    let untouched = this.ticket.setup.clone() == this.opened;
                     this.normalize_effort(cx);
                     if untouched {
-                        this.opened = this.ticket.defaults();
+                        this.opened = this.ticket.setup.clone();
                     }
                 }
             }
@@ -66,7 +70,7 @@ impl TicketDialog {
         });
         Self {
             effort_notice: false,
-            opened: ticket.defaults(),
+            opened: ticket.setup.clone(),
             _hub_subscription: subscription,
             ticket,
             title,
@@ -77,30 +81,31 @@ impl TicketDialog {
     }
     fn normalize_effort(&mut self, cx: &mut Context<Self>) {
         let caps = self.hub.read(cx).effort_capabilities(
-            self.ticket.harness,
-            &self.ticket.provider,
-            self.ticket.model.as_deref(),
+            self.ticket.setup.harness,
+            &self.ticket.setup.provider,
+            self.ticket.setup.model.as_deref(),
         );
         if self
             .ticket
+            .setup
             .effort
             .as_deref()
             .is_some_and(|e| !caps.as_ref().is_some_and(|c| c.supports(e)))
         {
-            self.ticket.effort = None;
+            self.ticket.setup.effort = None;
             self.effort_notice = true;
         }
         cx.notify();
     }
 
     fn select_harness(&mut self, kind: HarnessKind, cx: &mut Context<Self>) {
-        self.ticket.harness = kind;
-        self.ticket.execution_mode = harnesses::get(kind).default_mode();
+        self.ticket.setup.harness = kind;
+        self.ticket.setup.mode = harnesses::get(kind).default_mode();
         if let Some(c) = self.hub.read(cx).default_choice(kind, None, None) {
-            self.ticket.provider = c.provider_id;
-            self.ticket.model = Some(c.model.id);
+            self.ticket.setup.provider = c.provider_id;
+            self.ticket.setup.model = Some(c.model.id);
         } else {
-            self.ticket.model = None;
+            self.ticket.setup.model = None;
         }
         self.normalize_effort(cx);
         cx.notify();
@@ -113,7 +118,11 @@ impl TicketDialog {
             window.push_notification("Enter a title and prompt.", cx);
             return;
         }
-        if self.hub.read(cx).provider_connected(&self.ticket.provider) {
+        if self
+            .hub
+            .read(cx)
+            .provider_connected(&self.ticket.setup.provider)
+        {
             self.normalize_effort(cx);
         }
         self.ticket.title = title;
@@ -144,7 +153,7 @@ impl TicketDialog {
     pub fn has_unsaved_changes(&self, cx: &App) -> bool {
         self.title.read(cx).value().trim() != self.ticket.title.trim()
             || self.prompt.read(cx).value().trim() != self.ticket.prompt.trim()
-            || self.ticket.defaults() != self.opened
+            || self.ticket.setup != self.opened
     }
     /// Whether the dialog may close now. With unsaved changes it stays open
     /// and asks whether to discard them.
@@ -172,7 +181,7 @@ impl TicketDialog {
 impl Render for TicketDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let weak = cx.entity().downgrade();
-        let harness = self.ticket.harness;
+        let harness = self.ticket.setup.harness;
         let models = self.hub.read(cx).models_for(harness);
         let modes = harnesses::get(harness)
             .modes()
@@ -181,17 +190,17 @@ impl Render for TicketDialog {
             .collect::<Vec<_>>();
         let mode_label = modes
             .iter()
-            .find(|m| m.id == self.ticket.execution_mode)
+            .find(|m| m.id == self.ticket.setup.mode)
             .map(|m| m.label.clone())
-            .unwrap_or_else(|| self.ticket.execution_mode.clone());
+            .unwrap_or_else(|| self.ticket.setup.mode.clone());
         let model_label = models
             .iter()
             .find(|m| {
-                m.provider_id == self.ticket.provider
-                    && Some(&m.model.id) == self.ticket.model.as_ref()
+                m.provider_id == self.ticket.setup.provider
+                    && Some(&m.model.id) == self.ticket.setup.model.as_ref()
             })
             .map(|m| m.model.display_name().to_string())
-            .or(self.ticket.model.clone())
+            .or(self.ticket.setup.model.clone())
             .unwrap_or("Choose model".into());
         let weak_h = weak.clone();
         let weak_m = weak.clone();
@@ -207,10 +216,14 @@ impl Render for TicketDialog {
         let effort = self
             .hub
             .read(cx)
-            .effort_capabilities(harness, &self.ticket.provider, self.ticket.model.as_deref())
+            .effort_capabilities(
+                harness,
+                &self.ticket.setup.provider,
+                self.ticket.setup.model.as_deref(),
+            )
             .filter(|c| !c.levels.is_empty())
             .map(|caps| {
-                let selected = self.ticket.effort.clone();
+                let selected = self.ticket.setup.effort.clone();
                 let label = selected
                     .as_deref()
                     .map(|e| caps.label(e))
@@ -230,7 +243,7 @@ impl Render for TicketDialog {
                                 .on_click(move |_, _, cx| {
                                     weak_default
                                         .update(cx, |this, cx| {
-                                            this.ticket.effort = None;
+                                            this.ticket.setup.effort = None;
                                             this.effort_notice = false;
                                             cx.notify();
                                         })
@@ -245,7 +258,7 @@ impl Render for TicketDialog {
                                     .checked(selected.as_deref() == Some(level.id.as_str()))
                                     .on_click(move |_, _, cx| {
                                         weak.update(cx, |this, cx| {
-                                            this.ticket.effort = Some(id.clone());
+                                            this.ticket.setup.effort = Some(id.clone());
                                             this.effort_notice = false;
                                             this.normalize_effort(cx);
                                         })
@@ -257,9 +270,11 @@ impl Render for TicketDialog {
                     })
             });
         let field_label = |text: &'static str| div().text_sm().font_medium().child(text);
-        let (selected_provider, selected_model) =
-            (self.ticket.provider.clone(), self.ticket.model.clone());
-        let selected_mode = self.ticket.execution_mode.clone();
+        let (selected_provider, selected_model) = (
+            self.ticket.setup.provider.clone(),
+            self.ticket.setup.model.clone(),
+        );
+        let selected_mode = self.ticket.setup.mode.clone();
         v_flex().gap_3()
             // Cmd+Enter (Ctrl+Enter elsewhere) saves from anywhere in the form.
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -285,11 +300,11 @@ impl Render for TicketDialog {
                             group = Some(&model.provider_id);
                         }
                         let checked = model.provider_id == selected_provider && Some(&model.model.id) == selected_model.as_ref();
-                        let weak = weak_m.clone(); let provider = model.provider_id.clone(); let id = model.model.id.clone(); menu = menu.item(PopupMenuItem::new(model.model.display_name().to_string()).checked(checked).on_click(move |_,_,cx| { weak.update(cx,|this,cx| { this.ticket.provider=provider.clone(); this.ticket.model=Some(id.clone()); this.normalize_effort(cx); cx.notify(); }).ok(); })); } menu
+                        let weak = weak_m.clone(); let provider = model.provider_id.clone(); let id = model.model.id.clone(); menu = menu.item(PopupMenuItem::new(model.model.display_name().to_string()).checked(checked).on_click(move |_,_,cx| { weak.update(cx,|this,cx| { this.ticket.setup.provider=provider.clone(); this.ticket.setup.model=Some(id.clone()); this.normalize_effort(cx); cx.notify(); }).ok(); })); } menu
                 }))
                 .children(effort)
                 .child(crate::design::button("ticket-mode").secondary().small().label(format!("Execution: {mode_label}")).dropdown_caret(true).dropdown_menu(move |mut menu,_,_| {
-                    for mode in &modes { let weak=weak.clone(); let id=mode.id.clone(); menu=menu.item(PopupMenuItem::new(mode.label.clone()).checked(mode.id == selected_mode).on_click(move |_,_,cx|{ weak.update(cx,|this,cx|{this.ticket.execution_mode=id.clone();cx.notify();}).ok(); })); } menu
+                    for mode in &modes { let weak=weak.clone(); let id=mode.id.clone(); menu=menu.item(PopupMenuItem::new(mode.label.clone()).checked(mode.id == selected_mode).on_click(move |_,_,cx|{ weak.update(cx,|this,cx|{this.ticket.setup.mode=id.clone();cx.notify();}).ok(); })); } menu
                 })))
             .when(self.effort_notice, |view| view.child(div().text_xs().text_color(cx.theme().muted_foreground).child("Effort reset to Default for this model.")))
             .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Planning always starts in plan mode. Execution settings apply when you move to In Progress."))
@@ -318,8 +333,8 @@ mod tests {
         }
     }
 
-    fn defaults() -> store::SessionDefaults {
-        store::SessionDefaults {
+    fn defaults() -> store::AgentSetup {
+        store::AgentSetup {
             harness: HarnessKind::Codex,
             mode: "auto".into(),
             ..Default::default()
@@ -328,7 +343,7 @@ mod tests {
 
     fn open(
         cx: &mut TestAppContext,
-        defaults: store::SessionDefaults,
+        defaults: store::AgentSetup,
     ) -> (Entity<TicketDialog>, &mut VisualTestContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -435,11 +450,9 @@ mod tests {
         let (view, cx) = open(cx, defaults());
         cx.update(|_, cx| {
             assert!(!view.read(cx).has_unsaved_changes(cx));
-            view.update(cx, |dialog, _| {
-                dialog.ticket.execution_mode = "other".into()
-            });
+            view.update(cx, |dialog, _| dialog.ticket.setup.mode = "other".into());
             assert!(view.read(cx).has_unsaved_changes(cx));
-            view.update(cx, |dialog, _| dialog.ticket.execution_mode = "auto".into());
+            view.update(cx, |dialog, _| dialog.ticket.setup.mode = "auto".into());
             assert!(!view.read(cx).has_unsaved_changes(cx));
             view.update(cx, |dialog, cx| {
                 dialog.select_harness(HarnessKind::ClaudeCode, cx)
@@ -454,7 +467,7 @@ mod tests {
         let _data = store::TestDataDir::new(temp.path().into());
         let (view, cx) = open(
             cx,
-            store::SessionDefaults {
+            store::AgentSetup {
                 provider: providers::CHATGPT_ID.into(),
                 model: Some("effort-model".into()),
                 effort: Some("medium".into()),
@@ -470,7 +483,7 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|_, cx| {
-            assert_eq!(view.read(cx).ticket.effort, None);
+            assert_eq!(view.read(cx).ticket.setup.effort, None);
             assert!(!view.read(cx).has_unsaved_changes(cx));
         });
     }

@@ -11,17 +11,13 @@ use agent_core::{
     AgentProcess, Attachment, Binding, ContentBlock, Event, EventStream, Harness, HarnessKind,
     ImageData, McpServer, McpTransport, ModeInfo, PermissionDecision, PermissionRequest,
     ResultInfo, SlashCommand, SpawnRequest, ToolResult, Usage, WireApi,
-    rpc::{Incoming, RpcClient},
+    rpc::{ChannelProcess, Incoming, ProcessCommand, RpcClient},
     unique_keys,
 };
 use anyhow::{Result, bail};
 use futures::channel::mpsc as fmpsc;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
-
-pub fn find_copilot_binary() -> Option<PathBuf> {
-    agent_core::find_tool("copilot", "WISP_COPILOT_PATH")
-}
 
 const MODE_URI: &str = "https://agentclientprotocol.com/protocol/session-modes#";
 
@@ -47,10 +43,6 @@ impl Harness for CopilotHarness {
         HarnessKind::CopilotCli
     }
 
-    fn binary(&self) -> Option<PathBuf> {
-        find_copilot_binary()
-    }
-
     fn modes(&self) -> Vec<ModeInfo> {
         MODES
             .iter()
@@ -73,9 +65,7 @@ impl Harness for CopilotHarness {
     }
 
     fn spawn(&self, req: SpawnRequest) -> Result<(Box<dyn AgentProcess>, EventStream)> {
-        let binary = self.binary().ok_or_else(|| {
-            anyhow::anyhow!("Copilot CLI not found. Install it or set WISP_COPILOT_PATH.")
-        })?;
+        let binary = HarnessKind::CopilotCli.locate()?;
         let cmd = launch_command(binary, &req)?;
         let (rpc, incoming) = RpcClient::spawn(cmd)?;
         let (events_tx, events_rx) = fmpsc::unbounded();
@@ -96,23 +86,20 @@ impl Harness for CopilotHarness {
             in_message: false,
         };
         tokio::spawn(driver.run(req, incoming, cmd_rx));
-        Ok((
-            Box::new(CopilotProcess {
-                rpc,
-                commands: cmd_tx,
-            }),
-            events_rx,
-        ))
+        Ok((Box::new(ChannelProcess::new(rpc, cmd_tx)), events_rx))
     }
 }
 
 enum Command {
-    Send(String, Vec<Attachment>),
-    Permission(String, PermissionDecision),
-    Interrupt,
-    Mode(String),
-    Model(String),
+    Process(ProcessCommand),
+    /// `session/prompt` answered: the turn is over.
     PromptDone(Result<Value>),
+}
+
+impl From<ProcessCommand> for Command {
+    fn from(cmd: ProcessCommand) -> Self {
+        Self::Process(cmd)
+    }
 }
 
 struct Driver {
@@ -155,6 +142,3 @@ use items::tool_content;
 use items::tool_images;
 #[cfg(test)]
 mod tests;
-
-mod process;
-pub use process::CopilotProcess;

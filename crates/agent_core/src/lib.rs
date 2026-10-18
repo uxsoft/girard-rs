@@ -9,10 +9,13 @@
 mod attachments;
 mod effort;
 mod events;
+mod harness_spec;
 pub use attachments::{Attachment, files_note, with_files_note};
 pub use effort::{EffortCapabilities, EffortLevel};
 mod mcp;
+pub mod models;
 pub mod rpc;
+pub mod sse;
 mod tools;
 
 use std::path::PathBuf;
@@ -26,8 +29,19 @@ pub use events::{
     ImageData, PermissionDecision, PermissionRequest, ResultInfo, SlashCommand, ToolResult, Usage,
     todo_write_events,
 };
+pub use harness_spec::HarnessSpec;
 pub use mcp::{McpServer, McpTransport, secret_var, unique_keys};
 pub use tools::find_tool;
+
+/// Headers harnesses send to Wisp's local gateway.
+pub mod gateway_headers {
+    /// `true` when the request's reasoning effort is the user's explicit
+    /// choice, so the gateway must not drop it silently.
+    pub const EXPLICIT_EFFORT: &str = "x-wisp-explicit-effort";
+    /// The session's small model, whose requests carry the session's effort
+    /// although nobody chose one for it.
+    pub const SMALL_MODEL: &str = "x-wisp-small-model";
+}
 
 /// The model API wire formats Wisp can speak or translate between.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -108,19 +122,10 @@ pub enum Route {
     Direct(WireApi),
 }
 
-/// The compatibility matrix: which harness can use which provider, and how.
+/// The compatibility matrix: which harness can use which provider, and how
+/// (see [`HarnessSpec::route`]).
 pub fn route(harness: HarnessKind, provider: ProviderKind) -> Option<Route> {
-    use HarnessKind::*;
-    use ProviderKind::*;
-    match (harness, provider) {
-        (ClaudeCode, ClaudeSubscription) => Some(Route::Native),
-        (ClaudeCode, Copilot | OpenAiCompatible) => Some(Route::Gateway(WireApi::Messages)),
-        (Codex, ChatGpt) => Some(Route::Native),
-        (Codex, Copilot | OpenAiCompatible) => Some(Route::Gateway(WireApi::Responses)),
-        (CopilotCli, Copilot) => Some(Route::Native),
-        (CopilotCli, OpenAiCompatible) => Some(Route::Direct(WireApi::ChatCompletions)),
-        _ => None,
-    }
+    harness.spec().route(provider)
 }
 
 /// A model offered by a provider.
@@ -154,11 +159,6 @@ impl ModelInfo {
             is_default: false,
             effort: None,
         }
-    }
-
-    pub fn is_claude(&self) -> bool {
-        let id = self.id.rsplit('/').next().unwrap_or(&self.id);
-        id.starts_with("claude")
     }
 
     pub fn display_name(&self) -> &str {
@@ -262,7 +262,9 @@ pub trait Harness: Send + Sync {
     fn kind(&self) -> HarnessKind;
 
     /// Path of the CLI, if installed.
-    fn binary(&self) -> Option<PathBuf>;
+    fn binary(&self) -> Option<PathBuf> {
+        self.kind().spec().find()
+    }
 
     fn modes(&self) -> Vec<ModeInfo>;
 
@@ -301,6 +303,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn full_matrix() {
+        use HarnessKind::*;
+        use ProviderKind::*;
+        use WireApi::*;
+        let expected = [
+            (ClaudeCode, ClaudeSubscription, Some(Route::Native)),
+            (ClaudeCode, ChatGpt, None),
+            (ClaudeCode, Copilot, Some(Route::Gateway(Messages))),
+            (ClaudeCode, OpenAiCompatible, Some(Route::Gateway(Messages))),
+            (Codex, ClaudeSubscription, None),
+            (Codex, ChatGpt, Some(Route::Native)),
+            (Codex, Copilot, Some(Route::Gateway(Responses))),
+            (Codex, OpenAiCompatible, Some(Route::Gateway(Responses))),
+            (CopilotCli, ClaudeSubscription, None),
+            (CopilotCli, ChatGpt, None),
+            (CopilotCli, Copilot, Some(Route::Native)),
+            (
+                CopilotCli,
+                OpenAiCompatible,
+                Some(Route::Direct(ChatCompletions)),
+            ),
+        ];
+        for (harness, provider, route_) in expected {
+            assert_eq!(route(harness, provider), route_, "{harness:?} {provider:?}");
+        }
+        assert_eq!(
+            HarnessKind::Codex.spec().install_hint(),
+            "Install with `npm i -g @openai/codex` (or `mise install` in the Wisp repo), or set \
+WISP_CODEX_PATH."
+        );
+    }
+
+    #[test]
     fn matrix() {
         use HarnessKind::*;
         use ProviderKind::*;
@@ -320,12 +355,5 @@ mod tests {
         for h in HarnessKind::ALL {
             assert_eq!(HarnessKind::from_id(h.id()), Some(h));
         }
-    }
-
-    #[test]
-    fn claude_detection() {
-        assert!(ModelInfo::new("anthropic/claude-sonnet-4.5", "").is_claude());
-        assert!(ModelInfo::new("claude-opus-4.1", "").is_claude());
-        assert!(!ModelInfo::new("gpt-5", "").is_claude());
     }
 }

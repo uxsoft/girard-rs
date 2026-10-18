@@ -76,7 +76,7 @@ pub fn part_text(item: &ChatItem, part: TextPart, busy: bool) -> Option<PartText
             _,
         ) => {
             let body = if presentation.is_some() {
-                crate::peers::message_body(text)
+                crate::local_server::message_body(text)
             } else {
                 text
             };
@@ -573,7 +573,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{ProjectRecord, SessionDefaults, SessionRecord};
+    use crate::store::{AgentSetup, ProjectRecord, SessionRecord};
     use serde_json::json;
     use std::prelude::v1::test;
 
@@ -608,7 +608,7 @@ mod tests {
     fn session(cx: &mut TestAppContext) -> Entity<Session> {
         cx.update(gpui_kit::init);
         let project = ProjectRecord::new("Test".into(), "/tmp".into());
-        let mut record = SessionRecord::new(&project, SessionDefaults::default());
+        let mut record = SessionRecord::new(&project, AgentSetup::default());
         record.items = vec![
             ChatItem::User {
                 text: "find foo please".into(),

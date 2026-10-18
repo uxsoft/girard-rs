@@ -195,11 +195,7 @@ impl Workspace {
             .entries
             .iter()
             .map(|e| {
-                let session = self
-                    .sessions
-                    .iter()
-                    .find(|s| s.read(cx).id() == e.record.session_id)
-                    .cloned();
+                let session = self.session_by_id(&e.record.session_id, cx);
                 let snapshot = e.snapshot.as_ref();
                 AssistantRow {
                     id: e.record.id.clone(),
@@ -275,7 +271,7 @@ impl Workspace {
         sessions.sort_by_key(|s| !s.read(cx).record.project_master);
         let (done, live) = sessions
             .into_iter()
-            .partition(|s| s.read(cx).record.ticket_stage == Some(crate::kanban::Stage::Done));
+            .partition(|s| s.read(cx).record.ticket == Some(crate::session::TicketPhase::Done));
         (live, done)
     }
 
@@ -991,7 +987,7 @@ impl Workspace {
                 if s.record.project_master {
                     Icon::new(Lucide::House)
                 } else {
-                    harness_icon(s.record.harness)
+                    harness_icon(s.record.setup.harness)
                 }
                 .size(px(design::ROW_ICON))
                 .flex_shrink_0(),
@@ -1050,7 +1046,7 @@ impl Workspace {
                                     .ghost()
                                     .disabled(delete_reason.is_some())
                                     .tooltip(delete_reason.unwrap_or(
-                                        if s.record.ticket_stage.is_some() {
+                                        if s.record.ticket.is_some() {
                                             "Delete ticket and session"
                                         } else {
                                             "Delete session"

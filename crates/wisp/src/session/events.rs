@@ -92,7 +92,7 @@ impl Session {
                 return self.turn_finished(info, cx);
             }
             Event::Stderr(line) => {
-                tracing::debug!("{} stderr: {line}", self.record.harness.id());
+                tracing::debug!("{} stderr: {line}", self.record.setup.harness.id());
                 if self.stderr_tail.len() >= 12 {
                     self.stderr_tail.pop_front();
                 }
@@ -117,14 +117,14 @@ impl Session {
         tracing::info!(
             "session {} init: harness={} model={model} mode={permission_mode}",
             self.record.id,
-            self.record.harness.id()
+            self.record.setup.harness.id()
         );
         self.got_init = true;
         self.record.harness_session_id = Some(session_id);
-        let harness = harnesses::get(self.record.harness);
-        let requested = harness.normalize_mode(&self.record.mode);
+        let harness = harnesses::get(self.record.setup.harness);
+        let requested = harness.normalize_mode(&self.record.setup.mode);
         let known = harness.modes().iter().any(|m| m.id == permission_mode);
-        if self.record.ticket_stage == Some(crate::kanban::Stage::Planning)
+        if self.record.ticket == Some(TicketPhase::Planning)
             && Some(permission_mode.clone()) != harness.plan_mode()
         {
             self.stop(cx);
@@ -163,15 +163,15 @@ in again; the session restarts to load it."
                 format!(
                     "{} started in {} mode instead of {}.",
                     self.harness_label(),
-                    harnesses::mode_label(self.record.harness, &permission_mode),
-                    harnesses::mode_label(self.record.harness, &requested),
+                    harnesses::mode_label(self.record.setup.harness, &permission_mode),
+                    harnesses::mode_label(self.record.setup.harness, &requested),
                 ),
             );
-            self.record.mode = permission_mode;
+            self.record.setup.mode = permission_mode;
             cx.emit(SessionEvent::ModeChanged);
-        } else if requested != self.record.mode {
+        } else if requested != self.record.setup.mode {
             // Legacy or foreign mode ids: store the harness's own.
-            self.record.mode = requested;
+            self.record.setup.mode = requested;
             cx.emit(SessionEvent::ModeChanged);
         }
         self.save();
@@ -179,8 +179,8 @@ in again; the session restarts to load it."
     }
 
     fn mode_changed(&mut self, mode: String, cx: &mut Context<Self>) {
-        let harness = harnesses::get(self.record.harness);
-        if self.record.ticket_stage == Some(crate::kanban::Stage::Planning)
+        let harness = harnesses::get(self.record.setup.harness);
+        if self.record.ticket == Some(TicketPhase::Planning)
             && Some(mode.clone()) != harness.plan_mode()
         {
             self.stop(cx);
@@ -192,8 +192,8 @@ in again; the session restarts to load it."
             self.changed(cx);
             return;
         }
-        if harness.modes().iter().any(|m| m.id == mode) && mode != self.record.mode {
-            self.record.mode = mode;
+        if harness.modes().iter().any(|m| m.id == mode) && mode != self.record.setup.mode {
+            self.record.setup.mode = mode;
             cx.emit(SessionEvent::ModeChanged);
             self.save();
         }
@@ -308,9 +308,7 @@ in again; the session restarts to load it."
     }
 
     fn permission_requested(&mut self, req: agent_core::PermissionRequest, cx: &mut Context<Self>) {
-        if self.record.ticket_stage == Some(crate::kanban::Stage::Planning)
-            && req.tool_name == "ExitPlanMode"
-        {
+        if self.record.ticket == Some(TicketPhase::Planning) && req.tool_name == "ExitPlanMode" {
             if let Some(plan) = req.input["plan"].as_str().filter(|p| !p.trim().is_empty()) {
                 self.record.final_plan = Some(plan.to_string());
             } else {
@@ -400,7 +398,7 @@ in again; the session restarts to load it."
     }
 
     fn conversation_reset(&mut self, cx: &mut Context<Self>) {
-        if self.record.ticket_stage.is_some() {
+        if self.record.ticket.is_some() {
             self.info(
                 "Harness context cleared. Ticket history is retained locally.".into(),
                 cx,
@@ -473,7 +471,7 @@ in again; the session restarts to load it."
         tracing::info!(
             "session {} {} exited: {code:?}",
             self.record.id,
-            self.record.harness.id()
+            self.record.setup.harness.id()
         );
         self.process = None;
         self.turn_start = None;

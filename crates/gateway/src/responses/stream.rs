@@ -264,7 +264,7 @@ where
         let mut out = Vec::new();
         state.start(&mut out);
         for b in out.drain(..) { yield b; }
-        let mut lines = crate::sse::Lines::default();
+        let mut lines = agent_core::sse::Lines::default();
         futures::pin_mut!(input);
         while let Some(chunk) = input.next().await {
             let chunk = match chunk {

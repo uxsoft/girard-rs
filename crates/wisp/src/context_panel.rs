@@ -309,7 +309,7 @@ impl Render for ContextPanel {
                 .child(note("Reading context…".into(), theme.muted_foreground))
                 .into_any_element(),
             ContextState::Unavailable => note(
-                match session.record.harness {
+                match session.record.setup.harness {
                     HarnessKind::ClaudeCode => "Start the conversation to see its context window.",
                     _ => "Context usage appears after the first turn.",
                 }

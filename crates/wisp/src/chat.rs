@@ -55,7 +55,7 @@ impl Render for Session {
                 .text_color(cx.theme().muted_foreground)
                 .child(format!(
                     "Describe a task and {} will work on it in this folder.",
-                    self.record.harness.label()
+                    self.record.setup.harness.label()
                 ))
                 .child(
                     div()
@@ -361,7 +361,7 @@ pub fn render_item(
                 _ => None,
             };
             let body = if from.is_some() {
-                crate::peers::message_body(&text)
+                crate::local_server::message_body(&text)
             } else {
                 &text
             };

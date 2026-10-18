@@ -30,13 +30,13 @@ fn temp_output() -> Result<(PathBuf, std::fs::File)> {
 /// The git executable: `WISP_GIT_PATH` when set, else the one found on the
 /// first call. Looking it up probes many directories; every Git command
 /// needs it.
-fn executable() -> Option<PathBuf> {
+pub(crate) fn executable() -> Option<PathBuf> {
     static FOUND: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     if let Some(path) = std::env::var_os("WISP_GIT_PATH").filter(|p| !p.is_empty()) {
         return Some(path.into());
     }
     FOUND
-        .get_or_init(|| claude_harness::find_tool("git", "WISP_GIT_PATH"))
+        .get_or_init(|| agent_core::find_tool("git", "WISP_GIT_PATH"))
         .clone()
 }
 

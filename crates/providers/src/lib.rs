@@ -16,14 +16,17 @@ mod usage;
 
 use std::{fmt, sync::Arc};
 
-use agent_core::{Binding, HarnessKind, ModelInfo, ProviderKind, Route, WireApi};
+use agent_core::{
+    Binding, HarnessKind, ModelInfo, ProviderKind, Route, WireApi,
+    models::{ClaudeFamily, claude_family, newest_of},
+};
 use anyhow::{Result, bail};
-use copilot_proxy::{CHAT_PATH, MESSAGES_PATH, ProxyHandle, RESPONSES_PATH, Upstream};
 use futures::future::BoxFuture;
+use gateway::{CHAT_PATH, MESSAGES_PATH, ProxyHandle, RESPONSES_PATH, Upstream, UpstreamModel};
 
 pub use chatgpt::ChatGptProvider;
 pub use claude::ClaudeProvider;
-pub use copilot::CopilotProvider;
+pub use copilot::{CopilotProvider, CopilotUpstream};
 pub use openai::{DevProvider, OpenAiCompatibleProvider};
 pub use registry::{EndpointConfig, PRESETS, Preset, Registry};
 pub use usage::{ApiValue, Spend, Usage, UsageMeter, money};
@@ -135,6 +138,18 @@ pub fn wires_from_endpoints(endpoints: &[String]) -> Vec<WireApi> {
     wires
 }
 
+/// What the gateway needs to know of a model in a Copilot-style listing.
+pub fn upstream_model(m: &copilot_auth::Model) -> UpstreamModel {
+    UpstreamModel {
+        id: m.id.clone(),
+        name: m.display_name().to_string(),
+        vendor: m.vendor.clone(),
+        endpoints: m.supported_endpoints.clone(),
+        enabled: m.is_enabled(),
+        listed: m.model_picker_enabled,
+    }
+}
+
 pub fn model_info(m: &copilot_auth::Model) -> ModelInfo {
     let mut info = ModelInfo::new(&m.id, m.display_name());
     info.wires = wires_from_endpoints(&m.supported_endpoints);
@@ -164,24 +179,10 @@ pub fn usable(route: Route, model: &ModelInfo) -> bool {
     }
 }
 
-/// The newest model whose id contains `family`.
-pub fn family_best<'a>(models: &'a [ModelInfo], family: &str) -> Option<&'a ModelInfo> {
-    models
-        .iter()
-        .filter(|m| m.id.contains(family))
-        .max_by(|a, b| a.id.cmp(&b.id))
-}
-
 /// Model for Claude Code's background work when `model` is a Claude model.
 fn small_model(models: &[ModelInfo], model: Option<&str>) -> Option<String> {
-    let model = model?;
-    let claude_like = ["claude", "opus", "sonnet", "haiku"]
-        .iter()
-        .any(|f| model.contains(f));
-    if !claude_like {
-        return None;
-    }
-    family_best(models, "haiku").map(|m| m.id.clone())
+    claude_family(model?)?;
+    newest_of(models, ClaudeFamily::Haiku).map(|m| m.id.clone())
 }
 
 /// How to launch `harness` against `provider`'s `model`.

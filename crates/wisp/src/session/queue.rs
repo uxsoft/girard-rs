@@ -37,7 +37,7 @@ impl Session {
             return;
         }
         if self.busy || self.workflow_running {
-            if self.record.ticket_stage == Some(crate::kanban::Stage::Planning) {
+            if self.record.ticket == Some(TicketPhase::Planning) {
                 self.record.final_plan = None;
                 if let Some(ix) = self.record.items.iter().rposition(|i| {
                     matches!(
@@ -77,7 +77,7 @@ impl Session {
         if self.read_only() {
             return;
         }
-        if self.record.ticket_stage == Some(crate::kanban::Stage::Planning) {
+        if self.record.ticket == Some(TicketPhase::Planning) {
             self.record.final_plan = None;
         }
         if self.workflow_running || ix >= self.queue.len() {
@@ -126,7 +126,7 @@ impl Session {
                     .unwrap_or("The session could not start.".into()))
             };
         }
-        if self.record.ticket_stage == Some(crate::kanban::Stage::Planning) {
+        if self.record.ticket == Some(TicketPhase::Planning) {
             self.record.final_plan = None;
             // A proposal awaiting approval blocks the turn: decline it, like
             // a user message would, and send this next.
@@ -220,7 +220,7 @@ impl Session {
         if self.read_only() {
             return;
         }
-        if self.record.ticket_stage == Some(crate::kanban::Stage::Planning) {
+        if self.record.ticket == Some(TicketPhase::Planning) {
             self.record.final_plan = None;
             let pending: Vec<_> = self
                 .record
@@ -252,7 +252,7 @@ impl Session {
         }
         if self.record.assistant_id.is_none()
             && !self.record.project_master
-            && self.record.ticket_stage.is_none()
+            && self.record.ticket.is_none()
             && self
                 .record
                 .items

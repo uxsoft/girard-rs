@@ -254,7 +254,7 @@ impl Render for QuestionCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let s = self.session.read(cx);
-        let harness = s.record.harness;
+        let harness = s.record.setup.harness;
         let key = format!("{}-{}", s.record.id, self.ix);
         let (answers, decision) = match s.record.items.get(self.ix) {
             Some(ChatItem::Question {

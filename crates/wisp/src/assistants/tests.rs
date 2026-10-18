@@ -94,7 +94,7 @@ async fn editor_save_conflict_busy_guard_and_removal_preserve_local_work(
     let data = repos.root.join("app-data");
     let _data = store::TestDataDir::new(data);
     let project = store::ProjectRecord::new("Researcher".into(), repos.checkout.clone());
-    let mut session = store::SessionRecord::new(&project, store::SessionDefaults::default());
+    let mut session = store::SessionRecord::new(&project, store::AgentSetup::default());
     session.project_id = None;
     session.assistant_id = Some("test-assistant".into());
     store::save_session(&session).unwrap();

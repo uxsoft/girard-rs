@@ -1,12 +1,13 @@
 # Embedded browser: validation checklist
 
-The acceptance checks for the canvas browser (`crates/gpui_web`), and what
-has been run where. Tools:
+The acceptance checks for the canvas browser
+([`gpui_web`](https://github.com/uxsoft/gpui-web)), and what has been run
+where. Tools:
 
-- `cargo run --release -p gpui_web --example bench -- [seconds]`: a page that
+- `cargo run --release --example bench -- [seconds]` in `gpui_web`: a page that
   scrolls and animates itself; logs presented frames per second and the
   longest gap (`GPUI_WEB_STATS=1` does the same in any app).
-- `cargo run --release -p gpui_web --example browser -- URL [--popover]
+- `cargo run --release --example browser -- URL [--popover]
   [--click X,Y]`: a minimal browser; `--click` clicks through GPUI's input
   path after five seconds.
 - `cargo test -p wisp browser_preview -- --ignored` and
@@ -18,7 +19,7 @@ has been run where. Tools:
 
 Linux results are from Linux 7.2, COSMIC on Wayland, two 3840×2160 outputs at
 150 % (60 Hz, later 144 Hz), NVIDIA RTX 4080 SUPER driving the compositor,
-Chromium on the AMD iGPU (see `docs/webview-spikes.md`).
+Chromium on the AMD iGPU (see `docs/webview-spikes.md` in `gpui_web`).
 
 | Check | Linux (Wayland, COSMIC) | Other Linux compositors | Windows | macOS |
 |---|---|---|---|---|

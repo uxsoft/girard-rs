@@ -5,13 +5,81 @@ use std::sync::Arc;
 use agent_core::{ModelInfo, ProviderKind};
 use anyhow::{Context as _, Result};
 use copilot_auth::CopilotSession;
-use copilot_proxy::CopilotUpstream;
 use futures::future::BoxFuture;
+use gateway::{CHAT_PATH, Upstream, UpstreamCredentials, UpstreamModel};
 
 use crate::{
-    COPILOT_ID, Connection, LoginPrompt, PromptFn, Provider, USAGE_TIMEOUT, Usage, family_best,
-    model_info, usage,
+    COPILOT_ID, Connection, LoginPrompt, PromptFn, Provider, USAGE_TIMEOUT, Usage, model_info,
+    upstream_model, usage,
 };
+
+/// [`Upstream`] backed by a signed-in Copilot session: Copilot's headers
+/// for premium-request billing, and its own ids for Claude models. Caches
+/// the model list.
+pub struct CopilotUpstream {
+    session: Arc<CopilotSession>,
+    models: tokio::sync::Mutex<Option<Vec<UpstreamModel>>>,
+}
+
+impl CopilotUpstream {
+    pub fn new(session: Arc<CopilotSession>) -> Self {
+        Self {
+            session,
+            models: Default::default(),
+        }
+    }
+}
+
+impl Upstream for CopilotUpstream {
+    fn credentials(&self) -> BoxFuture<'_, Result<UpstreamCredentials>> {
+        Box::pin(async move {
+            let tok = self.session.token().await?;
+            Ok(UpstreamCredentials {
+                api_base: tok.api_base(),
+                headers: copilot_auth::consts::copilot_api_headers(&tok.token)
+                    .into_iter()
+                    .map(|(k, v)| (k.to_string(), v))
+                    .collect(),
+            })
+        })
+    }
+
+    fn models(&self) -> BoxFuture<'_, Result<Vec<UpstreamModel>>> {
+        Box::pin(async move {
+            let mut guard = self.models.lock().await;
+            if let Some(models) = guard.as_ref() {
+                return Ok(models.clone());
+            }
+            let tok = self.session.token().await?;
+            let models: Vec<UpstreamModel> = copilot_auth::list_models(self.session.http(), &tok)
+                .await?
+                .iter()
+                .map(upstream_model)
+                .collect();
+            *guard = Some(models.clone());
+            Ok(models)
+        })
+    }
+
+    /// `x-initiator` decides whether a request counts as a premium request.
+    fn request_headers(&self, initiator: &str) -> Vec<(String, String)> {
+        vec![
+            ("x-initiator".into(), initiator.into()),
+            ("openai-intent".into(), "conversation-agent".into()),
+            ("x-request-id".into(), uuid::Uuid::new_v4().to_string()),
+        ]
+    }
+
+    fn map_model(&self, requested: &str, models: &[UpstreamModel]) -> Option<String> {
+        gateway::resolve_claude_model(requested, models)
+    }
+
+    /// Copilot lists endpoints for every model it can route; one it doesn't
+    /// list is served natively.
+    fn serves_unlisted(&self, path: &str) -> bool {
+        path != CHAT_PATH
+    }
+}
 
 #[derive(Default)]
 pub struct CopilotProvider;
@@ -110,7 +178,8 @@ fn picker_models(all: &[copilot_auth::Model]) -> Vec<ModelInfo> {
         .collect();
     models.sort_by(|a, b| a.name.cmp(&b.name));
     models.dedup_by(|a, b| a.id == b.id);
-    let default = family_best(&models, "sonnet").map(|m| m.id.clone());
+    let default = agent_core::models::newest_of(&models, agent_core::models::ClaudeFamily::Sonnet)
+        .map(|m| m.id.clone());
     for m in &mut models {
         m.is_default = Some(&m.id) == default.as_ref();
     }

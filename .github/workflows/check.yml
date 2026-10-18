@@ -1,4 +1,4 @@
-# Compiles Wisp and its embedded browser (crates/gpui_web) on every platform
+# Compiles Wisp and its embedded browser (gpui_web) on every platform
 # on pushes and pull requests: the macOS and Windows browser code can only be
 # compiled there. Linux also runs the tests.
 name: Check
@@ -28,7 +28,7 @@ jobs:
         with:
           install_args: rust
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --locked -p gpui_web -p wisp --all-targets
+      - run: cargo check --locked -p wisp --all-targets
 
   linux:
     runs-on: ubuntu-22.04

@@ -3,18 +3,18 @@
 //! sums that up for Settings; [`report`] details it for an agent, with
 //! secret values hidden.
 
-use std::{process::Stdio, sync::OnceLock, time::Duration};
+use std::{sync::Arc, sync::OnceLock, time::Duration};
 
-use agent_core::{McpServer, McpTransport};
+use agent_core::{
+    McpServer, McpTransport,
+    rpc::{Incoming, RpcClient},
+    sse,
+};
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
-use tokio::{
-    io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, Lines},
-    process::{Child, ChildStdin, ChildStdout},
-    task::JoinHandle,
-};
+use tokio::sync::mpsc;
 
-use crate::{mcp::McpCheck, peers::PROTOCOL_VERSIONS};
+use crate::{local_server::PROTOCOL_VERSIONS, mcp::McpCheck};
 
 /// Generous, since `npx -y` downloads the package on its first run.
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -62,7 +62,7 @@ pub async fn report(server: McpServer) -> Value {
                 .map(|t| {
                     json!({
                         "name": t["name"],
-                        "description": crate::peers::excerpt(
+                        "description": crate::local_server::excerpt(
                             t["description"].as_str().unwrap_or_default(),
                             MAX_DESCRIPTION_CHARS,
                         ),
@@ -220,122 +220,95 @@ fn outcome(msg: Value) -> Result<Value> {
 // MARK: Stdio
 
 struct StdioRpc {
-    command: String,
-    child: Child,
-    stdin: ChildStdin,
-    stdout: Lines<BufReader<ChildStdout>>,
-    /// The last non-empty line the server wrote to stderr.
-    stderr: JoinHandle<String>,
+    rpc: Arc<RpcClient>,
+    incoming: mpsc::UnboundedReceiver<Incoming>,
 }
 
 impl StdioRpc {
     fn start(command: &str, args: &[String], env: &[(String, String)]) -> Result<Self> {
         let mut cmd = tokio::process::Command::new(command);
-        cmd.args(args)
-            .envs(env.iter().map(|(k, v)| (k, v)))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+        cmd.args(args).envs(env.iter().map(|(k, v)| (k, v)));
         if let Some(home) = dirs::home_dir() {
             cmd.current_dir(home);
         }
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| anyhow!("Couldn't start {command}: {e}"))?;
-        let stdin = child.stdin.take().expect("piped stdin");
-        let stdout = BufReader::new(child.stdout.take().expect("piped stdout")).lines();
-        let mut stderr = BufReader::new(child.stderr.take().expect("piped stderr")).lines();
-        let stderr = tokio::spawn(async move {
-            let mut last = String::new();
-            while let Ok(Some(line)) = stderr.next_line().await {
-                if !line.trim().is_empty() {
-                    last = line.trim().to_string();
-                }
-            }
-            last
-        });
-        Ok(Self {
-            command: command.to_string(),
-            child,
-            stdin,
-            stdout,
-            stderr,
-        })
+        let (rpc, incoming) = RpcClient::spawn(cmd)
+            .map_err(|e| anyhow!("Couldn't start {command}: {}", e.root_cause()))?;
+        Ok(Self { rpc, incoming })
     }
 
-    async fn send(&mut self, msg: &Value) -> Result<()> {
-        let mut line = serde_json::to_vec(msg)?;
-        line.push(b'\n');
-        let written = async {
-            self.stdin.write_all(&line).await?;
-            self.stdin.flush().await
-        }
-        .await;
-        match written {
-            Ok(()) => Ok(()),
-            Err(_) => Err(self.exited().await),
+    /// Answers requests from the server, which would otherwise wait for an
+    /// answer. `Some` once the server has exited, with why.
+    fn handle(&self, msg: Option<Incoming>) -> Option<anyhow::Error> {
+        match msg {
+            Some(Incoming::Request { id, method, .. }) if method == "ping" => {
+                self.rpc.respond(id, json!({}));
+                None
+            }
+            Some(Incoming::Request { id, .. }) => {
+                self.rpc.respond_error(id, -32601, "Method not found");
+                None
+            }
+            Some(Incoming::Notification { .. }) => None,
+            Some(Incoming::Closed { code, stderr }) => Some(exited(code, &stderr)),
+            None => Some(anyhow!("Exited")),
         }
     }
 
     /// Why the server stopped talking.
     async fn exited(&mut self) -> anyhow::Error {
-        let status = tokio::time::timeout(Duration::from_secs(2), self.child.wait()).await;
-        let stderr = tokio::time::timeout(Duration::from_secs(1), &mut self.stderr)
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_default();
-        let what = match status {
-            Ok(Ok(status)) => match status.code() {
-                Some(code) => format!("Exited ({code})"),
-                None => "Exited".to_string(),
-            },
-            _ => format!("{} closed its output", self.command),
-        };
-        if stderr.is_empty() {
-            anyhow!(what)
-        } else {
-            anyhow!("{what}: {stderr}")
+        loop {
+            match tokio::time::timeout(Duration::from_secs(5), self.incoming.recv()).await {
+                Ok(msg) => {
+                    if let Some(err) = self.handle(msg) {
+                        return err;
+                    }
+                }
+                Err(_) => return anyhow!("The server stopped answering"),
+            }
         }
     }
 }
 
-impl Drop for StdioRpc {
-    fn drop(&mut self) {
-        self.stderr.abort();
+/// `Exited (code): <last line of stderr>`.
+fn exited(code: Option<i32>, stderr: &str) -> anyhow::Error {
+    let what = match code {
+        Some(code) => format!("Exited ({code})"),
+        None => "Exited".to_string(),
+    };
+    match stderr.lines().rev().map(str::trim).find(|l| !l.is_empty()) {
+        Some(line) => anyhow!("{what}: {line}"),
+        None => anyhow!(what),
     }
 }
 
 impl Rpc for StdioRpc {
-    async fn request(&mut self, id: u64, method: &str, params: Value) -> Result<Value> {
-        self.send(&message(id, method, params)).await?;
+    async fn request(&mut self, _id: u64, method: &str, params: Value) -> Result<Value> {
+        let rpc = self.rpc.clone();
+        let method = method.to_string();
+        let answer = async move { rpc.request(&method, params).await };
+        tokio::pin!(answer);
         loop {
-            let Ok(Some(line)) = self.stdout.next_line().await else {
-                return Err(self.exited().await);
-            };
-            let Ok(msg) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-            if answers(&msg, id) {
-                return outcome(msg);
-            }
-            // A request from the server, which would otherwise wait for an answer.
-            if let (Some(method), Some(their_id)) = (msg["method"].as_str(), msg.get("id")) {
-                let reply = if method == "ping" {
-                    json!({ "jsonrpc": "2.0", "id": their_id, "result": {} })
-                } else {
-                    json!({ "jsonrpc": "2.0", "id": their_id,
-                            "error": { "code": -32601, "message": "Method not found" } })
-                };
-                self.send(&reply).await?;
+            tokio::select! {
+                result = &mut answer => {
+                    return match result {
+                        Ok(value) => Ok(value),
+                        // The process is gone; say why.
+                        Err(_) if self.rpc.is_closed() => Err(self.exited().await),
+                        Err(err) => Err(anyhow!("{}", err.root_cause())),
+                    };
+                }
+                msg = self.incoming.recv() => {
+                    if let Some(err) = self.handle(msg) {
+                        return Err(err);
+                    }
+                }
             }
         }
     }
 
     async fn notify(&mut self, method: &str) -> Result<()> {
-        self.send(&json!({ "jsonrpc": "2.0", "method": method }))
-            .await
+        self.rpc.notify(method, Value::Null);
+        Ok(())
     }
 }
 
@@ -425,7 +398,7 @@ impl Rpc for HttpRpc {
             .and_then(|v| v.to_str().ok())
             .is_some_and(|t| t.starts_with("text/event-stream"));
         let result = if sse {
-            let mut parser = SseParser::default();
+            let mut parser = sse::Events::default();
             loop {
                 let Some(chunk) = response.chunk().await? else {
                     bail!("The server closed the stream without answering {method}");
@@ -460,42 +433,9 @@ impl Rpc for HttpRpc {
     }
 }
 
-/// Splits a `text/event-stream` body into the data of its events.
-#[derive(Default)]
-struct SseParser {
-    line: Vec<u8>,
-    data: Vec<String>,
-}
-
-impl SseParser {
-    /// Feeds `chunk`; returns the data of each event it completes.
-    fn push(&mut self, chunk: &[u8]) -> Vec<String> {
-        let mut events = Vec::new();
-        for &byte in chunk {
-            if byte != b'\n' {
-                self.line.push(byte);
-                continue;
-            }
-            let line = String::from_utf8_lossy(&self.line).into_owned();
-            self.line.clear();
-            let line = line.strip_suffix('\r').unwrap_or(&line);
-            if line.is_empty() {
-                if !self.data.is_empty() {
-                    events.push(self.data.join("\n"));
-                    self.data.clear();
-                }
-            } else if let Some(data) = line.strip_prefix("data:") {
-                self.data
-                    .push(data.strip_prefix(' ').unwrap_or(data).to_string());
-            }
-        }
-        events
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{SseParser, probe, redact, report};
+    use super::{probe, redact, report};
     use crate::mcp::McpCheck;
     use agent_core::{McpServer, McpTransport};
     use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::post};
@@ -525,14 +465,6 @@ mod tests {
             },
             tool_timeout_secs: None,
         }
-    }
-
-    #[test]
-    fn splits_events_across_chunks() {
-        let mut parser = SseParser::default();
-        assert!(parser.push(b"event: message\r\ndata: {\"a\"").is_empty());
-        assert_eq!(parser.push(b":1}\r\n\r\ndata: x\n"), ["{\"a\":1}"]);
-        assert_eq!(parser.push(b"data: y\n\n"), ["x\ny"]);
     }
 
     #[cfg(unix)]
