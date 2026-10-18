@@ -30,6 +30,16 @@ pub use events::{
 pub use mcp::{McpServer, McpTransport, secret_var, unique_keys};
 pub use tools::find_tool;
 
+/// Headers harnesses send to Wisp's local gateway.
+pub mod gateway_headers {
+    /// `true` when the request's reasoning effort is the user's explicit
+    /// choice, so the gateway must not drop it silently.
+    pub const EXPLICIT_EFFORT: &str = "x-wisp-explicit-effort";
+    /// The session's small model, whose requests carry the session's effort
+    /// although nobody chose one for it.
+    pub const SMALL_MODEL: &str = "x-wisp-small-model";
+}
+
 /// The model API wire formats Wisp can speak or translate between.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum WireApi {
@@ -155,11 +165,6 @@ impl ModelInfo {
             is_default: false,
             effort: None,
         }
-    }
-
-    pub fn is_claude(&self) -> bool {
-        let id = self.id.rsplit('/').next().unwrap_or(&self.id);
-        id.starts_with("claude")
     }
 
     pub fn display_name(&self) -> &str {
@@ -321,12 +326,5 @@ mod tests {
         for h in HarnessKind::ALL {
             assert_eq!(HarnessKind::from_id(h.id()), Some(h));
         }
-    }
-
-    #[test]
-    fn claude_detection() {
-        assert!(ModelInfo::new("anthropic/claude-sonnet-4.5", "").is_claude());
-        assert!(ModelInfo::new("claude-opus-4.1", "").is_claude());
-        assert!(!ModelInfo::new("gpt-5", "").is_claude());
     }
 }

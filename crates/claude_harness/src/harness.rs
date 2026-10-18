@@ -5,6 +5,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 use agent_core::{
     AgentProcess, Attachment, Binding, EventStream, Harness, HarnessKind, ModeInfo,
     PermissionDecision, SpawnRequest, WireApi,
+    gateway_headers::{EXPLICIT_EFFORT, SMALL_MODEL},
 };
 use anyhow::{Result, bail};
 
@@ -134,9 +135,9 @@ fn effort_settings(
         if !headers.is_empty() {
             headers.push('\n');
         }
-        headers.push_str("x-wisp-explicit-effort: true");
+        headers.push_str(&format!("{EXPLICIT_EFFORT}: true"));
         if let Some(small) = small_model {
-            headers.push_str(&format!("\nx-wisp-small-model: {small}"));
+            headers.push_str(&format!("\n{SMALL_MODEL}: {small}"));
         }
     }
     env.insert(
