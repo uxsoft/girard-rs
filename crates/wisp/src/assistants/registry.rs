@@ -20,10 +20,7 @@ pub(super) fn read_registry() -> Result<Vec<AssistantRecord>> {
 }
 
 pub(super) fn save_registry(records: &[AssistantRecord]) -> Result<()> {
-    store::write_atomic(
-        &store::data_dir().join(REGISTRY),
-        &serde_json::to_vec_pretty(records)?,
-    )
+    store::write_json(&store::data_dir().join(REGISTRY), &records)
 }
 
 #[cfg(test)]

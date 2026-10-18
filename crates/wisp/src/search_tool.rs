@@ -4,7 +4,6 @@
 use std::sync::OnceLock;
 
 use futures::{FutureExt as _, future::BoxFuture};
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -47,16 +46,13 @@ pub fn provider(cx: &App) -> Provider {
 
 pub fn set_provider(provider: Provider, window: &mut Window, cx: &mut App) {
     cx.default_global::<SearchSettings>().provider = provider;
-    let result = serde_json::to_vec_pretty(&Saved { provider })
-        .map_err(anyhow::Error::from)
-        .and_then(|bytes| crate::store::write_atomic(&crate::store::data_dir().join(FILE), &bytes));
-    if let Err(err) = result {
-        tracing::warn!("saving the web search provider: {err:#}");
-        window.push_notification(
-            "Couldn't save the web search provider. The change applies until restart.",
-            cx,
-        );
-    }
+    crate::store::save_setting(
+        FILE,
+        &Saved { provider },
+        "the web search provider",
+        window,
+        cx,
+    );
 }
 
 fn key_service(provider: Provider) -> String {

@@ -1,7 +1,6 @@
 //! Wisp's design language (see DESIGN.md): the light and dark themes the
 //! components read, and the brand orange, which the theme has no slot for.
 
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, ThemeRegistry};
 use gpui_kit::component::{Sizable as _, button::Button};
 use gpui_kit::*;
@@ -86,11 +85,10 @@ pub enum Appearance {
 }
 impl Global for Appearance {}
 
+const APPEARANCE_FILE: &str = "appearance.json";
+
 fn load_preference() -> Appearance {
-    std::fs::read(crate::store::data_dir().join("appearance.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    crate::store::read_json(&crate::store::data_dir().join(APPEARANCE_FILE)).unwrap_or_default()
 }
 
 pub fn preference(cx: &App) -> Appearance {
@@ -106,18 +104,7 @@ fn apply(window: Option<&mut Window>, cx: &mut App) {
 }
 
 pub fn set_appearance(value: Appearance, window: &mut Window, cx: &mut App) {
-    let result = serde_json::to_vec(&value)
-        .map_err(anyhow::Error::from)
-        .and_then(|bytes| {
-            crate::store::write_atomic(&crate::store::data_dir().join("appearance.json"), &bytes)
-        });
-    if let Err(err) = result {
-        tracing::warn!("saving appearance: {err:#}");
-        window.push_notification(
-            "Couldn't save appearance. The change applies until restart.",
-            cx,
-        );
-    }
+    crate::store::save_setting(APPEARANCE_FILE, &value, "appearance", window, cx);
     cx.set_global(value);
     apply(Some(window), cx);
 }

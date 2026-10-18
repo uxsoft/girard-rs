@@ -1,7 +1,6 @@
 //! Desktop notifications when a session finishes its turn, needs input or
 //! fails, so agents running in the background don't wait unnoticed.
 
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
 
 use crate::{
@@ -28,10 +27,7 @@ impl Default for NotificationPrefs {
 impl Global for NotificationPrefs {}
 
 pub fn init(cx: &mut App) {
-    let saved = std::fs::read(crate::store::data_dir().join(FILE))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
+    let saved = crate::store::read_json(&crate::store::data_dir().join(FILE)).unwrap_or_default();
     cx.set_global::<NotificationPrefs>(saved);
     #[cfg(target_os = "macos")]
     if let Some(id) = crate::app_bundle::running_bundle_id()
@@ -48,16 +44,7 @@ pub fn preference(cx: &App) -> NotificationPrefs {
 }
 
 pub fn set(value: NotificationPrefs, window: &mut Window, cx: &mut App) {
-    let result = serde_json::to_vec_pretty(&value)
-        .map_err(anyhow::Error::from)
-        .and_then(|bytes| crate::store::write_atomic(&crate::store::data_dir().join(FILE), &bytes));
-    if let Err(err) = result {
-        tracing::warn!("saving notification settings: {err:#}");
-        window.push_notification(
-            "Couldn't save the notification settings. The change applies until restart.",
-            cx,
-        );
-    }
+    crate::store::save_setting(FILE, &value, "the notification settings", window, cx);
     cx.set_global(value);
 }
 

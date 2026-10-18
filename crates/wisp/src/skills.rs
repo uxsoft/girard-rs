@@ -99,9 +99,7 @@ pub fn dir() -> PathBuf {
 }
 
 fn disabled() -> BTreeSet<String> {
-    std::fs::read(store::data_dir().join(FILE))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).ok())
+    store::read_json::<Saved>(&store::data_dir().join(FILE))
         .unwrap_or_default()
         .disabled
 }
@@ -181,10 +179,7 @@ pub fn set_enabled(name: &str, on: bool) -> Result<()> {
     } else {
         saved.disabled.insert(name.to_string());
     }
-    store::write_atomic(
-        &store::data_dir().join(FILE),
-        &serde_json::to_vec_pretty(&saved)?,
-    )
+    store::write_json(&store::data_dir().join(FILE), &saved)
 }
 
 /// The index of `skills` that are on, for a session's context; empty when none are.
