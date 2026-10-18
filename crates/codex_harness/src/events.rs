@@ -1,7 +1,7 @@
 use super::*;
 
 impl Driver {
-    pub(super) fn handle(&mut self, msg: Incoming) {
+    pub(super) fn on_message(&mut self, msg: Incoming) {
         match msg {
             Incoming::Notification { method, params } => self.notification(&method, &params),
             Incoming::Request { id, method, params } => self.request(id, &method, params),

@@ -10,7 +10,7 @@ use agent_core::{
     AgentProcess, Attachment, Binding, ContentBlock, Event, EventStream, Harness, HarnessKind,
     McpServer, McpTransport, ModeInfo, PermissionDecision, PermissionRequest, ResultInfo,
     SlashCommand, SpawnRequest, ToolResult, Usage, WireApi,
-    rpc::{Incoming, RpcClient},
+    rpc::{ChannelProcess, Incoming, ProcessCommand, RpcClient},
     secret_var, unique_keys,
 };
 use anyhow::{Result, bail};
@@ -157,25 +157,12 @@ impl Harness for CodexHarness {
             implement_plan: false,
         };
         tokio::spawn(driver.run(req, incoming, cmd_rx));
-        Ok((
-            Box::new(CodexProcess {
-                rpc,
-                commands: cmd_tx,
-            }),
-            events_rx,
-        ))
+        let process = ChannelProcess::new(rpc, cmd_tx).steering().setting_effort();
+        Ok((Box::new(process), events_rx))
     }
 }
 
-enum Command {
-    Send(String, Vec<Attachment>),
-    Steer(String, Vec<Attachment>),
-    Permission(String, PermissionDecision),
-    Interrupt,
-    Mode(String),
-    Model(String),
-    Effort(Option<String>, Option<String>),
-}
+type Command = ProcessCommand;
 
 enum Pending {
     /// Command or file-change approval: answered with `{decision}`.
@@ -225,6 +212,3 @@ use items::join_text;
 use items::user_input;
 #[cfg(test)]
 mod tests;
-
-mod process;
-pub use process::CodexProcess;
