@@ -13,6 +13,7 @@ pub use attachments::{Attachment, files_note, with_files_note};
 pub use effort::{EffortCapabilities, EffortLevel};
 mod mcp;
 pub mod rpc;
+pub mod sse;
 mod tools;
 
 use std::path::PathBuf;

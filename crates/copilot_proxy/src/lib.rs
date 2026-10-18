@@ -16,7 +16,6 @@
 
 pub mod responses;
 mod server;
-mod sse;
 pub mod translate;
 
 use std::sync::Arc;
