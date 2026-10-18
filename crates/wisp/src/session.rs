@@ -87,6 +87,19 @@ pub enum SessionEvent {
     },
 }
 
+/// Where a ticket's session is in the ticket's workflow: what the session
+/// allows, by its ticket's Kanban stage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TicketPhase {
+    /// Plan mode only, until a final plan is approved.
+    Planning,
+    Implementing,
+    /// Merging the work into the target branch.
+    Merging,
+    /// Merged: the transcript is kept read-only.
+    Done,
+}
+
 /// See [`Session::summary`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionSummary {
@@ -94,7 +107,7 @@ pub struct SessionSummary {
     busy: bool,
     title: String,
     updated_at: chrono::DateTime<Utc>,
-    ticket_stage: Option<crate::kanban::Stage>,
+    ticket: Option<TicketPhase>,
     setup: crate::store::AgentSetup,
     project_id: Option<String>,
     project_master: bool,
@@ -295,7 +308,7 @@ impl Session {
             busy: self.busy,
             title: r.title.clone(),
             updated_at: r.updated_at,
-            ticket_stage: r.ticket_stage,
+            ticket: r.ticket,
             setup: r.setup.clone(),
             project_id: r.project_id.clone(),
             project_master: r.project_master,
@@ -347,11 +360,11 @@ impl Session {
     pub fn read_only(&self) -> bool {
         self.deletion_detached
             || self.record.workflow_blocked
-            || self.record.ticket_stage == Some(crate::kanban::Stage::Done)
+            || self.record.ticket == Some(TicketPhase::Done)
     }
 
     pub fn merge_ready(&self) -> bool {
-        self.record.ticket_stage == Some(crate::kanban::Stage::Merge)
+        self.record.ticket == Some(TicketPhase::Merging)
             && self.status() == Status::Idle
             && self.queue_ready
             && !self.workflow_running
@@ -425,7 +438,7 @@ impl Session {
 
     /// One approval affordance for the current proposal, preferring a native card.
     pub fn plan_approval_item(&self) -> Option<usize> {
-        if self.record.ticket_stage != Some(crate::kanban::Stage::Planning) {
+        if self.record.ticket != Some(TicketPhase::Planning) {
             return None;
         }
         self.current_plan_item()
@@ -462,7 +475,8 @@ impl Session {
                 }
                 ChatItem::Assistant { text, .. }
                     if assistant.is_none()
-                        && crate::kanban::extract_plan(text).as_deref() == Some(plan.trim()) =>
+                        && crate::plan_text::parse(text, false).plan.as_deref()
+                            == Some(plan.trim()) =>
                 {
                     assistant = Some(ix);
                 }

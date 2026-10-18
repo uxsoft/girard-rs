@@ -80,7 +80,10 @@ impl Workspace {
                     return;
                 }
                 self.replace_ticket(changed.clone());
-                session.update(cx, |s, cx| s.implement_ticket(changed.setup.mode, &ctx, cx));
+                session.update(cx, |s, cx| {
+                    s.record.ticket = changed.stage.phase();
+                    s.implement_ticket(changed.setup.mode, kanban::IMPLEMENT_PREFIX, &ctx, cx)
+                });
                 self.activate_workflow_session(session, window, cx);
             }
             Stage::Merge => {
@@ -166,7 +169,10 @@ impl Workspace {
         } else if ticket.stage == Stage::InProgress && session.read(cx).record.final_plan.is_some()
         {
             ctx.agent_context = None;
-            session.update(cx, |s, cx| s.implement_ticket(ticket.setup.mode, &ctx, cx));
+            session.update(cx, |s, cx| {
+                s.record.ticket = ticket.stage.phase();
+                s.implement_ticket(ticket.setup.mode, kanban::IMPLEMENT_PREFIX, &ctx, cx)
+            });
         }
         self.activate(session, window, cx);
     }
@@ -216,7 +222,7 @@ impl Workspace {
             }
         };
         session.update(cx, |s, cx| {
-            s.record.ticket_stage = Some(Stage::Merge);
+            s.record.ticket = Some(crate::session::TicketPhase::Merging);
             s.record.workflow_blocked = false;
             s.save();
             cx.notify();

@@ -2,6 +2,7 @@
 #[path = "kanban_order.rs"]
 pub mod order;
 
+use crate::session::TicketPhase;
 use crate::{
     git::git,
     store::{self, AgentSetup, ChatItem, ProjectRecord, SessionRecord},
@@ -152,6 +153,19 @@ mod ticket_setup {
     }
 }
 
+impl Stage {
+    /// What the stage allows its ticket's session.
+    pub fn phase(self) -> Option<TicketPhase> {
+        Some(match self {
+            // A ticket has no session before it is planned.
+            Self::Todo | Self::Planning => TicketPhase::Planning,
+            Self::InProgress => TicketPhase::Implementing,
+            Self::Merge => TicketPhase::Merging,
+            Self::Done => TicketPhase::Done,
+        })
+    }
+}
+
 impl Ticket {
     pub fn new(project: &ProjectRecord, title: String, prompt: String, setup: AgentSetup) -> Self {
         let id = uuid::Uuid::new_v4().to_string();
@@ -214,9 +228,6 @@ pub const PLAN_INSTRUCTIONS: &str = "This is a Kanban planning session. Investig
 /// Starts the implementation message sent when a ticket moves to In Progress.
 pub const IMPLEMENT_PREFIX: &str =
     "The ticket is now In Progress in Wisp. Implement the approved plan:\n";
-pub fn extract_plan(text: &str) -> Option<String> {
-    crate::plan_text::parse(text, false).plan
-}
 
 mod deletion;
 pub use deletion::delete_ticket;

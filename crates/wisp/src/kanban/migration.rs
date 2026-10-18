@@ -25,7 +25,7 @@ pub fn migrate(
             .iter()
             .filter(|r| {
                 r.project_id.as_deref() == Some(&project.id)
-                    && r.ticket_stage.is_none()
+                    && !tickets.iter().any(|t| t.session_id == r.id)
                     && !tickets
                         .iter()
                         .any(|t| t.deletion_pending && t.session_id == r.id)
@@ -88,7 +88,6 @@ pub fn migrate(
                     .find(|t| t.session_id == record.id)
                     .context("Migrated ticket is missing")?;
                 record.cwd = ticket.worktree.clone();
-                record.ticket_stage = Some(Stage::InProgress);
                 record.workflow_blocked = true;
                 record.harness_session_id = None;
                 record.setup.mode = ticket.setup.mode.clone();

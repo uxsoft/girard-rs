@@ -30,7 +30,7 @@ fn merge_message_ui_preview() {
             });
             let project = ProjectRecord::new("Preview".into(), temp.path().into());
             let mut record = SessionRecord::new(&project, AgentSetup::default());
-            record.ticket_stage = Some(crate::kanban::Stage::Done);
+            record.ticket = Some(crate::session::TicketPhase::Done);
             record.items = vec![
                 ChatItem::User { text: "Please merge this ticket.".into(), presentation: None, attachments: Vec::new() },
                 ChatItem::User { text: format!("Merge this ticket using this chat. The target is branch main on remote origin.\n\n{}", crate::kanban::MERGE_INSTRUCTIONS), presentation: Some(ChatPresentation::MergeInstructions), attachments: Vec::new() },
