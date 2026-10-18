@@ -264,7 +264,7 @@ async fn responses_route(
             &p.creds,
             RESPONSES_PATH,
             headers
-                .get("x-wisp-explicit-effort")
+                .get(agent_core::gateway_headers::EXPLICIT_EFFORT)
                 .is_some_and(|v| v == "true"),
             p.req,
             initiator,
@@ -325,7 +325,7 @@ async fn chat(
         &p.creds,
         CHAT_PATH,
         headers
-            .get("x-wisp-explicit-effort")
+            .get(agent_core::gateway_headers::EXPLICIT_EFFORT)
             .is_some_and(|v| v == "true"),
         p.req,
         initiator,

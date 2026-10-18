@@ -85,7 +85,8 @@ pub(super) fn command(
             config.push("web_search=\"disabled\"".into());
             if req.effort.is_some() {
                 config.push(format!(
-                    "{p}.http_headers={{\"x-wisp-explicit-effort\"=\"true\"}}"
+                    "{p}.http_headers={{{}=\"true\"}}",
+                    toml_str(agent_core::gateway_headers::EXPLICIT_EFFORT)
                 ));
             }
             cmd_env.push((GATEWAY_KEY_ENV.to_string(), api_key.clone()));

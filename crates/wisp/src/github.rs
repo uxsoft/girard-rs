@@ -138,7 +138,7 @@ pub fn parse_accounts(json: &[u8]) -> Result<Vec<Account>> {
 }
 
 fn gh() -> Result<tokio::process::Command> {
-    let gh = claude_harness::find_tool("gh", "WISP_GH_PATH")
+    let gh = agent_core::find_tool("gh", "WISP_GH_PATH")
         .context("Install the GitHub CLI (gh) to browse your repositories")?;
     let mut cmd = tokio::process::Command::new(gh);
     cmd.stdin(Stdio::null()).kill_on_drop(true);
@@ -285,7 +285,7 @@ pub async fn check_reachable(url: String, accounts: Vec<Account>) -> Reachabilit
             return Reachability::NotFound;
         }
     }
-    let Ok(git) = claude_harness::find_tool("git", "WISP_GIT_PATH").context("git") else {
+    let Some(git) = crate::git::executable() else {
         return Reachability::Error("git not found".into());
     };
     let mut cmd = tokio::process::Command::new(git);
@@ -323,12 +323,12 @@ pub async fn clone(
     options: CloneOptions,
     progress: mpsc::UnboundedSender<String>,
 ) -> Result<()> {
-    let git = claude_harness::find_tool("git", "WISP_GIT_PATH").context("git not found")?;
+    let git = crate::git::executable().context("git not found")?;
     let mut cmd = tokio::process::Command::new(git);
     let mut pin = None;
     if let Some(account) = account
         && url.starts_with("https://")
-        && let Ok(gh) = claude_harness::find_tool("gh", "WISP_GH_PATH").context("gh")
+        && let Ok(gh) = agent_core::find_tool("gh", "WISP_GH_PATH").context("gh")
     {
         let token = token_for(&account).await?;
         // Replace the user's helpers so git authenticates as this account.
@@ -715,7 +715,7 @@ mod tests {
             .unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         };
-        let git_path = claude_harness::find_tool("git", "WISP_GIT_PATH").unwrap();
+        let git_path = crate::git::executable().unwrap();
         let fill = |path: &str, home: &Path| {
             let mut child = std::process::Command::new(&git_path)
                 .args(["credential", "fill"])

@@ -1,4 +1,5 @@
 use super::*;
+use agent_core::gateway_headers;
 
 pub(super) fn authorized(st: &AppState, headers: &HeaderMap) -> bool {
     let bearer = headers
@@ -113,8 +114,8 @@ pub(super) fn responses_initiator(req: &Value) -> &'static str {
 /// effort too, though nobody chose one for that model.
 pub(super) fn explicit_effort(headers: &HeaderMap, requested: &str, model: &str) -> bool {
     let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
-    header("x-wisp-explicit-effort") == Some("true")
-        && !header("x-wisp-small-model").is_some_and(|small| small == requested || small == model)
+    header(gateway_headers::EXPLICIT_EFFORT) == Some("true")
+        && !header(gateway_headers::SMALL_MODEL).is_some_and(|small| small == requested || small == model)
 }
 
 /// Maps whatever model id Claude Code sends (Anthropic-style ids such as
