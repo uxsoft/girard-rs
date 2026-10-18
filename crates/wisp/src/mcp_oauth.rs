@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use tokio::sync::{Mutex, oneshot};
 
-use crate::peers::PROTOCOL_VERSIONS;
+use crate::local_server::PROTOCOL_VERSIONS;
 
 mod proxy;
 pub use proxy::{Miss, Proxy, is_proxied, proxy};

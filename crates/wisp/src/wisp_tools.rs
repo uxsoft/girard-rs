@@ -1,4 +1,4 @@
-//! Which of Wisp's own tools ([`peers::TOOL_GROUPS`]) agents get.
+//! Which of Wisp's own tools ([`local_server::TOOL_GROUPS`]) agents get.
 //! Kept in its own file, like the appearance, so stale workspace saves cannot
 //! overwrite a change made in the settings dialog.
 
@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
-use crate::peers::{DisabledTools, Scope, TOOL_GROUPS, enabled_tools};
+use crate::local_server::{DisabledTools, Scope, TOOL_GROUPS, enabled_tools};
 
 const FILE: &str = "wisp_tools.json";
 
@@ -30,11 +30,7 @@ fn parse(bytes: &[u8]) -> BTreeSet<String> {
     saved
         .disabled
         .into_iter()
-        .filter(|id| {
-            TOOL_GROUPS
-                .iter()
-                .any(|g| g.id == id || g.tools.contains(&id.as_str()))
-        })
+        .filter(|id| TOOL_GROUPS.iter().any(|g| g.id == id || g.has(id)))
         .collect()
 }
 

@@ -59,9 +59,11 @@ impl Workspace {
             (ctx.mcp_servers, ctx.mcp_skipped) = self.mcp.read(cx).resolved();
         }
         let scope = if r.assistant_id.is_some() {
-            Some(crate::peers::Scope::Assistants)
+            Some(crate::local_server::Scope::Assistants)
         } else {
-            r.project_id.as_ref().map(|_| crate::peers::Scope::Project)
+            r.project_id
+                .as_ref()
+                .map(|_| crate::local_server::Scope::Project)
         };
         if let Some(scope) = scope
             && crate::wisp_tools::any_enabled(scope, cx)
@@ -71,7 +73,7 @@ impl Workspace {
         }
         // Chrome DevTools in the canvas browser of the session's scope.
         if scope.is_some()
-            && crate::wisp_tools::enabled(crate::peers::BROWSER_GROUP, cx)
+            && crate::wisp_tools::enabled(crate::local_server::BROWSER_GROUP, cx)
             && let Some(peers) = &self.peers
             && let Some(npx) = crate::canvas::browser::npx()
         {
@@ -252,12 +254,12 @@ impl Workspace {
                                     Some(store::ChatPresentation::SessionMessage { from }) => {
                                         format!(
                                             "From {from}: {}",
-                                            crate::peers::message_body(&text.text)
+                                            crate::local_server::message_body(&text.text)
                                         )
                                     }
                                     Some(store::ChatPresentation::WakeupCall) => format!(
                                         "Wake-up call: {}",
-                                        crate::peers::message_body(&text.text)
+                                        crate::local_server::message_body(&text.text)
                                     ),
                                     _ => text.text.clone(),
                                 },

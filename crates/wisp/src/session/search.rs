@@ -76,7 +76,7 @@ pub fn part_text(item: &ChatItem, part: TextPart, busy: bool) -> Option<PartText
             _,
         ) => {
             let body = if presentation.is_some() {
-                crate::peers::message_body(text)
+                crate::local_server::message_body(text)
             } else {
                 text
             };

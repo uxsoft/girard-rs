@@ -190,7 +190,7 @@ pub struct Workspace {
     /// and page.
     browser_targets: HashMap<String, (String, Entity<gpui_web::WebView>)>,
     /// Lets project sessions and assistants list and message their peers.
-    peers: Option<crate::peers::PeerServer>,
+    peers: Option<crate::local_server::LocalServer>,
     /// Wake-up calls sessions scheduled for themselves.
     wakeups: Entity<crate::wakeups::WakeupStore>,
     /// Failed deliveries, by wake-up call id.
