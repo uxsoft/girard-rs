@@ -78,7 +78,8 @@ pub struct Billing {
 
 impl Model {
     pub fn is_claude(&self) -> bool {
-        self.vendor.eq_ignore_ascii_case("anthropic") || self.id.starts_with("claude")
+        self.vendor.eq_ignore_ascii_case("anthropic")
+            || agent_core::models::claude_family(&self.id).is_some()
     }
 
     pub fn is_chat(&self) -> bool {

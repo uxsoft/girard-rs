@@ -9,8 +9,8 @@ use copilot_proxy::CopilotUpstream;
 use futures::future::BoxFuture;
 
 use crate::{
-    COPILOT_ID, Connection, LoginPrompt, PromptFn, Provider, USAGE_TIMEOUT, Usage, family_best,
-    model_info, usage,
+    COPILOT_ID, Connection, LoginPrompt, PromptFn, Provider, USAGE_TIMEOUT, Usage, model_info,
+    usage,
 };
 
 #[derive(Default)]
@@ -110,7 +110,8 @@ fn picker_models(all: &[copilot_auth::Model]) -> Vec<ModelInfo> {
         .collect();
     models.sort_by(|a, b| a.name.cmp(&b.name));
     models.dedup_by(|a, b| a.id == b.id);
-    let default = family_best(&models, "sonnet").map(|m| m.id.clone());
+    let default = agent_core::models::newest_of(&models, agent_core::models::ClaudeFamily::Sonnet)
+        .map(|m| m.id.clone());
     for m in &mut models {
         m.is_default = Some(&m.id) == default.as_ref();
     }

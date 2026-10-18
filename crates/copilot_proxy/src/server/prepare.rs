@@ -1,5 +1,8 @@
 use super::*;
-use agent_core::gateway_headers;
+use agent_core::{
+    gateway_headers,
+    models::{ClaudeFamily, claude_family},
+};
 
 pub(super) fn authorized(st: &AppState, headers: &HeaderMap) -> bool {
     let bearer = headers
@@ -126,10 +129,8 @@ pub(crate) fn resolve_model(requested: &str, models: &[Model]) -> Option<String>
         return None;
     }
     let claude: Vec<&Model> = models.iter().filter(|m| m.is_claude()).collect();
-    let claude_like = ["claude", "opus", "sonnet", "haiku"]
-        .iter()
-        .any(|f| requested.contains(f));
-    if claude.is_empty() || !claude_like {
+    let family = claude_family(requested)?;
+    if claude.is_empty() {
         return None;
     }
     let normalize = |s: &str| -> String {
@@ -144,12 +145,10 @@ pub(crate) fn resolve_model(requested: &str, models: &[Model]) -> Option<String>
     if let Some(m) = claude.iter().find(|m| normalize(&m.id) == wanted) {
         return Some(m.id.clone());
     }
-    let family = ["opus", "sonnet", "haiku"]
-        .into_iter()
-        .find(|f| requested.contains(f));
+    let family = Some(family).filter(|f| *f != ClaudeFamily::Other);
     let mut candidates: Vec<&&Model> = claude
         .iter()
-        .filter(|m| m.is_enabled() && family.is_none_or(|f| m.id.contains(f)))
+        .filter(|m| m.is_enabled() && family.is_none_or(|f| claude_family(&m.id) == Some(f)))
         .collect();
     candidates.sort_by(|a, b| a.id.cmp(&b.id));
     candidates.last().map(|m| m.id.clone())

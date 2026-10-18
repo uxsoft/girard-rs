@@ -16,7 +16,10 @@ mod usage;
 
 use std::{fmt, sync::Arc};
 
-use agent_core::{Binding, HarnessKind, ModelInfo, ProviderKind, Route, WireApi};
+use agent_core::{
+    Binding, HarnessKind, ModelInfo, ProviderKind, Route, WireApi,
+    models::{ClaudeFamily, claude_family, newest_of},
+};
 use anyhow::{Result, bail};
 use copilot_proxy::{CHAT_PATH, MESSAGES_PATH, ProxyHandle, RESPONSES_PATH, Upstream};
 use futures::future::BoxFuture;
@@ -164,24 +167,10 @@ pub fn usable(route: Route, model: &ModelInfo) -> bool {
     }
 }
 
-/// The newest model whose id contains `family`.
-pub fn family_best<'a>(models: &'a [ModelInfo], family: &str) -> Option<&'a ModelInfo> {
-    models
-        .iter()
-        .filter(|m| m.id.contains(family))
-        .max_by(|a, b| a.id.cmp(&b.id))
-}
-
 /// Model for Claude Code's background work when `model` is a Claude model.
 fn small_model(models: &[ModelInfo], model: Option<&str>) -> Option<String> {
-    let model = model?;
-    let claude_like = ["claude", "opus", "sonnet", "haiku"]
-        .iter()
-        .any(|f| model.contains(f));
-    if !claude_like {
-        return None;
-    }
-    family_best(models, "haiku").map(|m| m.id.clone())
+    claude_family(model?)?;
+    newest_of(models, ClaudeFamily::Haiku).map(|m| m.id.clone())
 }
 
 /// How to launch `harness` against `provider`'s `model`.
