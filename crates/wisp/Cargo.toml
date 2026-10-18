@@ -7,6 +7,12 @@ description = "Run coding agents side by side"
 homepage = "https://github.com/uxsoft/wisp"
 repository = "https://github.com/uxsoft/wisp"
 
+[features]
+default = ["browser"]
+# Chromium (CEF) for the canvas browser. Its build downloads CEF; without it
+# (`--no-default-features`) Wisp builds offline and browser tabs say so.
+browser = ["gpui_web/cef"]
+
 [dependencies]
 anyhow.workspace = true
 axum = { version = "0.8", features = ["ws"] }
