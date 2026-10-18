@@ -155,13 +155,6 @@ with cancel_wakeup first."
             .update(cx, |w, cx| w.remove_for_session(session_id, cx));
     }
 
-    fn session_by_id(&self, id: &str, cx: &App) -> Option<Entity<Session>> {
-        self.sessions
-            .iter()
-            .find(|s| s.read(cx).id() == id)
-            .cloned()
-    }
-
     /// Delivers the wake-up calls due at `now`, one message per session, and
     /// drops those of sessions that are gone or Done.
     pub(super) fn fire_due_wakeups(

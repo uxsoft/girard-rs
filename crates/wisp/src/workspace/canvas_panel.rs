@@ -389,9 +389,7 @@ impl Workspace {
             .cloned();
         let owner = tab.as_ref().and_then(|t| t.owner.clone());
         let owner_label = owner.as_ref().map(|owner| {
-            self.sessions
-                .iter()
-                .find(|s| s.read(cx).id() == owner)
+            self.session_by_id(owner, cx)
                 .map(|s| SharedString::from(s.read(cx).record.title.clone()))
                 .unwrap_or_else(|| "an agent".into())
         });

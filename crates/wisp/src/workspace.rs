@@ -671,6 +671,14 @@ impl Render for Workspace {
 }
 
 impl Workspace {
+    /// The open session with id `id`.
+    pub(crate) fn session_by_id(&self, id: &str, cx: &App) -> Option<Entity<Session>> {
+        self.sessions
+            .iter()
+            .find(|s| s.read(cx).id() == id)
+            .cloned()
+    }
+
     /// What keeps the active session from running, if anything; and whether
     /// it's an error rather than setup to do.
     fn banner(&self, cx: &App) -> Option<(String, bool)> {
