@@ -9,6 +9,7 @@
 mod attachments;
 mod effort;
 mod events;
+mod harness_spec;
 pub use attachments::{Attachment, files_note, with_files_note};
 pub use effort::{EffortCapabilities, EffortLevel};
 mod mcp;
@@ -28,6 +29,7 @@ pub use events::{
     ImageData, PermissionDecision, PermissionRequest, ResultInfo, SlashCommand, ToolResult, Usage,
     todo_write_events,
 };
+pub use harness_spec::HarnessSpec;
 pub use mcp::{McpServer, McpTransport, secret_var, unique_keys};
 pub use tools::find_tool;
 
@@ -120,19 +122,10 @@ pub enum Route {
     Direct(WireApi),
 }
 
-/// The compatibility matrix: which harness can use which provider, and how.
+/// The compatibility matrix: which harness can use which provider, and how
+/// (see [`HarnessSpec::route`]).
 pub fn route(harness: HarnessKind, provider: ProviderKind) -> Option<Route> {
-    use HarnessKind::*;
-    use ProviderKind::*;
-    match (harness, provider) {
-        (ClaudeCode, ClaudeSubscription) => Some(Route::Native),
-        (ClaudeCode, Copilot | OpenAiCompatible) => Some(Route::Gateway(WireApi::Messages)),
-        (Codex, ChatGpt) => Some(Route::Native),
-        (Codex, Copilot | OpenAiCompatible) => Some(Route::Gateway(WireApi::Responses)),
-        (CopilotCli, Copilot) => Some(Route::Native),
-        (CopilotCli, OpenAiCompatible) => Some(Route::Direct(WireApi::ChatCompletions)),
-        _ => None,
-    }
+    harness.spec().route(provider)
 }
 
 /// A model offered by a provider.
@@ -269,7 +262,9 @@ pub trait Harness: Send + Sync {
     fn kind(&self) -> HarnessKind;
 
     /// Path of the CLI, if installed.
-    fn binary(&self) -> Option<PathBuf>;
+    fn binary(&self) -> Option<PathBuf> {
+        self.kind().spec().find()
+    }
 
     fn modes(&self) -> Vec<ModeInfo>;
 
@@ -306,6 +301,39 @@ pub trait Harness: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_matrix() {
+        use HarnessKind::*;
+        use ProviderKind::*;
+        use WireApi::*;
+        let expected = [
+            (ClaudeCode, ClaudeSubscription, Some(Route::Native)),
+            (ClaudeCode, ChatGpt, None),
+            (ClaudeCode, Copilot, Some(Route::Gateway(Messages))),
+            (ClaudeCode, OpenAiCompatible, Some(Route::Gateway(Messages))),
+            (Codex, ClaudeSubscription, None),
+            (Codex, ChatGpt, Some(Route::Native)),
+            (Codex, Copilot, Some(Route::Gateway(Responses))),
+            (Codex, OpenAiCompatible, Some(Route::Gateway(Responses))),
+            (CopilotCli, ClaudeSubscription, None),
+            (CopilotCli, ChatGpt, None),
+            (CopilotCli, Copilot, Some(Route::Native)),
+            (
+                CopilotCli,
+                OpenAiCompatible,
+                Some(Route::Direct(ChatCompletions)),
+            ),
+        ];
+        for (harness, provider, route_) in expected {
+            assert_eq!(route(harness, provider), route_, "{harness:?} {provider:?}");
+        }
+        assert_eq!(
+            HarnessKind::Codex.spec().install_hint(),
+            "Install with `npm i -g @openai/codex` (or `mise install` in the Wisp repo), or set \
+WISP_CODEX_PATH."
+        );
+    }
 
     #[test]
     fn matrix() {

@@ -1,6 +1,6 @@
 //! [`Harness`] implementation for Claude Code.
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::collections::BTreeMap;
 
 use agent_core::{
     AgentProcess, Attachment, Binding, EventStream, Harness, HarnessKind, ModeInfo,
@@ -9,7 +9,7 @@ use agent_core::{
 };
 use anyhow::{Result, bail};
 
-use crate::{ClaudeProcess, PermissionMode, ProxyEndpoint, SpawnOptions, find_claude_binary};
+use crate::{ClaudeProcess, PermissionMode, ProxyEndpoint, SpawnOptions};
 
 #[derive(Default)]
 pub struct ClaudeHarness;
@@ -17,10 +17,6 @@ pub struct ClaudeHarness;
 impl Harness for ClaudeHarness {
     fn kind(&self) -> HarnessKind {
         HarnessKind::ClaudeCode
-    }
-
-    fn binary(&self) -> Option<PathBuf> {
-        find_claude_binary()
     }
 
     fn modes(&self) -> Vec<ModeInfo> {
@@ -47,9 +43,7 @@ impl Harness for ClaudeHarness {
     }
 
     fn spawn(&self, req: SpawnRequest) -> Result<(Box<dyn AgentProcess>, EventStream)> {
-        let claude_path = self.binary().ok_or_else(|| {
-            anyhow::anyhow!("Claude Code not found. Install it or set WISP_CLAUDE_PATH.")
-        })?;
+        let claude_path = HarnessKind::ClaudeCode.locate()?;
         let mut settings_env: BTreeMap<String, String> = req.env.iter().cloned().collect();
         // The small model, when it isn't the session's: Claude Code's
         // helper requests (WebFetch's summaries) go to it.

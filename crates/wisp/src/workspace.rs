@@ -704,7 +704,7 @@ impl Workspace {
                 format!(
                     "{} isn't installed. {}",
                     harness.label(),
-                    harnesses::install_hint(harness)
+                    harness.spec().install_hint()
                 ),
                 true,
             ));
