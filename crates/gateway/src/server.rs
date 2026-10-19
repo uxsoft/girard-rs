@@ -7,7 +7,7 @@ use anyhow::Result;
 use axum::{
     Json, Router,
     body::{Body, Bytes},
-    extract::{Path, State},
+    extract::{DefaultBodyLimit, Path, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -103,6 +103,12 @@ fn http_client() -> reqwest::Client {
         .unwrap_or_default()
 }
 
+/// The largest request the gateway buffers: twice Anthropic's 32 MB cap, so
+/// upstreams, not axum's 2 MB default, decide what is too large. Claude Code
+/// reports any 413 as images overflowing the 32 MB limit, and its `/compact`
+/// sends the whole conversation, so a lower cap here can't be compacted away.
+const MAX_REQUEST_BYTES: usize = 64 * 1024 * 1024;
+
 /// Binds the gateway on a random localhost port. Must be called inside a tokio runtime.
 pub async fn start() -> Result<ProxyHandle> {
     let secret = format!("zp-{}", uuid::Uuid::new_v4().simple());
@@ -118,6 +124,7 @@ pub async fn start() -> Result<ProxyHandle> {
         .route("/p/{provider}/v1/responses", post(responses_route))
         .route("/p/{provider}/v1/chat/completions", post(chat))
         .fallback(fallback)
+        .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
         .with_state(state.clone());
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;

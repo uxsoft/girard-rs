@@ -195,6 +195,10 @@ pub struct Session {
     /// harness knows them by.
     mcp_oauth: HashMap<String, String>,
     last_error: Option<String>,
+    /// Recovery from a conversation too large to send.
+    recovery: recovery::Recovery,
+    /// The harness compacted the conversation in the running turn.
+    compacted: bool,
     /// First item of the dispatched turn, excluding previously saved history.
     turn_start: Option<usize>,
     streaming_text: Option<usize>,
@@ -270,6 +274,8 @@ impl Session {
             mcp_reported: HashSet::new(),
             mcp_oauth: HashMap::new(),
             last_error: None,
+            recovery: recovery::Recovery::Idle,
+            compacted: false,
             turn_start: None,
             streaming_text: None,
             streaming_thinking: None,
@@ -713,6 +719,7 @@ mod progress;
 pub(crate) use progress::tool_parts;
 pub use progress::{Activity, TurnIndicator};
 mod queue;
+mod recovery;
 mod search;
 pub(crate) use search::{TextPart, part_text};
 #[cfg(test)]

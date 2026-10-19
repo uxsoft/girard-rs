@@ -1249,3 +1249,215 @@ fn working_row_tracks_activity_tokens_and_turn_end(cx: &mut TestAppContext) {
         assert_eq!(rows(s, cx), s.record.items.len());
     });
 }
+
+const TOO_LARGE: &str = "Request too large (max 32MB). Accumulated images and attachments in the conversation pushed the request over the limit. Remove older images or compact the conversation.";
+
+fn failed_with(text: &str) -> Event {
+    Event::Result(ResultInfo {
+        subtype: "success".into(),
+        is_error: true,
+        result: Some(text.into()),
+        duration_ms: 1,
+        num_turns: 1,
+        usage: Usage::default(),
+    })
+}
+
+fn offering(names: &[&str]) -> Event {
+    Event::Commands(
+        names
+            .iter()
+            .map(|name| agent_core::SlashCommand {
+                name: name.to_string(),
+                description: String::new(),
+                argument_hint: String::new(),
+            })
+            .collect(),
+    )
+}
+
+fn queued(s: &Session) -> Vec<&str> {
+    s.queue.iter().map(|m| m.text.as_str()).collect()
+}
+
+/// The last notice's text and buttons.
+fn last_notice(s: &Session) -> Option<(&str, Option<crate::store::NoticeAction>)> {
+    s.record.items.iter().rev().find_map(|i| match i {
+        ChatItem::Notice { text, action, .. } => Some((text.as_str(), action.clone())),
+        _ => None,
+    })
+}
+
+fn recovery_session(
+    kind: HarnessKind,
+    temp: &tempfile::TempDir,
+    cx: &mut TestAppContext,
+) -> (
+    gpui_kit::Entity<Session>,
+    SpawnContext,
+    Arc<Mutex<Observed>>,
+) {
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let spawn = SpawnContext {
+        effort: None,
+        harness: Arc::new(FakeHarness(kind, observed.clone())),
+        binding: Binding::Native,
+        env: vec![],
+        mcp_servers: vec![],
+        mcp_skipped: vec![],
+        agent_context: None,
+    };
+    let project = ProjectRecord::new("Project".into(), temp.path().into());
+    let record = SessionRecord::new(
+        &project,
+        AgentSetup {
+            harness: kind,
+            ..Default::default()
+        },
+    );
+    (cx.new(|cx| Session::new(record, cx)), spawn, observed)
+}
+
+#[gpui_kit::test]
+fn oversized_conversations_compact_once_then_offer_buttons(cx: &mut TestAppContext) {
+    use crate::store::NoticeAction::Oversized;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let (session, spawn, observed) = recovery_session(HarnessKind::ClaudeCode, &temp, cx);
+    let sends = Arc::new(Mutex::new(0));
+    let counted = sends.clone();
+    let _sub = cx.update(|cx| {
+        cx.subscribe(&session, move |_, event, _| {
+            if matches!(event, SessionEvent::SendQueued) {
+                *counted.lock().unwrap() += 1;
+            }
+        })
+    });
+    session.update(cx, |s, cx| {
+        s.handle_event(offering(&["clear", "compact"]), cx);
+        s.send("Compare these screenshots", &spawn, cx);
+        s.send("Later", &spawn, cx);
+        s.handle_event(failed_with(TOO_LARGE), cx);
+        // Compacting goes first; the user's own message waits behind it.
+        assert_eq!(queued(s), ["/compact", "Later"]);
+        assert!(last_notice(s).unwrap().0.contains("Compacting it"));
+        s.send_queued(&spawn, cx);
+        s.handle_event(
+            Event::System {
+                subtype: "compact_boundary".into(),
+                raw: serde_json::Value::Null,
+            },
+            cx,
+        );
+        s.handle_event(result(false), cx);
+        assert_eq!(queued(s), ["Continue where you left off.", "Later"]);
+        s.send_queued(&spawn, cx);
+        // Failing again doesn't loop: it offers the buttons.
+        s.handle_event(failed_with(TOO_LARGE), cx);
+        assert_eq!(queued(s), ["Later"]);
+        assert!(!s.can_continue_queue());
+        assert_eq!(
+            last_notice(s),
+            Some((
+                TOO_LARGE,
+                Some(Oversized {
+                    compact: true,
+                    clear: true
+                })
+            ))
+        );
+
+        s.compact_and_continue(cx);
+        assert_eq!(queued(s), ["/compact", "Later"]);
+        s.send_queued(&spawn, cx);
+        // The buttons can't act while the turn runs.
+        assert!(!s.can_recover());
+        s.start_new_conversation(cx);
+        assert_eq!(queued(s), ["Later"]);
+        // Claude Code reports a failed compaction as text, not an error.
+        s.handle_event(result(false), cx);
+        assert_eq!(queued(s), ["Later"]);
+        assert!(!s.can_continue_queue());
+        let (text, action) = last_notice(s).unwrap();
+        assert!(text.starts_with("Compacting didn't"));
+        assert_eq!(
+            action,
+            Some(Oversized {
+                compact: false,
+                clear: true
+            })
+        );
+        s.start_new_conversation(cx);
+        assert_eq!(queued(s), ["/clear", "Later"]);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        observed.lock().unwrap().messages,
+        [
+            "Compare these screenshots",
+            "/compact",
+            "Continue where you left off.",
+            "/compact"
+        ]
+    );
+    // Two automatic steps and two buttons.
+    assert_eq!(*sends.lock().unwrap(), 4);
+}
+
+#[gpui_kit::test]
+fn oversized_conversations_compaction_cannot_help_offer_a_new_one(cx: &mut TestAppContext) {
+    use crate::store::NoticeAction::Oversized;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    // A harness without /compact only offers a new conversation.
+    let (session, spawn, _) = recovery_session(HarnessKind::Codex, &temp, cx);
+    session.update(cx, |s, cx| {
+        s.handle_event(offering(&["clear"]), cx);
+        s.send("Hi", &spawn, cx);
+        s.handle_event(failed_with(TOO_LARGE), cx);
+        assert!(s.queue.is_empty());
+        assert_eq!(
+            last_notice(s).unwrap().1,
+            Some(Oversized {
+                compact: false,
+                clear: true
+            })
+        );
+    });
+    let (session, spawn, _) = recovery_session(HarnessKind::ClaudeCode, &temp, cx);
+    session.update(cx, |s, cx| {
+        s.handle_event(offering(&["clear", "compact"]), cx);
+        // Too much text to compact.
+        s.send("Hi", &spawn, cx);
+        s.handle_event(failed_with("Request too large for the API's 32MB request limit: this conversation is about 33MB, and none of it is images or documents that could be removed, so removing attachments or compacting cannot make it fit."), cx);
+        assert!(s.queue.is_empty());
+        assert_eq!(
+            last_notice(s).unwrap().1,
+            Some(Oversized {
+                compact: false,
+                clear: true
+            })
+        );
+        // Stopping the automatic compaction stops recovery.
+        s.send("Again", &spawn, cx);
+        s.handle_event(failed_with(TOO_LARGE), cx);
+        s.send_queued(&spawn, cx);
+        s.handle_event(
+            Event::Result(ResultInfo {
+                subtype: "interrupted".into(),
+                is_error: false,
+                result: None,
+                duration_ms: 1,
+                num_turns: 0,
+                usage: Usage::default(),
+            }),
+            cx,
+        );
+        assert!(s.queue.is_empty());
+        assert!(last_notice(s).unwrap().0.contains("Compacting it"));
+        // Unrelated failures are left alone.
+        s.send("Once more", &spawn, cx);
+        s.handle_event(failed_with("Overloaded"), cx);
+        assert_eq!(last_notice(s), Some(("Overloaded", None)));
+    });
+}

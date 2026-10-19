@@ -703,20 +703,57 @@ pub fn render_item(
                 NoticeKind::Error => theme.danger,
                 NoticeKind::Info => theme.info,
             };
-            let action = action.map(|action| match action {
-                NoticeAction::McpSignIn { server } => {
+            let actions: Vec<_> = match action {
+                None => Vec::new(),
+                Some(NoticeAction::McpSignIn { server }) => {
                     let session = session.clone();
-                    crate::design::compact_button(("notice-sign-in", ix))
-                        .label("Sign in")
-                        .xsmall()
-                        .primary()
-                        .tooltip("Sign in to this MCP server in your browser")
-                        .on_click(move |_, _, cx| {
-                            let server = server.clone();
-                            session.update(cx, |s, cx| s.request_mcp_sign_in(server, cx));
-                        })
+                    vec![
+                        crate::design::compact_button(("notice-sign-in", ix))
+                            .label("Sign in")
+                            .xsmall()
+                            .primary()
+                            .tooltip("Sign in to this MCP server in your browser")
+                            .on_click(move |_, _, cx| {
+                                let server = server.clone();
+                                session.update(cx, |s, cx| s.request_mcp_sign_in(server, cx));
+                            }),
+                    ]
                 }
-            });
+                Some(NoticeAction::Oversized { compact, clear }) => {
+                    let disabled = !session.read(cx).can_recover();
+                    let mut buttons = Vec::new();
+                    if compact {
+                        let session = session.clone();
+                        buttons.push(
+                            crate::design::compact_button(("notice-compact", ix))
+                                .label("Compact & continue")
+                                .xsmall()
+                                .primary()
+                                .disabled(disabled)
+                                .tooltip(
+                                    "Summarise the conversation without its images, then carry on",
+                                )
+                                .on_click(move |_, _, cx| {
+                                    session.update(cx, |s, cx| s.compact_and_continue(cx));
+                                }),
+                        );
+                    }
+                    if clear {
+                        let session = session.clone();
+                        buttons.push(
+                            crate::design::compact_button(("notice-clear", ix))
+                                .label("Start new conversation")
+                                .xsmall()
+                                .disabled(disabled)
+                                .tooltip("Clear the conversation; the transcript stays here")
+                                .on_click(move |_, _, cx| {
+                                    session.update(cx, |s, cx| s.start_new_conversation(cx));
+                                }),
+                        );
+                    }
+                    buttons
+                }
+            };
             h_flex()
                 .w_full()
                 .gap_2()
@@ -733,7 +770,7 @@ pub fn render_item(
                     SharedString::from(format!("notice-{sid}-{ix}")),
                     clip(text.trim(), MAX_BLOCK_CHARS),
                 )))
-                .children(action)
+                .children(actions)
                 .into_any_element()
         }
     }
