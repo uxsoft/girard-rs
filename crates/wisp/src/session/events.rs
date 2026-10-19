@@ -86,7 +86,12 @@ impl Session {
             }
             Event::ConversationReset => {
                 self.context = ContextState::Unavailable;
+                self.recovery = recovery::Recovery::Idle;
                 return self.conversation_reset(cx);
+            }
+            Event::System { subtype, .. } if subtype == "compact_boundary" => {
+                self.compacted = true;
+                return;
             }
             Event::Result(info) => {
                 return self.turn_finished(info, cx);
@@ -430,21 +435,22 @@ in again; the session restarts to load it."
         let steering = std::mem::take(&mut self.steering);
         self.queue_ready = steering || !info.is_error && info.subtype != "interrupted";
         cx.emit(SessionEvent::TurnFinished);
-        if !self.queue.is_empty() && self.queue_ready {
-            cx.emit(SessionEvent::SendQueued);
-        }
         self.streaming_text = None;
         self.streaming_thinking = None;
         self.cancel_pending();
-        if info.is_error {
+        let error_notice = info.is_error.then(|| {
             let msg = info
                 .result
                 .clone()
                 .filter(|r| !r.trim().is_empty())
                 .unwrap_or_else(|| format!("Turn ended with {}", info.subtype));
             self.last_error = Some(msg.clone());
-            self.notice(NoticeKind::Error, msg);
-        }
+            self.push(ChatItem::Notice {
+                kind: NoticeKind::Error,
+                text: msg,
+                action: None,
+            })
+        });
         // Slash commands like /clear or /context finish without a model
         // turn; a "0 turns · 0 tokens" footer would just be noise.
         if info.num_turns > 0 || info.is_error {
@@ -459,6 +465,10 @@ in again; the session restarts to load it."
                 cached_tokens: info.usage.cache_read_input_tokens,
                 at: Some(chrono::Utc::now()),
             });
+        }
+        self.recover(&info, error_notice);
+        if !self.queue.is_empty() && self.queue_ready {
+            cx.emit(SessionEvent::SendQueued);
         }
         if self.restart_after_turn {
             self.restart();
@@ -484,6 +494,7 @@ in again; the session restarts to load it."
         self.end_busy();
         self._stop_timer = None;
         self.steering = false;
+        self.recovery = recovery::Recovery::Idle;
         self.cancel_pending();
         if !self.killing && (was_busy || code.is_some_and(|c| c != 0)) {
             let tail = self

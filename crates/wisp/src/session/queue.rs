@@ -299,6 +299,7 @@ impl Session {
         self._stop_timer = None;
         self.queue_ready = false;
         self.last_error = None;
+        self.compacted = false;
         self.changed(cx);
         self.save();
     }
