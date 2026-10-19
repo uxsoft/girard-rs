@@ -37,7 +37,9 @@ impl Workspace {
             loop {
                 cx.background_executor().timer(TICK).await;
                 let fired = this.update_in(cx, |this, window, cx| {
-                    this.fire_due_wakeups(Utc::now(), window, cx)
+                    let now = Utc::now();
+                    this.fire_due_wakeups(now, window, cx);
+                    this.fire_due_automations(now, window, cx);
                 });
                 if fired.is_err() {
                     break;

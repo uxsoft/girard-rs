@@ -273,7 +273,12 @@ pub fn gap_before(session: &Entity<Session>, ix: usize, cx: &App) -> Pixels {
         _ if ix == 0 => px(0.),
         Some(ChatItem::User {
             presentation:
-                None | Some(ChatPresentation::SessionMessage { .. } | ChatPresentation::WakeupCall),
+                None
+                | Some(
+                    ChatPresentation::SessionMessage { .. }
+                    | ChatPresentation::WakeupCall
+                    | ChatPresentation::AutomationRun { .. },
+                ),
             ..
         }) => crate::design::layout_px(32.),
         // A reply that only proposed the plan a plan card shows draws nothing.
@@ -370,6 +375,10 @@ pub fn render_item(
                 Some(ChatPresentation::WakeupCall) => Some((
                     gpui_kit::assets::IconName::AlarmClock,
                     "Wake-up call".to_string(),
+                )),
+                Some(ChatPresentation::AutomationRun { name }) => Some((
+                    gpui_kit::assets::IconName::CalendarClock,
+                    format!("Scheduled run · {name}"),
                 )),
                 _ => None,
             };

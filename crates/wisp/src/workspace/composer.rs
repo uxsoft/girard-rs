@@ -166,6 +166,8 @@ impl Workspace {
             ctx.agent_context = Some(crate::kanban::PLAN_INSTRUCTIONS.into());
         } else if r.ticket == Some(crate::session::TicketPhase::Merging) {
             ctx.agent_context = Some(crate::kanban::MERGE_INSTRUCTIONS.into());
+        } else if r.automation_id.is_some() {
+            ctx.agent_context = Some(crate::automations::AUTOMATION_INSTRUCTIONS.into());
         }
         ctx.agent_context =
             crate::skills::with_context(ctx.agent_context, &crate::skills::context(cx));
@@ -392,6 +394,12 @@ impl Workspace {
                                         "Wake-up call: {}",
                                         crate::local_server::message_body(&text.text)
                                     ),
+                                    Some(store::ChatPresentation::AutomationRun { name }) => {
+                                        format!(
+                                            "Scheduled run of {name}: {}",
+                                            crate::local_server::message_body(&text.text)
+                                        )
+                                    }
                                     _ => text.text.clone(),
                                 },
                             )),
