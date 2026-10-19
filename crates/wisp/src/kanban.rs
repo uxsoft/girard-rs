@@ -112,6 +112,25 @@ pub struct Ticket {
     pub integration: Option<String>,
     pub target: Option<String>,
     pub error: Option<String>,
+    /// The GitHub issue the ticket is synced with.
+    #[serde(default)]
+    pub issue: Option<IssueLink>,
+    /// A read-only copy of a ticket another computer started: it has no
+    /// session or worktree here, and follows its issue.
+    #[serde(default)]
+    pub remote: bool,
+}
+/// A ticket's GitHub issue, and the issue as last seen, to tell which side
+/// changed since.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueLink {
+    pub number: u64,
+    pub url: String,
+    pub title: String,
+    pub body: String,
+    pub stage: Stage,
+    /// Closed, or no longer synced: nothing is written to it any more.
+    pub closed: bool,
 }
 /// Ticket files name the mode `execution_mode`.
 mod ticket_setup {
@@ -191,6 +210,8 @@ impl Ticket {
             integration: None,
             target: None,
             error: None,
+            issue: None,
+            remote: false,
         }
     }
     pub fn save(&self) -> Result<()> {
@@ -230,8 +251,10 @@ pub const IMPLEMENT_PREFIX: &str =
     "The ticket is now In Progress in Wisp. Implement the approved plan:\n";
 
 mod deletion;
-pub use deletion::delete_ticket;
+pub use deletion::{delete_ticket, issue_to_close};
 mod git_workflow;
+pub mod issues;
+pub mod sync;
 use git_workflow::head;
 pub use git_workflow::merge;
 pub use git_workflow::prepare;

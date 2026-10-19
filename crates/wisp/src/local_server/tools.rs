@@ -102,7 +102,8 @@ Moving tickets stays with you.",
                 name: "list_tickets",
                 description: "List this project's Kanban tickets in board order: their id, title, stage (todo, \
     planning, in_progress, merge, done), whether you may edit them, and their description. \
-    Tickets past To Do also show their session id and branch.",
+    Tickets past To Do also show their session id and branch. Tickets synced with GitHub show \
+    their issue number; those started on another computer are read-only.",
                 schema: || {
                     json!({
                         "type": "object",

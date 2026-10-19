@@ -89,7 +89,21 @@ pub fn delete_ticket(project: &ProjectRecord, ticket: &Ticket) -> Result<()> {
             .context("Deleting ticket branch")?;
     }
     store::delete_session(&ticket.session_id).context("Deleting ticket session")?;
+    if let Some(link) = issue_to_close(project, ticket) {
+        super::issues::close_deleted(project, link.number)
+            .with_context(|| format!("Closing issue #{}", link.number))?;
+    }
     remove(&ticket.id)
+}
+
+/// The issue deleting `ticket` closes as not planned: an open one of a
+/// synced project's own, unfinished ticket.
+pub fn issue_to_close<'a>(project: &ProjectRecord, ticket: &'a Ticket) -> Option<&'a IssueLink> {
+    ticket
+        .issue
+        .as_ref()
+        .filter(|link| project.sync_issues && !ticket.remote && !link.closed)
+        .filter(|_| ticket.stage != Stage::Done)
 }
 
 /// Git reports worktrees by their resolved path (e.g. `/private/var` on macOS),
