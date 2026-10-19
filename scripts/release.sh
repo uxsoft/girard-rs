@@ -1,13 +1,20 @@
 #!/usr/bin/env bash
-# Bumps the workspace version, commits and tags v<version>. Pushing the tag
-# (`git push --follow-tags`) starts .github/workflows/release.yml.
+# Bumps the workspace version, commits and tags v<version>. Without a version,
+# bumps the patch number (what .github/workflows/bump.yml runs on every push to
+# master). Pushing the tag (`git push --follow-tags`) starts
+# .github/workflows/release.yml.
 set -euo pipefail
-if [[ $# -ne 1 || ! "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "usage: $0 <x.y.z>" >&2
+if [[ $# -gt 1 || ($# -eq 1 && ! "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$) ]]; then
+  echo "usage: $0 [x.y.z]" >&2
   exit 1
 fi
-version=$1
 cd "$(dirname "$0")/.."
+if [[ $# -eq 1 ]]; then
+  version=$1
+else
+  current=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+  version="${current%.*}.$((${current##*.} + 1))"
+fi
 [[ "$(git branch --show-current)" == master ]] || { echo "not on master" >&2; exit 1; }
 [[ -z "$(git status --porcelain)" ]] || { echo "working tree not clean" >&2; exit 1; }
 git rev-parse -q --verify "refs/tags/v$version" >/dev/null && { echo "v$version already exists" >&2; exit 1; }
