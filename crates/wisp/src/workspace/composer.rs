@@ -229,19 +229,27 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.fill_missing_model(cx);
-        let ctx = match self.spawn_context(session, cx) {
-            Ok(ctx) => ctx,
-            Err(err) => {
-                window.push_notification(err, cx);
-                return;
-            }
-        };
+        let ctx = self.spawn_context(session, cx);
+        // An assistant still syncing or loading takes the message once it can.
+        let waiting = ctx.is_err()
+            && session.read(cx).record.assistant_id.is_some()
+            && self.assistant_waiting(session, cx);
+        if let Err(err) = &ctx
+            && !waiting
+        {
+            window.push_notification(err.clone(), cx);
+            return;
+        }
         self.composer
             .update(cx, |c, cx| c.set_value("", window, cx));
         let message = QueuedMessage {
             text,
             presentation: None,
             attachments: std::mem::take(&mut self.composer_attachments),
+        };
+        let Ok(ctx) = ctx else {
+            self.queue_for_assistant(session, message, cx);
+            return;
         };
         self.mark_assistant_busy(session, true, cx);
         session.update(cx, |s, cx| s.send(message, &ctx, cx));
@@ -305,12 +313,52 @@ impl Workspace {
         });
     }
 
+    /// A quiet "Syncing repository…" line while an assistant's repository
+    /// syncs: during startup and requested syncs, or while messages wait on it.
+    pub(super) fn render_sync_notice(
+        &self,
+        session: &Entity<Session>,
+        theme: &Theme,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        let s = session.read(cx);
+        let entry = self
+            .assistants
+            .read(cx)
+            .entry_for(s.record.assistant_id.as_deref()?)?;
+        let queued = if s.is_busy() { 0 } else { s.queue.len() };
+        if !entry.syncing || (!entry.remote_sync && queued == 0) {
+            return None;
+        }
+        let label = match queued {
+            0 => "Syncing repository…".to_string(),
+            1 => "Syncing repository… · your message will send when it finishes".to_string(),
+            n => format!("Syncing repository… · {n} messages will send when it finishes"),
+        };
+        Some(
+            h_flex()
+                .px_3()
+                .gap_2()
+                .items_center()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(gpui_kit::component::spinner::Spinner::new().xsmall())
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn render_queue(
         &self,
         queue: &[QueuedMessage],
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        // Nothing to steer into while the assistant waits on its repository.
+        let waiting = self
+            .active
+            .as_ref()
+            .is_some_and(|s| self.assistant_waiting(s, cx));
         queue
             .iter()
             .enumerate()
@@ -362,19 +410,21 @@ impl Workspace {
                     .child(
                         h_flex()
                             .gap_1()
-                            .child(
-                                crate::design::compact_button(SharedString::from(format!(
-                                    "steer-{ix}"
-                                )))
-                                .icon(Icon::new(Lucide::CornerDownRight))
-                                .label("Steer")
-                                .xsmall()
-                                .primary()
-                                .tooltip("Send now, into the running turn")
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| this.steer_queued(ix, window, cx),
-                                )),
-                            )
+                            .when(!waiting, |row| {
+                                row.child(
+                                    crate::design::compact_button(SharedString::from(format!(
+                                        "steer-{ix}"
+                                    )))
+                                    .icon(Icon::new(Lucide::CornerDownRight))
+                                    .label("Steer")
+                                    .xsmall()
+                                    .primary()
+                                    .tooltip("Send now, into the running turn")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.steer_queued(ix, window, cx)
+                                    })),
+                                )
+                            })
                             .child(
                                 crate::design::compact_button(SharedString::from(format!(
                                     "edit-{ix}"

@@ -93,6 +93,9 @@ pub struct AssistantEntry {
     pub error: Option<String>,
     pub sync_status: String,
     pub syncing: bool,
+    /// The running scan fetches or pushes: startup and requested syncs, which
+    /// the conversation shows, unlike routine idle scans.
+    pub remote_sync: bool,
     pub busy: bool,
     pub mcp: Entity<McpHub>,
     worker: Arc<Mutex<Worker>>,
@@ -188,6 +191,7 @@ impl AssistantHub {
             error: None,
             sync_status: "Fetching…".into(),
             syncing: false,
+            remote_sync: false,
             busy: false,
             worker: Arc::new(Mutex::new(Worker::default())),
             requested: true,
@@ -249,6 +253,14 @@ impl AssistantHub {
         }
         self.tick(cx);
         cx.notify();
+    }
+
+    /// Notifies once the running scan ends, even if it changes nothing, so a
+    /// message queued while the assistant syncs is sent then.
+    pub fn notify_when_synced(&mut self, id: &str) {
+        if let Some(e) = self.entries.iter_mut().find(|e| e.record.id == id) {
+            e.notify_after_scan |= e.syncing;
+        }
     }
 
     /// Pushes unsynced work before the app exits. Blocks for at most
@@ -382,6 +394,7 @@ impl AssistantHub {
             entry.last_scan = Some(Instant::now());
             let requested = std::mem::take(&mut entry.requested);
             let fetch = std::mem::take(&mut entry.fetch);
+            entry.remote_sync = requested || fetch;
             let quiet_since = entry.idle_since;
             let path = entry.record.path.clone();
             let id = entry.record.id.clone();
@@ -406,8 +419,10 @@ impl AssistantHub {
                         return;
                     };
                     entry.syncing = false;
+                    let shown = std::mem::take(&mut entry.remote_sync);
                     // Most scans find nothing new; only redraw for a change.
                     let mut changed = std::mem::take(&mut entry.notify_after_scan)
+                        || shown
                         || entry.sync_status != scan.status;
                     entry.sync_status = scan.status;
                     match scan.snapshot {

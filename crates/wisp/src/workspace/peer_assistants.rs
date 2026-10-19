@@ -7,7 +7,7 @@ use super::peers::{last_request, peer_message, status_name};
 use super::*;
 use crate::{
     local_server::{self, Sender, ToolCall},
-    session::Delivery,
+    session::{Delivery, QueuedMessage},
 };
 
 impl Workspace {
@@ -91,11 +91,25 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<Delivery, String> {
         if self.assistant_waiting(target, cx) {
-            let message = peer_message(from, body);
-            target.update(cx, |s, cx| s.enqueue(message, cx));
+            self.queue_for_assistant(target, peer_message(from, body), cx);
             return Ok(Delivery::Queued);
         }
         self.deliver_peer_message(target, from, body, cx)
+    }
+
+    /// Queues `message` for an assistant that can't start yet;
+    /// `refresh_assistants` sends it once the sync ends.
+    pub(super) fn queue_for_assistant(
+        &self,
+        target: &Entity<Session>,
+        message: QueuedMessage,
+        cx: &mut Context<Self>,
+    ) {
+        let id = target.read(cx).record.assistant_id.clone();
+        target.update(cx, |s, cx| s.enqueue(message, cx));
+        if let Some(id) = id {
+            self.assistants.update(cx, |h, _| h.notify_when_synced(&id));
+        }
     }
 
     /// Whether an idle assistant can't start a turn yet because its
