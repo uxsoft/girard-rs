@@ -102,8 +102,15 @@ pub(super) fn restore() -> Restored {
         !done
     });
     for record in &mut records {
-        if record.project_master {
+        if record.project_orchestrator {
             record.workflow_blocked = false;
+            // Earlier versions titled the Orchestrator "Master".
+            if record.title == "Master" {
+                record.title = "Orchestrator".into();
+                if let Err(e) = store::save_session(record) {
+                    tracing::warn!("Cannot rename Master session: {e:#}");
+                }
+            }
         }
         if let Some(ticket) = tickets.iter().find(|t| t.session_id == record.id) {
             record.ticket = ticket.stage.phase();

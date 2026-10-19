@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const MERGE_INSTRUCTIONS: &str = "Prepare this ticket for merging in its current worktree. Commit the ticket changes, fetch the configured target branch, and merge that target into the current checkout. If a merge is already pending, resolve it and commit it first. Run relevant checks. Discuss ambiguous conflicts with the user in this chat and wait for their answer. Do not push, switch branches, modify the Master checkout, or remove the worktree; Wisp handles final integration and synchronization. Only when all conflicts are resolved, checks pass, and the worktree is clean, finish your response with <wisp_merge_ready/>.";
+pub const MERGE_INSTRUCTIONS: &str = "Prepare this ticket for merging in its current worktree. Commit the ticket changes, fetch the configured target branch, and merge that target into the current checkout. If a merge is already pending, resolve it and commit it first. Run relevant checks. Discuss ambiguous conflicts with the user in this chat and wait for their answer. Do not push, switch branches, modify the Orchestrator checkout, or remove the worktree; Wisp handles final integration and synchronization. Only when all conflicts are resolved, checks pass, and the worktree is clean, finish your response with <wisp_merge_ready/>.";
 
 pub fn merge_prompt(project: &ProjectRecord, ticket: &Ticket) -> Result<String> {
     let branch = ticket
@@ -83,7 +83,8 @@ pub enum MergeStep {
     Commit,
     Integrate,
     Push,
-    UpdateMaster,
+    #[serde(alias = "UpdateMaster")]
+    UpdateOrchestrator,
     Cleanup,
     Complete,
 }

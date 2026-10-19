@@ -142,7 +142,7 @@ Rules:
   - Drag the right edge to resize it between 220px and 480px. Dragging below the minimum snaps it to the icon rail, and double-clicking the edge restores 280px. The width persists.
   - Active model provider quota sits above the footer; full usage stays available from provider buttons.
   - Provider, theme, and Settings buttons are 32px squares with centered 20px artwork. Provider shortcuts scroll horizontally; theme and Settings remain fixed.
-  - Agent rows use 24px avatars and show one line; full sync/error detail is in the row tooltip. Status and trailing action slots stay reserved. Project child rows (Kanban, Master, sessions) share one layout: a 16px status slot, a 16px icon (Kanban: columns; Master: house; sessions: their harness logo), the title, then the trailing age/badge slot. Icons and titles sit at a 28px indent.
+  - Agent rows use 24px avatars and show one line; full sync/error detail is in the row tooltip. Status and trailing action slots stay reserved. Project child rows (Kanban, Orchestrator, sessions) share one layout: a 16px status slot, a 16px icon (Kanban: columns; Orchestrator: house; sessions: their harness logo), the title, then the trailing age/badge slot. Icons and titles sit at a 28px indent.
   - The theme toggle sits immediately left of Settings. Settings → General offers System, Light, and Dark.
   - Rows: `sidebar.background`, single-line 32px rows, 7px corners. The selected row uses
     `sidebar.accent.background`, and hover uses the same at 50%.

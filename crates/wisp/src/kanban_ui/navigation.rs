@@ -27,7 +27,7 @@ impl Workspace {
         }
     }
 
-    pub(in crate::workspace) fn ensure_master(
+    pub(in crate::workspace) fn ensure_orchestrator(
         &mut self,
         project_id: &str,
         window: &mut Window,
@@ -36,14 +36,14 @@ impl Workspace {
         let Some(project) = self.project(project_id).cloned() else {
             return;
         };
-        if project.master_session_id.is_some() {
+        if project.orchestrator_session_id.is_some() {
             return;
         }
         let mut record = SessionRecord::new(&project, self.defaults(cx));
-        record.project_master = true;
-        record.title = "Master".into();
+        record.project_orchestrator = true;
+        record.title = "Orchestrator".into();
         if let Err(error) = store::save_session(&record) {
-            window.push_notification(format!("Cannot save Master: {error:#}"), cx);
+            window.push_notification(format!("Cannot save Orchestrator: {error:#}"), cx);
             return;
         }
         let id = record.id.clone();
@@ -52,7 +52,7 @@ impl Workspace {
             .extend(Self::watch_session(&session, window, cx));
         self.sessions.push(session);
         if let Some(p) = self.projects.iter_mut().find(|p| p.id == project_id) {
-            p.master_session_id = Some(id);
+            p.orchestrator_session_id = Some(id);
         }
         self.save_projects();
     }

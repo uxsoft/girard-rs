@@ -86,7 +86,7 @@ impl Workspace {
             }
         };
         self.save_projects();
-        self.ensure_master(&id, window, cx);
+        self.ensure_orchestrator(&id, window, cx);
         self.open_board(&id, cx);
     }
 
@@ -238,8 +238,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.session_is_master(session.read(cx)) {
-            window.push_notification("Master cannot be deleted", cx);
+        if self.session_is_orchestrator(session.read(cx)) {
+            window.push_notification("Orchestrator cannot be deleted", cx);
             return;
         }
         if let Some(ticket) = self
@@ -290,7 +290,7 @@ impl Workspace {
         if !self.sessions.contains(&session) {
             return;
         }
-        if self.session_is_master(session.read(cx))
+        if self.session_is_orchestrator(session.read(cx))
             || !session.read(cx).deletion_idle()
             || self
                 .workflow

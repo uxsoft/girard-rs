@@ -101,7 +101,10 @@ impl Workspace {
                     return;
                 }
                 if self.project_merge_busy(&project.id, Some(id), cx) {
-                    window.push_notification("Wait for Master and other merges to finish.", cx);
+                    window.push_notification(
+                        "Wait for the Orchestrator and other merges to finish.",
+                        cx,
+                    );
                     return;
                 }
                 let mut changed = ticket;
@@ -244,14 +247,14 @@ impl Workspace {
         own: Option<&str>,
         cx: &App,
     ) -> bool {
-        self.project_master_busy(project, cx) || self.other_merge_running(project, own)
+        self.project_orchestrator_busy(project, cx) || self.other_merge_running(project, own)
     }
 
-    /// Whether the project's Master is working, waiting for input or has queued messages.
-    pub(in crate::workspace) fn project_master_busy(&self, project: &str, cx: &App) -> bool {
+    /// Whether the project's Orchestrator is working, waiting for input or has queued messages.
+    pub(in crate::workspace) fn project_orchestrator_busy(&self, project: &str, cx: &App) -> bool {
         self.sessions.iter().any(|s| {
             let s = s.read(cx);
-            s.record.project_master
+            s.record.project_orchestrator
                 && s.record.project_id.as_deref() == Some(project)
                 && (s.is_busy() || s.status() == Status::NeedsInput || !s.queue.is_empty())
         })
@@ -347,7 +350,9 @@ impl Workspace {
                 {
                     "Finish the ticket turn and pending questions before merging"
                 }
-                Stage::InProgress if merge_busy => "Wait for Master and other merges to finish",
+                Stage::InProgress if merge_busy => {
+                    "Wait for the Orchestrator and other merges to finish"
+                }
                 Stage::Merge | Stage::Done => "This stage advances automatically",
                 _ => return None,
             }
