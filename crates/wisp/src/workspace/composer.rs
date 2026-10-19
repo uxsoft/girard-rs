@@ -1,8 +1,91 @@
 use super::*;
 
 use crate::session::QueuedMessage;
+use gpui_kit::component::input::{InputContent, Position};
+
+/// An unsent message of a session not in view: what its composer held.
+pub(super) struct Draft {
+    content: InputContent,
+    cursor: Position,
+    pub(super) attachments: Vec<store::SavedAttachment>,
+}
+
+impl Default for Draft {
+    fn default() -> Self {
+        Self {
+            content: InputContent::new(""),
+            cursor: Position::default(),
+            attachments: Vec::new(),
+        }
+    }
+}
+
+impl Draft {
+    fn is_empty(&self) -> bool {
+        self.content.text().trim().is_empty() && self.attachments.is_empty()
+    }
+}
+
+/// Keeps `outgoing` as `from`'s draft, unless it is empty, and takes `to`'s.
+fn swap_draft(
+    drafts: &mut HashMap<String, Draft>,
+    from: Option<&str>,
+    outgoing: Draft,
+    to: Option<&str>,
+) -> Draft {
+    if let Some(from) = from {
+        if outgoing.is_empty() {
+            drafts.remove(from);
+        } else {
+            drafts.insert(from.to_string(), outgoing);
+        }
+    }
+    to.and_then(|to| drafts.remove(to)).unwrap_or_default()
+}
 
 impl Workspace {
+    /// Gives the composer the draft of the conversation in view, keeping the
+    /// one it held for its own session.
+    pub(super) fn sync_composer_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = self.active.as_ref().map(|s| s.read(cx).id().to_string());
+        if next == self.composer_owner {
+            return;
+        }
+        let outgoing = {
+            let c = self.composer.read(cx);
+            Draft {
+                content: c.content(),
+                cursor: c.cursor_position(),
+                attachments: std::mem::take(&mut self.composer_attachments),
+            }
+        };
+        let incoming = swap_draft(
+            &mut self.drafts,
+            self.composer_owner.as_deref(),
+            outgoing,
+            next.as_deref(),
+        );
+        self.composer.update(cx, |c, cx| {
+            c.set_value(incoming.content, window, cx);
+            // Placing the cursor also focuses the composer.
+            if incoming.cursor != Position::default() {
+                c.set_cursor_position(incoming.cursor, window, cx);
+            }
+        });
+        self.composer_attachments = incoming.attachments;
+        self.completion_ix = 0;
+        self.completion_dismissed = false;
+        self.composer_owner = next;
+    }
+
+    /// Drops the draft of a session being removed.
+    pub(super) fn forget_draft(&mut self, session_id: &str) {
+        self.drafts.remove(session_id);
+        if self.composer_owner.as_deref() == Some(session_id) {
+            self.composer_owner = None;
+        }
+    }
+
     /// How to launch `session`'s harness with its provider and model.
     pub(super) fn spawn_context(
         &self,
@@ -584,4 +667,62 @@ impl Workspace {
     // MARK: Slash commands
 
     // MARK: Render
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Draft, InputContent, swap_draft};
+    use crate::store;
+    use std::collections::HashMap;
+
+    fn draft(text: &str) -> Draft {
+        Draft {
+            content: InputContent::new(text.to_string()),
+            ..Default::default()
+        }
+    }
+
+    fn text(d: &Draft) -> String {
+        d.content.text().to_string()
+    }
+
+    #[test]
+    fn switching_keeps_each_sessions_draft() {
+        let mut drafts = HashMap::new();
+        let b = swap_draft(&mut drafts, Some("a"), draft("for a"), Some("b"));
+        assert!(b.is_empty());
+        let a = swap_draft(&mut drafts, Some("b"), draft("for b"), Some("a"));
+        assert_eq!(text(&a), "for a");
+        assert!(!drafts.contains_key("a"));
+        let b = swap_draft(&mut drafts, Some("a"), a, Some("b"));
+        assert_eq!(text(&b), "for b");
+    }
+
+    #[test]
+    fn empty_draft_clears_a_stale_one() {
+        let mut drafts = HashMap::new();
+        drafts.insert("a".to_string(), draft("old"));
+        swap_draft(&mut drafts, Some("a"), draft("  \n"), Some("b"));
+        assert!(drafts.is_empty());
+    }
+
+    #[test]
+    fn attachments_alone_make_a_draft() {
+        let mut drafts = HashMap::new();
+        let mut d = draft("");
+        d.attachments.push(store::SavedAttachment::File {
+            path: "/tmp/x.txt".into(),
+        });
+        swap_draft(&mut drafts, Some("a"), d, None);
+        assert_eq!(drafts["a"].attachments.len(), 1);
+    }
+
+    #[test]
+    fn leaving_a_board_stores_nothing() {
+        let mut drafts = HashMap::new();
+        drafts.insert("a".to_string(), draft("kept"));
+        let a = swap_draft(&mut drafts, None, Draft::default(), Some("a"));
+        assert_eq!(text(&a), "kept");
+        assert!(drafts.is_empty());
+    }
 }

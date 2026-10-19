@@ -170,6 +170,10 @@ pub struct Workspace {
     composer: Entity<TextareaState>,
     /// Pictures and files attached to the composer draft.
     composer_attachments: Vec<store::SavedAttachment>,
+    /// The session whose draft the composer holds.
+    composer_owner: Option<String>,
+    /// Drafts of the other sessions, by session id.
+    drafts: HashMap<String, composer::Draft>,
     /// Highlighted row of the slash-command popup.
     completion_ix: usize,
     /// Escape hides the popup until the composer text changes.
@@ -374,6 +378,8 @@ impl Workspace {
             settings,
             composer,
             composer_attachments: Vec::new(),
+            composer_owner: None,
+            drafts: HashMap::new(),
             completion_ix: 0,
             completion_dismissed: false,
             completion_scroll: ScrollHandle::new(),
@@ -585,6 +591,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_composer_draft(window, cx);
         self.sync_composer_placeholder(window, cx);
         // Only what the workspace notifies for changes these; redraws for
         // streaming and spinners reuse them.
