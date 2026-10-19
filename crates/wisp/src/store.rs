@@ -128,6 +128,8 @@ pub enum ChatItem {
 pub enum NoticeAction {
     /// Sign in to the OAuth MCP server with this id.
     McpSignIn { server: String },
+    /// The conversation is too large to send: compact it, or start over.
+    Oversized { compact: bool, clear: bool },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -928,6 +930,27 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn notice_actions_persist_and_old_notices_have_none() {
+        let notice = ChatItem::Notice {
+            kind: NoticeKind::Error,
+            text: "Request too large".into(),
+            action: Some(NoticeAction::Oversized {
+                compact: true,
+                clear: false,
+            }),
+        };
+        let loaded: ChatItem =
+            serde_json::from_value(serde_json::to_value(&notice).unwrap()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&loaded).unwrap(),
+            serde_json::to_value(&notice).unwrap()
+        );
+        let old: ChatItem =
+            serde_json::from_str(r#"{"Notice":{"kind":"Error","text":"x"}}"#).unwrap();
+        assert!(matches!(old, ChatItem::Notice { action: None, .. }));
+    }
 
     #[test]
     fn sidebar_collapsed_persists_and_defaults_to_expanded() {
