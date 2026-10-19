@@ -15,7 +15,7 @@ impl Workspace {
         let Some(ticket) = self.workflow.tickets.iter().find(|t| t.id == id).cloned() else {
             return;
         };
-        if ticket.deletion_pending || self.deletion_running(&ticket.project_id) {
+        if ticket.deletion_pending || ticket.remote || self.deletion_running(&ticket.project_id) {
             return;
         }
         if self.workflow.ticket_operations.contains(id) || ticket.stage.next() != Some(destination)
@@ -118,6 +118,7 @@ impl Workspace {
         if !self.workflow.ticket_operations.contains(id) {
             self.finish_board_move(id, window, cx);
         }
+        self.request_issue_sync(&project.id, cx);
         cx.notify();
     }
     pub(in crate::workspace) fn resume_ticket(
@@ -263,7 +264,10 @@ impl Workspace {
         own: Option<&str>,
     ) -> bool {
         self.workflow.tickets.iter().any(|t| {
-            t.project_id == project && Some(t.id.as_str()) != own && t.stage == Stage::Merge
+            t.project_id == project
+                && Some(t.id.as_str()) != own
+                && t.stage == Stage::Merge
+                && !t.remote
         })
     }
     pub(in crate::workspace) fn ticket_turn_finished(
@@ -316,6 +320,8 @@ impl Workspace {
     ) -> Option<String> {
         let reason = if self.workflow.workflow_error.is_some() {
             "Repair the workflow metadata before moving tickets"
+        } else if ticket.remote {
+            REMOTE_TICKET
         } else if ticket.deletion_pending || deleting {
             "Finish ticket deletion before moving tickets"
         } else if self.workflow.ticket_operations.contains(&ticket.id) {

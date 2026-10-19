@@ -45,6 +45,24 @@ fn tickets_keep_their_setup_fields_on_disk() {
 }
 
 #[test]
+fn tickets_from_before_issue_sync_load_unlinked() {
+    let project = ProjectRecord::new("Project".into(), "/project".into());
+    let ticket = Ticket::new(&project, "T".into(), "P".into(), AgentSetup::default());
+    let mut json = serde_json::to_value(&ticket).unwrap();
+    let fields = json.as_object_mut().unwrap();
+    assert!(fields.remove("issue").is_some() && fields.remove("remote").is_some());
+    let loaded = serde_json::from_value::<Ticket>(json).unwrap();
+    assert!(loaded.issue.is_none() && !loaded.remote);
+    let mut project = serde_json::to_value(&project).unwrap();
+    project.as_object_mut().unwrap().remove("sync_issues");
+    assert!(
+        !serde_json::from_value::<ProjectRecord>(project)
+            .unwrap()
+            .sync_issues
+    );
+}
+
+#[test]
 fn stage_ids_round_trip() {
     for stage in Stage::ALL {
         assert_eq!(Stage::from_id(stage.id()), Some(stage));

@@ -246,6 +246,73 @@ pub async fn list_repos(account: &Account) -> Result<Vec<Repo>> {
     Ok(pages.into_iter().flatten().collect())
 }
 
+/// A signed-in account and its token, for REST calls as that account.
+#[derive(Clone)]
+pub struct ApiAuth {
+    account: Account,
+    token: String,
+}
+
+/// The `owner/repo` of `remote` in `repo`, and the account to call the API
+/// as: the one the clone is pinned to, else the one `gh` has active for its
+/// host. Must run on the tokio runtime.
+pub async fn repo_auth(repo: &Path, remote: &str) -> Result<(ApiAuth, String)> {
+    let url = String::from_utf8(git_stdout(repo, &["remote", "get-url", remote])?)?;
+    let (host, path) =
+        repo_path(url.trim()).with_context(|| format!("Remote {remote} is not on GitHub"))?;
+    let pinned = git_stdout(repo, &["config", "--local", "--get", ACCOUNT_KEY])
+        .map(|b| String::from_utf8_lossy(&b).trim().to_string())
+        .unwrap_or_default();
+    let accounts = list_accounts().await?;
+    let on_host = || accounts.iter().filter(|a| a.host == host);
+    let account = on_host()
+        .find(|a| pin_value(a) == pinned)
+        .or_else(|| on_host().find(|a| a.active))
+        .or_else(|| on_host().next())
+        .with_context(|| format!("Sign in to {host} with `gh auth login`"))?
+        .clone();
+    let token = token_for(&account).await?;
+    Ok((ApiAuth { account, token }, path))
+}
+
+/// `gh api -X method path -f key=value…`: the response body. Errors carry
+/// gh's message, which names the HTTP status (`… (HTTP 404)`). Must run on
+/// the tokio runtime.
+pub async fn api(
+    auth: &ApiAuth,
+    method: &str,
+    path: &str,
+    fields: &[(&str, String)],
+) -> Result<Vec<u8>> {
+    let mut cmd = gh()?;
+    auth.account.apply(&mut cmd, &auth.token);
+    cmd.args(["api", "-X", method, path]);
+    for (key, value) in fields {
+        cmd.arg("-f").arg(format!("{key}={value}"));
+    }
+    let out = cmd.output().await.context("running gh")?;
+    if !out.status.success() {
+        bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(out.stdout)
+}
+
+/// Every page of a GET list, as one JSON array of pages. Must run on the
+/// tokio runtime.
+pub async fn api_pages(auth: &ApiAuth, path: &str) -> Result<Vec<u8>> {
+    let mut cmd = gh()?;
+    auth.account.apply(&mut cmd, &auth.token);
+    let out = cmd
+        .args(["api", "--paginate", "--slurp", path])
+        .output()
+        .await
+        .context("running gh")?;
+    if !out.status.success() {
+        bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(out.stdout)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reachability {
     /// `via` is the account that can see it, when it's on a signed-in host.

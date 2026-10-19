@@ -234,6 +234,9 @@ pub struct ProjectRecord {
     /// Sessions hidden in the sidebar.
     #[serde(default)]
     pub collapsed: bool,
+    /// The Kanban board is synced with the remote's GitHub issues.
+    #[serde(default)]
+    pub sync_issues: bool,
 }
 
 fn default_remote() -> String {
@@ -251,6 +254,7 @@ impl ProjectRecord {
             remote: default_remote(),
             created_at: Utc::now(),
             collapsed: false,
+            sync_issues: false,
         }
     }
 }

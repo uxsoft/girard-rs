@@ -33,6 +33,7 @@ impl Workspace {
                 if let Err(error) = self.store_board_order(project_id, None, cx) {
                     tracing::warn!("saving board order after an agent added a ticket: {error:#}");
                 }
+                self.request_issue_sync(project_id, cx);
                 cx.notify();
                 Ok(entry)
             }
@@ -66,6 +67,7 @@ impl Workspace {
                 if let Some(t) = self.workflow.tickets.iter_mut().find(|t| t.id == id) {
                     *t = ticket;
                 }
+                self.request_issue_sync(project_id, cx);
                 cx.notify();
                 Ok(entry)
             }
@@ -128,7 +130,13 @@ fn ticket_entry(ticket: &Ticket, editable: bool) -> Value {
         "stage": ticket.stage.id(),
         "editable": editable,
     });
-    if ticket.stage == Stage::Todo {
+    if let Some(link) = &ticket.issue {
+        entry["issue"] = link.number.into();
+    }
+    if ticket.remote {
+        entry["description"] = local_server::excerpt(&ticket.prompt, 1000).into();
+        entry["started_elsewhere"] = true.into();
+    } else if ticket.stage == Stage::Todo {
         entry["description"] = ticket.prompt.clone().into();
     } else {
         entry["description"] = local_server::excerpt(&ticket.prompt, 1000).into();
@@ -140,6 +148,12 @@ fn ticket_entry(ticket: &Ticket, editable: bool) -> Value {
 
 /// Why an agent may not edit `ticket`; `busy` when a ticket operation runs.
 fn edit_refusal(ticket: &Ticket, busy: bool) -> Option<String> {
+    if ticket.remote {
+        return Some(format!(
+            "Ticket \"{}\" was started on another computer and can't be changed here.",
+            ticket.title
+        ));
+    }
     if ticket.stage != Stage::Todo {
         return Some(format!(
             "Ticket \"{}\" is {}; agents can only edit To Do tickets. Moving tickets through the \
@@ -178,6 +192,27 @@ mod tests {
         assert_eq!(entry["description"].as_str().unwrap().chars().count(), 1001);
         assert_eq!(entry["session_id"], started.session_id.as_str());
         assert_eq!(entry["branch"], started.branch.as_str());
+        assert!(entry.get("issue").is_none());
+
+        let mut elsewhere = ticket(Stage::Planning, "");
+        elsewhere.remote = true;
+        elsewhere.issue = Some(crate::kanban::IssueLink {
+            number: 12,
+            url: String::new(),
+            title: "T".into(),
+            body: String::new(),
+            stage: Stage::Planning,
+            closed: false,
+        });
+        let entry = ticket_entry(&elsewhere, false);
+        assert_eq!(entry["issue"], 12);
+        assert_eq!(entry["started_elsewhere"], true);
+        assert!(entry.get("session_id").is_none());
+        assert!(
+            edit_refusal(&elsewhere, false)
+                .unwrap()
+                .contains("another computer")
+        );
     }
 
     #[::core::prelude::v1::test]
