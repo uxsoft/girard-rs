@@ -1,4 +1,4 @@
-use super::{ActivitySignals, TicketActivity, resolve_activity};
+use super::{ActivitySignals, TicketActivity, resolve_activity, retry_merge_block_reason};
 use crate::{
     kanban::Stage,
     session::Session,
@@ -125,4 +125,37 @@ fn ticket_activity_blockers_and_merge_readiness() {
     };
     assert_eq!(resolve_activity(Stage::Merge, true, &s), Idle);
     assert_eq!(resolve_activity(Stage::Todo, true, &s), Idle);
+}
+
+#[gpui_kit::test]
+fn retry_merge_blocked_while_merge_runs(cx: &mut TestAppContext) {
+    use store::{ChatItem, Decision};
+    let project = ProjectRecord::new("Preview".into(), "/tmp".into());
+    let mut record = SessionRecord::new(&project, AgentSetup::default());
+    record.ticket = Some(crate::session::TicketPhase::Merging);
+    let session = cx.new(|cx| Session::new(record, cx));
+    session.update(cx, |s, _| {
+        let operation = Some("Wait for the ticket operation to finish");
+        let merge = Some("Wait for the merge to finish");
+        let master = Some("Wait for Master and other merges to finish");
+        assert_eq!(retry_merge_block_reason(false, Some(s), false), None);
+        assert_eq!(retry_merge_block_reason(false, None, false), None);
+        assert_eq!(retry_merge_block_reason(true, Some(s), true), operation);
+        assert_eq!(retry_merge_block_reason(false, Some(s), true), master);
+        s.queue.push("One more requirement".into());
+        assert_eq!(retry_merge_block_reason(false, Some(s), true), merge);
+        s.queue.clear();
+        s.workflow_running = true;
+        assert_eq!(retry_merge_block_reason(false, Some(s), false), merge);
+        s.workflow_running = false;
+        s.record.items.push(ChatItem::Question {
+            request_id: "question".into(),
+            input: serde_json::json!({}),
+            answers: vec![],
+            decision: Decision::Pending,
+        });
+        assert_eq!(retry_merge_block_reason(false, Some(s), false), merge);
+        s.record.items.clear();
+        assert_eq!(retry_merge_block_reason(false, Some(s), false), None);
+    });
 }
