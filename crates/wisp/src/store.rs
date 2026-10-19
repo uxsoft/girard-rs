@@ -335,6 +335,9 @@ pub struct Settings {
     /// Dragged sidebar width; `None` is the default.
     #[serde(default)]
     pub sidebar_width: Option<f32>,
+    /// The sidebar's usage card is shrunk to a chip in the footer.
+    #[serde(default)]
+    pub usage_card_minimized: bool,
     /// The canvas (right-hand panel) is shown.
     #[serde(default)]
     pub canvas_open: bool,

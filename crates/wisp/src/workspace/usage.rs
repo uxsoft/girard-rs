@@ -36,11 +36,21 @@ impl Workspace {
         .detach();
     }
 
+    /// Shrinks the sidebar's usage card to a footer chip, or brings it back.
+    fn set_usage_card_minimized(&mut self, minimized: bool, cx: &mut Context<Self>) {
+        self.settings.usage_card_minimized = minimized;
+        self.save_settings();
+        cx.notify();
+    }
+
     pub(super) fn render_active_usage(
         &mut self,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if self.settings.usage_card_minimized {
+            return None;
+        }
         let record = &self.active.as_ref()?.read(cx).record;
         let id = record.setup.provider.clone();
         let hub = self.hub.read(cx);
@@ -72,32 +82,53 @@ impl Workspace {
             .border_1()
             .border_color(theme.border)
             .child(
-                Popover::new("active-usage-details")
-                    .anchor(Anchor::BottomLeft)
-                    .w(crate::design::layout_px(300.))
-                    .on_open_change(move |open, _, cx| {
-                        if *open {
-                            hub_entity.update(cx, |hub, cx| hub.refresh_usage(&id, false, cx));
-                        }
-                    })
-                    .trigger(
-                        crate::design::button("active-usage")
-                            .small()
-                            .ghost()
-                            .w_full()
-                            .px_0()
-                            .accessibility_label(format!("{title}: quota and usage details"))
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .min_w_0()
-                                    .gap_1()
-                                    .child(provider_icon(&*provider).small())
-                                    .child(div().min_w_0().truncate().child(title)),
-                            )
-                            .tooltip("Provider quota and usage details"),
+                h_flex()
+                    .gap_1()
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Popover::new("active-usage-details")
+                                .anchor(Anchor::BottomLeft)
+                                .w(crate::design::layout_px(300.))
+                                .on_open_change(move |open, _, cx| {
+                                    if *open {
+                                        hub_entity.update(cx, |hub, cx| {
+                                            hub.refresh_usage(&id, false, cx)
+                                        });
+                                    }
+                                })
+                                .trigger(
+                                    crate::design::button("active-usage")
+                                        .small()
+                                        .ghost()
+                                        .w_full()
+                                        .px_0()
+                                        .accessibility_label(format!(
+                                            "{title}: quota and usage details"
+                                        ))
+                                        .child(
+                                            h_flex()
+                                                .w_full()
+                                                .min_w_0()
+                                                .gap_1()
+                                                .child(provider_icon(&*provider).small())
+                                                .child(div().min_w_0().truncate().child(title)),
+                                        )
+                                        .tooltip("Provider quota and usage details"),
+                                )
+                                .content(move |_, _, _| panel.clone()),
+                        ),
                     )
-                    .content(move |_, _, _| panel.clone()),
+                    .child(
+                        crate::design::button("active-usage-minimize")
+                            .icon(Lucide::X)
+                            .xsmall()
+                            .ghost()
+                            .accessibility_label("Minimize usage card")
+                            .tooltip("Minimize to toolbar")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_usage_card_minimized(true, cx)
+                            })),
+                    ),
             )
             .child(
                 div()
@@ -109,13 +140,7 @@ impl Workspace {
         if let Some(usage) = &entry.usage {
             // Keep the sidebar compact; every limit remains available in details.
             for (ix, meter) in usage.meters.iter().take(2).enumerate() {
-                let color = if meter.used_percent >= 90. {
-                    theme.danger
-                } else if meter.used_percent >= 75. {
-                    theme.warning
-                } else {
-                    design::brand(cx).accent
-                };
+                let color = meter_color(meter.used_percent, theme, cx);
                 card = card.child(
                     v_flex()
                         .gap_1()
@@ -181,6 +206,55 @@ impl Workspace {
                 .pb_2()
                 .flex_shrink_0()
                 .child(card)
+                .into_any_element(),
+        )
+    }
+
+    /// The minimized usage card: the active provider's highest quota use,
+    /// bringing the card back on click.
+    fn render_usage_chip(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.settings.usage_card_minimized {
+            return None;
+        }
+        let id = self.active.as_ref()?.read(cx).record.setup.provider.clone();
+        let hub = self.hub.read(cx);
+        let provider = hub.providers().iter().find(|p| p.id() == id)?;
+        let entry = hub.usage(&id);
+        let usage = entry.and_then(|e| e.usage.as_ref());
+        let title = match usage.and_then(|u| u.plan.as_ref()) {
+            Some(plan) => format!("{} · {plan}", provider.name()),
+            None => provider.name().to_string(),
+        };
+        let used = hub
+            .connection(&id)
+            .and(usage)
+            .into_iter()
+            .flat_map(|u| &u.meters)
+            .map(|m| m.used_percent)
+            .reduce(f32::max);
+        let label = match used {
+            Some(used) => div()
+                .text_xs()
+                .font_medium()
+                .text_color(meter_color(used, theme, cx))
+                .child(format!("{used:.0}%"))
+                .into_any_element(),
+            None => Icon::new(Lucide::ChartPie)
+                .size(px(design::FOOTER_ICON))
+                .text_color(theme.muted_foreground)
+                .into_any_element(),
+        };
+        Some(
+            crate::design::button("usage-restore")
+                .child(label)
+                .h(px(design::CONTROL))
+                .min_w(px(design::CONTROL))
+                .px_1()
+                .small()
+                .ghost()
+                .accessibility_label("Show usage card")
+                .tooltip(format!("{title} · show usage"))
+                .on_click(cx.listener(|this, _, _, cx| this.set_usage_card_minimized(false, cx)))
                 .into_any_element(),
         )
     }
@@ -269,7 +343,9 @@ impl Workspace {
                     .content(move |_, _, _| panel.clone()),
             );
         }
+        let chip = self.render_usage_chip(theme, cx);
         row.when(has_providers, |row| row.child(logos))
+            .children(chip)
             .child(self.appearance_button(theme))
             .child(self.settings_button(cx))
     }
@@ -307,5 +383,16 @@ impl Workspace {
             .ghost()
             .tooltip("Settings (⌘,)")
             .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)))
+    }
+}
+
+/// Quota meter color: accent until close to the limit.
+fn meter_color(used_percent: f32, theme: &Theme, cx: &App) -> Hsla {
+    if used_percent >= 90. {
+        theme.danger
+    } else if used_percent >= 75. {
+        theme.warning
+    } else {
+        design::brand(cx).accent
     }
 }
