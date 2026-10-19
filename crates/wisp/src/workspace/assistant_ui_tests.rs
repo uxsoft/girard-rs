@@ -2289,6 +2289,27 @@ fn todos_ui_preview() {
             })
         });
         shot(&mut cx, "todos-expanded");
+        cx.update(|cx| {
+            workspace.update(cx, |w, cx| {
+                let tabs = w
+                    .settings
+                    .canvas_tabs
+                    .entry(project.id.clone())
+                    .or_default();
+                tabs.ensure(crate::canvas::CanvasTool::Todos);
+                let id = tabs.tabs[0].id.clone();
+                tabs.select(&id);
+                w.settings.canvas_open = true;
+                cx.notify();
+            })
+        });
+        shot(&mut cx, "todos-canvas");
+        cx.update(|cx| {
+            workspace.update(cx, |w, cx| {
+                w.settings.canvas_open = false;
+                cx.notify();
+            })
+        });
 
         cx.update(|cx| {
             cx.bind_keys(crate::navigation_bindings());
