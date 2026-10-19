@@ -105,6 +105,25 @@ fn resolve_activity(stage: Stage, prepared: bool, s: &ActivitySignals) -> Ticket
     }
 }
 
+/// Why Retry merge cannot run now, if anything is still running.
+fn retry_merge_block_reason(
+    working: bool,
+    session: Option<&Session>,
+    merge_blocked: bool,
+) -> Option<&'static str> {
+    if working {
+        Some("Wait for the ticket operation to finish")
+    } else if session.is_some_and(|s| {
+        s.is_busy() || s.status() == Status::NeedsInput || !s.queue.is_empty() || s.workflow_running
+    }) {
+        Some("Wait for the merge to finish")
+    } else if merge_blocked {
+        Some("Wait for Master and other merges to finish")
+    } else {
+        None
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ActivityPresentation {
     activity: TicketActivity,
@@ -357,6 +376,7 @@ impl Workspace {
                         remote: true,
                         delete_blocked: None,
                         move_blocked: Some(REMOTE_TICKET.into()),
+                        retry_blocked: None,
                         actions,
                     }),
                 );
@@ -365,15 +385,15 @@ impl Workspace {
             let retry = (!ticket.prepared && ticket.stage != Stage::Todo)
                 || ticket.stage == Stage::Merge
                 || (ticket.stage == Stage::Planning && !ticket.initial_sent);
+            let retry_blocked = (ticket.stage == Stage::Merge)
+                .then(|| retry_merge_block_reason(working, session, merge_blocked))
+                .flatten();
             if retry {
-                actions.push((
-                    if ticket.stage == Stage::Merge {
-                        CardAction::RetryMerge
-                    } else {
-                        CardAction::Prepare
-                    },
-                    working,
-                ));
+                actions.push(if ticket.stage == Stage::Merge {
+                    (CardAction::RetryMerge, retry_blocked.is_some())
+                } else {
+                    (CardAction::Prepare, working)
+                });
             } else if let Some(next) = ticket.stage.next() {
                 actions.push((CardAction::Move(next), move_blocked.is_some()));
             }
@@ -439,6 +459,7 @@ impl Workspace {
                     remote: false,
                     delete_blocked,
                     move_blocked,
+                    retry_blocked: retry_blocked.map(Into::into),
                     actions,
                 }),
             );

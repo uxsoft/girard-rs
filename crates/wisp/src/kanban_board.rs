@@ -42,6 +42,7 @@ pub(super) struct CardPresentation {
     pub remote: bool,
     pub delete_blocked: Option<String>,
     pub move_blocked: Option<String>,
+    pub retry_blocked: Option<String>,
     pub actions: Vec<(CardAction, bool)>,
 }
 
@@ -212,6 +213,13 @@ fn card_surface(
                 card.move_blocked
                     .clone()
                     .unwrap_or_else(|| "Move ticket to the next stage".into()),
+            );
+        }
+        if let CardAction::RetryMerge = action {
+            button = button.tooltip(
+                card.retry_blocked
+                    .clone()
+                    .unwrap_or_else(|| "Retry the merge".into()),
             );
         }
         if let Some(workspace) = workspace.clone() {
@@ -922,6 +930,7 @@ mod tests {
             remote: false,
             delete_blocked: None,
             move_blocked: None,
+            retry_blocked: None,
             actions: vec![],
         })
     }
