@@ -1,7 +1,7 @@
 //! The canvas: tool tabs in the collapsible right-hand panel, kept per
 //! project. Diff tabs show a checkout's uncommitted changes, Files tabs browse
-//! its folder, Markdown tabs show a file, Browser tabs show web pages and
-//! Terminal tabs run a shell.
+//! its folder, Markdown tabs show a file, To-dos tabs show the open session's
+//! task list, Browser tabs show web pages and Terminal tabs run a shell.
 
 use std::path::{Path, PathBuf};
 
@@ -12,6 +12,7 @@ pub mod file_explorer;
 pub mod files;
 pub mod markdown_viewer;
 pub mod terminal;
+pub mod todo_panel;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{ActiveTheme as _, Icon, StyledExt as _, v_flex};
@@ -24,15 +25,17 @@ pub enum CanvasTool {
     Diff,
     Files,
     Markdown,
+    Todos,
     Browser,
     Terminal,
 }
 
 impl CanvasTool {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Diff,
         Self::Files,
         Self::Markdown,
+        Self::Todos,
         Self::Browser,
         Self::Terminal,
     ];
@@ -42,6 +45,7 @@ impl CanvasTool {
             Self::Diff => "Diff",
             Self::Files => "Files",
             Self::Markdown => "Markdown",
+            Self::Todos => "To-dos",
             Self::Browser => "Browser",
             Self::Terminal => "Terminal",
         }
@@ -52,6 +56,7 @@ impl CanvasTool {
             Self::Diff => Lucide::GitCompare,
             Self::Files => Lucide::FolderTree,
             Self::Markdown => Lucide::FileText,
+            Self::Todos => Lucide::ListChecks,
             Self::Browser => Lucide::Globe,
             Self::Terminal => Lucide::SquareTerminal,
         })
@@ -76,9 +81,12 @@ pub struct CanvasTab {
 
 impl CanvasTab {
     /// The file's name, a page's host, else the tool's; a diff is always
-    /// called "Diff", and a file explorer "Files".
+    /// called "Diff", a file explorer "Files" and a task list "To-dos".
     pub fn label(&self) -> SharedString {
-        if matches!(self.tool, CanvasTool::Diff | CanvasTool::Files) {
+        if matches!(
+            self.tool,
+            CanvasTool::Diff | CanvasTool::Files | CanvasTool::Todos
+        ) {
             return self.tool.label().into();
         }
         if self.tool == CanvasTool::Browser {
@@ -146,6 +154,18 @@ impl CanvasTabs {
         id
     }
 
+    /// Appends a tab for `tool`, leaving the active one as it is, unless one
+    /// is open already; returns whether it added one.
+    pub fn ensure(&mut self, tool: CanvasTool) -> bool {
+        if self.tabs.iter().any(|t| t.tool == tool) {
+            return false;
+        }
+        let active = self.active.clone();
+        self.add(tool);
+        self.active = active;
+        true
+    }
+
     /// Appends a terminal tab starting in `cwd` and activates it.
     pub fn add_terminal(&mut self, cwd: PathBuf) -> String {
         self.add_at(CanvasTool::Terminal, cwd)
@@ -211,6 +231,7 @@ pub fn placeholder(tool: CanvasTool, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let note = match tool {
         CanvasTool::Markdown => "Agents open Markdown files here",
+        CanvasTool::Todos => "Open a session to see its to-dos",
         CanvasTool::Diff => "Open a session or board to see its changes",
         CanvasTool::Files => "Open a session or board to see its files",
         CanvasTool::Browser => "Open a session or board to browse",
@@ -248,6 +269,28 @@ mod tests {
         assert_eq!(tabs.tabs.len(), 2);
         assert_ne!(ids[0], ids[1]);
         assert_eq!(tabs.active_tab().unwrap().id, ids[1]);
+    }
+
+    #[::core::prelude::v1::test]
+    fn ensuring_a_tool_adds_one_tab_without_activating_it() {
+        let (mut tabs, ids) = tabs(1);
+        assert!(tabs.ensure(CanvasTool::Todos));
+        assert!(!tabs.ensure(CanvasTool::Todos));
+        assert_eq!(tabs.tabs.len(), 2);
+        assert_eq!(tabs.active_tab().unwrap().id, ids[0]);
+
+        let mut empty = CanvasTabs::default();
+        assert!(empty.ensure(CanvasTool::Todos));
+        assert_eq!(empty.active_tab().unwrap().tool, CanvasTool::Todos);
+    }
+
+    #[::core::prelude::v1::test]
+    fn todos_tabs_are_saved() {
+        let mut tabs = CanvasTabs::default();
+        tabs.add(CanvasTool::Todos);
+        let json = serde_json::to_string(&tabs).unwrap();
+        assert!(json.contains(r#""tool":"todos""#), "{json}");
+        assert_eq!(serde_json::from_str::<CanvasTabs>(&json).unwrap(), tabs);
     }
 
     #[::core::prelude::v1::test]

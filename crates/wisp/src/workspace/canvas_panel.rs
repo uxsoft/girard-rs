@@ -20,6 +20,7 @@ use crate::canvas::{
     markdown_viewer::MarkdownViewer,
     terminal::view::{TerminalEvent, TerminalView},
 };
+use crate::session::SessionSummary;
 use crate::store::SessionRecord;
 
 /// A terminal tab's shell, alive while the tab is open in any scope.
@@ -209,6 +210,21 @@ impl Workspace {
                 let view = self.browser_view(&id, &scope, window, cx);
                 view.update(cx, |view, cx| view.focus_url(window, cx));
             }
+            return;
+        }
+        if tool == CanvasTool::Todos {
+            // One task list per scope: it follows the session on screen.
+            self.update_canvas_tabs(cx, |tabs| {
+                tabs.ensure(tool);
+                if let Some(id) = tabs
+                    .tabs
+                    .iter()
+                    .find(|t| t.tool == tool)
+                    .map(|t| t.id.clone())
+                {
+                    tabs.select(&id);
+                }
+            });
             return;
         }
         if tool != CanvasTool::Terminal {
@@ -545,6 +561,35 @@ impl Workspace {
         visible
     }
 
+    /// Adds a To-dos tab to the session's scope, without switching to it,
+    /// when its agent writes its first task list. `before` is the summary the
+    /// workspace last saw; a session it sees for the first time (restored at
+    /// start) never adds one, so a closed tab stays closed.
+    pub(super) fn show_first_todos(
+        &mut self,
+        before: Option<&SessionSummary>,
+        session: &Entity<Session>,
+        cx: &App,
+    ) {
+        let Some(before) = before else { return };
+        let Some(now) = self.session_summaries.get(&session.entity_id()) else {
+            return;
+        };
+        if before.has_todos() || !now.has_todos() {
+            return;
+        }
+        let scope = session_canvas_scope(&session.read(cx).record);
+        if self
+            .settings
+            .canvas_tabs
+            .entry(scope)
+            .or_default()
+            .ensure(CanvasTool::Todos)
+        {
+            self.save_settings();
+        }
+    }
+
     /// Drops the viewers and shells of tabs no longer open in any scope.
     fn drop_closed_viewers(&mut self, cx: &mut App) {
         let tabs = &self.settings.canvas_tabs;
@@ -608,6 +653,13 @@ impl Workspace {
                     .file_explorer(&tab.id, dir, window, cx)
                     .into_any_element(),
                 None => canvas::placeholder(CanvasTool::Files, cx),
+            },
+            (CanvasTool::Todos, _) => match self.active.as_ref() {
+                Some(session) if self.canvas_board().is_none() => {
+                    let s = session.read(cx);
+                    canvas::todo_panel::render(s.todos.as_deref(), s.is_busy(), &s.record.title, cx)
+                }
+                _ => canvas::placeholder(CanvasTool::Todos, cx),
             },
             (CanvasTool::Terminal, cwd) => self
                 .terminal_view(&tab.id, cwd.as_deref(), cx)
