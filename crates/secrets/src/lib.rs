@@ -2,6 +2,10 @@
 //! plain text: macOS Keychain, Windows Credential Manager, and on Linux the
 //! Secret Service (GNOME Keyring / KWallet).
 //!
+//! On macOS every secret is kept in one item, the vault (see [`vault`]), so
+//! a new build of the app asks for keychain access once rather than once
+//! per secret.
+//!
 //! Linux desktops without a Secret Service fall back to files encrypted by
 //! `systemd-creds` (systemd 256 or later), and failing that to the kernel
 //! keyring, which keeps secrets in memory only and loses them on reboot;
@@ -11,8 +15,12 @@
 
 #[cfg(target_os = "linux")]
 mod creds;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod vault;
 
 use std::path::PathBuf;
+#[cfg(target_os = "macos")]
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use anyhow::{Context as _, Result};
@@ -23,6 +31,38 @@ pub const SERVICE_PREFIX: &str = "dev.uxsoft.wisp.";
 /// The prefix used before the app was renamed to Wisp; [`load`] moves
 /// entries found under it to [`SERVICE_PREFIX`].
 const LEGACY_PREFIX: &str = "dev.zedpilot.";
+
+/// The keychain item holding every secret on macOS.
+#[cfg(target_os = "macos")]
+const VAULT_SERVICE: &str = "dev.uxsoft.wisp.vault";
+#[cfg(target_os = "macos")]
+const VAULT_ACCOUNT: &str = "secrets";
+
+#[cfg(target_os = "macos")]
+static VAULT: LazyLock<vault::Vault<Keychain>> = LazyLock::new(|| vault::Vault::new(Keychain));
+
+/// The vault in the keychain, with each secret's own item from before it.
+#[cfg(target_os = "macos")]
+struct Keychain;
+
+#[cfg(target_os = "macos")]
+impl vault::Backing for Keychain {
+    fn read_vault(&self) -> Result<Option<String>> {
+        load_exact(VAULT_SERVICE, VAULT_ACCOUNT)
+    }
+
+    fn write_vault(&self, contents: &str) -> Result<()> {
+        save_exact(VAULT_SERVICE, VAULT_ACCOUNT, contents)
+    }
+
+    fn load_item(&self, service: &str, account: &str) -> Result<Option<String>> {
+        item_load(service, account)
+    }
+
+    fn clear_item(&self, service: &str, account: &str) -> Result<()> {
+        item_clear(service, account)
+    }
+}
 
 /// Where secrets are kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,9 +240,36 @@ fn legacy_service(service: &str) -> Option<String> {
 }
 
 /// The secret stored for `service` / `account`, if any. A secret only found
-/// under the legacy name, or in a fallback store used earlier, is moved to
-/// `service` in the current one.
+/// in its own item (macOS), under the legacy name, or in a fallback store
+/// used earlier, is moved to where it belongs now.
 pub fn load(service: &str, account: &str) -> Result<Option<String>> {
+    #[cfg(target_os = "macos")]
+    return VAULT.get(service, account);
+    #[cfg(not(target_os = "macos"))]
+    item_load(service, account)
+}
+
+/// Stores `secret`; an empty one removes the entry.
+pub fn save(service: &str, account: &str, secret: &str) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return VAULT.set(service, account, secret);
+    #[cfg(not(target_os = "macos"))]
+    item_save(service, account, secret)
+}
+
+/// Removes the entry, and any legacy or stranded one so [`load`] can't bring
+/// it back; a missing one is fine.
+pub fn clear(service: &str, account: &str) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return VAULT.remove(service, account);
+    #[cfg(not(target_os = "macos"))]
+    item_clear(service, account)
+}
+
+/// The secret kept in its own item for `service` / `account`, moved there
+/// from the legacy name or a fallback store used earlier if only found
+/// there.
+fn item_load(service: &str, account: &str) -> Result<Option<String>> {
     if let Some(secret) = load_exact(service, account)? {
         return Ok(Some(secret));
     }
@@ -221,7 +288,7 @@ pub fn load(service: &str, account: &str) -> Result<Option<String>> {
             return Ok(None);
         }
     };
-    match save(service, account, &secret) {
+    match item_save(service, account, &secret) {
         Ok(()) => {
             if let Err(err) = clear_exact(&legacy, account) {
                 tracing::warn!("{err:#}");
@@ -240,10 +307,10 @@ fn load_exact(service: &str, account: &str) -> Result<Option<String>> {
     }
 }
 
-/// Stores `secret`; an empty one removes the entry.
-pub fn save(service: &str, account: &str, secret: &str) -> Result<()> {
+/// Stores `secret` in its own item; an empty one removes the item.
+fn item_save(service: &str, account: &str, secret: &str) -> Result<()> {
     if secret.is_empty() {
-        return clear(service, account);
+        return item_clear(service, account);
     }
     save_exact(service, account, secret)
 }
@@ -253,9 +320,9 @@ fn save_exact(service: &str, account: &str, secret: &str) -> Result<()> {
         .with_context(|| format!("Couldn't save {service} to the keychain"))
 }
 
-/// Removes the entry, and any legacy or stranded one so [`load`] can't bring
-/// it back; a missing one is fine.
-pub fn clear(service: &str, account: &str) -> Result<()> {
+/// Removes the secret's own item, and any legacy or stranded one so
+/// [`item_load`] can't bring it back; a missing one is fine.
+fn item_clear(service: &str, account: &str) -> Result<()> {
     if let Some(legacy) = legacy_service(service)
         && let Err(err) = clear_exact(&legacy, account)
     {
@@ -319,16 +386,38 @@ mod tests {
         crate::creds::use_test_dir();
         let (service, account) = (&format!("{SERVICE_PREFIX}test"), "migration");
         let legacy = legacy_service(service).unwrap();
-        super::save(&legacy, account, "old").unwrap();
+        super::item_save(&legacy, account, "old").unwrap();
         assert_eq!(
             super::load(service, account).unwrap().as_deref(),
             Some("old")
         );
         assert_eq!(super::load_exact(&legacy, account).unwrap(), None);
+        // On macOS it went on into the vault.
+        let expected = if cfg!(target_os = "macos") {
+            None
+        } else {
+            Some("old")
+        };
         assert_eq!(
             super::load_exact(service, account).unwrap().as_deref(),
-            Some("old")
+            expected
         );
         super::clear(service, account).unwrap();
+    }
+
+    /// Touches the real keychain: `cargo test -p secrets -- --ignored`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn moves_items_into_the_vault() {
+        let (service, account) = (&format!("{SERVICE_PREFIX}test"), "vault");
+        super::item_save(service, account, "old").unwrap();
+        assert_eq!(
+            super::load(service, account).unwrap().as_deref(),
+            Some("old")
+        );
+        assert_eq!(super::load_exact(service, account).unwrap(), None);
+        super::clear(service, account).unwrap();
+        assert_eq!(super::load(service, account).unwrap(), None);
     }
 }
