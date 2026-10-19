@@ -57,6 +57,7 @@ pub(super) fn restore() -> Restored {
             .as_ref()
             .is_none_or(|id| registry.iter().any(|a| &a.id == id && !a.removed))
     });
+    restore_automation_sessions(&settings, &projects, &mut records);
     let changed = store::assign_projects(&mut projects, &mut records);
     if !changed.is_empty() {
         for &ix in &changed {
@@ -121,7 +122,7 @@ pub(super) fn restore() -> Restored {
     }
     if workflow_error.is_some() {
         for record in &mut records {
-            if record.project_id.is_some() {
+            if record.project_id.is_some() && record.automation_id.is_none() {
                 record.workflow_blocked = true;
             }
         }
@@ -132,5 +133,63 @@ pub(super) fn restore() -> Restored {
         records,
         tickets,
         workflow_error,
+    }
+}
+
+/// Drops the chats of deleted automations and starts a new chat for an
+/// automation whose chat is missing.
+fn restore_automation_sessions(
+    settings: &Settings,
+    projects: &[ProjectRecord],
+    records: &mut Vec<SessionRecord>,
+) {
+    let automations = crate::automations::load();
+    records.retain(|r| {
+        r.automation_id
+            .as_ref()
+            .is_none_or(|id| automations.iter().any(|a| &a.id == id))
+    });
+    for automation in &automations {
+        if records.iter().any(|r| r.id == automation.session_id) {
+            continue;
+        }
+        let project = automation
+            .project_id
+            .as_ref()
+            .and_then(|id| projects.iter().find(|p| &p.id == id));
+        let folder = match project {
+            Some(p) => p.clone(),
+            None => ProjectRecord::new(
+                automation.name.clone(),
+                crate::automations::folder(&automation.id),
+            ),
+        };
+        let harness = settings.last_harness.unwrap_or_default();
+        let mut recovered = SessionRecord::new(
+            &folder,
+            AgentSetup {
+                effort: None,
+                harness,
+                provider: settings
+                    .last_provider
+                    .clone()
+                    .unwrap_or_else(|| providers::COPILOT_ID.into()),
+                model: settings.last_model.clone(),
+                mode: harnesses::get(harness).default_mode(),
+            },
+        );
+        recovered.id = automation.session_id.clone();
+        recovered.project_id = project.map(|p| p.id.clone());
+        recovered.automation_id = Some(automation.id.clone());
+        recovered.title = automation.name.clone();
+        if project.is_none()
+            && let Err(e) = std::fs::create_dir_all(&recovered.cwd)
+        {
+            tracing::warn!("Cannot create automation folder: {e:#}");
+        }
+        if let Err(e) = store::save_session(&recovered) {
+            tracing::warn!("Cannot recover automation chat: {e:#}");
+        }
+        records.push(recovered);
     }
 }

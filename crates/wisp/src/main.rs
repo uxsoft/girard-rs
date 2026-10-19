@@ -6,6 +6,8 @@ mod assets;
 mod assistant_settings;
 mod assistants;
 mod attachments;
+mod automation_dialog;
+mod automations;
 mod canvas;
 mod chat;
 mod clone_dialog;

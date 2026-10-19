@@ -34,7 +34,10 @@ impl Workspace {
         let mut sessions: Vec<_> = self
             .sessions
             .iter()
-            .filter(|s| s.read(cx).record.project_id.as_deref() == Some(project_id))
+            .filter(|s| {
+                let r = &s.read(cx).record;
+                r.project_id.as_deref() == Some(project_id) && r.automation_id.is_none()
+            })
             .cloned()
             .collect();
         sessions.sort_by_key(|s| std::cmp::Reverse(s.read(cx).record.updated_at));
@@ -138,13 +141,18 @@ impl Workspace {
             return;
         };
         let count = self.project_sessions(&project_id, cx).len();
+        let automations = match self.project_automations(&project_id, cx).len() {
+            0 => String::new(),
+            1 => " and its automation".into(),
+            n => format!(" and its {n} automations"),
+        };
         let this = cx.entity().downgrade();
         window.open_movable_alert_dialog(cx, format!("Remove “{name}”?"), move |alert, _, _| {
             let this = this.clone();
             let project_id = project_id.clone();
             alert
                 .description(format!(
-                    "Removes the project and its {count} session{} from Wisp. Files on disk are not touched.",
+                    "Removes the project, its {count} session{}{automations} from Wisp. Files on disk are not touched.",
                     if count == 1 { "" } else { "s" }
                 ))
                 .ok_text("Remove")
@@ -171,6 +179,9 @@ impl Workspace {
         }) {
             window.push_notification("Wait for project operations to finish.", cx);
             return;
+        }
+        for automation in self.project_automations(project_id, cx) {
+            self.delete_automation_now(&automation, window, cx);
         }
         for session in self.project_sessions(project_id, cx) {
             session.update(cx, |s, cx| s.stop(cx));
