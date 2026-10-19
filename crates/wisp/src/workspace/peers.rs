@@ -262,8 +262,8 @@ impl Workspace {
         let ticket = self.workflow.tickets.iter().find(|t| t.session_id == r.id);
         let kind = if ticket.is_some() {
             "ticket"
-        } else if r.project_master {
-            "master"
+        } else if r.project_orchestrator {
+            "orchestrator"
         } else {
             "chat"
         };

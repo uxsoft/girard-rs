@@ -9,14 +9,14 @@ pub fn delete_ticket(project: &ProjectRecord, ticket: &Ticket) -> Result<()> {
         "Ticket belongs to another project"
     );
     ensure!(
-        project.master_session_id.as_deref() != Some(&ticket.session_id),
-        "Master cannot be deleted"
+        project.orchestrator_session_id.as_deref() != Some(&ticket.session_id),
+        "Orchestrator cannot be deleted"
     );
     ensure!(
         !store::load_sessions()
             .iter()
-            .any(|s| s.id == ticket.session_id && s.project_master),
-        "Master cannot be deleted"
+            .any(|s| s.id == ticket.session_id && s.project_orchestrator),
+        "Orchestrator cannot be deleted"
     );
     // UUIDs prevent path traversal even when persisted metadata was edited.
     uuid::Uuid::parse_str(&ticket.id).context("Invalid ticket ID")?;
@@ -58,7 +58,7 @@ pub fn delete_ticket(project: &ProjectRecord, ticket: &Ticket) -> Result<()> {
             let actual = ticket.worktree.canonicalize()?;
             ensure!(
                 actual != project.path.canonicalize()?,
-                "Cannot remove Master checkout"
+                "Cannot remove the Orchestrator checkout"
             );
             ensure!(
                 actual

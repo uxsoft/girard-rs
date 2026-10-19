@@ -26,7 +26,7 @@ impl Workspace {
             return;
         };
         if merging && self.project_merge_busy(&project.id, Some(id), cx) {
-            window.push_notification("Wait for Master and other merges to finish.", cx);
+            window.push_notification("Wait for the Orchestrator and other merges to finish.", cx);
             return;
         }
         ticket.error = None;
@@ -51,13 +51,13 @@ impl Workspace {
             });
         }
         if merging {
-            for master in self
+            for orchestrator in self
                 .project_sessions(&project.id, cx)
                 .into_iter()
-                .filter(|s| s.read(cx).record.project_master)
+                .filter(|s| s.read(cx).record.project_orchestrator)
                 .collect::<Vec<_>>()
             {
-                master.update(cx, |s, cx| {
+                orchestrator.update(cx, |s, cx| {
                     s.stop(cx);
                     s.record.workflow_blocked = true;
                     cx.notify();
@@ -150,13 +150,13 @@ impl Workspace {
             return;
         }
         if merging {
-            let masters = self
+            let orchestrators = self
                 .project_sessions(&ticket.project_id, cx)
                 .into_iter()
-                .filter(|s| s.read(cx).record.project_master)
+                .filter(|s| s.read(cx).record.project_orchestrator)
                 .collect::<Vec<_>>();
-            for master in masters {
-                master.update(cx, |s, cx| {
+            for orchestrator in orchestrators {
+                orchestrator.update(cx, |s, cx| {
                     s.record.workflow_blocked = false;
                     cx.notify();
                 });

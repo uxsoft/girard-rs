@@ -67,7 +67,7 @@ pub const TOOL_GROUPS: [ToolGroup; 9] = [
             Tool {
                 name: "list_sessions",
                 description: "List the other live agent sessions in this Wisp project: their id, title, kind \
-    (ticket, master, chat), Kanban stage, status, branch and what they are working on \
+    (ticket, orchestrator, chat), Kanban stage, status, branch and what they are working on \
     (ticket description, plan, latest request).",
                 schema: no_arguments,
                 parse: |_| Ok(ToolCall::List),

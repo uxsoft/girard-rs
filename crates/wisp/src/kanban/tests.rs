@@ -149,11 +149,11 @@ fn mark_for_deletion(t: &mut Ticket) {
 }
 
 #[test]
-fn deletion_discards_dirty_worktree_and_branch_but_preserves_master() {
+fn deletion_discards_dirty_worktree_and_branch_but_preserves_orchestrator() {
     let r = Repo::new();
     let mut t = r.ticket();
     prepare(&r.project, &mut t).unwrap();
-    let master_head = head(&r.project.path).unwrap();
+    let orchestrator_head = head(&r.project.path).unwrap();
     let mut record = SessionRecord::new(&r.project, AgentSetup::default());
     record.id = t.session_id.clone();
     store::save_session(&record).unwrap();
@@ -177,8 +177,8 @@ fn deletion_discards_dirty_worktree_and_branch_but_preserves_master() {
     );
     assert!(store::load_sessions().is_empty());
     assert!(load().unwrap().is_empty());
-    assert_eq!(head(&r.project.path).unwrap(), master_head);
-    assert_eq!(head(&r.remote).unwrap(), master_head);
+    assert_eq!(head(&r.project.path).unwrap(), orchestrator_head);
+    assert_eq!(head(&r.remote).unwrap(), orchestrator_head);
     delete_ticket(&r.project, &t).unwrap();
 }
 
@@ -202,20 +202,20 @@ fn deletion_handles_unprepared_and_completed_tickets() {
 }
 
 #[test]
-fn deletion_protects_master_and_rejects_unmanaged_resources() {
+fn deletion_protects_orchestrator_and_rejects_unmanaged_resources() {
     let mut r = Repo::new();
     let mut t = r.ticket();
     prepare(&r.project, &mut t).unwrap();
     mark_for_deletion(&mut t);
-    r.project.master_session_id = Some(t.session_id.clone());
+    r.project.orchestrator_session_id = Some(t.session_id.clone());
     assert!(delete_ticket(&r.project, &t).is_err());
-    r.project.master_session_id = None;
+    r.project.orchestrator_session_id = None;
     let mut record = SessionRecord::new(&r.project, AgentSetup::default());
     record.id = t.session_id.clone();
-    record.project_master = true;
+    record.project_orchestrator = true;
     store::save_session(&record).unwrap();
     assert!(delete_ticket(&r.project, &t).is_err());
-    record.project_master = false;
+    record.project_orchestrator = false;
     store::save_session(&record).unwrap();
     let original = t.worktree.clone();
     t.worktree = r.project.path.clone();
@@ -305,7 +305,7 @@ fn agent_prepared_merge_is_finalized_without_losing_target_changes() {
     git(&r.project.path, &["add", "."]).unwrap();
     git(&r.project.path, &["commit", "-m", "Target advances"]).unwrap();
     git(&r.project.path, &["push", "origin", "main"]).unwrap();
-    // The chat agent performs integration before Wisp synchronizes Master.
+    // The chat agent performs integration before Wisp synchronizes the Orchestrator.
     git(&t.worktree, &["fetch", "origin", "main"]).unwrap();
     git(&t.worktree, &["merge", "--no-edit", "FETCH_HEAD"]).unwrap();
     let prepared = head(&t.worktree).unwrap();
@@ -357,7 +357,7 @@ fn full_workflow_is_isolated_and_retryable() {
     assert_eq!(load().unwrap()[0].stage, Stage::Done);
 }
 #[test]
-fn dirty_master_blocks_without_touching_work() {
+fn dirty_orchestrator_blocks_without_touching_work() {
     let r = Repo::new();
     let mut t = r.ticket();
     prepare(&r.project, &mut t).unwrap();
@@ -473,7 +473,7 @@ fn cleanup_discards_remaining_files_and_retries_removal_failure() {
     let merged = head(&r.project.path).unwrap();
     std::fs::write(t.worktree.join("file.txt"), "discard tracked edits").unwrap();
     std::fs::write(t.worktree.join("untracked.txt"), "discard untracked").unwrap();
-    // Use the repository exclude file so Master stays clean during cleanup.
+    // Use the repository exclude file so the Orchestrator checkout stays clean during cleanup.
     let exclude = text(&t.worktree, &["rev-parse", "--git-path", "info/exclude"]).unwrap();
     std::fs::write(exclude, "cache/\n").unwrap();
     std::fs::create_dir_all(t.worktree.join("cache/nested")).unwrap();
@@ -542,7 +542,7 @@ fn migration_preserves_history_and_uncommitted_files() {
     });
     old.harness_session_id = Some("old-resume".into());
     let recent = SessionRecord::new(&r.project, AgentSetup::default());
-    let master_id = recent.id.clone();
+    let orchestrator_id = recent.id.clone();
     let old_id = old.id.clone();
     let mut records = vec![old, recent];
     let mut projects = vec![r.project.clone()];
@@ -555,7 +555,10 @@ fn migration_preserves_history_and_uncommitted_files() {
         AgentSetup::default(),
     )
     .unwrap();
-    assert_eq!(projects[0].master_session_id.as_ref(), Some(&master_id));
+    assert_eq!(
+        projects[0].orchestrator_session_id.as_ref(),
+        Some(&orchestrator_id)
+    );
     assert_eq!(tickets.len(), 1);
     assert_eq!(tickets[0].session_id, old_id);
     assert_eq!(records[0].items.len(), 1);

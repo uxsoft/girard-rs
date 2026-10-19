@@ -251,7 +251,7 @@ impl Session {
             return;
         }
         if self.record.assistant_id.is_none()
-            && !self.record.project_master
+            && !self.record.project_orchestrator
             && self.record.ticket.is_none()
             && self
                 .record

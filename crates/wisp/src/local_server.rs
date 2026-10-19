@@ -57,7 +57,7 @@ pub(crate) const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "20
 /// Which sessions a set of tools is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
-    /// Sessions of a project: Master, tickets and chats.
+    /// Sessions of a project: Orchestrator, tickets and chats.
     Project,
     /// Persistent assistants, outside any project.
     Assistants,
