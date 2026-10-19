@@ -177,6 +177,7 @@ impl Workspace {
             let id = session.read(cx).id().to_string();
             let _ = store::delete_session(&id);
             self.forget_wakeups(&id, cx);
+            self.forget_draft(&id);
             self.sessions.retain(|s| s != &session);
             if self.active.as_ref() == Some(&session) {
                 self.switch_chat_search(None, cx);
@@ -315,6 +316,7 @@ impl Workspace {
         }
         self.sessions.retain(|s| s != &session);
         self.forget_wakeups(&id, cx);
+        self.forget_draft(&id);
         self.forget_canvas_tabs(&format!("session:{id}"), cx);
         if self.settings.active_session.as_deref() == Some(&id) {
             self.settings.active_session = None;

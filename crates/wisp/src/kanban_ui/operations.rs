@@ -277,6 +277,7 @@ impl Workspace {
             let active = self.active.as_ref() == Some(&session);
             self.sessions.retain(|s| s != &session);
             self.forget_wakeups(&ticket.session_id, cx);
+            self.forget_draft(&ticket.session_id);
             if active {
                 self.open_board(&ticket.project_id, cx);
             }
