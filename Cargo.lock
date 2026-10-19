@@ -7384,6 +7384,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "keyring",
+ "serde",
+ "serde_json",
  "tracing",
 ]
 
