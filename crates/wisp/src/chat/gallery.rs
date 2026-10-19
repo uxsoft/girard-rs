@@ -37,9 +37,13 @@ pub(super) fn gallery(session: &Session, cx: &App) -> Vec<GalleryImage> {
                 text,
                 presentation: Some(ChatPresentation::MergeReady),
             } => Some(merge::merge_message_body(text, ChatPresentation::MergeReady).to_string()),
-            ChatItem::Assistant { .. } => {
-                part_text(item, TextPart::Body, session.is_busy()).map(|text| text.markdown)
-            }
+            ChatItem::Assistant { .. } => part_text(
+                item,
+                TextPart::Body,
+                session.is_busy(),
+                session.plan_shown_in_card(row),
+            )
+            .map(|text| text.markdown),
             ChatItem::Plan { input, .. } => Some(plan::plan_markdown(session, row, input)),
             _ => None,
         };
