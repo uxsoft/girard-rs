@@ -251,7 +251,9 @@ The Homebrew cask and the AUR PKGBUILDs are templates in `packaging/`. `scripts/
 
 ## Releasing
 
-`mise run release 1.2.3` bumps the workspace version, adds the AppStream release entry, commits and tags `v1.2.3`. `git push --follow-tags` then starts `.github/workflows/release.yml`, which:
+Every push to master is released as the next patch version: `.github/workflows/bump.yml` runs `scripts/release.sh`, pushes its commit and tag, and starts the release on the tag. Pushes of a `Release v…` commit aren't bumped again.
+
+`mise run release 1.2.3` bumps the workspace version by hand (for a new minor or major version; without a version it bumps the patch), adds the AppStream release entry, commits and tags `v1.2.3`. `git push --follow-tags` then starts `.github/workflows/release.yml`, which:
 
 1. builds the DMG on macOS (signed and notarized) and the tarball, `.deb` and AppImage on Ubuntu 22.04,
 2. publishes them with `SHA256SUMS` as a GitHub Release,
@@ -267,7 +269,7 @@ It needs these repository secrets:
 | `HOMEBREW_TAP_TOKEN` | A token that can push to `uxsoft/homebrew-tap`. |
 | `AUR_SSH_PRIVATE_KEY`, `AUR_USERNAME`, `AUR_EMAIL` | The AUR account that maintains the packages. |
 
-Running the workflow by hand (*Actions → Release → Run workflow*) is a dry run. It builds everything and keeps the files as workflow artifacts. Without the Apple secrets, the app is signed ad hoc.
+Running the workflow by hand on a branch (*Actions → Release → Run workflow*) is a dry run. It builds everything and keeps the files as workflow artifacts. Without the Apple secrets, the app is signed ad hoc.
 
 ## Notes
 

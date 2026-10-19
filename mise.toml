@@ -40,5 +40,5 @@ run = "scripts/dmg-macos.sh"
 description = "Build the Linux tarball, .deb and AppImage into target/dist"
 run = "scripts/package-linux.sh"
 [tasks.release]
-description = "Bump the version, commit and tag a release: mise run release <x.y.z>"
+description = "Bump the version (the patch without x.y.z), commit and tag a release: mise run release [x.y.z]"
 run = "scripts/release.sh"
