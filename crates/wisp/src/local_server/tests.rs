@@ -869,6 +869,12 @@ fn strips_only_the_wisp_header() {
     assert_eq!(message_header(Sender::Wisp), "[Wisp message from Wisp]");
     let wakeup = format!("{}\nCheck HR.", message_header(Sender::Wakeup));
     assert_eq!(message_body(&wakeup), "Check HR.");
+    let run = message_header(Sender::Automation { name: "Triage" });
+    assert_eq!(
+        run,
+        "[Wisp message from your scheduled automation \"Triage\"]"
+    );
+    assert_eq!(message_body(&format!("{run}\nDo it.")), "Do it.");
     assert_eq!(excerpt("abcdef", 3), "abc…");
     assert_eq!(excerpt(" ab ", 3), "ab");
 }

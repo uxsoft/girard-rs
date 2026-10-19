@@ -25,6 +25,7 @@ pub fn migrate(
             .iter()
             .filter(|r| {
                 r.project_id.as_deref() == Some(&project.id)
+                    && r.automation_id.is_none()
                     && !tickets.iter().any(|t| t.session_id == r.id)
                     && !tickets
                         .iter()
@@ -40,7 +41,7 @@ pub fn migrate(
         });
         for record in records
             .iter_mut()
-            .filter(|r| r.project_id.as_deref() == Some(&project.id))
+            .filter(|r| r.project_id.as_deref() == Some(&project.id) && r.automation_id.is_none())
         {
             if tickets
                 .iter()

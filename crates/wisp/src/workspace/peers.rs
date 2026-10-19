@@ -200,7 +200,7 @@ impl Workspace {
         let (caller, assistants) = match from {
             Sender::Session { id, .. } => (id, false),
             Sender::Assistant { id, .. } => (id, true),
-            Sender::Wisp | Sender::Wakeup => ("", false),
+            Sender::Wisp | Sender::Wakeup | Sender::Automation { .. } => ("", false),
         };
         let targets: Vec<(String, Option<Entity<Session>>)> = if to.iter().any(|id| id == "all") {
             peers
@@ -368,6 +368,9 @@ pub(super) fn peer_message(from: Sender, body: &str) -> QueuedMessage {
         text: format!("{}\n{body}", local_server::message_header(from)),
         presentation: Some(match from {
             Sender::Wakeup => ChatPresentation::WakeupCall,
+            Sender::Automation { name } => ChatPresentation::AutomationRun {
+                name: name.to_string(),
+            },
             from => ChatPresentation::SessionMessage {
                 from: from.name().to_string(),
             },

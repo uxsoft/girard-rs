@@ -116,6 +116,7 @@ impl Workspace {
         let queue = s.queue.clone();
         let status = s.status();
         let assistant_id = s.record.assistant_id.clone();
+        let automation_id = s.record.automation_id.clone();
         let title = self.session_title(s, cx);
         let cwd = s.record.cwd.clone();
         let path = super::display_path(&cwd);
@@ -200,6 +201,30 @@ impl Workspace {
                         .tooltip("Assistant settings")
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_assistant_settings(id.clone(), window, cx)
+                        })),
+                )
+            })
+            .when_some(automation_id, |d, id| {
+                let run_id = id.clone();
+                d.child(
+                    crate::design::button("automation-run")
+                        .icon(Lucide::Play)
+                        .small()
+                        .ghost()
+                        .disabled(busy)
+                        .tooltip("Run now")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.run_automation_now(&run_id, window, cx)
+                        })),
+                )
+                .child(
+                    crate::design::button("automation-config")
+                        .icon(IconName::Settings)
+                        .small()
+                        .ghost()
+                        .tooltip("Automation settings")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_automation_dialog(Some(id.clone()), window, cx)
                         })),
                 )
             })

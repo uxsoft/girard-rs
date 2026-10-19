@@ -29,6 +29,7 @@ pub(super) fn merge_message(
         ChatPresentation::MergeReady => "Ready to Merge",
         ChatPresentation::SessionMessage { .. } => "Message",
         ChatPresentation::WakeupCall => "Wake-up call",
+        ChatPresentation::AutomationRun { .. } => "Scheduled run",
     };
     let session = session.clone();
     let instructions = presentation == ChatPresentation::MergeInstructions;
