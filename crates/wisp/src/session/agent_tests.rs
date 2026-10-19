@@ -1539,3 +1539,61 @@ fn a_plan_card_shows_the_plan_its_reply_proposed_once(cx: &mut TestAppContext) {
         );
     });
 }
+
+/// The task list in the summary follows `TodoWrite`, then `TaskCreate` once
+/// its result names the id, then `TaskUpdate`.
+#[gpui_kit::test]
+fn summary_follows_the_task_list(cx: &mut TestAppContext) {
+    use crate::todos::TodoStatus;
+    use agent_core::ContentBlock;
+    use serde_json::json;
+
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Project".into(), temp.path().into());
+    let record = SessionRecord::new(&project, AgentSetup::default());
+    let session = cx.new(|cx| Session::new(record, cx));
+    let tool = |id: &str, name: &str, input: serde_json::Value| Event::Assistant {
+        message_id: None,
+        parent_tool_use_id: None,
+        content: vec![ContentBlock::ToolUse {
+            id: id.into(),
+            name: name.into(),
+            input,
+        }],
+    };
+    let done = |id: &str, content: &str| Event::ToolResults {
+        parent_tool_use_id: None,
+        results: vec![agent_core::ToolResult {
+            tool_use_id: id.into(),
+            content: content.into(),
+            images: Vec::new(),
+            is_error: false,
+        }],
+    };
+    session.update(cx, |s, cx| {
+        assert_eq!(s.todos, None);
+        s.handle_event(
+            tool(
+                "a",
+                "TodoWrite",
+                json!({"todos": [{"content": "Plan", "status": "in_progress", "activeForm": "Planning"}]}),
+            ),
+            cx,
+        );
+        let before = s.summary();
+        assert_eq!(s.todos.as_ref().unwrap()[0].status, TodoStatus::InProgress);
+
+        s.handle_event(tool("b", "TaskCreate", json!({"subject": "Build"})), cx);
+        s.handle_event(done("b", "Task #7 created successfully: Build"), cx);
+        s.handle_event(
+            tool("c", "TaskUpdate", json!({"taskId": "7", "status": "completed"})),
+            cx,
+        );
+        let todos = s.todos.clone().unwrap();
+        assert_eq!(todos.len(), 2);
+        assert_eq!(todos[1].content, "Build");
+        assert_eq!(todos[1].status, TodoStatus::Completed);
+        assert_ne!(s.summary(), before);
+    });
+}

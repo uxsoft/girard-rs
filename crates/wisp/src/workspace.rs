@@ -416,7 +416,8 @@ impl Workspace {
                 if this.session_summaries.get(&session.entity_id()) == Some(&summary) {
                     return;
                 }
-                this.session_summaries.insert(session.entity_id(), summary);
+                let before = this.session_summaries.insert(session.entity_id(), summary);
+                this.show_first_todos(before.as_ref(), &session, cx);
                 this.sync_ticket_effort(&session, cx);
                 let (id, busy, status) = {
                     let s = session.read(cx);

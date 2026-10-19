@@ -256,6 +256,7 @@ in again; the session restarts to load it."
                 _ => {}
             }
         }
+        self.refresh_todos();
         self.changed(cx);
     }
 
@@ -274,6 +275,7 @@ in again; the session restarts to load it."
                 }
             }
         }
+        self.refresh_todos();
         self.changed(cx);
     }
 
@@ -417,6 +419,7 @@ in again; the session restarts to load it."
         self.streaming_text = None;
         self.streaming_thinking = None;
         self.touched = None;
+        self.todos = None;
         self.notice(NoticeKind::Info, "Conversation cleared".into());
         self.save();
         self.changed(cx);

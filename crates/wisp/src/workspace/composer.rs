@@ -516,7 +516,7 @@ impl Workspace {
         use crate::todos::TodoStatus;
 
         let s = session.read(cx);
-        let todos = crate::todos::todos(&s.record.items).filter(|t| !t.is_empty())?;
+        let todos = s.todos.clone().filter(|t| !t.is_empty())?;
         let done = todos
             .iter()
             .filter(|t| t.status == TodoStatus::Completed)
@@ -573,36 +573,17 @@ impl Workspace {
                 cx.notify();
             }));
 
-        let list = expanded.then(|| {
-            v_flex()
-                .id("todos-list")
-                .max_h(px(200.))
-                .overflow_y_scroll()
-                .gap_1()
-                .children(todos.into_iter().map(|todo| {
-                    let (icon, color) = match todo.status {
-                        TodoStatus::Pending => (Lucide::Circle, theme.muted_foreground),
-                        TodoStatus::InProgress => (Lucide::CircleDot, accent),
-                        TodoStatus::Completed => (Lucide::CircleCheck, theme.muted_foreground),
-                    };
-                    let completed = todo.status == TodoStatus::Completed;
-                    h_flex()
-                        .gap_2()
-                        .items_start()
-                        .text_sm()
-                        .child(Icon::new(icon).xsmall().mt_0p5().text_color(color))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .when(completed, |d| {
-                                    d.line_through().text_color(theme.muted_foreground)
-                                })
-                                .when(todo.status == TodoStatus::InProgress, |d| d.font_medium())
-                                .child(todo.content),
-                        )
-                }))
-        });
+        let list =
+            expanded.then(|| {
+                v_flex()
+                    .id("todos-list")
+                    .max_h(px(200.))
+                    .overflow_y_scroll()
+                    .gap_1()
+                    .children(todos.iter().map(|todo| {
+                        crate::canvas::todo_panel::todo_row(todo, false, theme, accent)
+                    }))
+            });
 
         Some(
             v_flex()

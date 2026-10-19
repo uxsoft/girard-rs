@@ -22,6 +22,7 @@ use crate::{
     mcp::McpSkip,
     runtime,
     store::{self, ChatItem, ChatPresentation, Decision, NoticeAction, NoticeKind, SessionRecord},
+    todos::Todo,
 };
 
 /// Everything needed to launch the session's harness against its provider.
@@ -123,6 +124,14 @@ pub struct SessionSummary {
     merge_ready: bool,
     has_process: bool,
     search_status: Option<(Option<usize>, usize)>,
+    todos: Option<Vec<Todo>>,
+}
+
+impl SessionSummary {
+    /// Whether the agent keeps a task list with something in it.
+    pub fn has_todos(&self) -> bool {
+        self.todos.as_ref().is_some_and(|t| !t.is_empty())
+    }
 }
 
 /// How [`Session::deliver`] got a message to the agent.
@@ -229,6 +238,9 @@ pub struct Session {
     /// Accept chat messages while Wisp finishes Git synchronization, but do not
     /// run a harness concurrently with changes to its checkout.
     pub workflow_running: bool,
+    /// The agent's task list, re-read from the transcript when tool calls or
+    /// their results arrive rather than on every streamed token.
+    pub todos: Option<Vec<Todo>>,
 }
 
 impl EventEmitter<SessionEvent> for Session {}
@@ -245,6 +257,7 @@ impl Session {
                 _ => None,
             })
             .collect();
+        let todos = crate::todos::todos(&record.items);
         let scroller = cx.new(|cx| MessageScrollerState::new(count, cx));
         // Scroll/jump state also invalidates the cached transcript view.
         let scroller_subscription = cx.observe(&scroller, |_, _, cx| cx.notify());
@@ -295,6 +308,7 @@ impl Session {
             _stop_timer: None,
             _scroller_subscription: scroller_subscription,
             workflow_running: false,
+            todos,
         };
         session.plan_ui = session.plan_ui_state();
         session
@@ -330,6 +344,7 @@ impl Session {
             merge_ready: self.merge_ready(),
             has_process: self.has_process(),
             search_status: self.search_status(),
+            todos: self.todos.clone(),
         }
     }
 
@@ -642,6 +657,10 @@ impl Session {
         self.record.items.len() - 1
     }
 
+    fn refresh_todos(&mut self) {
+        self.todos = crate::todos::todos(&self.record.items);
+    }
+
     fn touch(&mut self, ix: usize) {
         self.touched = Some(self.touched.map_or(ix, |t| t.min(ix)));
     }
@@ -741,6 +760,13 @@ pub fn tool_summary(name: &str, input: &Value) -> String {
         "WebSearch" => field("query"),
         "Task" | "Agent" => field("description"),
         "TodoWrite" => Some("update todos".into()),
+        "TaskCreate" => field("subject"),
+        "TaskUpdate" => task_id(input).map(|id| match field("status").or(field("subject")) {
+            Some(change) => format!("#{id} → {change}"),
+            None => format!("#{id}"),
+        }),
+        "TaskGet" => task_id(input).map(|id| format!("#{id}")),
+        "TaskList" => Some("list todos".into()),
         _ => None,
     };
     summary.unwrap_or_else(|| {
@@ -751,6 +777,15 @@ pub fn tool_summary(name: &str, input: &Value) -> String {
             s
         }
     })
+}
+
+/// The `taskId` a `TaskUpdate` or `TaskGet` names, sent as a number or text.
+fn task_id(input: &Value) -> Option<String> {
+    match &input["taskId"] {
+        Value::Number(n) => Some(n.to_string()),
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        _ => None,
+    }
 }
 
 pub fn pretty_json(v: &Value) -> String {
