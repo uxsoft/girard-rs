@@ -81,14 +81,14 @@ pub fn prepare(project: &ProjectRecord, ticket: &mut Ticket) -> Result<()> {
     ticket.error = None;
     ticket.save()
 }
-pub fn master_ready(project: &ProjectRecord, branch: &str) -> Result<()> {
+pub fn orchestrator_ready(project: &ProjectRecord, branch: &str) -> Result<()> {
     ensure!(
         text(&project.path, &["symbolic-ref", "--short", "HEAD"])? == branch,
-        "Master must be on {branch}; switch its branch before merging"
+        "Orchestrator must be on {branch}; switch its branch before merging"
     );
     ensure!(
         clean(&project.path)?,
-        "Master has uncommitted files; commit or move them before merging"
+        "Orchestrator has uncommitted files; commit or move them before merging"
     );
     Ok(())
 }
@@ -107,7 +107,7 @@ pub fn merge(project: &ProjectRecord, ticket: &mut Ticket) -> Result<()> {
         .target
         .clone()
         .context("Ticket has no target branch")?;
-    master_ready(project, &branch)?;
+    orchestrator_ready(project, &branch)?;
     let path = &ticket.worktree.clone();
     if ticket.step == MergeStep::Commit {
         commit(ticket, path)?;
@@ -118,8 +118,8 @@ pub fn merge(project: &ProjectRecord, ticket: &mut Ticket) -> Result<()> {
     if ticket.step == MergeStep::Push {
         push(project, ticket, path, &branch)?;
     }
-    if ticket.step == MergeStep::UpdateMaster {
-        update_master(project, ticket, &branch)?;
+    if ticket.step == MergeStep::UpdateOrchestrator {
+        update_orchestrator(project, ticket, &branch)?;
     }
     if ticket.step == MergeStep::Cleanup {
         cleanup(project, ticket, path)?;
@@ -159,7 +159,7 @@ fn integrate(
         git(path, &["fetch", &project.remote, branch])
     })?;
     let remote_head = text(path, &["rev-parse", "FETCH_HEAD"])?;
-    // Preserve locally committed Master work without rewriting it.
+    // Preserve locally committed Orchestrator work without rewriting it.
     ensure!(
         git(
             path,
@@ -171,7 +171,7 @@ fn integrate(
             ]
         )
         .is_ok(),
-        "Master has unpublished or diverged commits; synchronize Master first"
+        "Orchestrator has unpublished or diverged commits; synchronize the Orchestrator first"
     );
     let ticket_head = text(path, &["rev-parse", &ticket.branch])?;
     let current = head(path)?;
@@ -243,12 +243,12 @@ fn push(project: &ProjectRecord, ticket: &mut Ticket, path: &Path, branch: &str)
         checkpoint(ticket, MergeStep::Integrate)?;
         return Err(error);
     }
-    checkpoint(ticket, MergeStep::UpdateMaster)?;
+    checkpoint(ticket, MergeStep::UpdateOrchestrator)?;
     Ok(())
 }
 
-fn update_master(project: &ProjectRecord, ticket: &mut Ticket, branch: &str) -> Result<()> {
-    master_ready(project, branch)?;
+fn update_orchestrator(project: &ProjectRecord, ticket: &mut Ticket, branch: &str) -> Result<()> {
+    orchestrator_ready(project, branch)?;
     with_account_repair(&project.path, &project.remote, || {
         git(
             &project.path,
@@ -269,7 +269,7 @@ fn update_master(project: &ProjectRecord, ticket: &mut Ticket, branch: &str) -> 
             ]
         )
         .is_ok(),
-        "Master does not contain the ticket merge"
+        "Orchestrator does not contain the ticket merge"
     );
     checkpoint(ticket, MergeStep::Cleanup)?;
     Ok(())
@@ -277,7 +277,7 @@ fn update_master(project: &ProjectRecord, ticket: &mut Ticket, branch: &str) -> 
 
 fn cleanup(project: &ProjectRecord, ticket: &mut Ticket, path: &Path) -> Result<()> {
     if path.exists() {
-        // Integration is already published and present in Master. Discard all
+        // Integration is already published and present in the Orchestrator checkout. Discard all
         // remaining ticket files, including ignored build artifacts.
         git(
             &project.path,

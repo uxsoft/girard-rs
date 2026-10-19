@@ -102,7 +102,7 @@ impl Workspace {
 
     /// Where a new terminal starts and what a new diff shows: the visible
     /// board's project, else the session's working directory (a ticket's
-    /// worktree, Master's checkout).
+    /// worktree, the Orchestrator's checkout).
     fn canvas_cwd(&self, cx: &App) -> Option<PathBuf> {
         if let Some(project) = self
             .settings

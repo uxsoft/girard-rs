@@ -144,14 +144,14 @@ pub struct SessionRecord {
     /// Transcript row approved by the ticket transition, retained across restarts.
     #[serde(default)]
     pub approved_plan_item: Option<usize>,
-    #[serde(default)]
-    pub project_master: bool,
+    #[serde(default, alias = "project_master")]
+    pub project_orchestrator: bool,
     #[serde(default)]
     pub workflow_blocked: bool,
     pub id: String,
     pub title: String,
     pub cwd: PathBuf,
-    /// Owning project. Ticket sessions use a worktree; Master uses the project path.
+    /// Owning project. Ticket sessions use a worktree; Orchestrator uses the project path.
     #[serde(default)]
     pub project_id: Option<String>,
     /// Persistent assistant ownership; assistant transcripts remain local.
@@ -204,7 +204,7 @@ impl SessionRecord {
             ticket: None,
             final_plan: None,
             approved_plan_item: None,
-            project_master: false,
+            project_orchestrator: false,
             workflow_blocked: false,
             cwd: project.path.clone(),
             project_id: Some(project.id.clone()),
@@ -221,8 +221,8 @@ impl SessionRecord {
 /// A named folder the user works in; sessions are listed under it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProjectRecord {
-    #[serde(default)]
-    pub master_session_id: Option<String>,
+    #[serde(default, alias = "master_session_id")]
+    pub orchestrator_session_id: Option<String>,
     #[serde(default)]
     pub target_branch: Option<String>,
     #[serde(default = "default_remote")]
@@ -249,7 +249,7 @@ impl ProjectRecord {
             id: uuid::Uuid::new_v4().to_string(),
             name,
             path,
-            master_session_id: None,
+            orchestrator_session_id: None,
             target_branch: None,
             remote: default_remote(),
             created_at: Utc::now(),
@@ -934,6 +934,27 @@ mod tests {
             serde_json::from_value(serde_json::to_value(&record).unwrap()).unwrap();
         assert_eq!(loaded.setup.effort, record.setup.effort);
         assert!(session("/another", None).setup.effort.is_none());
+    }
+
+    #[test]
+    fn orchestrator_loads_from_former_master_fields() {
+        let mut old = serde_json::to_value(session("/project", None)).unwrap();
+        let old = old.as_object_mut().unwrap();
+        old.remove("project_orchestrator");
+        old.insert("project_master".into(), true.into());
+        let loaded: SessionRecord = serde_json::from_value(old.clone().into()).unwrap();
+        assert!(loaded.project_orchestrator);
+
+        let mut project =
+            serde_json::to_value(ProjectRecord::new("x".into(), "/project".into())).unwrap();
+        let project = project.as_object_mut().unwrap();
+        project.remove("orchestrator_session_id");
+        project.insert("master_session_id".into(), "s1".into());
+        let loaded: ProjectRecord = serde_json::from_value(project.clone().into()).unwrap();
+        assert_eq!(loaded.orchestrator_session_id.as_deref(), Some("s1"));
+
+        let step: crate::kanban::MergeStep = serde_json::from_str("\"UpdateMaster\"").unwrap();
+        assert_eq!(step, crate::kanban::MergeStep::UpdateOrchestrator);
     }
 
     use super::*;

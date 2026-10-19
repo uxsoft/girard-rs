@@ -198,11 +198,11 @@ mod tests {
             decision: Decision::Pending,
         }];
         assert_eq!(
-            message(Alert::NeedsInput, "Master", &pending, None).1,
+            message(Alert::NeedsInput, "Orchestrator", &pending, None).1,
             "A plan is ready for review."
         );
         assert_eq!(
-            message(Alert::Failed, "Master", &[], Some("boom\ntrace")).1,
+            message(Alert::Failed, "Orchestrator", &[], Some("boom\ntrace")).1,
             "boom"
         );
         let long = "x".repeat(300);

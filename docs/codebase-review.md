@@ -35,7 +35,7 @@ Tests/preview fixtures are now separate from the main production orchestration.
   navigation, transition eligibility, operation execution/completion, and ordering
   modules. Live action checks and persisted retry checkpoints are retained.
   Ticket types/storage, deletion, Git workflow, and migration are separate. Merge
-  is now a coordinator over commit, integrate, push, Master update, and cleanup.
+  is now a coordinator over commit, integrate, push, Orchestrator update, and cleanup.
 - **P2 — Session event handling obscured lifecycle invariants.** Process lifecycle,
   queue/steering, decisions, and events are separate modules. The dispatcher calls
   focused handlers for initialization, mode changes, completed messages, tools,

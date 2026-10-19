@@ -251,7 +251,7 @@ impl Workspace {
             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
     }
 
-    /// A project's sessions as the sidebar lists them: Master, then the most
+    /// A project's sessions as the sidebar lists them: Orchestrator, then the most
     /// recently updated.
     fn sidebar_project_sessions(&self, project_id: &str, cx: &App) -> Vec<Entity<Session>> {
         let (mut sessions, done) = self.sidebar_project_groups(project_id, cx);
@@ -268,7 +268,7 @@ impl Workspace {
         cx: &App,
     ) -> (Vec<Entity<Session>>, Vec<Entity<Session>>) {
         let mut sessions = self.project_sessions(project_id, cx);
-        sessions.sort_by_key(|s| !s.read(cx).record.project_master);
+        sessions.sort_by_key(|s| !s.read(cx).record.project_orchestrator);
         let (done, live) = sessions
             .into_iter()
             .partition(|s| s.read(cx).record.ticket == Some(crate::session::TicketPhase::Done));
@@ -984,7 +984,7 @@ impl Workspace {
                     .child(indicator),
             )
             .child(
-                if s.record.project_master {
+                if s.record.project_orchestrator {
                     Icon::new(Lucide::House)
                 } else {
                     harness_icon(s.record.setup.harness)
@@ -1016,7 +1016,7 @@ impl Workspace {
                     .flex_shrink_0()
                     .child(
                         div()
-                            .when(!self.session_is_master(s), |d| {
+                            .when(!self.session_is_orchestrator(s), |d| {
                                 d.group_hover(group.clone(), |d| d.invisible())
                             })
                             .map(|d| {
@@ -1027,7 +1027,7 @@ impl Workspace {
                                 }
                             }),
                     )
-                    .when(!self.session_is_master(s), |d| {
+                    .when(!self.session_is_orchestrator(s), |d| {
                         d.child(
                             div()
                                 .absolute()

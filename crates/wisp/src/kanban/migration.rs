@@ -7,7 +7,7 @@ pub fn migrate(
     tickets: &mut Vec<Ticket>,
     defaults: AgentSetup,
 ) -> Result<()> {
-    if !projects.iter().any(|p| p.master_session_id.is_none()) {
+    if !projects.iter().any(|p| p.orchestrator_session_id.is_none()) {
         return Ok(());
     }
     let backup = store::data_dir().join("backups/pre-kanban.json");
@@ -19,9 +19,9 @@ pub fn migrate(
     }
     for project in projects
         .iter_mut()
-        .filter(|p| p.master_session_id.is_none())
+        .filter(|p| p.orchestrator_session_id.is_none())
     {
-        let master = records
+        let orchestrator = records
             .iter()
             .filter(|r| {
                 r.project_id.as_deref() == Some(&project.id)
@@ -32,7 +32,7 @@ pub fn migrate(
             })
             .max_by_key(|r| r.updated_at)
             .map(|r| r.id.clone());
-        let master = master.unwrap_or_else(|| {
+        let orchestrator = orchestrator.unwrap_or_else(|| {
             let r = SessionRecord::new(project, defaults.clone());
             let id = r.id.clone();
             records.push(r);
@@ -48,9 +48,9 @@ pub fn migrate(
             {
                 continue;
             }
-            if record.id == master {
-                record.title = "Master".into();
-                record.project_master = true;
+            if record.id == orchestrator {
+                record.title = "Orchestrator".into();
+                record.project_orchestrator = true;
                 record.workflow_blocked = false;
             } else {
                 if !tickets.iter().any(|t| t.session_id == record.id) {
@@ -94,7 +94,7 @@ pub fn migrate(
             }
             store::save_session(record)?;
         }
-        project.master_session_id = Some(master);
+        project.orchestrator_session_id = Some(orchestrator);
     }
     store::save_projects(projects)
 }
