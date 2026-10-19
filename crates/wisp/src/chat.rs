@@ -261,7 +261,8 @@ pub(crate) fn part_view(
 /// Space above transcript row `ix`: tight between consecutive tool calls and
 /// thinking, roomier around prose and cards, most before the user's messages.
 pub fn gap_before(session: &Entity<Session>, ix: usize, cx: &App) -> Pixels {
-    let items = &session.read(cx).record.items;
+    let s = session.read(cx);
+    let items = &s.record.items;
     let compact = |item: Option<&ChatItem>| {
         matches!(
             item,
@@ -275,6 +276,18 @@ pub fn gap_before(session: &Entity<Session>, ix: usize, cx: &App) -> Pixels {
                 None | Some(ChatPresentation::SessionMessage { .. } | ChatPresentation::WakeupCall),
             ..
         }) => crate::design::layout_px(32.),
+        // A reply that only proposed the plan a plan card shows draws nothing.
+        Some(ChatItem::Assistant { text, .. })
+            if s.plan_shown_in_card(ix)
+                && crate::plan_text::parse(text, false)
+                    .without_plan
+                    .trim()
+                    .is_empty()
+                && s.record.approved_plan_item != Some(ix)
+                && s.plan_approval_item() != Some(ix) =>
+        {
+            px(0.)
+        }
         item if compact(item) && compact(items.get(ix - 1)) => px(4.4),
         _ => px(17.6),
     }
@@ -446,23 +459,26 @@ pub fn render_item(
                 Some(ChatItem::Assistant { text, .. }) => text.clone(),
                 _ => String::new(),
             };
-            let has_text = matches!(
-                session.read(cx).record.items.get(ix),
-                Some(ChatItem::Assistant { text, .. }) if !text.trim().is_empty()
-            );
+            let body = part_view(session, ix, TextPart::Body, cx);
+            // A reply that only proposed the plan a plan card shows is empty.
+            let has_text = session
+                .update(cx, |s, _| s.part_markdown(ix, TextPart::Body))
+                .is_some_and(|markdown| !markdown.trim().is_empty());
+            let action = ticket_plan_action(session, ix, cx);
+            if !has_text && action.is_none() {
+                return div().into_any_element();
+            }
             v_flex()
                 .group(group.clone())
                 .gap_2()
                 .w_full()
                 .text_sm()
                 .children(
-                    part_view(session, ix, TextPart::Body, cx).map(|view| {
+                    body.map(|view| {
                         markdown_view(&view, &cwd, &session.read(cx).markdown_extensions)
                     }),
                 )
-                .when_some(ticket_plan_action(session, ix, cx), |row, action| {
-                    row.child(h_flex().child(action))
-                })
+                .when_some(action, |row, action| row.child(h_flex().child(action)))
                 // Shown while the pointer is over the reply, as for the user's messages.
                 .when(has_text, |row| {
                     let session = session.clone();

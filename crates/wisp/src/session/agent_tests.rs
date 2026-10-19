@@ -1461,3 +1461,81 @@ fn oversized_conversations_compaction_cannot_help_offer_a_new_one(cx: &mut TestA
         assert_eq!(last_notice(s), Some(("Overloaded", None)));
     });
 }
+
+#[gpui_kit::test]
+fn a_plan_card_shows_the_plan_its_reply_proposed_once(cx: &mut TestAppContext) {
+    use super::search::TextPart;
+    use crate::store::Decision;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let mut record = SessionRecord::new(&project, AgentSetup::default());
+    record.ticket = Some(crate::session::TicketPhase::Planning);
+    record.items.push(ChatItem::Assistant {
+        text: "Here's the plan.\n\n<wisp_plan>\n# Plan\nDo it\n</wisp_plan>".into(),
+        presentation: None,
+    });
+    let session = cx.new(|cx| Session::new(record, cx));
+    session.update(cx, |s, _| {
+        s.capture_plan();
+        // Without a card, the reply is the proposal.
+        assert!(!s.plan_shown_in_card(0));
+        assert!(
+            s.part_markdown(0, TextPart::Body)
+                .unwrap()
+                .contains("Do it")
+        );
+        assert_eq!(s.plan_approval_item(), Some(0));
+
+        let card = s.push(ChatItem::Plan {
+            request_id: "native".into(),
+            input: serde_json::json!({"plan": "<wisp_plan>\n# Plan\nDo it\n</wisp_plan>"}),
+            decision: Decision::Pending,
+        });
+        assert!(s.plan_shown_in_card(0));
+        assert_eq!(
+            &*s.part_markdown(0, TextPart::Body).unwrap(),
+            "Here's the plan."
+        );
+        assert_eq!(s.plan_approval_item(), Some(card));
+
+        // A reply that is only the plan shows nothing.
+        let only = s.push(ChatItem::Assistant {
+            text: "<wisp_plan>\n# Plan\nAgain\n</wisp_plan>".into(),
+            presentation: None,
+        });
+        s.push(ChatItem::Plan {
+            request_id: "again".into(),
+            input: serde_json::json!({"plan": "# Plan\nAgain"}),
+            decision: Decision::Denied,
+        });
+        assert!(s.plan_shown_in_card(only));
+        assert!(
+            s.part_markdown(only, TextPart::Body)
+                .unwrap()
+                .trim()
+                .is_empty()
+        );
+
+        // A card in a later turn does not cover an earlier reply.
+        let earlier = s.push(ChatItem::Assistant {
+            text: "<wisp_plan>Earlier</wisp_plan>".into(),
+            presentation: None,
+        });
+        s.push(ChatItem::User {
+            text: "Revise".into(),
+            presentation: None,
+            attachments: vec![],
+        });
+        s.push(ChatItem::Plan {
+            request_id: "later".into(),
+            input: serde_json::json!({"plan": "Later"}),
+            decision: Decision::Pending,
+        });
+        assert!(!s.plan_shown_in_card(earlier));
+        assert_eq!(
+            &*s.part_markdown(earlier, TextPart::Body).unwrap(),
+            "Earlier"
+        );
+    });
+}
