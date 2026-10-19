@@ -234,6 +234,7 @@ impl Workspace {
         let completion = self
             .completion(cx)
             .map(|c| self.render_completion(c, &theme, cx));
+        let sync_notice = self.render_sync_notice(&session, &theme, cx);
         let todos = self.render_todos(&session, &theme, cx);
         let queued = self.render_queue(&queue, &theme, cx);
         let has_draft = !self.composer.read(cx).value().trim().is_empty()
@@ -252,6 +253,7 @@ impl Workspace {
                     .w_full()
                     .max_w(px(crate::design::CONTENT_WIDTH))
                     .gap_2()
+                    .children(sync_notice)
                     .children(todos)
                     .children(queued)
                     .child(
