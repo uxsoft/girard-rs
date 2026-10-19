@@ -1,6 +1,7 @@
 //! Retained, virtualized board presentation. Workflow mutations live in Workspace.
 use super::*;
 use crate::workspace::canvas_panel::canvas_toggle_button;
+use gpui_kit::component::popover::PopoverState;
 use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,10 +51,14 @@ pub(super) struct CardPresentation {
 pub(super) struct BoardModel {
     pub project: String,
     pub name: String,
-    pub repository: String,
+    pub remote: String,
+    pub target_branch: Option<String>,
+    /// The merge target the header's branch button shows.
+    pub branch: String,
+    /// Why the repository settings can't change now.
+    pub settings_blocked: Option<String>,
     pub error: Option<String>,
-    /// The GitHub issue sync's status, and whether it failed.
-    pub sync: Option<(String, bool)>,
+    pub sync: SyncPresentation,
     pub columns: [Vec<Arc<CardPresentation>>; 5],
     /// The canvas is shown, for the header's toggle.
     pub canvas_open: bool,
@@ -287,6 +292,10 @@ pub(crate) struct Board {
     drag: Option<DragTicket>,
     scrolling: bool,
     drag_generation: u64,
+    /// The repository settings popover's remote and merge target inputs.
+    settings_inputs: Option<(Entity<InputState>, Entity<InputState>)>,
+    /// The sync popover's on/off choice until it's saved.
+    sync_draft: Rc<Cell<bool>>,
     _theme: Subscription,
 }
 
@@ -308,6 +317,8 @@ impl Board {
             drag: None,
             scrolling: false,
             drag_generation: 0,
+            settings_inputs: None,
+            sync_draft: Rc::default(),
             _theme: cx.observe_global::<Theme>(|_, cx| cx.notify()),
         };
         for column in &mut board.model.columns {
@@ -626,6 +637,232 @@ impl Board {
     }
 }
 
+impl Board {
+    /// The merge target button and its popover for the remote and target.
+    fn render_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Popover {
+        let (remote, branch) = self
+            .settings_inputs
+            .get_or_insert_with(|| {
+                let remote = cx.new(|cx| InputState::new(window, cx));
+                let branch =
+                    cx.new(|cx| InputState::new(window, cx).placeholder("Remote default branch"));
+                (remote, branch)
+            })
+            .clone();
+        let model = &self.model;
+        let workspace = self.workspace.clone();
+        let project = model.project.clone();
+        let blocked = model.settings_blocked.clone();
+        let (saved_remote, saved_target) = (
+            model.remote.clone(),
+            model.target_branch.clone().unwrap_or_default(),
+        );
+        Popover::new("board-settings")
+            .anchor(Anchor::TopRight)
+            .w(crate::design::layout_px(320.))
+            .on_open_change({
+                let (remote, branch) = (remote.clone(), branch.clone());
+                move |open, window, cx| {
+                    if *open {
+                        remote.update(cx, |i, cx| i.set_value(saved_remote.clone(), window, cx));
+                        branch.update(cx, |i, cx| i.set_value(saved_target.clone(), window, cx));
+                    }
+                }
+            })
+            .trigger(
+                crate::design::button("board-settings")
+                    .ghost()
+                    .small()
+                    .icon(Lucide::GitBranch)
+                    .label(model.branch.clone())
+                    .accessibility_label(format!(
+                        "Repository settings, merge target {}",
+                        model.branch
+                    ))
+                    .tooltip("Repository settings"),
+            )
+            .content(move |_, _, cx| {
+                let popover = cx.entity();
+                let muted = cx.theme().muted_foreground;
+                v_flex()
+                    .gap_2()
+                    .child("Remote")
+                    .child(Input::new(&remote))
+                    .child("Merge target (blank uses remote default)")
+                    .child(Input::new(&branch))
+                    .when_some(blocked.clone(), |d, blocked| {
+                        d.child(div().text_xs().text_color(muted).child(blocked))
+                    })
+                    .child(popover_footer(
+                        "settings",
+                        blocked.is_none(),
+                        popover.clone(),
+                        {
+                            let (workspace, project) = (workspace.clone(), project.clone());
+                            let (remote, branch) = (remote.clone(), branch.clone());
+                            move |window, cx| {
+                                let remote = remote.read(cx).value().to_string();
+                                let target = branch.read(cx).value().to_string();
+                                workspace
+                                    .update(cx, |w, cx| {
+                                        w.save_repository_settings(
+                                            &project, &remote, &target, window, cx,
+                                        )
+                                    })
+                                    .unwrap_or(false)
+                            }
+                        },
+                    ))
+            })
+    }
+
+    /// The sync button, whose dot tells the GitHub issue sync's health, and
+    /// its popover to turn the sync on or off.
+    fn render_sync(&mut self, cx: &mut Context<Self>) -> Popover {
+        let theme = cx.theme();
+        let sync = self.model.sync.clone();
+        let dot = sync.on.then(|| {
+            div()
+                .absolute()
+                .top(px(3.))
+                .right(px(3.))
+                .size(px(6.))
+                .rounded_full()
+                .bg(if sync.failed {
+                    theme.danger
+                } else {
+                    theme.success
+                })
+        });
+        let workspace = self.workspace.clone();
+        let project = self.model.project.clone();
+        let draft = self.sync_draft.clone();
+        let board = cx.weak_entity();
+        Popover::new("board-sync")
+            .anchor(Anchor::TopRight)
+            .w(crate::design::layout_px(320.))
+            .on_open_change({
+                let draft = draft.clone();
+                let on = sync.on;
+                move |open, _, _| {
+                    if *open {
+                        draft.set(on);
+                    }
+                }
+            })
+            .trigger(
+                crate::design::compact_button("board-sync")
+                    .small()
+                    .ghost()
+                    .relative()
+                    .icon(if sync.on {
+                        Lucide::RefreshCw
+                    } else {
+                        Lucide::RefreshCwOff
+                    })
+                    .children(dot)
+                    .accessibility_label(sync.status.clone())
+                    .tooltip(sync.status.clone()),
+            )
+            .content(move |_, _, cx| {
+                let popover = cx.entity();
+                let theme = cx.theme();
+                v_flex()
+                    .gap_2()
+                    .child(
+                        gpui_kit::component::switch::Switch::new("sync-issues")
+                            .label("Sync tickets with GitHub issues")
+                            .checked(draft.get())
+                            .on_click({
+                                let (draft, board) = (draft.clone(), board.clone());
+                                move |checked: &bool, _, cx| {
+                                    draft.set(*checked);
+                                    board.update(cx, |_, cx| cx.notify()).ok();
+                                }
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(if sync.failed {
+                                theme.danger
+                            } else {
+                                theme.muted_foreground
+                            })
+                            .child(sync.status.clone()),
+                    )
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(
+                        "Shares the board with your other computers through the remote's issues \
+labelled \"wisp\". A ticket runs on the computer that starts it.",
+                    ))
+                    .child(
+                        h_flex().child(
+                            crate::design::button("sync-now")
+                                .small()
+                                .outline()
+                                .icon(Lucide::RotateCw)
+                                .label("Sync now")
+                                .disabled(!sync.on || sync.running)
+                                .on_click({
+                                    let (workspace, project) = (workspace.clone(), project.clone());
+                                    move |_, _, cx| {
+                                        workspace
+                                            .update(cx, |w, cx| w.request_issue_sync(&project, cx))
+                                            .ok();
+                                    }
+                                }),
+                        ),
+                    )
+                    .child(popover_footer("sync", true, popover, {
+                        let (workspace, project) = (workspace.clone(), project.clone());
+                        let draft = draft.clone();
+                        move |_, cx| {
+                            workspace
+                                .update(cx, |w, cx| w.set_issue_sync(&project, draft.get(), cx))
+                                .ok();
+                            true
+                        }
+                    }))
+            })
+    }
+}
+
+/// Cancel and Save for a settings popover; Save closes it once `save`
+/// succeeds.
+fn popover_footer(
+    id: &str,
+    enabled: bool,
+    popover: Entity<PopoverState>,
+    save: impl Fn(&mut Window, &mut App) -> bool + 'static,
+) -> impl IntoElement {
+    let dismiss = popover.clone();
+    h_flex()
+        .mt_2()
+        .justify_end()
+        .gap_2()
+        .child(
+            crate::design::button(SharedString::from(format!("{id}-cancel")))
+                .small()
+                .ghost()
+                .label("Cancel")
+                .on_click(move |_, window, cx| {
+                    dismiss.update(cx, |p, cx| p.dismiss(window, cx));
+                }),
+        )
+        .child(
+            crate::design::button(SharedString::from(format!("{id}-save")))
+                .small()
+                .primary()
+                .label("Save")
+                .disabled(!enabled)
+                .on_click(move |_, window, cx| {
+                    if save(window, cx) {
+                        popover.update(cx, |p, cx| p.dismiss(window, cx));
+                    }
+                }),
+        )
+}
+
 impl Render for Board {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(drag) = &self.drag {
@@ -644,8 +881,6 @@ impl Render for Board {
             }
         }
         let theme = cx.theme().clone();
-        let settings_workspace = self.workspace.clone();
-        let project = self.model.project.clone();
         let header = h_flex()
             .min_h(px(crate::design::HEADER_HEIGHT))
             .px_4()
@@ -655,48 +890,15 @@ impl Render for Board {
             .border_b_1()
             .border_color(theme.border)
             .child(
-                v_flex()
+                div()
                     .flex_1()
                     .min_w(px(120.))
-                    .child(
-                        div()
-                            .font_semibold()
-                            .child(format!("{} · Kanban", self.model.name)),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .truncate()
-                            .child(self.model.repository.clone()),
-                    )
-                    .when_some(self.model.sync.clone(), |d, (status, failed)| {
-                        d.child(
-                            div()
-                                .text_xs()
-                                .text_color(if failed {
-                                    theme.danger
-                                } else {
-                                    theme.muted_foreground
-                                })
-                                .truncate()
-                                .child(status),
-                        )
-                    }),
+                    .font_semibold()
+                    .truncate()
+                    .child(format!("{} · Kanban", self.model.name)),
             )
-            .child(
-                crate::design::button("board-settings")
-                    .ghost()
-                    .small()
-                    .label("Repository settings")
-                    .on_click(move |_, window, cx| {
-                        settings_workspace
-                            .update(cx, |workspace, cx| {
-                                workspace.repository_settings(project.clone(), window, cx)
-                            })
-                            .ok();
-                    }),
-            )
+            .child(self.render_settings(window, cx))
+            .child(self.render_sync(cx))
             .child({
                 let workspace = self.workspace.clone();
                 canvas_toggle_button(self.model.canvas_open).on_click(move |_, _, cx| {
@@ -940,9 +1142,12 @@ mod tests {
         let mut model = BoardModel {
             project: "project".into(),
             name: "Test".into(),
-            repository: "main".into(),
+            remote: "origin".into(),
+            target_branch: None,
+            branch: "main".into(),
+            settings_blocked: None,
             error: None,
-            sync: None,
+            sync: Default::default(),
             columns: Default::default(),
             canvas_open: false,
         };

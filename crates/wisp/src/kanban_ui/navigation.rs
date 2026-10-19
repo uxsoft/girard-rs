@@ -192,94 +192,83 @@ impl Workspace {
         let title = if editing { "Edit ticket" } else { "New ticket" };
         TicketDialog::open(view, title, window, cx);
     }
-    pub(in crate::workspace) fn repository_settings(
-        &mut self,
-        project_id: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(project) = self.project(&project_id) else {
-            return;
-        };
-        if self
-            .workflow
+    /// A local merge is running, so the remote and merge target must stay.
+    pub(in crate::workspace) fn settings_blocked(&self, project_id: &str) -> bool {
+        self.workflow
             .tickets
             .iter()
             .any(|t| t.project_id == project_id && t.stage == Stage::Merge && !t.remote)
-        {
-            window.push_notification(
-                "Finish the active merge before changing repository settings.",
-                cx,
-            );
-            return;
+    }
+
+    /// Sets `project_id`'s remote and merge target; false, with a notification,
+    /// when they can't change or aren't valid.
+    pub(in crate::workspace) fn save_repository_settings(
+        &mut self,
+        project_id: &str,
+        remote: &str,
+        target: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.settings_blocked(project_id) {
+            window.push_notification(SETTINGS_BLOCKED, cx);
+            return false;
         }
-        let branch = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(project.target_branch.clone().unwrap_or_default())
-                .placeholder("Remote default branch")
-        });
-        let remote = cx.new(|cx| InputState::new(window, cx).default_value(project.remote.clone()));
-        let sync = Rc::new(std::cell::Cell::new(project.sync_issues));
-        let weak = cx.entity().downgrade();
-        window.open_movable_dialog(cx, "Repository settings", move |dialog, _, cx| {
-            let branch = branch.clone();
-            let remote = remote.clone();
-            let weak = weak.clone();
-            let id = project_id.clone();
-            let sync = sync.clone();
-            let muted = cx.theme().muted_foreground;
-            dialog
-                .w(crate::design::layout_px(440.))
-                .child(
-                    v_flex()
-                        .gap_2()
-                        .child("Remote")
-                        .child(Input::new(&remote))
-                        .child("Merge target (blank uses remote default)")
-                        .child(Input::new(&branch))
-                        .child(
-                            gpui_kit::component::checkbox::Checkbox::new("sync-issues")
-                                .mt_2()
-                                .label("Sync tickets with GitHub issues")
-                                .checked(sync.get())
-                                .on_click({
-                                    let sync = sync.clone();
-                                    move |checked: &bool, window, _| {
-                                        sync.set(*checked);
-                                        window.refresh();
-                                    }
-                                }),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(
-                                    "Shares the board with your other computers through the remote's issues \
-labelled \"wisp\". A ticket runs on the computer that starts it.",
-                                ),
-                        ),
-                )
-                .on_ok(move |_, window, cx| {
-                    let target = branch.read(cx).value().trim().to_string();
-                    let remote = remote.read(cx).value().trim().to_string();
-                    if remote.is_empty() || remote.starts_with('-') || target.starts_with('-') {
-                        window.push_notification("Enter a valid remote and branch.", cx);
-                        return false;
-                    }
-                    weak.update(cx, |this, cx| {
-                        if let Some(p) = this.projects.iter_mut().find(|p| p.id == id) {
-                            p.target_branch = (!target.is_empty()).then_some(target.clone());
-                            p.remote = remote.clone();
+        let (remote, target) = (remote.trim(), target.trim());
+        if remote.is_empty() || remote.starts_with('-') || target.starts_with('-') {
+            window.push_notification("Enter a valid remote and branch.", cx);
+            return false;
+        }
+        let Some(project) = self.projects.iter_mut().find(|p| p.id == project_id) else {
+            return false;
+        };
+        project.target_branch = (!target.is_empty()).then(|| target.to_owned());
+        project.remote = remote.to_owned();
+        self.save_projects();
+        self.workflow.default_branches.remove(project_id);
+        cx.notify();
+        true
+    }
+
+    /// The merge target `project` shows on its board: the configured one, else
+    /// the remote default branch, looked up once in the background.
+    pub(in crate::workspace) fn branch_label(
+        &mut self,
+        project: &ProjectRecord,
+        cx: &mut Context<Self>,
+    ) -> String {
+        if let Some(branch) = &project.target_branch {
+            return branch.clone();
+        }
+        match self.workflow.default_branches.get(&project.id) {
+            Some(Some(branch)) => return branch.clone(),
+            Some(None) => {}
+            None => {
+                self.workflow
+                    .default_branches
+                    .insert(project.id.clone(), None);
+                let project = project.clone();
+                cx.spawn(async move |this, cx| {
+                    let (id, remote) = (project.id.clone(), project.remote.clone());
+                    let branch = cx
+                        .background_executor()
+                        .spawn(async move { crate::kanban::target(&project).ok() })
+                        .await;
+                    this.update(cx, |this, cx| {
+                        // A remote saved since asks again.
+                        if this.project(&id).is_some_and(|p| p.remote == remote)
+                            && let Some(entry) = this.workflow.default_branches.get_mut(&id)
+                        {
+                            *entry = branch;
+                            cx.notify();
                         }
-                        this.save_projects();
-                        this.set_issue_sync(&id, sync.get(), cx);
-                        cx.notify();
                     })
                     .ok();
-                    true
                 })
-        });
+                .detach();
+            }
+        }
+        "default branch".into()
     }
     pub(in crate::workspace) fn open_ticket(
         &mut self,

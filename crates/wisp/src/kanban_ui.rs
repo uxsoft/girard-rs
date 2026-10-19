@@ -172,6 +172,19 @@ mod board;
 pub(super) use board::Board;
 use board::{BoardModel, CardAction, CardPresentation, DragTicket};
 
+/// What the header's sync button shows about the GitHub issue sync.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct SyncPresentation {
+    pub on: bool,
+    pub status: String,
+    /// The last sync failed.
+    pub failed: bool,
+    pub running: bool,
+}
+
+/// Why a project's repository settings can't change now.
+const SETTINGS_BLOCKED: &str = "Finish the active merge before changing repository settings.";
+
 /// Why a ticket another computer started can't be worked on here.
 pub(super) const REMOTE_TICKET: &str = "Started on another computer";
 
@@ -298,7 +311,7 @@ impl Workspace {
     }
 
     pub(super) fn render_board(&mut self, project_id: &str, cx: &mut Context<Self>) -> AnyElement {
-        let Some(project) = self.project(project_id) else {
+        let Some(project) = self.project(project_id).cloned() else {
             return div().into_any_element();
         };
         // Cards change only with what the workspace notifies for; redraws for
@@ -314,13 +327,14 @@ impl Workspace {
         let mut model = BoardModel {
             project: project.id.clone(),
             name: project.name.clone(),
-            repository: format!(
-                "{} · {}",
-                project.remote,
-                project.target_branch.as_deref().unwrap_or("default branch")
-            ),
+            remote: project.remote.clone(),
+            target_branch: project.target_branch.clone(),
+            branch: self.branch_label(&project, cx),
+            settings_blocked: self
+                .settings_blocked(project_id)
+                .then(|| SETTINGS_BLOCKED.into()),
             error: self.workflow.workflow_error.clone(),
-            sync: self.workflow.issue_sync.status(project),
+            sync: self.workflow.issue_sync.status(&project),
             columns: Default::default(),
             canvas_open: self.settings.canvas_open,
         };
@@ -529,4 +543,7 @@ pub(super) struct WorkflowState {
     pub(super) ticket_operations: std::collections::HashSet<String>,
     pub(super) merge_assisting: std::collections::HashSet<String>,
     pub(super) issue_sync: issue_sync::IssueSync,
+    /// The remote default branch by project, once looked up; `None` while
+    /// looking or when unknown.
+    pub(super) default_branches: HashMap<String, Option<String>>,
 }

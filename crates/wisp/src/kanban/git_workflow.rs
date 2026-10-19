@@ -15,7 +15,7 @@ pub fn target(project: &ProjectRecord) -> Result<String> {
         b.clone()
     } else {
         let reference = text(&project.path, &["symbolic-ref", &format!("refs/remotes/{}/HEAD",project.remote)])
-            .context("Set the merge target in Kanban → Repository settings; the remote default branch is unknown")?;
+            .context("Set the merge target with the Kanban board's branch button; the remote default branch is unknown")?;
         reference
             .strip_prefix(&format!("refs/remotes/{}/", project.remote))
             .context("Invalid remote default branch")?
