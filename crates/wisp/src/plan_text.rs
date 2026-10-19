@@ -10,6 +10,9 @@ const TAGS: [&str; 4] = [
 pub struct PlanText {
     pub display: String,
     pub plan: Option<String>,
+    /// `display` without the block `plan` came from, for a reply whose plan
+    /// a plan card shows instead.
+    pub without_plan: String,
     pub incomplete: bool,
     pub wrapped: bool,
 }
@@ -21,6 +24,7 @@ pub fn parse(text: &str, streaming: bool) -> PlanText {
     let mut display = String::with_capacity(text.len());
     let mut stack = Vec::new();
     let mut plan = None;
+    let mut span = None;
     let mut start = 0;
     let mut fence: Option<(u8, usize)> = None;
     let mut inline = 0;
@@ -72,6 +76,7 @@ pub fn parse(text: &str, streaming: bool) -> PlanText {
                         if stack.is_empty() {
                             start = display.len();
                             plan = None;
+                            span = None;
                         }
                         stack.push(kind);
                     } else if stack.last() == Some(&kind) {
@@ -79,10 +84,12 @@ pub fn parse(text: &str, streaming: bool) -> PlanText {
                         if stack.is_empty() {
                             let body = display[start..].trim();
                             plan = (!body.is_empty()).then(|| body.to_string());
+                            span = Some((start, display.len()));
                         }
                     } else {
                         // Mismatched wrappers cannot authorize implementation.
                         plan = None;
+                        span = None;
                         stack.push(usize::MAX);
                     }
                     offset += TAGS[tag].len();
@@ -90,6 +97,7 @@ pub fn parse(text: &str, streaming: bool) -> PlanText {
                 }
                 if streaming && !tail.is_empty() && TAGS.iter().any(|tag| tag.starts_with(tail)) {
                     plan = None;
+                    span = None;
                     break;
                 }
             }
@@ -100,14 +108,29 @@ pub fn parse(text: &str, streaming: bool) -> PlanText {
         if stripped && display[line_start..].trim().is_empty() {
             display.truncate(line_start);
             start = start.min(display.len());
+            span = span.map(|(from, to)| (from.min(line_start), to.min(line_start)));
         }
     }
     if !stack.is_empty() {
         plan = None;
     }
+    let without_plan = match span.filter(|_| plan.is_some()) {
+        Some((from, to)) => {
+            let before = display[..from].trim_end();
+            let after = display[to..].trim_start();
+            let sep = if before.is_empty() || after.is_empty() {
+                ""
+            } else {
+                "\n\n"
+            };
+            format!("{before}{sep}{after}")
+        }
+        None => display.trim_matches('\n').to_string(),
+    };
     PlanText {
         display: display.trim_matches('\n').to_string(),
         plan,
+        without_plan,
         incomplete: !stack.is_empty(),
         wrapped,
     }
@@ -125,10 +148,47 @@ mod tests {
         assert!(parsed.display.starts_with("Intro\n"));
         assert!(parsed.display.ends_with("\nAfter"));
         assert!(!parsed.display.contains("<wisp_plan>"));
+        assert_eq!(parsed.without_plan, "Intro\n\nAfter");
         assert_eq!(
             parse("<wisp_plan>Do it</wisp_plan>", false).plan.as_deref(),
             Some("Do it")
         );
+    }
+
+    #[test]
+    fn without_plan_leaves_out_only_the_plan() {
+        assert_eq!(
+            parse(
+                "Here's the plan.\n\n<wisp_plan>\n# Plan\nDo it\n</wisp_plan>\n",
+                false
+            )
+            .without_plan,
+            "Here's the plan."
+        );
+        assert_eq!(
+            parse(
+                "<wisp_plan>\n# Plan\n</wisp_plan>\n\nShall I go ahead?",
+                false
+            )
+            .without_plan,
+            "Shall I go ahead?"
+        );
+        assert_eq!(
+            parse(
+                "<proposed_plan>\n<wisp_plan>Do it</wisp_plan>\n</proposed_plan>",
+                false
+            )
+            .without_plan,
+            ""
+        );
+        for text in [
+            "Intro\n<wisp_plan>unfinished",
+            "```xml\n<wisp_plan>example</wisp_plan>\n```",
+            "<wisp_plan> </wisp_plan>",
+        ] {
+            let parsed = parse(text, false);
+            assert_eq!(parsed.without_plan, parsed.display, "{text}");
+        }
     }
 
     #[test]
