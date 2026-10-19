@@ -1,12 +1,12 @@
 use super::*;
 
 impl Workspace {
-    pub(in crate::workspace) fn session_is_master(&self, session: &Session) -> bool {
-        session.record.project_master
+    pub(in crate::workspace) fn session_is_orchestrator(&self, session: &Session) -> bool {
+        session.record.project_orchestrator
             || self
                 .projects
                 .iter()
-                .any(|p| p.master_session_id.as_deref() == Some(session.id()))
+                .any(|p| p.orchestrator_session_id.as_deref() == Some(session.id()))
     }
 
     pub(in crate::workspace) fn deletion_running(&self, project: &str) -> bool {
@@ -30,10 +30,10 @@ impl Workspace {
             .iter()
             .map(|ticket| ticket.session_id.as_str())
             .collect();
-        let masters: std::collections::HashSet<_> = self
+        let orchestrators: std::collections::HashSet<_> = self
             .projects
             .iter()
-            .filter_map(|p| p.master_session_id.as_deref())
+            .filter_map(|p| p.orchestrator_session_id.as_deref())
             .collect();
         let sessions: HashMap<_, _> = self
             .sessions
@@ -45,7 +45,7 @@ impl Workspace {
                     session.id(),
                     (
                         session.deletion_idle(),
-                        session.record.project_master || masters.contains(session.id()),
+                        session.record.project_orchestrator || orchestrators.contains(session.id()),
                     ),
                 )
             })
@@ -68,13 +68,13 @@ impl Workspace {
             .tickets
             .iter()
             .map(|ticket| {
-                let (idle, master) = sessions
+                let (idle, orchestrator) = sessions
                     .get(ticket.session_id.as_str())
                     .copied()
                     .unwrap_or((true, false));
                 let reason = deletion_reason(
                     self.workflow.workflow_error.is_some(),
-                    master || masters.contains(ticket.session_id.as_str()),
+                    orchestrator || orchestrators.contains(ticket.session_id.as_str()),
                     busy_projects.contains(ticket.project_id.as_str()),
                     idle,
                 );
@@ -103,10 +103,10 @@ impl Workspace {
             self.workflow.workflow_error.is_some(),
             self.projects
                 .iter()
-                .any(|p| p.master_session_id.as_deref() == Some(&ticket.session_id))
+                .any(|p| p.orchestrator_session_id.as_deref() == Some(&ticket.session_id))
                 || session
                     .as_ref()
-                    .is_some_and(|s| self.session_is_master(s.read(cx))),
+                    .is_some_and(|s| self.session_is_orchestrator(s.read(cx))),
             self.workflow.tickets.iter().any(|t| {
                 t.project_id == ticket.project_id
                     && (self.workflow.ticket_operations.contains(&t.id)

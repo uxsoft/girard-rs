@@ -16,11 +16,11 @@ fn kanban_ui_preview() {
     let _data = store::TestDataDir::new(temp.path().join("data"));
     let mut project = ProjectRecord::new("Wisp".into(), temp.path().into());
     project.target_branch = Some("main".into());
-    let mut master = SessionRecord::new(&project, AgentSetup::default());
-    master.project_master = true;
-    master.title = "Master".into();
-    project.master_session_id = Some(master.id.clone());
-    store::save_session(&master).unwrap();
+    let mut orchestrator = SessionRecord::new(&project, AgentSetup::default());
+    orchestrator.project_orchestrator = true;
+    orchestrator.title = "Orchestrator".into();
+    project.orchestrator_session_id = Some(orchestrator.id.clone());
+    store::save_session(&orchestrator).unwrap();
     store::save_projects(&[project.clone()]).unwrap();
     for (stage, title) in [
         (Stage::Todo, "Keyboard shortcuts for the board"),
@@ -58,8 +58,9 @@ fn kanban_ui_preview() {
                 r.final_plan = Some("Add project search with keyboard navigation.".into());
             }
             if stage == Stage::Merge {
-                ticket.error =
-                    Some("Master has uncommitted files. Commit or move them, then retry.".into());
+                ticket.error = Some(
+                    "Orchestrator has uncommitted files. Commit or move them, then retry.".into(),
+                );
             }
             store::save_session(&r).unwrap();
         }
@@ -150,9 +151,9 @@ fn kanban_ui_preview() {
                     let previous_error = w.workflow.workflow_error.replace("Test metadata error".into());
                     verify(w, cx);
                     w.workflow.workflow_error = previous_error;
-                    // Also protect a ticket whose session links to Master.
+                    // Also protect a ticket whose session links to the Orchestrator.
                     let original_session = w.workflow.tickets[0].session_id.clone();
-                    w.workflow.tickets[0].session_id = w.projects[0].master_session_id.clone().unwrap();
+                    w.workflow.tickets[0].session_id = w.projects[0].orchestrator_session_id.clone().unwrap();
                     verify(w, cx);
                     w.workflow.tickets[0].session_id = original_session;
                     verify(w, cx);
@@ -284,17 +285,17 @@ fn kanban_ui_preview() {
                         .unwrap()
                         .clone();
                     assert!(w.ticket_delete_reason(&ticket, cx).is_none());
-                    let master = w
+                    let orchestrator = w
                         .sessions
                         .iter()
-                        .find(|s| s.read(cx).record.project_master)
+                        .find(|s| s.read(cx).record.project_orchestrator)
                         .unwrap()
                         .clone();
-                    let mut linked_master = ticket.clone();
-                    linked_master.session_id = master.read(cx).id().into();
+                    let mut linked_orchestrator = ticket.clone();
+                    linked_orchestrator.session_id = orchestrator.read(cx).id().into();
                     assert_eq!(
-                        w.ticket_delete_reason(&linked_master, cx),
-                        Some("Master cannot be deleted")
+                        w.ticket_delete_reason(&linked_orchestrator, cx),
+                        Some("Orchestrator cannot be deleted")
                     );
                     w.workflow.ticket_operations.insert(ticket.id.clone());
                     assert!(w.ticket_delete_reason(&ticket, cx).is_some());

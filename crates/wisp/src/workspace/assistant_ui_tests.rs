@@ -44,7 +44,7 @@ fn effort_ui_preview() {
                                 effort: None,
                             },
                         );
-                        record.project_master = true;
+                        record.project_orchestrator = true;
                         record.title = "Model effort".into();
                         let mut ticket = Ticket::new(
                             &project,
@@ -228,7 +228,7 @@ fn assistant_ui_preview() {
     project.id = "preview-project".into();
     crate::store::save_projects(std::slice::from_ref(&project)).unwrap();
     for (ix, title) in [
-        "Master",
+        "Orchestrator",
         "Improve the sidebar",
         "Fix local Markdown links",
         "A long session title that should truncate neatly",
@@ -240,7 +240,7 @@ fn assistant_ui_preview() {
             crate::store::SessionRecord::new(&project, crate::store::AgentSetup::default());
         session.id = format!("preview-project-session-{ix}");
         session.title = title.into();
-        session.project_master = ix == 0;
+        session.project_orchestrator = ix == 0;
         crate::store::save_session(&session).unwrap();
     }
     let output = data.join("screenshots");
@@ -611,8 +611,8 @@ fn mcp_card_ui_preview() {
                 let session = view.update(cx, |w, cx| {
                     let mut record =
                         store::SessionRecord::new(&project, store::AgentSetup::default());
-                    record.project_master = true;
-                    record.title = "Master".into();
+                    record.project_orchestrator = true;
+                    record.title = "Orchestrator".into();
                     let session = cx.new(|cx| Session::new(record, cx));
                     w._subscriptions
                         .extend(Workspace::watch_session(&session, window, cx));
@@ -751,8 +751,8 @@ fn canvas_ui_preview() {
                 view.update(cx, |w, cx| {
                     let mut record =
                         store::SessionRecord::new(&project, store::AgentSetup::default());
-                    record.project_master = true;
-                    record.title = "Master".into();
+                    record.project_orchestrator = true;
+                    record.title = "Orchestrator".into();
                     let session = cx.new(|cx| Session::new(record, cx));
                     w.sessions.push(session.clone());
                     w.active = Some(session);
@@ -905,8 +905,8 @@ fn terminal_preview() {
                 view.update(cx, |w, cx| {
                     let mut record =
                         store::SessionRecord::new(&project, store::AgentSetup::default());
-                    record.project_master = true;
-                    record.title = "Master".into();
+                    record.project_orchestrator = true;
+                    record.title = "Orchestrator".into();
                     let session = cx.new(|cx| Session::new(record, cx));
                     w.sessions.push(session.clone());
                     w.active = Some(session);
@@ -1097,8 +1097,8 @@ fn browser_preview() {
             let view = cx.new(|cx| Workspace::new(window, cx));
             view.update(cx, |w, cx| {
                 let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
-                record.project_master = true;
-                record.title = "Master".into();
+                record.project_orchestrator = true;
+                record.title = "Orchestrator".into();
                 let session = cx.new(|cx| Session::new(record, cx));
                 w.sessions.push(session.clone());
                 w.active = Some(session);
@@ -1320,8 +1320,8 @@ fn browser_agent_tools() {
             let view = cx.new(|cx| Workspace::new(window, cx));
             view.update(cx, |w, cx| {
                 let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
-                record.project_master = true;
-                record.title = "Master".into();
+                record.project_orchestrator = true;
+                record.title = "Orchestrator".into();
                 session_id = record.id.clone();
                 let session = cx.new(|cx| Session::new(record, cx));
                 w.sessions.push(session.clone());
@@ -1964,8 +1964,8 @@ fn diff_preview() {
                 view.update(cx, |w, cx| {
                     let mut record =
                         store::SessionRecord::new(&project, store::AgentSetup::default());
-                    record.project_master = true;
-                    record.title = "Master".into();
+                    record.project_orchestrator = true;
+                    record.title = "Orchestrator".into();
                     let session = cx.new(|cx| Session::new(record, cx));
                     w.sessions.push(session.clone());
                     w.active = Some(session);
@@ -2084,8 +2084,8 @@ fn files_preview() {
                 view.update(cx, |w, cx| {
                     let mut record =
                         store::SessionRecord::new(&project, store::AgentSetup::default());
-                    record.project_master = true;
-                    record.title = "Master".into();
+                    record.project_orchestrator = true;
+                    record.title = "Orchestrator".into();
                     let session = cx.new(|cx| Session::new(record, cx));
                     w.sessions.push(session.clone());
                     w.active = Some(session);
@@ -2208,19 +2208,19 @@ fn todos_ui_preview() {
             Theme::change(mode, None, cx);
         });
         let now = chrono::Utc::now();
-        let records: Vec<_> = ["Master", "Older ticket", "Newer ticket"]
+        let records: Vec<_> = ["Orchestrator", "Older ticket", "Newer ticket"]
             .into_iter()
             .enumerate()
             .map(|(ix, title)| {
                 let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
                 record.title = title.into();
-                record.project_master = ix == 0;
+                record.project_orchestrator = ix == 0;
                 record.updated_at = now - chrono::Duration::minutes(10 - ix as i64);
                 record
             })
             .collect();
-        let mut master = records[0].clone();
-        master.items = vec![
+        let mut orchestrator = records[0].clone();
+        orchestrator.items = vec![
             ChatItem::User {
                 text: "Fix the parser and add a test.".into(),
                 presentation: None,
@@ -2248,7 +2248,7 @@ fn todos_ui_preview() {
             .open_window(size(px(1000.), px(760.)), |window, cx| {
                 let view = cx.new(|cx| Workspace::new(window, cx));
                 view.update(cx, |w, cx| {
-                    let sessions: Vec<_> = std::iter::once(master)
+                    let sessions: Vec<_> = std::iter::once(orchestrator)
                         .chain(records.into_iter().skip(1))
                         .map(|record| cx.new(|cx| Session::new(record, cx)))
                         .collect();
@@ -2331,13 +2331,13 @@ fn todos_ui_preview() {
                 w.active.as_ref().unwrap().read(cx).record.title.clone()
             })
         };
-        // Master first, then the most recently updated.
+        // Orchestrator first, then the most recently updated.
         press(&mut cx, crate::NEXT_SESSION_KEY);
         assert_eq!(active(&mut cx), "Newer ticket");
         press(&mut cx, crate::NEXT_SESSION_ALT_KEY);
         assert_eq!(active(&mut cx), "Older ticket");
         press(&mut cx, crate::NEXT_SESSION_KEY);
-        assert_eq!(active(&mut cx), "Master", "wraps around");
+        assert_eq!(active(&mut cx), "Orchestrator", "wraps around");
         press(&mut cx, crate::PREVIOUS_SESSION_KEY);
         assert_eq!(active(&mut cx), "Older ticket");
         press(&mut cx, crate::OPEN_SESSION_KEYS[1]);

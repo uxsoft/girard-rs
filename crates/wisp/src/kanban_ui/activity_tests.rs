@@ -112,7 +112,7 @@ fn ticket_activity_blockers_and_merge_readiness() {
         s.queued = true;
         assert_eq!(resolve_activity(stage, true, &s), Idle);
         s.queued = false;
-        s.blocked = true; // Master, another merge, or session preparation.
+        s.blocked = true; // Orchestrator, another merge, or session preparation.
         assert_eq!(resolve_activity(stage, true, &s), Idle);
         s.error = true; // Includes global workflow failures.
         assert_eq!(resolve_activity(stage, true, &s), Error);
@@ -137,11 +137,11 @@ fn retry_merge_blocked_while_merge_runs(cx: &mut TestAppContext) {
     session.update(cx, |s, _| {
         let operation = Some("Wait for the ticket operation to finish");
         let merge = Some("Wait for the merge to finish");
-        let master = Some("Wait for Master and other merges to finish");
+        let orchestrator = Some("Wait for the Orchestrator and other merges to finish");
         assert_eq!(retry_merge_block_reason(false, Some(s), false), None);
         assert_eq!(retry_merge_block_reason(false, None, false), None);
         assert_eq!(retry_merge_block_reason(true, Some(s), true), operation);
-        assert_eq!(retry_merge_block_reason(false, Some(s), true), master);
+        assert_eq!(retry_merge_block_reason(false, Some(s), true), orchestrator);
         s.queue.push("One more requirement".into());
         assert_eq!(retry_merge_block_reason(false, Some(s), true), merge);
         s.queue.clear();

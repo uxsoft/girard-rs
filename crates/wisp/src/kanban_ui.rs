@@ -118,7 +118,7 @@ fn retry_merge_block_reason(
     }) {
         Some("Wait for the merge to finish")
     } else if merge_blocked {
-        Some("Wait for Master and other merges to finish")
+        Some("Wait for the Orchestrator and other merges to finish")
     } else {
         None
     }
@@ -195,14 +195,14 @@ pub(super) struct PendingBoardMove {
 
 fn deletion_reason(
     workflow_error: bool,
-    master: bool,
+    orchestrator: bool,
     project_busy: bool,
     session_idle: bool,
 ) -> Option<&'static str> {
     if workflow_error {
         Some("Repair the workflow metadata before deleting tickets")
-    } else if master {
-        Some("Master cannot be deleted")
+    } else if orchestrator {
+        Some("Orchestrator cannot be deleted")
     } else if project_busy {
         Some("Wait for project Git operations to finish")
     } else if !session_idle {
@@ -285,7 +285,7 @@ impl Workspace {
             } else if signals.queued {
                 "Queued messages must finish before advancing"
             } else if merge_blocked {
-                "Waiting for Master or another merge to finish"
+                "Waiting for the Orchestrator or another merge to finish"
             } else if session_blocked || !ticket.prepared {
                 "Ticket session must be prepared before advancing"
             } else if ticket.stage == Stage::Planning {
@@ -343,8 +343,8 @@ impl Workspace {
             .iter()
             .map(|s| (s.read(cx).id(), s.read(cx)))
             .collect();
-        let master_busy = self.project_master_busy(project_id, cx);
-        let merge_busy = master_busy || self.other_merge_running(project_id, None);
+        let orchestrator_busy = self.project_orchestrator_busy(project_id, cx);
+        let merge_busy = orchestrator_busy || self.other_merge_running(project_id, None);
         let deleting = self.deletion_running(project_id);
         let mut cards = HashMap::new();
         for ticket in self
@@ -363,7 +363,7 @@ impl Workspace {
             let merge_blocked = match ticket.stage {
                 Stage::InProgress => merge_busy,
                 Stage::Merge => {
-                    master_busy || self.other_merge_running(project_id, Some(&ticket.id))
+                    orchestrator_busy || self.other_merge_running(project_id, Some(&ticket.id))
                 }
                 _ => false,
             };
