@@ -66,27 +66,37 @@ impl Workspace {
         );
     }
 
-    /// Runs `import` off the main thread and adds its attachments to the draft.
+    /// Runs `import` off the main thread and adds its attachments to the draft
+    /// of the session in view when it started.
     fn import_attachments(
         &mut self,
         import: impl FnOnce() -> Vec<anyhow::Result<SavedAttachment>> + Send + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(target) = self.composer_owner.clone() else {
+            return;
+        };
         cx.spawn_in(window, async move |this, cx| {
             let results = cx
                 .background_executor()
                 .spawn(async move { import() })
                 .await;
             this.update_in(cx, |this, window, cx| {
+                let in_view = this.composer_owner.as_deref() == Some(target.as_str());
+                let attachments = if in_view {
+                    &mut this.composer_attachments
+                } else if this.sessions.iter().any(|s| s.read(cx).id() == target) {
+                    &mut this.drafts.entry(target).or_default().attachments
+                } else {
+                    return;
+                };
                 let mut dropped = 0;
                 for result in results {
                     match result {
-                        Ok(attachment) if this.composer_attachments.contains(&attachment) => {}
-                        Ok(_) if this.composer_attachments.len() >= MAX_ATTACHMENTS => {
-                            dropped += 1;
-                        }
-                        Ok(attachment) => this.composer_attachments.push(attachment),
+                        Ok(attachment) if attachments.contains(&attachment) => {}
+                        Ok(_) if attachments.len() >= MAX_ATTACHMENTS => dropped += 1,
+                        Ok(attachment) => attachments.push(attachment),
                         Err(e) => {
                             window.push_notification(format!("Cannot attach picture: {e:#}"), cx)
                         }
@@ -98,7 +108,9 @@ impl Workspace {
                         cx,
                     );
                 }
-                this.composer.update(cx, |c, cx| c.focus(window, cx));
+                if in_view {
+                    this.composer.update(cx, |c, cx| c.focus(window, cx));
+                }
                 cx.notify();
             })
             .ok();
