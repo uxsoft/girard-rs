@@ -5,6 +5,7 @@
 use std::time::{Duration, Instant};
 
 use super::*;
+use super::kanban_ui::SyncPresentation;
 use crate::kanban::{
     Stage, Ticket,
     issues::{self, Issue, Repo},
@@ -33,20 +34,27 @@ pub(super) struct IssueSync {
 }
 
 impl IssueSync {
-    /// What the board header says about `project`'s sync, and whether it's
-    /// an error.
-    pub(super) fn status(&self, project: &ProjectRecord) -> Option<(String, bool)> {
+    /// What the board header's sync button shows about `project`'s sync.
+    pub(super) fn status(&self, project: &ProjectRecord) -> SyncPresentation {
         if !project.sync_issues {
-            return None;
+            return SyncPresentation {
+                status: "Sync is off".into(),
+                ..Default::default()
+            };
         }
-        if let Some(error) = self.errors.get(&project.id) {
-            return Some((format!("GitHub sync failed: {error}"), true));
+        let error = self.errors.get(&project.id);
+        let status = match (error, self.repos.get(&project.id)) {
+            (Some(error), _) => format!("GitHub sync failed: {error}"),
+            (None, Some(repo)) => format!("Synced with {repo} issues"),
+            // Only the first sync says it's running: later ones would flicker.
+            (None, None) => "Syncing with GitHub issues…".into(),
+        };
+        SyncPresentation {
+            on: true,
+            status,
+            failed: error.is_some(),
+            running: self.running.contains(&project.id),
         }
-        // Only the first sync says it's running: later ones would flicker.
-        Some(match self.repos.get(&project.id) {
-            Some(repo) => (format!("Synced with {repo} issues"), false),
-            None => ("Syncing with GitHub issues…".into(), false),
-        })
     }
 }
 
