@@ -153,6 +153,9 @@ mod board;
 pub(super) use board::Board;
 use board::{BoardModel, CardAction, CardPresentation, DragTicket};
 
+/// Why a ticket another computer started can't be worked on here.
+pub(super) const REMOTE_TICKET: &str = "Started on another computer";
+
 pub(super) struct PendingBoardMove {
     destination: Stage,
     before: Option<String>,
@@ -239,7 +242,9 @@ impl Workspace {
                     _ => unreachable!(),
                 }
             ),
-            TicketActivity::Idle => (if ticket.stage == Stage::Todo {
+            TicketActivity::Idle => (if ticket.remote {
+                REMOTE_TICKET
+            } else if ticket.stage == Stage::Todo {
                 "Work has not started"
             } else if session.is_none() {
                 "Ticket session is unavailable"
@@ -296,6 +301,7 @@ impl Workspace {
                 project.target_branch.as_deref().unwrap_or("default branch")
             ),
             error: self.workflow.workflow_error.clone(),
+            sync: self.workflow.issue_sync.status(project),
             columns: Default::default(),
             canvas_open: self.settings.canvas_open,
         };
@@ -331,6 +337,31 @@ impl Workspace {
             let activity = self.ticket_activity(ticket, session, merge_blocked, deleting);
             let move_blocked = self.move_block_reason(ticket, session, merge_busy, deleting, cx);
             let mut actions = Vec::new();
+            if ticket.remote {
+                // Another computer runs it; only its issue is here.
+                cards.insert(
+                    ticket.id.clone(),
+                    Arc::new(CardPresentation {
+                        id: ticket.id.clone(),
+                        title: ticket.title.clone(),
+                        metadata: [issue_sync::issue_prefix(ticket), Some(REMOTE_TICKET.into())]
+                            .into_iter()
+                            .flatten()
+                            .collect::<Vec<_>>()
+                            .join(" · "),
+                        stage: ticket.stage,
+                        state: "",
+                        activity,
+                        error: None,
+                        working: false,
+                        remote: true,
+                        delete_blocked: None,
+                        move_blocked: Some(REMOTE_TICKET.into()),
+                        actions,
+                    }),
+                );
+                continue;
+            }
             let retry = (!ticket.prepared && ticket.stage != Stage::Todo)
                 || ticket.stage == Stage::Merge
                 || (ticket.stage == Stage::Planning && !ticket.initial_sent);
@@ -385,16 +416,27 @@ impl Workspace {
                 Arc::new(CardPresentation {
                     id: ticket.id.clone(),
                     title: ticket.title.clone(),
-                    metadata: format!(
-                        "{} · {}",
-                        ticket.setup.harness.label(),
-                        ticket.setup.model.as_deref().unwrap_or("Choose model")
-                    ),
+                    metadata: [
+                        issue_sync::issue_prefix(ticket),
+                        Some(ticket.setup.harness.label().to_string()),
+                        Some(
+                            ticket
+                                .setup
+                                .model
+                                .clone()
+                                .unwrap_or_else(|| "Choose model".into()),
+                        ),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" · "),
                     stage: ticket.stage,
                     state,
                     activity,
                     error: ticket.error.clone(),
                     working: working || ticket.deletion_pending || deleting,
+                    remote: false,
                     delete_blocked,
                     move_blocked,
                     actions,
@@ -465,4 +507,5 @@ pub(super) struct WorkflowState {
     pub(super) background_tickets: std::collections::HashSet<String>,
     pub(super) ticket_operations: std::collections::HashSet<String>,
     pub(super) merge_assisting: std::collections::HashSet<String>,
+    pub(super) issue_sync: issue_sync::IssueSync,
 }

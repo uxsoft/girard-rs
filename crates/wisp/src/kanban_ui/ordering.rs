@@ -19,6 +19,7 @@ impl Workspace {
             return;
         };
         if ticket.deletion_pending
+            || ticket.remote
             || self.deletion_running(&ticket.project_id)
             || ticket.project_id != drag.project
             || ticket.stage != drag.card.stage

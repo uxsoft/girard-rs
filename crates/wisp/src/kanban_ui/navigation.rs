@@ -61,6 +61,7 @@ impl Workspace {
         self.switch_chat_search(None, cx);
         self.active = None;
         self.save_settings();
+        self.request_issue_sync(project_id, cx);
         cx.notify();
     }
     pub(in crate::workspace) fn ticket_session(
@@ -139,6 +140,7 @@ impl Workspace {
                 )
             });
         if ticket.deletion_pending
+            || ticket.remote
             || ticket.stage != Stage::Todo
             || self.workflow.ticket_operations.contains(&ticket.id)
         {
@@ -163,25 +165,26 @@ impl Workspace {
                     window.push_notification("Ticket changed; reopen it before editing.", cx);
                     return;
                 }
-                if let Err(error) = saved.0.save() {
+                let mut ticket = saved.0.clone();
+                // Its issue may have been created while the dialog was open.
+                if let Some(t) = this.workflow.tickets.iter().find(|t| t.id == ticket.id) {
+                    ticket.issue = t.issue.clone();
+                }
+                if let Err(error) = ticket.save() {
                     window.push_notification(format!("Could not save ticket: {error:#}"), cx);
                     return;
                 }
                 if !editing {
-                    this.settings.last_ticket = Some(saved.0.setup.clone());
+                    this.settings.last_ticket = Some(ticket.setup.clone());
                     this.save_settings();
                 }
-                if let Some(t) = this
-                    .workflow
-                    .tickets
-                    .iter_mut()
-                    .find(|t| t.id == saved.0.id)
-                {
-                    *t = saved.0.clone();
+                if let Some(t) = this.workflow.tickets.iter_mut().find(|t| t.id == ticket.id) {
+                    *t = ticket.clone();
                 } else {
-                    this.workflow.tickets.push(saved.0.clone());
+                    this.workflow.tickets.push(ticket.clone());
                 }
-                this.save_board_order(&saved.0.project_id, None, window, cx);
+                this.save_board_order(&ticket.project_id, None, window, cx);
+                this.request_issue_sync(&ticket.project_id, cx);
                 window.close_dialog(cx);
                 cx.notify();
             },
@@ -202,7 +205,7 @@ impl Workspace {
             .workflow
             .tickets
             .iter()
-            .any(|t| t.project_id == project_id && t.stage == Stage::Merge)
+            .any(|t| t.project_id == project_id && t.stage == Stage::Merge && !t.remote)
         {
             window.push_notification(
                 "Finish the active merge before changing repository settings.",
@@ -216,12 +219,15 @@ impl Workspace {
                 .placeholder("Remote default branch")
         });
         let remote = cx.new(|cx| InputState::new(window, cx).default_value(project.remote.clone()));
+        let sync = Rc::new(std::cell::Cell::new(project.sync_issues));
         let weak = cx.entity().downgrade();
-        window.open_movable_dialog(cx, "Repository settings", move |dialog, _, _| {
+        window.open_movable_dialog(cx, "Repository settings", move |dialog, _, cx| {
             let branch = branch.clone();
             let remote = remote.clone();
             let weak = weak.clone();
             let id = project_id.clone();
+            let sync = sync.clone();
+            let muted = cx.theme().muted_foreground;
             dialog
                 .w(crate::design::layout_px(440.))
                 .child(
@@ -230,7 +236,29 @@ impl Workspace {
                         .child("Remote")
                         .child(Input::new(&remote))
                         .child("Merge target (blank uses remote default)")
-                        .child(Input::new(&branch)),
+                        .child(Input::new(&branch))
+                        .child(
+                            gpui_kit::component::checkbox::Checkbox::new("sync-issues")
+                                .mt_2()
+                                .label("Sync tickets with GitHub issues")
+                                .checked(sync.get())
+                                .on_click({
+                                    let sync = sync.clone();
+                                    move |checked: &bool, window, _| {
+                                        sync.set(*checked);
+                                        window.refresh();
+                                    }
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(
+                                    "Shares the board with your other computers through the remote's issues \
+labelled \"wisp\". A ticket runs on the computer that starts it.",
+                                ),
+                        ),
                 )
                 .on_ok(move |_, window, cx| {
                     let target = branch.read(cx).value().trim().to_string();
@@ -245,6 +273,7 @@ impl Workspace {
                             p.remote = remote.clone();
                         }
                         this.save_projects();
+                        this.set_issue_sync(&id, sync.get(), cx);
                         cx.notify();
                     })
                     .ok();
@@ -268,7 +297,9 @@ impl Workspace {
         if ticket.deletion_pending || self.deletion_running(&ticket.project_id) {
             return;
         }
-        if ticket.stage == Stage::Todo {
+        if ticket.remote {
+            self.open_remote_ticket(&ticket);
+        } else if ticket.stage == Stage::Todo {
             self.edit_ticket(&ticket.project_id, Some(ticket.id), window, cx);
         } else if let Some(session) = self.ticket_session(&ticket, cx) {
             self.activate(session, window, cx);

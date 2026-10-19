@@ -95,6 +95,9 @@ impl Workspace {
         ticket: &Ticket,
         cx: &App,
     ) -> Option<&'static str> {
+        if ticket.remote {
+            return Some("Started on another computer; close its issue on GitHub to remove it");
+        }
         let session = self.ticket_session(ticket, cx);
         deletion_reason(
             self.workflow.workflow_error.is_some(),
@@ -129,13 +132,18 @@ impl Workspace {
             window.push_notification(reason, cx);
             return;
         }
+        let closes = self
+            .project(&ticket.project_id)
+            .and_then(|project| kanban::issue_to_close(project, &ticket))
+            .map(|link| format!(" Closes GitHub issue #{} as not planned.", link.number))
+            .unwrap_or_default();
         let this = cx.entity().downgrade();
         let title = format!("Delete “{}”?", ticket.title);
         window.open_movable_alert_dialog(cx, title, move |dialog, _, _| {
             let this = this.clone();
             let id = ticket.id.clone();
             dialog
-                .description(format!("Permanently deletes this ticket, its session and chat history, and all worktree files, including uncommitted, untracked, and ignored files. Deletes local branch {}. This cannot be undone.\n\nWorktree: {}", ticket.branch, ticket.worktree.display()))
+                .description(format!("Permanently deletes this ticket, its session and chat history, and all worktree files, including uncommitted, untracked, and ignored files. Deletes local branch {}.{closes} This cannot be undone.\n\nWorktree: {}", ticket.branch, ticket.worktree.display()))
                 .ok_text(if ticket.deletion_pending { "Retry deletion" } else { "Delete" })
                 .ok_variant(ButtonVariant::Danger).show_cancel(true)
                 .on_ok(move |_, window, cx| {
