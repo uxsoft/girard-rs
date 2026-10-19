@@ -163,6 +163,55 @@ async fn editor_save_conflict_busy_guard_and_removal_preserve_local_work(
     assert!(store::load_sessions().iter().any(|r| r.id == session.id));
 }
 
+#[gpui_kit::test]
+async fn startup_sync_is_shown_and_idle_scans_notify_for_queued_messages(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use gpui_kit::AppContext as _;
+    let repos = Repos::new();
+    let _data = store::TestDataDir::new(repos.root.join("app-data"));
+    let record = super::AssistantRecord {
+        id: "test-assistant".into(),
+        path: repos.checkout.clone(),
+        session_id: "session".into(),
+        removed: false,
+    };
+    super::save_registry(&[record]).unwrap();
+    let hub = cx.new(super::AssistantHub::new);
+    hub.update(cx, |h, cx| h.tick(cx));
+    cx.update(|cx| {
+        let entry = hub.read(cx).entry_for("test-assistant").unwrap();
+        assert!(entry.syncing && entry.remote_sync);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let entry = hub.read(cx).entry_for("test-assistant").unwrap();
+        assert!(!entry.syncing && !entry.remote_sync);
+        assert_eq!(entry.sync_status, "Synced");
+    });
+
+    // A routine scan isn't shown and, finding nothing new, stays silent
+    // unless a message waits on it.
+    let notified = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _observe = cx.update(|cx| {
+        let notified = notified.clone();
+        cx.observe(&hub, move |_, _| notified.set(notified.get() + 1))
+    });
+    for queued in [false, true] {
+        hub.update(cx, |h, cx| {
+            h.entries[0].rescan = true;
+            h.tick(cx);
+            assert!(h.entries[0].syncing && !h.entries[0].remote_sync);
+            if queued {
+                h.notify_when_synced("test-assistant");
+            }
+        });
+        notified.set(0);
+        cx.run_until_parked();
+        assert_eq!(notified.get() > 0, queued);
+    }
+}
+
 #[test]
 fn initialization_preserves_existing_identity_and_instructions() {
     let r = Repos::new();
