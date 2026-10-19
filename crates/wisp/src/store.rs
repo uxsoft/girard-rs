@@ -40,6 +40,10 @@ pub enum ChatPresentation {
     },
     /// A wake-up call the session scheduled for itself.
     WakeupCall,
+    /// A run of the automation the session belongs to.
+    AutomationRun {
+        name: String,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -157,6 +161,10 @@ pub struct SessionRecord {
     /// Persistent assistant ownership; assistant transcripts remain local.
     #[serde(default, alias = "agent_id")]
     pub assistant_id: Option<String>,
+    /// The automation whose runs this session collects; such sessions are
+    /// listed under Automations, not their project.
+    #[serde(default)]
+    pub automation_id: Option<String>,
     /// Harness, provider, model, effort and mode.
     #[serde(flatten)]
     pub setup: AgentSetup,
@@ -209,6 +217,7 @@ impl SessionRecord {
             cwd: project.path.clone(),
             project_id: Some(project.id.clone()),
             assistant_id: None,
+            automation_id: None,
             setup,
             harness_session_id: None,
             created_at: now,
@@ -268,7 +277,7 @@ pub fn assign_projects(
 ) -> Vec<usize> {
     let mut changed = Vec::new();
     for (ix, session) in sessions.iter_mut().enumerate() {
-        if session.assistant_id.is_some() {
+        if session.assistant_id.is_some() || session.automation_id.is_some() {
             continue;
         }
         let known = session
@@ -1197,6 +1206,19 @@ mod tests {
         // Already assigned sessions keep their project even if folders differ.
         assert_eq!(sessions[3].project_id.as_ref(), Some(&existing.id));
         assert!(assign_projects(&mut projects, &mut sessions).is_empty());
+    }
+
+    #[test]
+    fn automation_sessions_keep_their_project_or_none() {
+        let mut projects = Vec::new();
+        let mut private = session("/data/automations/a", None);
+        private.automation_id = Some("a".into());
+        let mut orphaned = session("/r/b", Some("gone"));
+        orphaned.automation_id = Some("b".into());
+        let mut sessions = vec![private, orphaned];
+        assert!(assign_projects(&mut projects, &mut sessions).is_empty());
+        assert!(projects.is_empty());
+        assert_eq!(sessions[0].project_id, None);
     }
 
     #[test]

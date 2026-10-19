@@ -325,13 +325,19 @@ pub enum Sender<'a> {
     Wisp,
     /// A wake-up call the receiving session scheduled itself.
     Wakeup,
+    /// A run of the automation the receiving session belongs to.
+    Automation {
+        name: &'a str,
+    },
 }
 
 impl Sender<'_> {
     /// The sender's name, as the chat shows it.
     pub fn name(&self) -> &str {
         match self {
-            Sender::Session { name, .. } | Sender::Assistant { name, .. } => name,
+            Sender::Session { name, .. }
+            | Sender::Assistant { name, .. }
+            | Sender::Automation { name } => name,
             Sender::Wisp => "Wisp",
             Sender::Wakeup => "Wake-up call",
         }
@@ -351,6 +357,9 @@ send_assistant_message tool if a response is needed.]"
         ),
         Sender::Wisp => "[Wisp message from Wisp]".into(),
         Sender::Wakeup => "[Wisp message from your scheduled wake-up call]".into(),
+        Sender::Automation { name } => {
+            format!("[Wisp message from your scheduled automation \"{name}\"]")
+        }
     }
 }
 

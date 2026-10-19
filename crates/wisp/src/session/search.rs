@@ -47,7 +47,12 @@ fn parts(item: &ChatItem) -> &'static [TextPart] {
     match item {
         ChatItem::User {
             presentation:
-                None | Some(ChatPresentation::SessionMessage { .. } | ChatPresentation::WakeupCall),
+                None
+                | Some(
+                    ChatPresentation::SessionMessage { .. }
+                    | ChatPresentation::WakeupCall
+                    | ChatPresentation::AutomationRun { .. },
+                ),
             ..
         }
         | ChatItem::Assistant {

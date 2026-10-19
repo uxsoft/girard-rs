@@ -85,6 +85,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # The canvas browser's DevTools connection over a websocket where pipes
 # aren't used (Windows).
 tokio-tungstenite = "0.29"
+croner = "4"
 
 [target.'cfg(unix)'.dependencies]
 # Hands the canvas browser its DevTools pipes (fds 3 and 4).

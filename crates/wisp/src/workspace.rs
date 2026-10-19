@@ -103,6 +103,18 @@ pub(crate) fn ago(at: chrono::DateTime<chrono::Utc>) -> String {
     }
 }
 
+/// Compact time until `at` for the sidebar: "soon", "in 5m", "in 3h", "in 2d".
+pub(crate) fn until(at: chrono::DateTime<chrono::Utc>) -> String {
+    let secs = (at - chrono::Utc::now()).num_seconds().max(0);
+    match secs {
+        0..60 => "soon".into(),
+        60..3_600 => format!("in {}m", secs / 60),
+        3_600..86_400 => format!("in {}h", secs / 3_600),
+        86_400..604_800 => format!("in {}d", secs / 86_400),
+        _ => format!("in {}w", secs / 604_800),
+    }
+}
+
 /// How to use the composer, after whom it addresses.
 const COMPOSER_HINT: &str = "/ for commands · Shift+Enter for a new line";
 
@@ -199,6 +211,10 @@ pub struct Workspace {
     wakeups: Entity<crate::wakeups::WakeupStore>,
     /// Failed deliveries, by wake-up call id.
     wakeup_retries: HashMap<String, wakeups::WakeupRetry>,
+    /// Agents that run on a schedule, each in a chat of its own.
+    automations: Entity<crate::automations::AutomationStore>,
+    /// Failed starts of due runs, by automation id.
+    automation_retries: HashMap<String, automations::AutomationRetry>,
     /// Agents' MCP requests waiting for the user, by request id.
     pending_mcp: HashMap<String, peer_mcp::PendingMcp>,
     /// The placeholder last given to the composer.
@@ -212,6 +228,7 @@ impl Workspace {
         let mcp = cx.new(McpHub::new);
         let assistants = cx.new(AssistantHub::new);
         let wakeup_store = cx.new(crate::wakeups::WakeupStore::new);
+        let automation_store = cx.new(crate::automations::AutomationStore::new);
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 12)
@@ -273,6 +290,7 @@ impl Workspace {
         ];
 
         subs.push(Self::start_wakeups(&wakeup_store, window, cx));
+        subs.push(cx.observe(&automation_store, |_, _, cx| cx.notify()));
         Self::start_usage_checks(cx);
         Self::start_issue_sync(cx);
         // Whatever the workspace notifies for may change the board's cards
@@ -393,6 +411,8 @@ impl Workspace {
             peers,
             wakeups: wakeup_store,
             wakeup_retries: HashMap::new(),
+            automations: automation_store,
+            automation_retries: HashMap::new(),
             pending_mcp: HashMap::new(),
             composer_placeholder: COMPOSER_HINT.into(),
             _subscriptions: subs,
@@ -726,6 +746,7 @@ mod assistant_integration;
 #[cfg(all(test, target_os = "linux"))]
 mod assistant_ui_tests;
 mod attachments;
+mod automations;
 mod canvas_panel;
 mod chat_search;
 pub(crate) use chat_search::register_find_actions;

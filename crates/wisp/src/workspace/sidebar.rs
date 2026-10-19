@@ -14,6 +14,30 @@ struct AssistantRow {
     wakeup: Option<String>,
 }
 
+/// What the sidebar shows for an automation, in the full list and on the rail.
+struct AutomationRow {
+    id: String,
+    session: Option<Entity<Session>>,
+    name: String,
+    active: bool,
+    status: Status,
+    /// When it runs next; `None` while paused.
+    next_run: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl AutomationRow {
+    fn tooltip(&self) -> String {
+        match self.next_run {
+            Some(at) => format!(
+                "{} · Next run {}",
+                self.name,
+                crate::wakeups::format_local(at)
+            ),
+            None => format!("{} · Paused", self.name),
+        }
+    }
+}
+
 /// The payload a sidebar edge drag carries; the handle itself is the
 /// affordance, so it draws nothing.
 #[derive(Clone)]
@@ -224,6 +248,33 @@ impl Workspace {
             .collect()
     }
 
+    fn automation_rows(&self, cx: &App) -> Vec<AutomationRow> {
+        let mut rows: Vec<AutomationRow> = self
+            .automations
+            .read(cx)
+            .all()
+            .iter()
+            .map(|a| {
+                let session = self.session_by_id(&a.session_id, cx);
+                AutomationRow {
+                    id: a.id.clone(),
+                    name: a.name.clone(),
+                    active: session
+                        .as_ref()
+                        .is_some_and(|s| self.active.as_ref() == Some(s)),
+                    status: session
+                        .as_ref()
+                        .map(|s| s.read(cx).status())
+                        .unwrap_or(Status::Idle),
+                    next_run: a.next_run_at.filter(|_| a.enabled),
+                    session,
+                }
+            })
+            .collect();
+        rows.sort_by_cached_key(|r| r.name.to_lowercase());
+        rows
+    }
+
     fn sidebar_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let collapsed = self.settings.sidebar_collapsed;
         crate::design::compact_button("sidebar-toggle")
@@ -282,13 +333,18 @@ impl Workspace {
     }
 
     /// Every session the expanded sidebar shows, top to bottom: assistants,
-    /// then the sessions of each expanded project.
+    /// automations, then the sessions of each expanded project.
     pub(super) fn sidebar_sessions(&self, cx: &App) -> Vec<Entity<Session>> {
         let mut sessions: Vec<_> = self
             .assistant_rows(cx)
             .into_iter()
             .filter_map(|row| row.session)
             .collect();
+        sessions.extend(
+            self.automation_rows(cx)
+                .into_iter()
+                .filter_map(|row| row.session),
+        );
         let mut projects: Vec<_> = self.projects.iter().filter(|p| !p.collapsed).collect();
         projects.sort_by_key(|p| p.name.to_lowercase());
         for project in projects {
@@ -467,6 +523,26 @@ impl Workspace {
             );
         }
         list = list.child(
+            section("Automations").child(
+                crate::design::compact_button("add-automation")
+                    .icon(IconName::Plus)
+                    .xsmall()
+                    .ghost()
+                    .tooltip("New automation")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_automation_dialog(None, window, cx)
+                    })),
+            ),
+        );
+        let automations = self.automation_rows(cx);
+        self.sidebar_spinning |= automations.iter().any(|a| a.status == Status::Working);
+        if automations.is_empty() {
+            list = list.child(hint("Schedule an agent to run on its own"));
+        }
+        for row in automations {
+            list = list.child(self.render_automation_row(row, &theme, cx));
+        }
+        list = list.child(
             section("Projects").child(
                 crate::design::compact_button("add-project")
                     .icon(IconName::Plus)
@@ -608,7 +684,9 @@ impl Workspace {
             }
         };
         let mut list = v_flex().items_center().gap_1().py_2();
-        for row in self.assistant_rows(cx) {
+        let assistants = self.assistant_rows(cx);
+        let any_assistants = !assistants.is_empty();
+        for row in assistants {
             let status = if row.has_error {
                 Status::Error
             } else {
@@ -626,6 +704,38 @@ impl Workspace {
                 )
                 .child(assistant_icon(row.icon))
                 .children(badge(status))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(session) = &session {
+                        this.activate(session.clone(), window, cx);
+                    }
+                })),
+            );
+        }
+        let automations = self.automation_rows(cx);
+        if any_assistants && !automations.is_empty() {
+            list = list.child(
+                div()
+                    .w(px(design::CONTROL))
+                    .h(px(1.))
+                    .my_1()
+                    .bg(theme.sidebar_border),
+            );
+        }
+        for row in automations {
+            let tooltip = row.tooltip();
+            let session = row.session;
+            list = list.child(
+                tile(
+                    SharedString::from(format!("rail-automation-{}", row.id)),
+                    tooltip,
+                    row.active,
+                )
+                .child(
+                    Icon::new(Lucide::CalendarClock)
+                        .size(px(18.))
+                        .text_color(theme.muted_foreground),
+                )
+                .children(badge(row.status))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if let Some(session) = &session {
                         this.activate(session.clone(), window, cx);
@@ -879,6 +989,92 @@ impl Workspace {
                     ),
             )
             .context_menu(self.project_menu(project, cx))
+            .into_any_element()
+    }
+
+    /// An automation's row: its status while it runs or waits for you,
+    /// otherwise when it runs next.
+    fn render_automation_row(
+        &self,
+        row: AutomationRow,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tooltip = row.tooltip();
+        let AutomationRow {
+            id,
+            session,
+            name,
+            active,
+            status,
+            next_run,
+        } = row;
+        let settings_id = id.clone();
+        h_flex()
+            .id(SharedString::from(format!("automation-{id}")))
+            .h(px(design::CONTROL))
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+            })
+            .gap_2()
+            .px_2()
+            .flex_shrink_0()
+            .rounded(theme.radius)
+            .cursor_pointer()
+            .when(active, |d| d.bg(theme.sidebar_accent))
+            .when(!active, |d| {
+                d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
+            })
+            // As wide as an assistant's picture, so the names line up.
+            .child(
+                div()
+                    .w(px(24.))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        Icon::new(Lucide::CalendarClock)
+                            .size(px(design::ROW_ICON))
+                            .text_color(theme.muted_foreground),
+                    ),
+            )
+            .child(div().flex_1().min_w_0().text_sm().truncate().child(name))
+            .child(
+                h_flex()
+                    .min_w(px(44.))
+                    .flex_shrink_0()
+                    .justify_end()
+                    .map(|d| match status {
+                        Status::NeedsInput => d.child(review_badge("Review".into(), cx)),
+                        Status::Idle => {
+                            d.text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(match next_run {
+                                    Some(at) => super::until(at),
+                                    None => "Paused".into(),
+                                })
+                        }
+                        status => d.child(status_mark(status, cx)),
+                    }),
+            )
+            .child(
+                crate::design::compact_button(SharedString::from(format!(
+                    "automation-settings-{id}"
+                )))
+                .icon(IconName::Settings)
+                .xsmall()
+                .ghost()
+                .tooltip("Automation settings")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.open_automation_dialog(Some(settings_id.clone()), window, cx);
+                })),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if let Some(session) = &session {
+                    this.activate(session.clone(), window, cx);
+                }
+            }))
             .into_any_element()
     }
 
