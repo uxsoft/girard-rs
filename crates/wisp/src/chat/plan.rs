@@ -2,17 +2,7 @@ use super::*;
 
 /// The Markdown a plan card shows for row `ix`.
 pub(super) fn plan_markdown(s: &Session, ix: usize, input: &Value) -> String {
-    let plan = input
-        .get("plan")
-        .and_then(Value::as_str)
-        .filter(|text| !text.trim().is_empty())
-        .or_else(|| {
-            (s.plan_approval_item() == Some(ix))
-                .then_some(s.record.final_plan.as_deref())
-                .flatten()
-        })
-        .unwrap_or("");
-    crate::plan_text::parse(plan, false).display
+    crate::plan_text::parse(s.plan_card_text(ix, input), false).display
 }
 
 pub(super) fn render(

@@ -64,7 +64,8 @@ fn parts(item: &ChatItem) -> &'static [TextPart] {
 }
 
 /// The text `part` of `item` shows; rendering and search both take it from here.
-pub fn part_text(item: &ChatItem, part: TextPart, busy: bool) -> Option<PartText> {
+/// `hide_plan` leaves out a reply's plan that a plan card shows instead.
+pub fn part_text(item: &ChatItem, part: TextPart, busy: bool, hide_plan: bool) -> Option<PartText> {
     if !parts(item).contains(&part) {
         return None;
     }
@@ -82,10 +83,17 @@ pub fn part_text(item: &ChatItem, part: TextPart, busy: bool) -> Option<PartText
             };
             PartText::plain(body.to_string())
         }
-        (ChatItem::Assistant { text, .. }, _) => PartText {
-            markdown: crate::plan_text::parse(text, busy).display,
-            plain: None,
-        },
+        (ChatItem::Assistant { text, .. }, _) => {
+            let parsed = crate::plan_text::parse(text, busy);
+            PartText {
+                markdown: if hide_plan {
+                    parsed.without_plan
+                } else {
+                    parsed.display
+                },
+                plain: None,
+            }
+        }
         (ChatItem::ImplementationRequest { text }, _) => PartText::plain(text.clone()),
         (ChatItem::Thinking { text }, _) => PartText::plain(clip(text, MAX_BLOCK_CHARS)),
         (ChatItem::Tool { input, .. }, TextPart::ToolInput) => {
@@ -249,7 +257,7 @@ impl Session {
                 TextPart::Body,
             ) => text,
             // Tool parts show only while expanded.
-            _ => return part_text(item, part, busy).map(|text| text.markdown.into()),
+            _ => return part_text(item, part, busy, false).map(|text| text.markdown.into()),
         };
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         // A message from another session shows without its header.
@@ -260,14 +268,23 @@ impl Session {
                 ..
             }
         );
-        (source, busy, presented, std::mem::discriminant(item)).hash(&mut hasher);
+        // The reply leaves out its plan once a plan card shows it.
+        let hide_plan = self.plan_shown_in_card(ix);
+        (
+            source,
+            busy,
+            presented,
+            hide_plan,
+            std::mem::discriminant(item),
+        )
+            .hash(&mut hasher);
         let stamp = hasher.finish();
         if let Some((cached, markdown)) = self.part_markdown.get(&(ix, part))
             && *cached == stamp
         {
             return Some(markdown.clone());
         }
-        let markdown: SharedString = part_text(item, part, busy)?.markdown.into();
+        let markdown: SharedString = part_text(item, part, busy, hide_plan)?.markdown.into();
         self.part_markdown
             .insert((ix, part), (stamp, markdown.clone()));
         Some(markdown)
@@ -404,7 +421,7 @@ impl Session {
             };
             for part in [TextPart::Body, TextPart::ToolInput, TextPart::ToolOutput] {
                 let key = (ix, part);
-                let Some(text) = part_text(item, part, busy) else {
+                let Some(text) = part_text(item, part, busy, self.plan_shown_in_card(ix)) else {
                     parts.push((key, None));
                     continue;
                 };

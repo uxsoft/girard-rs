@@ -492,6 +492,53 @@ impl Session {
         assistant
     }
 
+    /// The plan the plan card at row `ix` shows: its own, or for the current
+    /// proposal without one, the plan captured from the reply.
+    pub(crate) fn plan_card_text<'a>(&'a self, ix: usize, input: &'a Value) -> &'a str {
+        input
+            .get("plan")
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty())
+            .or_else(|| {
+                (self.plan_approval_item() == Some(ix))
+                    .then_some(self.record.final_plan.as_deref())
+                    .flatten()
+            })
+            .unwrap_or("")
+    }
+
+    /// Whether a plan card later in row `ix`'s turn shows the plan its reply
+    /// wraps, so the reply leaves it out.
+    pub(crate) fn plan_shown_in_card(&self, ix: usize) -> bool {
+        let Some(ChatItem::Assistant { text, .. }) = self.record.items.get(ix) else {
+            return false;
+        };
+        // Rows ask on every frame: look for the card before parsing the reply.
+        text.contains("_plan>")
+            && self
+                .record
+                .items
+                .iter()
+                .enumerate()
+                .skip(ix + 1)
+                .take_while(|(_, item)| {
+                    !matches!(
+                        item,
+                        ChatItem::User { .. }
+                            | ChatItem::ImplementationRequest { .. }
+                            | ChatItem::Question { .. }
+                    )
+                })
+                .any(|(card, item)| {
+                    matches!(item, ChatItem::Plan { input, .. }
+                    if !crate::plan_text::parse(self.plan_card_text(card, input), false)
+                        .display
+                        .trim()
+                        .is_empty())
+                })
+            && crate::plan_text::parse(text, false).plan.is_some()
+    }
+
     pub fn request_plan_approval(&mut self, item: usize, cx: &mut Context<Self>) {
         if self.plan_approval_item() == Some(item) && self.plan_ready() {
             cx.emit(SessionEvent::ApprovePlan { item });
