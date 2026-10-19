@@ -16,6 +16,7 @@ impl Workspace {
             return;
         };
         if ticket.deletion_pending
+            || ticket.remote
             || self.deletion_running(&ticket.project_id)
             || self.workflow.ticket_operations.contains(id)
         {
@@ -65,7 +66,14 @@ impl Workspace {
         }
         self.workflow.ticket_operations.insert(id.to_string());
         self.replace_ticket(ticket.clone());
+        let claim = !merging && issue_sync::claims_issue(&project, &ticket);
         let task = cx.background_executor().spawn(async move {
+            if claim && claim_issue(&project, &mut ticket) {
+                if let Err(error) = ticket.save() {
+                    ticket.error = Some(format!("Cannot save workflow: {error:#}"));
+                }
+                return (ticket, false);
+            }
             let result = if merging {
                 kanban::merge(&project, &mut ticket)
             } else {
@@ -107,6 +115,21 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.workflow.ticket_operations.remove(&ticket.id);
+        // An issue sync may have linked the ticket while this ran.
+        if ticket.issue.is_none()
+            && let Some(link) = self
+                .workflow
+                .tickets
+                .iter()
+                .find(|t| t.id == ticket.id)
+                .and_then(|t| t.issue.clone())
+        {
+            ticket.issue = Some(link);
+            if let Err(e) = ticket.save() {
+                window.push_notification(format!("Could not save ticket's issue: {e:#}"), cx);
+            }
+        }
+        self.request_issue_sync(&ticket.project_id, cx);
         if let Some(session) = self.ticket_session(&ticket, cx) {
             ticket.setup.effort = session.read(cx).record.setup.effort.clone();
             if let Err(e) = ticket.save() {
@@ -118,6 +141,14 @@ impl Workspace {
         };
         *saved = ticket.clone();
         self.finish_board_move(&ticket.id, window, cx);
+        if ticket.remote {
+            window.push_notification(
+                format!("“{}” was started on another computer.", ticket.title),
+                cx,
+            );
+            cx.notify();
+            return;
+        }
         if merging {
             let masters = self
                 .project_sessions(&ticket.project_id, cx)
@@ -258,6 +289,38 @@ impl Workspace {
         }
         if let Err(error) = store::delete_session(&ticket.session_id) {
             tracing::warn!("Cannot delete finished ticket session: {error:#}");
+        }
+    }
+}
+
+/// Claims a To Do ticket's issue before planning starts here. True when
+/// another computer got there first: `ticket` then follows the issue
+/// instead, or carries the error when the issue was closed.
+fn claim_issue(project: &ProjectRecord, ticket: &mut Ticket) -> bool {
+    let Some(number) = ticket.issue.as_ref().map(|link| link.number) else {
+        return false;
+    };
+    match kanban::issues::claim(project, number) {
+        kanban::issues::Claim::Claimed(issue) => {
+            ticket.issue = Some(issue.link());
+            false
+        }
+        kanban::issues::Claim::Taken(issue) => {
+            // A closed issue takes its To Do ticket with it at the next sync.
+            if issue.closed || !issue.labelled() {
+                ticket.error = Some(format!("Issue #{number} was closed on GitHub"));
+            } else {
+                ticket.remote = true;
+                ticket.stage = issue.stage();
+                ticket.title = issue.title.clone();
+                ticket.prompt = issue.body.clone();
+                ticket.issue = Some(issue.link());
+            }
+            true
+        }
+        kanban::issues::Claim::Unavailable(error) => {
+            tracing::warn!("Planning without claiming issue #{number}: {error:#}");
+            false
         }
     }
 }

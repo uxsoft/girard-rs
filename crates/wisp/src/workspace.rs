@@ -270,6 +270,7 @@ impl Workspace {
 
         subs.push(Self::start_wakeups(&wakeup_store, window, cx));
         Self::start_usage_checks(cx);
+        Self::start_issue_sync(cx);
         // Whatever the workspace notifies for may change the board's cards
         // and the deletion checks.
         subs.push(cx.observe_self(|this, _| this.revision += 1));
@@ -728,6 +729,7 @@ mod selection;
 mod sidebar;
 
 mod initialization;
+mod issue_sync;
 
 mod usage;
 

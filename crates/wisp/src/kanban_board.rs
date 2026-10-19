@@ -38,6 +38,8 @@ pub(super) struct CardPresentation {
     pub activity: ActivityPresentation,
     pub error: Option<String>,
     pub working: bool,
+    /// Another computer runs it: read-only here.
+    pub remote: bool,
     pub delete_blocked: Option<String>,
     pub move_blocked: Option<String>,
     pub actions: Vec<(CardAction, bool)>,
@@ -49,6 +51,8 @@ pub(super) struct BoardModel {
     pub name: String,
     pub repository: String,
     pub error: Option<String>,
+    /// The GitHub issue sync's status, and whether it failed.
+    pub sync: Option<(String, bool)>,
     pub columns: [Vec<Arc<CardPresentation>>; 5],
     /// The canvas is shown, for the header's toggle.
     pub canvas_open: bool,
@@ -68,6 +72,8 @@ impl BoardModel {
                 Some("This ticket changed while dragging".into())
             } else if self.error.is_some() {
                 Some("Repair the workflow metadata before moving tickets".into())
+            } else if card.remote {
+                card.move_blocked.clone()
             } else if card.working {
                 Some("Wait for the ticket operation to finish".into())
             } else if card.stage == stage {
@@ -549,7 +555,7 @@ impl Board {
             .absolute()
             .size_full(),
         );
-        if !card.working && self.model.error.is_none() {
+        if !card.working && !card.remote && self.model.error.is_none() {
             let board = cx.weak_entity();
             let drag = DragTicket {
                 project: self.model.project.clone(),
@@ -655,7 +661,20 @@ impl Render for Board {
                             .text_color(theme.muted_foreground)
                             .truncate()
                             .child(self.model.repository.clone()),
-                    ),
+                    )
+                    .when_some(self.model.sync.clone(), |d, (status, failed)| {
+                        d.child(
+                            div()
+                                .text_xs()
+                                .text_color(if failed {
+                                    theme.danger
+                                } else {
+                                    theme.muted_foreground
+                                })
+                                .truncate()
+                                .child(status),
+                        )
+                    }),
             )
             .child(
                 crate::design::button("board-settings")
@@ -900,6 +919,7 @@ mod tests {
             },
             error: None,
             working: false,
+            remote: false,
             delete_blocked: None,
             move_blocked: None,
             actions: vec![],
@@ -913,6 +933,7 @@ mod tests {
             name: "Test".into(),
             repository: "main".into(),
             error: None,
+            sync: None,
             columns: Default::default(),
             canvas_open: false,
         };
@@ -959,6 +980,20 @@ mod tests {
         assert!(model.drop_blocked(&drag, Stage::InProgress).is_some());
         model.columns[1].clear();
         assert!(model.drop_blocked(&drag, Stage::Planning).is_some());
+    }
+
+    #[::core::prelude::v1::test]
+    fn tickets_run_elsewhere_stay_put() {
+        let (mut model, drag) = model(Stage::Planning);
+        let card = Arc::make_mut(&mut model.columns[Stage::Planning.index()][0]);
+        card.remote = true;
+        card.move_blocked = Some("Started on another computer".into());
+        for stage in [Stage::Planning, Stage::InProgress] {
+            assert_eq!(
+                model.drop_blocked(&drag, stage).as_deref(),
+                Some("Started on another computer")
+            );
+        }
     }
 
     // A separate module: the glob import above shadows `#[test]`.

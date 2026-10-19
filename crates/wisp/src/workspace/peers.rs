@@ -347,6 +347,7 @@ fn rebase_targets<'a>(
         t.id != merged.id
             && t.project_id == merged.project_id
             && !t.deletion_pending
+            && !t.remote
             && matches!(t.stage, Stage::Planning | Stage::InProgress)
     })
 }
