@@ -1,0 +1,56 @@
+# Releases every push to master as the next patch version: bumps it with
+# scripts/release.sh, pushes the commit and tag, and starts release.yml on the
+# tag. Tags pushed with the workflow token don't trigger workflows, so the
+# release is dispatched instead; for the same reason the bump commit doesn't
+# start this workflow again.
+name: Bump
+
+on:
+  push:
+    branches: [master]
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: bump
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    # `mise run release x.y.z` pushes its own release commit.
+    if: "!startsWith(github.event.head_commit.message, 'Release v')"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: master
+          fetch-depth: 0
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: rust
+      - run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+      - id: bump
+        name: Bump, commit, tag and push
+        run: |
+          # Retry when a ticket merge lands on master at the same time.
+          for attempt in 1 2 3; do
+            git fetch origin master --tags
+            git reset --hard origin/master
+            scripts/release.sh
+            version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+            if git push --atomic origin master "v$version"; then
+              echo "version=$version" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            git tag -d "v$version"
+          done
+          echo "::error::Couldn't push the version bump"
+          exit 1
+      - name: Start the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run release.yml --ref "v${{ steps.bump.outputs.version }}"

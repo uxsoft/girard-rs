@@ -1,7 +1,8 @@
 # Builds the release files on a v* tag, publishes them as a GitHub Release,
 # and updates the Homebrew cask (uxsoft/homebrew-tap) and the AUR packages.
-# Run it by hand (workflow_dispatch) for a dry run: it builds and uploads the
-# files as workflow artifacts, and publishes nothing.
+# A tag push or a dispatch on a v* tag (bump.yml's, on every push to master)
+# publishes. Run it by hand on a branch for a dry run: it builds and uploads
+# the files as workflow artifacts, and publishes nothing.
 name: Release
 
 on:
