@@ -245,7 +245,8 @@ impl FakeUpstream {
                     (StatusCode::OK, Json(json!({"type":"message", "content":[]})))
                 }
             }
-        }));
+        }))
+        .layer(DefaultBodyLimit::disable());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let task = tokio::spawn(async move {
@@ -330,6 +331,42 @@ async fn in_flight_old_registration_cannot_poison_replacement() {
     pending.await.unwrap();
     send_temperature(&gateway.anthropic_base("provider"), &gateway.secret).await;
     assert_eq!(replacement.requests.lock().unwrap()[0]["temperature"], 0.7);
+}
+
+#[tokio::test]
+async fn large_requests_reach_the_upstream() {
+    // Well past axum's 2 MB default, as a long conversation gets.
+    let gateway = start().await.unwrap();
+    let upstream = FakeUpstream::start(false, false).await;
+    gateway.set_upstream("provider", upstream.clone());
+    let text = "x".repeat(5 * 1024 * 1024);
+    let response = reqwest::Client::new()
+        .post(format!(
+            "{}/v1/messages",
+            gateway.anthropic_base("provider")
+        ))
+        .header("x-api-key", &gateway.secret)
+        .json(&json!({
+            "model": "same-model",
+            "max_tokens": 16,
+            "messages": [{"role": "user", "content": text}],
+        }))
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "{}",
+        response.text().await.unwrap()
+    );
+    let requests = upstream.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0]["messages"][0]["content"].as_str().map(str::len),
+        Some(text.len())
+    );
 }
 
 #[test]
