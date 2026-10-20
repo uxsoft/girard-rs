@@ -11,6 +11,7 @@ mod automations;
 mod canvas;
 mod chat;
 mod clone_dialog;
+mod code_review;
 mod commands;
 mod context_panel;
 mod crash;
@@ -34,6 +35,7 @@ mod notifications;
 mod plan_text;
 mod provider_hub;
 mod question_card;
+mod review_card;
 mod runtime;
 mod search_tool;
 mod send_button;
@@ -284,6 +286,7 @@ fn main() {
             skills::init(cx);
             canvas::terminal::font::init(cx);
             notifications::init(cx);
+            code_review::init(cx);
 
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.bind_keys([

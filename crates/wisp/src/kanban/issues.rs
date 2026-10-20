@@ -8,11 +8,12 @@ use serde_json::Value;
 pub const LABEL: &str = "wisp";
 const STAGE_PREFIX: &str = "wisp:";
 /// Label names and colors Wisp creates.
-const LABELS: [(&str, &str); 5] = [
+const LABELS: [(&str, &str); 6] = [
     (LABEL, "e8590c"),
     ("wisp:todo", "ededed"),
     ("wisp:planning", "c5def5"),
     ("wisp:in-progress", "fbca04"),
+    ("wisp:code-review", "5319e7"),
     ("wisp:merge", "0e8a16"),
 ];
 
@@ -22,6 +23,7 @@ pub fn stage_label(stage: Stage) -> Option<&'static str> {
         Stage::Todo => "wisp:todo",
         Stage::Planning => "wisp:planning",
         Stage::InProgress => "wisp:in-progress",
+        Stage::CodeReview => "wisp:code-review",
         Stage::Merge => "wisp:merge",
         Stage::Done => return None,
     })
@@ -300,6 +302,10 @@ mod tests {
         assert_eq!(
             stage_of(&labels(&["wisp:merge", "wisp:todo"])),
             Stage::Merge
+        );
+        assert_eq!(
+            stage_of(&labels(&["wisp:in-progress", "wisp:code-review"])),
+            Stage::CodeReview
         );
         for stage in Stage::ALL {
             if let Some(label) = stage_label(stage) {
