@@ -1,20 +1,34 @@
 //! Board presentation order is independent of tickets rewritten by workflow tasks.
 use super::{Stage, Ticket};
 use crate::store;
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+
+/// Version 2 added the Code Review column.
+const VERSION: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoardOrder {
     version: u32,
+    columns: [Vec<String>; 6],
+}
+
+/// Version 1 had no Code Review column.
+#[derive(Deserialize)]
+struct V1 {
     columns: [Vec<String>; 5],
+}
+
+#[derive(Deserialize)]
+struct Version {
+    version: u32,
 }
 
 impl Default for BoardOrder {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: VERSION,
             columns: Default::default(),
         }
     }
@@ -26,15 +40,18 @@ impl BoardOrder {
             .join("board-order")
             .join(format!("{project}.json"));
         match std::fs::read(path) {
-            Ok(bytes) => {
-                let order: Self = serde_json::from_slice(&bytes)?;
-                ensure!(
-                    order.version == 1,
-                    "Unsupported board order version {}",
-                    order.version
-                );
-                Ok(order)
-            }
+            Ok(bytes) => match serde_json::from_slice::<Version>(&bytes)?.version {
+                1 => {
+                    let [todo, planning, progress, merge, done] =
+                        serde_json::from_slice::<V1>(&bytes)?.columns;
+                    Ok(Self {
+                        version: VERSION,
+                        columns: [todo, planning, progress, Vec::new(), merge, done],
+                    })
+                }
+                VERSION => Ok(serde_json::from_slice(&bytes)?),
+                version => bail!("Unsupported board order version {version}"),
+            },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(error.into()),
         }
@@ -146,8 +163,25 @@ mod tests {
         order.reconcile(&project.id, &tickets);
         assert_eq!(order.column(Stage::Todo), ["c", "a", "b"]);
         assert!(order.column(Stage::Planning).is_empty());
-        order.version = 2;
+        order.version = 3;
         order.save(&project.id).unwrap();
         assert!(BoardOrder::load(&project.id).is_err());
+    }
+
+    #[test]
+    fn version_one_gains_an_empty_code_review_column() {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().into());
+        store::write_atomic(
+            &store::data_dir().join("board-order").join("p.json"),
+            br#"{"version":1,"columns":[["a"],["b"],["c"],["d"],["e"]]}"#,
+        )
+        .unwrap();
+        let order = BoardOrder::load("p").unwrap();
+        assert_eq!(order.version, 2);
+        assert_eq!(order.column(Stage::InProgress), ["c"]);
+        assert!(order.column(Stage::CodeReview).is_empty());
+        assert_eq!(order.column(Stage::Merge), ["d"]);
+        assert_eq!(order.column(Stage::Done), ["e"]);
     }
 }

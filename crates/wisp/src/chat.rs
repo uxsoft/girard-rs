@@ -357,6 +357,11 @@ pub fn render_item(
             presentation: Some(ChatPresentation::MergeInstructions),
             ..
         } => merge_message(session, ix, text, ChatPresentation::MergeInstructions, cx),
+        ChatItem::User {
+            text,
+            presentation: Some(ChatPresentation::ReviewFindings),
+            ..
+        } => merge_message(session, ix, text, ChatPresentation::ReviewFindings, cx),
         ChatItem::Assistant {
             text,
             presentation: Some(ChatPresentation::MergeReady),
@@ -674,6 +679,16 @@ pub fn render_item(
             window
                 .use_keyed_state(key, cx, |window, cx| {
                     QuestionCard::new(session, ix, &input, window, cx)
+                })
+                .into_any_element()
+        }
+
+        ChatItem::ReviewFindings { .. } => {
+            let session = session.clone();
+            let key = SharedString::from(format!("review-{sid}-{ix}"));
+            window
+                .use_keyed_state(key, cx, |window, cx| {
+                    crate::review_card::ReviewCard::new(session, ix, window, cx)
                 })
                 .into_any_element()
         }

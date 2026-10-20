@@ -36,7 +36,9 @@ impl Workspace {
             .iter()
             .filter(|s| {
                 let r = &s.read(cx).record;
-                r.project_id.as_deref() == Some(project_id) && r.automation_id.is_none()
+                r.project_id.as_deref() == Some(project_id)
+                    && r.automation_id.is_none()
+                    && r.review_of.is_none()
             })
             .cloned()
             .collect();

@@ -37,7 +37,7 @@ impl Workspace {
             );
             return;
         }
-        if ticket.stage.next() != Some(destination) {
+        if !ticket.stage.can_move_to(destination) {
             return;
         }
         self.workflow.pending_board_moves.insert(

@@ -282,6 +282,7 @@ impl Workspace {
                 self.open_board(&ticket.project_id, cx);
             }
         }
+        self.discard_review_session(ticket, cx);
         self.workflow.merge_assisting.remove(&ticket.id);
         self.workflow.background_tickets.remove(&ticket.id);
         if self.settings.active_session.as_deref() == Some(&ticket.session_id) {

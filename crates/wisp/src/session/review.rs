@@ -1,0 +1,113 @@
+//! The checklist of code review findings a ticket session shows, which the
+//! user edits before the chosen findings go to the ticket's agent.
+use super::*;
+use crate::store::ReviewItem;
+
+impl Session {
+    /// Adds a reviewer's findings for the user to choose from. With none,
+    /// there is nothing to decide.
+    pub fn add_review_findings(
+        &mut self,
+        reviewer: String,
+        findings: Vec<ReviewItem>,
+        cx: &mut Context<Self>,
+    ) {
+        let decision = if findings.is_empty() {
+            Decision::Denied
+        } else {
+            Decision::Pending
+        };
+        self.record.items.push(ChatItem::ReviewFindings {
+            reviewer,
+            findings,
+            decision,
+        });
+        self.record.updated_at = Utc::now();
+        self.save();
+        self.changed(cx);
+    }
+
+    /// Edits the findings of pending checklist `ix`; false once decided.
+    pub fn edit_review(
+        &mut self,
+        ix: usize,
+        edit: impl FnOnce(&mut Vec<ReviewItem>),
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(ChatItem::ReviewFindings {
+            findings,
+            decision: Decision::Pending,
+            ..
+        }) = self.record.items.get_mut(ix)
+        else {
+            return false;
+        };
+        edit(findings);
+        self.touch(ix);
+        self.save();
+        self.changed(cx);
+        true
+    }
+
+    /// Asks the workspace to send the checked findings of checklist `ix`,
+    /// or to dismiss them.
+    pub fn decide_review(&mut self, ix: usize, send: bool, cx: &mut Context<Self>) {
+        if matches!(
+            self.record.items.get(ix),
+            Some(ChatItem::ReviewFindings {
+                decision: Decision::Pending,
+                ..
+            })
+        ) {
+            cx.emit(SessionEvent::ReviewDecided { item: ix, send });
+        }
+    }
+
+    /// Records that checklist `ix` was sent (`Allowed`) or dismissed (`Denied`).
+    pub fn settle_review(&mut self, ix: usize, decision: Decision, cx: &mut Context<Self>) {
+        if let Some(ChatItem::ReviewFindings { decision: d, .. }) = self.record.items.get_mut(ix) {
+            *d = decision;
+            self.touch(ix);
+            self.save();
+            self.changed(cx);
+        }
+    }
+
+    /// The checklist still waiting for the user, if any.
+    pub fn pending_review(&self) -> Option<usize> {
+        self.record.items.iter().rposition(|item| {
+            matches!(
+                item,
+                ChatItem::ReviewFindings {
+                    decision: Decision::Pending,
+                    ..
+                }
+            )
+        })
+    }
+
+    /// The checked findings of checklist `ix`, and who reviewed.
+    pub fn checked_findings(&self, ix: usize) -> Option<(String, Vec<String>)> {
+        match self.record.items.get(ix) {
+            Some(ChatItem::ReviewFindings {
+                reviewer, findings, ..
+            }) => Some((
+                reviewer.clone(),
+                findings
+                    .iter()
+                    .filter(|f| f.checked && !f.text.trim().is_empty())
+                    .map(|f| f.text.clone())
+                    .collect(),
+            )),
+            _ => None,
+        }
+    }
+
+    /// The reviewer's last reply, where its findings are.
+    pub fn last_reply(&self) -> Option<&str> {
+        self.record.items.iter().rev().find_map(|item| match item {
+            ChatItem::Assistant { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+    }
+}

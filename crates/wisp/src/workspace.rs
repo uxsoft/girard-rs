@@ -478,6 +478,9 @@ impl Workspace {
                         }
                     }
                     SessionEvent::TurnFinished => {
+                        if session.read(cx).record.review_of.is_some() {
+                            this.review_turn_finished(session, window, cx);
+                        }
                         this.ticket_turn_finished(session, window, cx);
                         // Repository sync waits until the assistant has been idle a while.
                         if let Some(id) = session.read(cx).record.assistant_id.clone() {
@@ -509,6 +512,10 @@ impl Workspace {
                         values,
                     } => this.mcp_decided(request_id, *allow, values.clone(), cx),
                     SessionEvent::McpSignIn { server } => this.notice_sign_in(session, server, cx),
+                    SessionEvent::ReviewDecided { item, send } => {
+                        this.review_decided(session, *item, *send, window, cx)
+                    }
+                    SessionEvent::OpenReview => this.open_review(session, window, cx),
                     SessionEvent::SendQueued => match this.spawn_context(session, cx) {
                         Ok(ctx) => {
                             this.mark_assistant_busy(session, true, cx);

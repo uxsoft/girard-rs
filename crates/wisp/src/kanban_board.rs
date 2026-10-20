@@ -13,6 +13,8 @@ pub(super) enum CardAction {
     RetryMerge,
     ResumePlanning,
     ResumeImplementation,
+    OpenReview,
+    RetryReview,
 }
 
 impl CardAction {
@@ -25,6 +27,8 @@ impl CardAction {
             Self::RetryMerge => "Retry merge".into(),
             Self::ResumePlanning => "Resume planning".into(),
             Self::ResumeImplementation => "Resume implementation".into(),
+            Self::OpenReview => "Open review".into(),
+            Self::RetryReview => "Retry review".into(),
         }
     }
 }
@@ -42,7 +46,12 @@ pub(super) struct CardPresentation {
     /// Another computer runs it: read-only here.
     pub remote: bool,
     pub delete_blocked: Option<String>,
+    /// Why it can't move to the next stage.
     pub move_blocked: Option<String>,
+    /// Why In Progress can't skip Code Review and move to Merging.
+    pub skip_blocked: Option<String>,
+    /// Why Retry review can't run.
+    pub review_blocked: Option<String>,
     pub retry_blocked: Option<String>,
     pub actions: Vec<(CardAction, bool)>,
     /// Flagged to come back to.
@@ -61,9 +70,20 @@ pub(super) struct BoardModel {
     pub settings_blocked: Option<String>,
     pub error: Option<String>,
     pub sync: SyncPresentation,
-    pub columns: [Vec<Arc<CardPresentation>>; 5],
+    pub columns: [Vec<Arc<CardPresentation>>; 6],
     /// The canvas is shown, for the header's toggle.
     pub canvas_open: bool,
+}
+
+impl CardPresentation {
+    /// Why the ticket can't move to `stage`, one it may move to.
+    fn blocked_to(&self, stage: Stage) -> Option<String> {
+        if self.stage.next() == Some(stage) {
+            self.move_blocked.clone()
+        } else {
+            self.skip_blocked.clone()
+        }
+    }
 }
 
 impl BoardModel {
@@ -86,10 +106,10 @@ impl BoardModel {
                 Some("Wait for the ticket operation to finish".into())
             } else if card.stage == stage {
                 None
-            } else if card.stage.next() != Some(stage) {
+            } else if !card.stage.can_move_to(stage) {
                 Some("Move tickets to the next workflow stage".into())
             } else {
-                card.move_blocked.clone()
+                card.blocked_to(stage)
             }
         } else {
             Some("This ticket is no longer on the board".into())
@@ -221,12 +241,24 @@ fn card_surface(
             }
             .label(action.label());
         }
-        if let CardAction::Move(_) = action {
+        if let CardAction::Move(stage) = action {
+            button = button.tooltip(card.blocked_to(stage).unwrap_or_else(|| {
+                if card.stage.next() == Some(stage) {
+                    "Move ticket to the next stage".into()
+                } else {
+                    "Skip code review and merge".into()
+                }
+            }));
+        }
+        if let CardAction::RetryReview = action {
             button = button.tooltip(
-                card.move_blocked
+                card.review_blocked
                     .clone()
-                    .unwrap_or_else(|| "Move ticket to the next stage".into()),
+                    .unwrap_or_else(|| "Review the ticket's changes again".into()),
             );
+        }
+        if let CardAction::OpenReview = action {
+            button = button.tooltip("Open the reviewer's conversation");
         }
         if let CardAction::RetryMerge = action {
             button = button.tooltip(
@@ -241,7 +273,10 @@ fn card_surface(
                 workspace
                     .update(cx, |workspace, cx| {
                         // Stage moves stay on the board; other actions open the chat.
-                        if matches!(action, CardAction::Move(_) | CardAction::Prepare) {
+                        if matches!(
+                            action,
+                            CardAction::Move(_) | CardAction::Prepare | CardAction::RetryReview
+                        ) {
                             workspace.workflow.background_tickets.insert(id.clone());
                         } else {
                             workspace.workflow.background_tickets.remove(&id);
@@ -260,6 +295,8 @@ fn card_surface(
                             CardAction::ResumePlanning | CardAction::ResumeImplementation => {
                                 workspace.resume_ticket(&id, window, cx)
                             }
+                            CardAction::OpenReview => workspace.open_ticket_review(&id, window, cx),
+                            CardAction::RetryReview => workspace.start_review(&id, window, cx),
                         }
                     })
                     .ok();
@@ -291,10 +328,10 @@ struct DropTarget {
 pub(crate) struct Board {
     model: BoardModel,
     workspace: WeakEntity<Workspace>,
-    lists: [ListState; 5],
+    lists: [ListState; 6],
     focus: HashMap<String, FocusHandle>,
-    column_bounds: [Rc<Cell<Bounds<Pixels>>>; 5],
-    list_bounds: [Rc<Cell<Bounds<Pixels>>>; 5],
+    column_bounds: [Rc<Cell<Bounds<Pixels>>>; 6],
+    list_bounds: [Rc<Cell<Bounds<Pixels>>>; 6],
     scroll: ScrollHandle,
     target: Option<DropTarget>,
     drag: Option<DragTicket>,
@@ -523,7 +560,7 @@ impl Board {
     }
 
     #[cfg(test)]
-    pub(super) fn test_scroll_position(&self) -> (Point<Pixels>, [(usize, Pixels); 5]) {
+    pub(super) fn test_scroll_position(&self) -> (Point<Pixels>, [(usize, Pixels); 6]) {
         (
             self.scroll.offset(),
             std::array::from_fn(|index| {
@@ -1186,6 +1223,8 @@ mod tests {
             remote: false,
             delete_blocked: None,
             move_blocked: None,
+            skip_blocked: None,
+            review_blocked: None,
             retry_blocked: None,
             actions: vec![],
             flagged: false,
@@ -1223,10 +1262,27 @@ mod tests {
             for destination in Stage::ALL {
                 assert_eq!(
                     model.drop_blocked(&drag, destination).is_none(),
-                    source == destination || source.next() == Some(destination)
+                    source == destination || source.can_move_to(destination)
                 );
             }
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn in_progress_may_skip_code_review_unless_blocked() {
+        let (mut model, drag) = model(Stage::InProgress);
+        assert!(model.drop_blocked(&drag, Stage::CodeReview).is_none());
+        assert!(model.drop_blocked(&drag, Stage::Merge).is_none());
+        let card = Arc::make_mut(&mut model.columns[Stage::InProgress.index()][0]);
+        card.move_blocked = Some("Choose a code review model".into());
+        assert!(model.drop_blocked(&drag, Stage::CodeReview).is_some());
+        assert!(model.drop_blocked(&drag, Stage::Merge).is_none());
+        let card = Arc::make_mut(&mut model.columns[Stage::InProgress.index()][0]);
+        card.skip_blocked = Some("Wait for other merges".into());
+        assert!(model.drop_blocked(&drag, Stage::Merge).is_some());
+        let (model, drag) = self::model(Stage::CodeReview);
+        assert!(model.drop_blocked(&drag, Stage::InProgress).is_some());
+        assert!(model.drop_blocked(&drag, Stage::Merge).is_none());
     }
 
     #[::core::prelude::v1::test]

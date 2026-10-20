@@ -89,6 +89,10 @@ pub fn delete_ticket(project: &ProjectRecord, ticket: &Ticket) -> Result<()> {
             .context("Deleting ticket branch")?;
     }
     store::delete_session(&ticket.session_id).context("Deleting ticket session")?;
+    if let Some(review) = &ticket.review {
+        uuid::Uuid::parse_str(&review.session_id).context("Invalid reviewer session ID")?;
+        store::delete_session(&review.session_id).context("Deleting reviewer session")?;
+    }
     if let Some(link) = issue_to_close(project, ticket) {
         super::issues::close_deleted(project, link.number)
             .with_context(|| format!("Closing issue #{}", link.number))?;

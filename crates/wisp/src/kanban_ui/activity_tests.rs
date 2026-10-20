@@ -1,6 +1,8 @@
-use super::{ActivitySignals, TicketActivity, resolve_activity, retry_merge_block_reason};
+use super::{
+    ActivitySignals, TicketActivity, resolve_activity, retry_merge_block_reason, review_activity,
+};
 use crate::{
-    kanban::Stage,
+    kanban::{Review, ReviewStatus, Stage, Ticket},
     session::Session,
     store::{self, AgentSetup, ProjectRecord, SessionRecord},
 };
@@ -101,7 +103,12 @@ fn ticket_activity_readiness_and_precedence() {
 #[test]
 fn ticket_activity_blockers_and_merge_readiness() {
     use TicketActivity::*;
-    for stage in [Stage::Planning, Stage::InProgress, Stage::Merge] {
+    for stage in [
+        Stage::Planning,
+        Stage::InProgress,
+        Stage::CodeReview,
+        Stage::Merge,
+    ] {
         let mut s = ActivitySignals {
             session_present: true,
             plan_ready: true,
@@ -158,4 +165,56 @@ fn retry_merge_blocked_while_merge_runs(cx: &mut TestAppContext) {
         s.record.items.clear();
         assert_eq!(retry_merge_block_reason(false, Some(s), false), None);
     });
+}
+
+#[gpui_kit::test]
+fn code_review_badges_follow_the_review(cx: &mut TestAppContext) {
+    use TicketActivity::*;
+    use store::{ChatItem, Decision};
+    let project = ProjectRecord::new("Preview".into(), "/tmp".into());
+    let mut ticket = Ticket::new(&project, "T".into(), "P".into(), AgentSetup::default());
+    ticket.stage = Stage::CodeReview;
+    let reviewer =
+        cx.new(|cx| Session::new(SessionRecord::new(&project, AgentSetup::default()), cx));
+    // Without a review yet, the ticket's own session decides.
+    assert!(review_activity(&ticket, None, false).is_none());
+    ticket.review = Some(Review::running("reviewer".into()));
+    let activity = |ticket: &Ticket, cx: &mut TestAppContext| {
+        reviewer.read_with(cx, |s, _| {
+            review_activity(ticket, Some(s), false).map(|p| p.activity)
+        })
+    };
+    // Collecting the changes, then the reviewer's turn.
+    assert_eq!(
+        review_activity(&ticket, None, true).map(|p| p.activity),
+        Some(Working)
+    );
+    reviewer.update(cx, |s, _| s.queue.push("Review".into()));
+    assert_eq!(activity(&ticket, cx), Some(Working));
+    reviewer.update(cx, |s, _| s.queue.clear());
+    // An idle reviewer without findings stopped; it can be retried.
+    assert_eq!(activity(&ticket, cx), Some(Error));
+    reviewer.update(cx, |s, _| {
+        s.record.items.push(ChatItem::Permission {
+            request_id: "permission".into(),
+            tool_name: "shell".into(),
+            input: serde_json::json!({}),
+            reason: None,
+            suggestions: serde_json::json!([]),
+            decision: Decision::Pending,
+        })
+    });
+    assert_eq!(activity(&ticket, cx), Some(Waiting));
+    let set = |ticket: &mut Ticket, status| ticket.review.as_mut().unwrap().status = status;
+    set(&mut ticket, ReviewStatus::Findings);
+    assert_eq!(activity(&ticket, cx), Some(Waiting));
+    set(&mut ticket, ReviewStatus::Failed);
+    assert_eq!(activity(&ticket, cx), Some(Error));
+    for settled in [ReviewStatus::Sent, ReviewStatus::Dismissed] {
+        set(&mut ticket, settled);
+        assert_eq!(activity(&ticket, cx), None);
+    }
+    ticket.stage = Stage::Merge;
+    set(&mut ticket, ReviewStatus::Running);
+    assert_eq!(activity(&ticket, cx), None);
 }
