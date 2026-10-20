@@ -8,7 +8,6 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
     menu::{DropdownMenu as _, PopupMenuItem},
-    switch::Switch,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -348,7 +347,7 @@ automation's chat."
                 h_flex()
                     .gap_2()
                     .child(
-                        Switch::new("automation-enabled")
+                        crate::design::switch("automation-enabled")
                             .checked(self.enabled)
                             .small()
                             .on_click(cx.listener(|this, checked: &bool, _, cx| {

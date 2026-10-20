@@ -770,7 +770,7 @@ impl Board {
                 v_flex()
                     .gap_2()
                     .child(
-                        gpui_kit::component::switch::Switch::new("sync-issues")
+                        crate::design::switch("sync-issues")
                             .label("Sync tickets with GitHub issues")
                             .checked(draft.get())
                             .on_click({
