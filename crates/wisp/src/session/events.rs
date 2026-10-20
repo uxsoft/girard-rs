@@ -125,7 +125,21 @@ impl Session {
             self.record.setup.harness.id()
         );
         self.got_init = true;
+        let conversation = (self.record.setup.harness, session_id.clone());
+        if !self.record.conversations.contains(&conversation) {
+            // Older sessions remember only the conversation they resume.
+            if self.record.conversations.is_empty()
+                && let Some(previous) = self.record.harness_session_id.clone()
+                && previous != session_id
+            {
+                self.record
+                    .conversations
+                    .push((self.record.setup.harness, previous));
+            }
+            self.record.conversations.push(conversation);
+        }
         self.record.harness_session_id = Some(session_id);
+        self.init_model = Some(model.clone()).filter(|m| !m.is_empty());
         let harness = harnesses::get(self.record.setup.harness);
         let requested = harness.normalize_mode(&self.record.setup.mode);
         let known = harness.modes().iter().any(|m| m.id == permission_mode);
@@ -467,6 +481,11 @@ in again; the session restarts to load it."
                 output_tokens: info.usage.output_tokens,
                 cached_tokens: info.usage.cache_read_input_tokens,
                 at: Some(chrono::Utc::now()),
+                model: self
+                    .init_model
+                    .clone()
+                    .or_else(|| self.record.setup.model.clone()),
+                harness: Some(self.record.setup.harness),
             });
         }
         self.recover(&info, error_notice);
@@ -477,6 +496,7 @@ in again; the session restarts to load it."
             self.restart();
         }
         self.save();
+        self.refresh_usage(cx);
         self.changed(cx);
     }
 

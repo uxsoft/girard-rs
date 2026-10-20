@@ -92,6 +92,11 @@ pub(super) fn restore() -> Restored {
     {
         workflow_error = Some(format!("Kanban migration failed: {error:#}"));
     }
+    // Tickets keep their sessions' token use, including that of the
+    // sessions dropped below.
+    if workflow_error.is_none() {
+        crate::workspace::kanban_ui::usage::carry_usage(&mut tickets, &records);
+    }
     // Finished tickets keep only their card; drop chats left by older versions.
     records.retain(|r| {
         let done = tickets

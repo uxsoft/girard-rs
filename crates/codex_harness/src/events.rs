@@ -67,17 +67,27 @@ impl Driver {
                 }
             }
             "thread/tokenUsage/updated" => {
+                // The turn's usage grows by what the thread total grew by;
+                // the first update of a turn has only `last` to go on.
                 let t = &params["tokenUsage"]["last"];
-                let cached = t["cachedInputTokens"].as_u64().unwrap_or(0);
-                self.usage = Usage {
-                    input_tokens: t["inputTokens"]
-                        .as_u64()
-                        .unwrap_or(0)
-                        .saturating_sub(cached),
-                    output_tokens: t["outputTokens"].as_u64().unwrap_or(0),
-                    cache_read_input_tokens: cached,
-                    cache_creation_input_tokens: 0,
+                let last = split_usage(t);
+                let thread = &params["tokenUsage"]["total"];
+                let total = (!thread.is_null()).then(|| split_usage(thread));
+                let grown = match (&self.usage_total, &total) {
+                    (Some(prev), Some(total)) => Usage {
+                        input_tokens: total.input_tokens.saturating_sub(prev.input_tokens),
+                        output_tokens: total.output_tokens.saturating_sub(prev.output_tokens),
+                        cache_read_input_tokens: total
+                            .cache_read_input_tokens
+                            .saturating_sub(prev.cache_read_input_tokens),
+                        cache_creation_input_tokens: 0,
+                    },
+                    _ => last,
                 };
+                self.usage_total = total;
+                self.usage.input_tokens += grown.input_tokens;
+                self.usage.output_tokens += grown.output_tokens;
+                self.usage.cache_read_input_tokens += grown.cache_read_input_tokens;
                 // The thread total grows by what each response produced;
                 // the first update of a turn has only `last` to go on.
                 let output = t["outputTokens"].as_u64().unwrap_or(0);
@@ -280,6 +290,20 @@ impl Driver {
 
 /// The context window from `thread/tokenUsage/updated`: the latest request's
 /// size against the model's window.
+/// A `tokenUsage` breakdown; OpenAI counts cached input within input.
+fn split_usage(t: &Value) -> Usage {
+    let cached = t["cachedInputTokens"].as_u64().unwrap_or(0);
+    Usage {
+        input_tokens: t["inputTokens"]
+            .as_u64()
+            .unwrap_or(0)
+            .saturating_sub(cached),
+        output_tokens: t["outputTokens"].as_u64().unwrap_or(0),
+        cache_read_input_tokens: cached,
+        cache_creation_input_tokens: 0,
+    }
+}
+
 pub(super) fn context_usage(token_usage: &Value) -> Option<agent_core::ContextUsage> {
     let last = &token_usage["last"];
     let used = last["totalTokens"].as_u64().or_else(|| {

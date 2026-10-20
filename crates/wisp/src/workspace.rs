@@ -292,6 +292,7 @@ impl Workspace {
         subs.push(Self::start_wakeups(&wakeup_store, window, cx));
         subs.push(cx.observe(&automation_store, |_, _, cx| cx.notify()));
         Self::start_usage_checks(cx);
+        Self::start_price_loading(cx);
         Self::start_issue_sync(cx);
         // Whatever the workspace notifies for may change the board's cards
         // and the deletion checks.
@@ -516,6 +517,7 @@ impl Workspace {
                         this.review_decided(session, *item, *send, window, cx)
                     }
                     SessionEvent::OpenReview => this.open_review(session, window, cx),
+                    SessionEvent::UsageChanged => this.session_usage_changed(session, cx),
                     SessionEvent::SendQueued => match this.spawn_context(session, cx) {
                         Ok(ctx) => {
                             this.mark_assistant_busy(session, true, cx);
