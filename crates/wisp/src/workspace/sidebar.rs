@@ -1,3 +1,4 @@
+use super::flags;
 use super::*;
 
 /// What the sidebar shows for an assistant, in the full list and on the rail.
@@ -12,6 +13,7 @@ struct AssistantRow {
     detail: String,
     /// When the next wake-up call is, as tooltips show it.
     wakeup: Option<String>,
+    flagged: bool,
 }
 
 /// What the sidebar shows for an automation, in the full list and on the rail.
@@ -23,6 +25,7 @@ struct AutomationRow {
     status: Status,
     /// When it runs next; `None` while paused.
     next_run: Option<chrono::DateTime<chrono::Utc>>,
+    flagged: bool,
 }
 
 impl AutomationRow {
@@ -242,6 +245,9 @@ impl Workspace {
                         .or_else(|| snapshot.and_then(|s| s.icon_error.clone()))
                         .unwrap_or_else(|| e.sync_status.clone()),
                     wakeup: self.next_wakeup_label(&e.record.session_id, cx),
+                    flagged: session
+                        .as_ref()
+                        .is_some_and(|s| self.session_flagged(s.read(cx))),
                     session,
                 }
             })
@@ -267,6 +273,9 @@ impl Workspace {
                         .map(|s| s.read(cx).status())
                         .unwrap_or(Status::Idle),
                     next_run: a.next_run_at.filter(|_| a.enabled),
+                    flagged: session
+                        .as_ref()
+                        .is_some_and(|s| self.session_flagged(s.read(cx))),
                     session,
                 }
             })
@@ -467,9 +476,20 @@ impl Workspace {
             has_error,
             detail,
             wakeup: _,
+            flagged,
         } in entries
         {
             let settings_id = id.clone();
+            let menu = {
+                let id = id.clone();
+                self.settings_row_menu(
+                    session.as_ref(),
+                    "Assistant settings…",
+                    move |this, window, cx| this.open_assistant_settings(id.clone(), window, cx),
+                    cx,
+                )
+            };
+            let flag = flagged.then(|| flags::flag_mark(format!("flag-assistant-{id}"), cx));
             let assistant_tooltip = format!("{name} · {detail}");
             let wakeups = session
                 .as_ref()
@@ -494,6 +514,7 @@ impl Workspace {
                     })
                     .child(assistant_icon(icon))
                     .child(div().flex_1().min_w_0().text_sm().truncate().child(name))
+                    .children(flag)
                     .child(h_flex().w(px(44.)).flex_shrink_0().justify_end().map(|d| {
                         if has_error {
                             d.child(status_mark(Status::Error, cx))
@@ -519,7 +540,8 @@ impl Workspace {
                         if let Some(session) = &session {
                             this.activate(session.clone(), window, cx);
                         }
-                    })),
+                    }))
+                    .context_menu(menu),
             );
         }
         list = list.child(
@@ -1008,8 +1030,19 @@ impl Workspace {
             active,
             status,
             next_run,
+            flagged,
         } = row;
         let settings_id = id.clone();
+        let menu = {
+            let id = id.clone();
+            self.settings_row_menu(
+                session.as_ref(),
+                "Automation settings…",
+                move |this, window, cx| this.open_automation_dialog(Some(id.clone()), window, cx),
+                cx,
+            )
+        };
+        let flag = flagged.then(|| flags::flag_mark(format!("flag-automation-{id}"), cx));
         h_flex()
             .id(SharedString::from(format!("automation-{id}")))
             .h(px(design::CONTROL))
@@ -1039,6 +1072,7 @@ impl Workspace {
                     ),
             )
             .child(div().flex_1().min_w_0().text_sm().truncate().child(name))
+            .children(flag)
             .child(
                 h_flex()
                     .min_w(px(44.))
@@ -1075,6 +1109,7 @@ impl Workspace {
                     this.activate(session.clone(), window, cx);
                 }
             }))
+            .context_menu(menu)
             .into_any_element()
     }
 
@@ -1148,7 +1183,11 @@ impl Workspace {
         let needs_input = status == Status::NeedsInput;
         let id = s.id().to_string();
         let wakeups = self.wakeup_indicator(&id, cx);
+        let menu = self.session_menu(session, delete_reason, cx);
         let s = session.read(cx);
+        let flag = self
+            .session_flagged(s)
+            .then(|| flags::flag_mark(format!("flag-{id}"), cx));
         let title = s.record.title.clone();
         let age = ago(s.record.updated_at);
         let key = session.entity_id().as_u64();
@@ -1198,6 +1237,7 @@ impl Workspace {
                     .overflow_hidden()
                     .child(title),
             )
+            .children(flag)
             .children(wakeups)
             // Swap the age for a delete button on hover. Toggle visibility, not
             // display: GPUI resolves hover styles only at paint time, so a
@@ -1263,7 +1303,76 @@ impl Workspace {
                 let session = session.clone();
                 move |this, _, window, cx| this.activate(session.clone(), window, cx)
             }))
+            .context_menu(menu)
             .into_any_element()
+    }
+
+    /// A project session's context menu: Flag or Unflag, then Delete for
+    /// all but the Orchestrator, disabled for `delete_reason`.
+    fn session_menu(
+        &self,
+        session: &Entity<Session>,
+        delete_reason: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let (flagged, toggle) = self.session_flag_toggle(session, cx);
+        let s = session.read(cx);
+        let delete = (!self.session_is_orchestrator(s)).then_some(if s.record.ticket.is_some() {
+            "Delete ticket and session…"
+        } else {
+            "Delete session…"
+        });
+        let this = cx.entity().downgrade();
+        let session = session.clone();
+        move |menu, _, _| {
+            let menu = menu.item(flags::flag_menu_item(flagged, toggle.clone()));
+            let Some(label) = delete else {
+                return menu;
+            };
+            let (this, session) = (this.clone(), session.clone());
+            menu.separator().item(
+                PopupMenuItem::new(label)
+                    .icon(Icon::new(gpui_kit::assets::IconName::Trash))
+                    .disabled(delete_reason.is_some())
+                    .on_click(move |_, window, cx| {
+                        this.update(cx, |this, cx| {
+                            this.delete_session(session.clone(), window, cx)
+                        })
+                        .ok();
+                    }),
+            )
+        }
+    }
+
+    /// An assistant's or automation's context menu: Flag or Unflag while it
+    /// has a session, then `settings_label`, which opens its settings.
+    fn settings_row_menu(
+        &self,
+        session: Option<&Entity<Session>>,
+        settings_label: &'static str,
+        open_settings: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let flag = session.map(|session| self.session_flag_toggle(session, cx));
+        let this = cx.entity().downgrade();
+        let open_settings = std::rc::Rc::new(open_settings);
+        move |menu, _, _| {
+            let menu = match &flag {
+                Some((flagged, toggle)) => menu
+                    .item(flags::flag_menu_item(*flagged, toggle.clone()))
+                    .separator(),
+                None => menu,
+            };
+            let (this, open_settings) = (this.clone(), open_settings.clone());
+            menu.item(
+                PopupMenuItem::new(settings_label)
+                    .icon(IconName::Settings)
+                    .on_click(move |_, window, cx| {
+                        this.update(cx, |this, cx| open_settings(this, window, cx))
+                            .ok();
+                    }),
+            )
+        }
     }
 }
 

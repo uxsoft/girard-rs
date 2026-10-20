@@ -222,8 +222,15 @@ impl Workspace {
         ticket
     }
 
-    pub(in crate::workspace) fn replace_ticket(&mut self, ticket: Ticket) {
+    /// Puts `ticket` on the board, keeping the board's flag: copies taken
+    /// before an await don't know of flags set since.
+    pub(in crate::workspace) fn replace_ticket(&mut self, mut ticket: Ticket) {
         if let Some(t) = self.ticket_mut(&ticket.id) {
+            if super::flags::keep_flag(t, &mut ticket)
+                && let Err(error) = ticket.save()
+            {
+                tracing::warn!("Cannot save ticket {}'s flag: {error:#}", ticket.id);
+            }
             *t = ticket;
         }
     }
@@ -392,6 +399,7 @@ impl Workspace {
                         move_blocked: Some(REMOTE_TICKET.into()),
                         retry_blocked: None,
                         actions,
+                        flagged: ticket.flagged,
                     }),
                 );
                 continue;
@@ -475,6 +483,7 @@ impl Workspace {
                     move_blocked,
                     retry_blocked: retry_blocked.map(Into::into),
                     actions,
+                    flagged: ticket.flagged,
                 }),
             );
         }
