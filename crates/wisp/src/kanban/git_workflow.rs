@@ -307,3 +307,24 @@ fn cleanup(project: &ProjectRecord, ticket: &mut Ticket, path: &Path) -> Result<
     checkpoint(ticket, MergeStep::Complete)?;
     Ok(())
 }
+/// Where the ticket's changes fork from its target branch, fetched first when
+/// possible, otherwise the commit the ticket started from.
+pub fn merge_base(project: &ProjectRecord, ticket: &Ticket) -> Result<String> {
+    let path = &ticket.worktree;
+    let fetched = ticket
+        .target
+        .clone()
+        .map(Ok)
+        .unwrap_or_else(|| target(project))
+        .ok()
+        .and_then(|branch| {
+            with_account_repair(&project.path, &project.remote, || {
+                git(path, &["fetch", &project.remote, &branch])
+            })
+            .ok()?;
+            text(path, &["merge-base", "FETCH_HEAD", "HEAD"]).ok()
+        });
+    fetched
+        .or_else(|| ticket.base.clone())
+        .context("Cannot find where the ticket branched from its target")
+}

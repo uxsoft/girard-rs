@@ -102,6 +102,24 @@ pub(super) fn restore() -> Restored {
         }
         !done
     });
+    // A reviewer lives as long as its ticket's review.
+    records.retain(|r| {
+        let Some(ticket) = &r.review_of else {
+            return true;
+        };
+        let kept = tickets.iter().any(|t| {
+            &t.id == ticket
+                && t.stage != crate::kanban::Stage::Done
+                && t.review
+                    .as_ref()
+                    .is_some_and(|review| review.session_id == r.id)
+        });
+        if !kept && let Err(e) = store::delete_session(&r.id) {
+            tracing::warn!("Cannot delete orphaned reviewer session: {e:#}");
+        }
+        kept
+    });
+    interrupt_reviews(&mut tickets);
     for record in &mut records {
         if record.project_orchestrator {
             record.workflow_blocked = false;
@@ -133,6 +151,22 @@ pub(super) fn restore() -> Restored {
         records,
         tickets,
         workflow_error,
+    }
+}
+
+/// A review still running when Wisp closed lost its reviewer's process; it
+/// can be retried.
+fn interrupt_reviews(tickets: &mut [crate::kanban::Ticket]) {
+    for ticket in tickets {
+        if let Some(review) = &mut ticket.review
+            && review.status == crate::kanban::ReviewStatus::Running
+        {
+            review.status = crate::kanban::ReviewStatus::Failed;
+            review.error = Some("The code review was interrupted when Wisp closed.".into());
+            if let Err(e) = ticket.save() {
+                tracing::warn!("Cannot save interrupted code review: {e:#}");
+            }
+        }
     }
 }
 

@@ -20,7 +20,9 @@ pick this up automatically. The first build after this change recompiles depende
 subsequent application edits retain normal incremental development builds.
 
 Ordering is stored in `board-order/<project-id>.json` beneath Wisp's data directory.
-Version 1 contains five ordered ID arrays in `Stage::ALL` order. Ticket metadata
+Version 2 contains six ordered ID arrays in `Stage::ALL` order. Version 1 files,
+from before the Code Review stage, have five; they load with an empty Code Review
+column. Ticket metadata
 continues to determine stage membership. Reconciliation removes stale IDs and
 appends missing tickets. Background workflow tasks never write presentation order.
 Failed ordering writes preserve the previous manual order; successful workflow
@@ -46,7 +48,11 @@ cargo test -p wisp --release --offline kanban_ui_preview -- --ignored --nocaptur
 # Measure the development build used by cargo run / mise run run.
 WISP_KANBAN_BENCH=1 cargo test -p wisp --offline kanban_ui_preview -- --ignored --nocapture
 
-# 100 tickets, concentrated in To Do or distributed across the five stages.
+# The code review checklist and the Code Review transitions.
+cargo test -p wisp --release --offline review_card_preview -- --ignored --nocapture
+cargo test -p wisp --offline code_review_moves_and_findings -- --ignored
+
+# 100 tickets, concentrated in To Do or distributed across the six stages.
 WISP_KANBAN_BENCH=1 cargo test -p wisp --release --offline kanban_ui_preview -- --ignored --nocapture
 WISP_KANBAN_BENCH=distributed cargo test -p wisp --release --offline kanban_ui_preview -- --ignored --nocapture
 ```

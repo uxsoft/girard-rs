@@ -141,7 +141,10 @@ impl Workspace {
         } else {
             (ctx.mcp_servers, ctx.mcp_skipped) = self.mcp.read(cx).resolved();
         }
-        let scope = if r.assistant_id.is_some() {
+        // A reviewer only reads the ticket's worktree; it gets no Wisp tools.
+        let scope = if r.review_of.is_some() {
+            None
+        } else if r.assistant_id.is_some() {
             Some(crate::local_server::Scope::Assistants)
         } else {
             r.project_id
@@ -168,6 +171,8 @@ impl Workspace {
             ctx.agent_context = Some(crate::kanban::MERGE_INSTRUCTIONS.into());
         } else if r.automation_id.is_some() {
             ctx.agent_context = Some(crate::automations::AUTOMATION_INSTRUCTIONS.into());
+        } else if r.review_of.is_some() {
+            ctx.agent_context = Some(crate::kanban::review::REVIEW_INSTRUCTIONS.into());
         }
         ctx.agent_context =
             crate::skills::with_context(ctx.agent_context, &crate::skills::context(cx));

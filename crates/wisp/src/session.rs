@@ -86,6 +86,13 @@ pub enum SessionEvent {
     McpSignIn {
         server: String,
     },
+    /// The user sent (or dismissed) code review checklist `item`.
+    ReviewDecided {
+        item: usize,
+        send: bool,
+    },
+    /// The user asked to see the reviewer's conversation.
+    OpenReview,
 }
 
 /// Where a ticket's session is in the ticket's workflow: what the session
@@ -380,6 +387,7 @@ impl Session {
 
     pub fn read_only(&self) -> bool {
         self.deletion_detached
+            || self.record.review_done
             || self.record.workflow_blocked
             || self.record.ticket == Some(TicketPhase::Done)
     }
@@ -802,6 +810,7 @@ pub(crate) use progress::tool_parts;
 pub use progress::{Activity, TurnIndicator};
 mod queue;
 mod recovery;
+mod review;
 mod search;
 pub(crate) use search::{TextPart, part_text};
 #[cfg(test)]

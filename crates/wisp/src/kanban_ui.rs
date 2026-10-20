@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    kanban::{self, MergeStep, Stage, Ticket},
+    kanban::{self, MergeStep, ReviewStatus, Stage, Ticket},
     ticket_dialog::{Saved, TicketDialog},
 };
 
@@ -92,7 +92,7 @@ fn resolve_activity(stage: Stage, prepared: bool, s: &ActivitySignals) -> Ticket
         && prepared
         && match stage {
             Stage::Planning => planning_ready,
-            Stage::InProgress => !s.needs_input,
+            Stage::InProgress | Stage::CodeReview => !s.needs_input,
             Stage::Merge => s.merge_ready,
             _ => false,
         }
@@ -103,6 +103,51 @@ fn resolve_activity(stage: Stage, prepared: bool, s: &ActivitySignals) -> Ticket
     } else {
         TicketActivity::Idle
     }
+}
+
+/// The badge of a ticket whose code review holds it, from the review and its
+/// reviewer's session rather than the ticket's.
+fn review_activity(
+    ticket: &Ticket,
+    reviewer: Option<&Session>,
+    operation: bool,
+) -> Option<ActivityPresentation> {
+    if ticket.stage != Stage::CodeReview || ticket.remote || ticket.deletion_pending {
+        return None;
+    }
+    let review = ticket.review.as_ref()?;
+    let (activity, tooltip) = match review.status {
+        ReviewStatus::Running if !operation && review::reviewer_idle(reviewer) => (
+            TicketActivity::Error,
+            "The reviewer stopped without returning findings; retry the review",
+        ),
+        ReviewStatus::Running => {
+            let s = ActivitySignals::from_session(reviewer);
+            if s.pending_action || s.needs_input {
+                (TicketActivity::Waiting, "The reviewer is waiting for input")
+            } else {
+                (TicketActivity::Working, "Code review is in progress")
+            }
+        }
+        ReviewStatus::Findings => (
+            TicketActivity::Waiting,
+            "Choose which review findings to send to the agent",
+        ),
+        ReviewStatus::Failed => {
+            return Some(ActivityPresentation {
+                activity: TicketActivity::Error,
+                tooltip: review
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "The code review failed".into()),
+            });
+        }
+        ReviewStatus::Sent | ReviewStatus::Dismissed => return None,
+    };
+    Some(ActivityPresentation {
+        activity,
+        tooltip: tooltip.into(),
+    })
 }
 
 /// Why Retry merge cannot run now, if anything is still running.
@@ -237,11 +282,15 @@ impl Workspace {
 
     pub(super) fn ticket_activity_badge(&self, ticket: &Ticket, cx: &App) -> AnyElement {
         let session = self.ticket_session(ticket, cx);
-        let merge_blocked = matches!(ticket.stage, Stage::InProgress | Stage::Merge)
-            && self.project_merge_busy(&ticket.project_id, Some(&ticket.id), cx);
+        let reviewer = self.reviewer_session(ticket, cx);
+        let merge_blocked = matches!(
+            ticket.stage,
+            Stage::InProgress | Stage::CodeReview | Stage::Merge
+        ) && self.project_merge_busy(&ticket.project_id, Some(&ticket.id), cx);
         self.ticket_activity(
             ticket,
             session.as_ref().map(|s| s.read(cx)),
+            reviewer.as_ref().map(|s| s.read(cx)),
             merge_blocked,
             self.deletion_running(&ticket.project_id),
         )
@@ -252,9 +301,17 @@ impl Workspace {
         &self,
         ticket: &Ticket,
         session: Option<&Session>,
+        reviewer: Option<&Session>,
         merge_blocked: bool,
         deletion_blocked: bool,
     ) -> ActivityPresentation {
+        if let Some(presentation) = review_activity(
+            ticket,
+            reviewer,
+            self.workflow.ticket_operations.contains(&ticket.id),
+        ) {
+            return presentation;
+        }
         let session_blocked = session.is_some_and(|s| s.record.workflow_blocked);
         let signals = ActivitySignals {
             operation: self.workflow.ticket_operations.contains(&ticket.id)
@@ -276,9 +333,9 @@ impl Workspace {
                 "Ready for {}",
                 match ticket.stage {
                     Stage::Planning => "In Progress",
-                    Stage::InProgress => "Merging",
+                    Stage::InProgress | Stage::CodeReview => "Merging",
                     Stage::Merge => "final integration and Done",
-                    _ => unreachable!(),
+                    _ => "the next stage",
                 }
             ),
             TicketActivity::Idle => (if ticket.remote {
@@ -368,14 +425,26 @@ impl Workspace {
                 ""
             };
             let merge_blocked = match ticket.stage {
-                Stage::InProgress => merge_busy,
+                Stage::InProgress | Stage::CodeReview => merge_busy,
                 Stage::Merge => {
                     orchestrator_busy || self.other_merge_running(project_id, Some(&ticket.id))
                 }
                 _ => false,
             };
-            let activity = self.ticket_activity(ticket, session, merge_blocked, deleting);
-            let move_blocked = self.move_block_reason(ticket, session, merge_busy, deleting, cx);
+            let reviewer = ticket
+                .review
+                .as_ref()
+                .and_then(|r| sessions.get(r.session_id.as_str()).copied());
+            let activity = self.ticket_activity(ticket, session, reviewer, merge_blocked, deleting);
+            let move_blocked = ticket.stage.next().and_then(|next| {
+                self.move_block_reason(ticket, next, session, merge_busy, deleting, cx)
+            });
+            // In Progress may skip the optional Code Review.
+            let skip_blocked = (ticket.stage == Stage::InProgress)
+                .then(|| {
+                    self.move_block_reason(ticket, Stage::Merge, session, merge_busy, deleting, cx)
+                })
+                .flatten();
             let mut actions = Vec::new();
             if ticket.remote {
                 // Another computer runs it; only its issue is here.
@@ -397,6 +466,8 @@ impl Workspace {
                         remote: true,
                         delete_blocked: None,
                         move_blocked: Some(REMOTE_TICKET.into()),
+                        skip_blocked: Some(REMOTE_TICKET.into()),
+                        review_blocked: None,
                         retry_blocked: None,
                         actions,
                         flagged: ticket.flagged,
@@ -418,6 +489,34 @@ impl Workspace {
                 });
             } else if let Some(next) = ticket.stage.next() {
                 actions.push((CardAction::Move(next), move_blocked.is_some()));
+                if ticket.stage == Stage::InProgress {
+                    actions.push((CardAction::Move(Stage::Merge), skip_blocked.is_some()));
+                }
+            }
+            let review_status = ticket.review.as_ref().map(|r| r.status);
+            let review_blocked = (ticket.stage == Stage::CodeReview
+                && (matches!(review_status, None | Some(ReviewStatus::Failed))
+                    || (review_status == Some(ReviewStatus::Running)
+                        && !working
+                        && review::reviewer_idle(reviewer))))
+            .then(|| {
+                if working {
+                    Some("Wait for the ticket operation to finish")
+                } else {
+                    self.review_block_reason(ticket, cx)
+                }
+            })
+            .map(|reason| reason.map(str::to_owned));
+            if ticket.stage == Stage::CodeReview && !retry {
+                match (&review_blocked, review_status) {
+                    (Some(blocked), _) => {
+                        actions.push((CardAction::RetryReview, blocked.is_some()))
+                    }
+                    (None, Some(ReviewStatus::Running | ReviewStatus::Findings)) => {
+                        actions.push((CardAction::OpenReview, reviewer.is_none()))
+                    }
+                    _ => {}
+                }
             }
             if !working
                 && ticket.prepared
@@ -476,11 +575,19 @@ impl Workspace {
                     stage: ticket.stage,
                     state,
                     activity,
-                    error: ticket.error.clone(),
+                    error: ticket.error.clone().or_else(|| {
+                        ticket
+                            .review
+                            .as_ref()
+                            .filter(|r| r.status == ReviewStatus::Failed)
+                            .and_then(|r| r.error.clone())
+                    }),
                     working: working || ticket.deletion_pending || deleting,
                     remote: false,
                     delete_blocked,
                     move_blocked,
+                    skip_blocked,
+                    review_blocked: review_blocked.flatten(),
                     retry_blocked: retry_blocked.map(Into::into),
                     actions,
                     flagged: ticket.flagged,
@@ -531,6 +638,8 @@ mod navigation;
 mod operations;
 #[path = "kanban_ui/ordering.rs"]
 mod ordering;
+#[path = "kanban_ui/review.rs"]
+mod review;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "kanban_ui/tests.rs"]
 mod tests;

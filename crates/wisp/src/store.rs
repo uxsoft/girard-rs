@@ -44,6 +44,8 @@ pub enum ChatPresentation {
     AutomationRun {
         name: String,
     },
+    /// Code review findings the user chose to send to the ticket's agent.
+    ReviewFindings,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -125,6 +127,24 @@ pub enum ChatItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         action: Option<NoticeAction>,
     },
+    /// A code review's findings, for the user to choose and edit before they
+    /// go to the ticket's agent. `decision` is `Allowed` once sent and
+    /// `Denied` once dismissed.
+    ReviewFindings {
+        reviewer: String,
+        findings: Vec<ReviewItem>,
+        decision: Decision,
+    },
+}
+
+/// One finding of a code review, as the user edits it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewItem {
+    pub checked: bool,
+    pub text: String,
+    /// `high`, `medium` or `low`.
+    #[serde(default)]
+    pub severity: Option<String>,
 }
 
 /// A button on a notice.
@@ -168,6 +188,13 @@ pub struct SessionRecord {
     /// listed under Automations, not their project.
     #[serde(default)]
     pub automation_id: Option<String>,
+    /// The ticket this session reviews in the Code Review stage; such
+    /// sessions are opened from the ticket, not listed in the sidebar.
+    #[serde(default)]
+    pub review_of: Option<String>,
+    /// The review returned its findings; the reviewer is read-only since.
+    #[serde(default)]
+    pub review_done: bool,
     /// Harness, provider, model, effort and mode.
     #[serde(flatten)]
     pub setup: AgentSetup,
@@ -222,6 +249,8 @@ impl SessionRecord {
             project_id: Some(project.id.clone()),
             assistant_id: None,
             automation_id: None,
+            review_of: None,
+            review_done: false,
             setup,
             harness_session_id: None,
             created_at: now,
