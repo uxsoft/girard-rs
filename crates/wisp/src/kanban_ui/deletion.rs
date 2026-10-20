@@ -178,6 +178,9 @@ impl Workspace {
         if let Some(session) = self.ticket_session(&ticket, cx) {
             session.update(cx, |s, cx| s.detach_for_deletion(cx));
         }
+        if let Some(reviewer) = self.reviewer_session(&ticket, cx) {
+            reviewer.update(cx, |s, cx| s.detach_for_deletion(cx));
+        }
         self.replace_ticket(ticket.clone());
         self.workflow.ticket_operations.insert(id.to_string());
         let task = cx.background_executor().spawn(async move {
@@ -190,18 +193,16 @@ impl Workspace {
                 this.workflow.ticket_operations.remove(&ticket.id);
                 match result {
                     Ok(()) => {
-                        let active = this
-                            .active
-                            .as_ref()
-                            .is_some_and(|s| s.read(cx).id() == ticket.session_id);
-                        this.sessions
-                            .retain(|s| s.read(cx).id() != ticket.session_id);
+                        let reviewer = ticket.review.as_ref().map(|r| r.session_id.as_str());
+                        let gone = |id: &str| id == ticket.session_id || Some(id) == reviewer;
+                        let active = this.active.as_ref().is_some_and(|s| gone(s.read(cx).id()));
+                        this.sessions.retain(|s| !gone(s.read(cx).id()));
                         this.workflow.tickets.retain(|t| t.id != ticket.id);
                         this.workflow.pending_board_moves.remove(&ticket.id);
                         this.workflow.background_tickets.remove(&ticket.id);
                         this.save_board_order(&ticket.project_id, None, window, cx);
                         this.workflow.merge_assisting.remove(&ticket.id);
-                        if this.settings.active_session.as_deref() == Some(&ticket.session_id) {
+                        if this.settings.active_session.as_deref().is_some_and(gone) {
                             this.settings.active_session = None;
                         }
                         if active {

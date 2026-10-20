@@ -338,7 +338,7 @@ your current task.",
 }
 
 /// The tickets to tell that `merged` landed: the rest of its project's
-/// Planning and In Progress tickets.
+/// Planning, In Progress and Code Review tickets.
 fn rebase_targets<'a>(
     tickets: &'a [kanban::Ticket],
     merged: &'a kanban::Ticket,
@@ -348,7 +348,10 @@ fn rebase_targets<'a>(
             && t.project_id == merged.project_id
             && !t.deletion_pending
             && !t.remote
-            && matches!(t.stage, Stage::Planning | Stage::InProgress)
+            && matches!(
+                t.stage,
+                Stage::Planning | Stage::InProgress | Stage::CodeReview
+            )
     })
 }
 

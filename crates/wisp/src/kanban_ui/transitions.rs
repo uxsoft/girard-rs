@@ -18,13 +18,13 @@ impl Workspace {
         if ticket.deletion_pending || ticket.remote || self.deletion_running(&ticket.project_id) {
             return;
         }
-        if self.workflow.ticket_operations.contains(id) || ticket.stage.next() != Some(destination)
-        {
+        if self.workflow.ticket_operations.contains(id) || !ticket.stage.can_move_to(destination) {
             return;
         }
         let session = self.ticket_session(&ticket, cx);
         if let Some(reason) = self.move_block_reason(
             &ticket,
+            destination,
             session.as_ref().map(|s| s.read(cx)),
             self.project_merge_busy(&ticket.project_id, Some(id), cx),
             self.deletion_running(&ticket.project_id),
@@ -86,6 +86,16 @@ impl Workspace {
                 });
                 self.activate_workflow_session(session, window, cx);
             }
+            Stage::CodeReview => {
+                let mut changed = ticket;
+                changed.stage = Stage::CodeReview;
+                if let Err(error) = changed.save() {
+                    window.push_notification(format!("Cannot save transition: {error:#}"), cx);
+                    return;
+                }
+                self.replace_ticket(changed);
+                self.start_review(id, window, cx);
+            }
             Stage::Merge => {
                 let Some(session) = self.ticket_session(&ticket, cx) else {
                     return;
@@ -107,7 +117,11 @@ impl Workspace {
                     );
                     return;
                 }
-                let mut changed = ticket;
+                self.dismiss_pending_review(id, window, cx);
+                let Some(mut changed) = self.workflow.tickets.iter().find(|t| t.id == id).cloned()
+                else {
+                    return;
+                };
                 changed.stage = Stage::Merge;
                 if let Err(error) = changed.save() {
                     window.push_notification(format!("Cannot save transition: {error:#}"), cx);
@@ -288,7 +302,23 @@ impl Workspace {
         else {
             return;
         };
-        if ticket.deletion_pending || ticket.stage != Stage::Merge {
+        if ticket.deletion_pending {
+            return;
+        }
+        if ticket.stage == Stage::CodeReview {
+            // Findings that arrived mid-turn join the chat once it ends.
+            let id = ticket.id;
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(50))
+                    .await;
+                this.update(cx, |this, cx| this.deliver_review(&id, cx))
+                    .ok();
+            })
+            .detach();
+            return;
+        }
+        if ticket.stage != Stage::Merge {
             return;
         }
         // TurnFinished is emitted before Session clears busy; defer to the next UI update.
@@ -313,14 +343,24 @@ impl Workspace {
         })
         .detach();
     }
+    /// Why `ticket` can't move to `destination` now, if anything.
     pub(in crate::workspace) fn move_block_reason(
         &self,
         ticket: &Ticket,
+        destination: Stage,
         session: Option<&Session>,
         merge_busy: bool,
         deleting: bool,
         cx: &App,
     ) -> Option<String> {
+        let busy = session.is_some_and(|s| {
+            s.is_busy() || s.status() == Status::NeedsInput || !s.queue.is_empty()
+        });
+        let review_running = ticket
+            .review
+            .as_ref()
+            .is_some_and(|r| r.status == kanban::ReviewStatus::Running)
+            && !self.review_stalled(ticket, cx);
         let reason = if self.workflow.workflow_error.is_some() {
             "Repair the workflow metadata before moving tickets"
         } else if ticket.remote {
@@ -330,30 +370,39 @@ impl Workspace {
         } else if self.workflow.ticket_operations.contains(&ticket.id) {
             "Wait for the ticket operation to finish"
         } else {
-            match ticket.stage {
-                Stage::Todo
+            match (ticket.stage, destination) {
+                (Stage::Todo, _)
                     if ticket.setup.model.is_none()
                         || !self.hub.read(cx).harness_usable(ticket.setup.harness) =>
                 {
                     "Choose an installed harness and a connected provider/model before planning"
                 }
-                Stage::Planning if !session.is_some_and(|s| s.plan_ready()) => {
+                (Stage::Planning, _) if !session.is_some_and(|s| s.plan_ready()) => {
                     "A final plan and answers to all questions are required"
                 }
-                Stage::InProgress if session.is_none() => {
+                (Stage::InProgress, Stage::CodeReview) if session.is_none() => {
+                    "Prepare the ticket session before code review"
+                }
+                (Stage::InProgress, Stage::CodeReview) if busy => {
+                    "Finish the ticket turn and pending questions before code review"
+                }
+                (Stage::InProgress, Stage::CodeReview) if ticket.review.is_some() => {
+                    "This ticket has already been reviewed"
+                }
+                (Stage::InProgress, Stage::CodeReview) => {
+                    return self.review_block_reason(ticket, cx).map(Into::into);
+                }
+                (Stage::InProgress | Stage::CodeReview, _) if session.is_none() => {
                     "Prepare the ticket session before merging"
                 }
-                Stage::InProgress
-                    if session.is_some_and(|s| {
-                        s.is_busy() || s.status() == Status::NeedsInput || !s.queue.is_empty()
-                    }) =>
-                {
+                (Stage::CodeReview, _) if review_running => "Wait for the code review to finish",
+                (Stage::InProgress | Stage::CodeReview, _) if busy => {
                     "Finish the ticket turn and pending questions before merging"
                 }
-                Stage::InProgress if merge_busy => {
+                (Stage::InProgress | Stage::CodeReview, _) if merge_busy => {
                     "Wait for the Orchestrator and other merges to finish"
                 }
-                Stage::Merge | Stage::Done => "This stage advances automatically",
+                (Stage::Merge | Stage::Done, _) => "This stage advances automatically",
                 _ => return None,
             }
         };

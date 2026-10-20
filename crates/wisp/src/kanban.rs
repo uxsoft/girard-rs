@@ -32,14 +32,16 @@ pub enum Stage {
     Todo,
     Planning,
     InProgress,
+    CodeReview,
     Merge,
     Done,
 }
 impl Stage {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Todo,
         Self::Planning,
         Self::InProgress,
+        Self::CodeReview,
         Self::Merge,
         Self::Done,
     ];
@@ -51,6 +53,7 @@ impl Stage {
             Self::Todo => "To Do",
             Self::Planning => "Planning",
             Self::InProgress => "In Progress",
+            Self::CodeReview => "Code Review",
             Self::Merge => "Merging",
             Self::Done => "Done",
         }
@@ -61,6 +64,7 @@ impl Stage {
             Self::Todo => "todo",
             Self::Planning => "planning",
             Self::InProgress => "in_progress",
+            Self::CodeReview => "code_review",
             Self::Merge => "merge",
             Self::Done => "done",
         }
@@ -72,9 +76,15 @@ impl Stage {
         match self {
             Self::Todo => Some(Self::Planning),
             Self::Planning => Some(Self::InProgress),
-            Self::InProgress => Some(Self::Merge),
+            Self::InProgress => Some(Self::CodeReview),
+            Self::CodeReview => Some(Self::Merge),
             _ => None,
         }
+    }
+    /// Stages are forward-only; Code Review is optional, so In Progress may
+    /// skip it.
+    pub fn can_move_to(self, destination: Self) -> bool {
+        self.next() == Some(destination) || (self == Self::InProgress && destination == Self::Merge)
     }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +133,42 @@ pub struct Ticket {
     /// Flagged to come back to; also marks its session in the sidebar.
     #[serde(default)]
     pub flagged: bool,
+    /// Its single code review round, once one has started.
+    #[serde(default)]
+    pub review: Option<Review>,
+}
+/// A ticket's code review, run by a separate reviewer session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Review {
+    /// The reviewer's session.
+    pub session_id: String,
+    pub status: ReviewStatus,
+    pub error: Option<String>,
+    /// Findings waiting for the ticket's agent to finish its turn before
+    /// they join its chat, with the reviewer's name.
+    #[serde(default)]
+    pub held: Option<(String, Vec<store::ReviewItem>)>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReviewStatus {
+    Running,
+    /// Findings wait in the ticket chat for the user.
+    Findings,
+    /// Findings were sent to the ticket's agent.
+    Sent,
+    Dismissed,
+    /// Only a failed review can run again.
+    Failed,
+}
+impl Review {
+    pub fn running(session_id: String) -> Self {
+        Self {
+            session_id,
+            status: ReviewStatus::Running,
+            error: None,
+            held: None,
+        }
+    }
 }
 /// A ticket's GitHub issue, and the issue as last seen, to tell which side
 /// changed since.
@@ -182,7 +228,8 @@ impl Stage {
         Some(match self {
             // A ticket has no session before it is planned.
             Self::Todo | Self::Planning => TicketPhase::Planning,
-            Self::InProgress => TicketPhase::Implementing,
+            // The ticket's agent fixes review findings in the same chat.
+            Self::InProgress | Self::CodeReview => TicketPhase::Implementing,
             Self::Merge => TicketPhase::Merging,
             Self::Done => TicketPhase::Done,
         })
@@ -217,6 +264,7 @@ impl Ticket {
             issue: None,
             remote: false,
             flagged: false,
+            review: None,
         }
     }
     pub fn save(&self) -> Result<()> {
@@ -256,12 +304,14 @@ pub const IMPLEMENT_PREFIX: &str =
     "The ticket is now In Progress in Wisp. Implement the approved plan:\n";
 
 mod deletion;
+pub mod review;
 pub use deletion::{delete_ticket, issue_to_close};
 mod git_workflow;
 pub mod issues;
 pub mod sync;
 use git_workflow::head;
 pub use git_workflow::merge;
+pub use git_workflow::merge_base;
 pub use git_workflow::prepare;
 pub use git_workflow::target;
 use git_workflow::text;

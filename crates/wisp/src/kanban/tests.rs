@@ -80,7 +80,43 @@ fn stage_ids_round_trip() {
         assert_eq!(Stage::from_id(stage.id()), Some(stage));
     }
     assert_eq!(Stage::InProgress.id(), "in_progress");
+    assert_eq!(Stage::CodeReview.id(), "code_review");
     assert_eq!(Stage::from_id("In Progress"), None);
+}
+
+#[test]
+fn code_review_is_optional_and_forward_only() {
+    use Stage::*;
+    assert_eq!(InProgress.next(), Some(CodeReview));
+    assert_eq!(CodeReview.next(), Some(Merge));
+    assert!(InProgress.can_move_to(CodeReview) && InProgress.can_move_to(Merge));
+    assert!(CodeReview.can_move_to(Merge));
+    assert!(!CodeReview.can_move_to(InProgress) && !Planning.can_move_to(CodeReview));
+    assert!(!Merge.can_move_to(Done) && !InProgress.can_move_to(Done));
+    // The ticket's agent fixes findings in its implementation chat.
+    assert_eq!(
+        CodeReview.phase(),
+        Some(crate::session::TicketPhase::Implementing)
+    );
+}
+
+#[test]
+fn tickets_from_before_code_review_load_unreviewed() {
+    let project = ProjectRecord::new("Project".into(), "/project".into());
+    let mut ticket = Ticket::new(&project, "T".into(), "P".into(), AgentSetup::default());
+    let mut json = serde_json::to_value(&ticket).unwrap();
+    assert!(json.as_object_mut().unwrap().remove("review").is_some());
+    assert!(
+        serde_json::from_value::<Ticket>(json)
+            .unwrap()
+            .review
+            .is_none()
+    );
+    ticket.stage = Stage::CodeReview;
+    ticket.review = Some(Review::running("reviewer".into()));
+    let loaded: Ticket = serde_json::from_value(serde_json::to_value(&ticket).unwrap()).unwrap();
+    assert_eq!(loaded.stage, Stage::CodeReview);
+    assert_eq!(loaded.review, ticket.review);
 }
 
 use super::*;

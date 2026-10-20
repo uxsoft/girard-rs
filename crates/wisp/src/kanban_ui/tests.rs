@@ -27,6 +27,7 @@ fn kanban_ui_preview() {
         (Stage::Todo, "Improve repository error messages"),
         (Stage::Planning, "Search conversations across projects"),
         (Stage::InProgress, "Stream tool output in the transcript"),
+        (Stage::CodeReview, "Retry failed provider requests"),
         (Stage::Merge, "Persist window layout"),
         (Stage::Done, "Support light and dark themes"),
     ] {
@@ -409,53 +410,63 @@ fn kanban_ui_preview() {
             })
             .unwrap();
             if width == 1540. {
+                let setup = cx
+                    .update_window(handle.into(), |_, window, cx| {
+                        let workspace = workspace.as_ref().unwrap();
+                        let originals = workspace.read(cx).workflow.tickets.clone();
+                        let progress_id = &workspace.read(cx).workflow.board_orders[&project.id]
+                            .column(Stage::InProgress)[0];
+                        let progress = originals
+                            .iter()
+                            .find(|t| &t.id == progress_id)
+                            .unwrap()
+                            .clone();
+
+                        window.render_frame(cx);
+                        let from = window
+                            .find(SharedString::from(format!("ticket-{}", progress.id)))
+                            .bounds()
+                            .origin
+                            + point(px(18.), px(18.));
+                        // Six columns overflow the window: drop on Merging's visible
+                        // part, clear of the edge that scrolls the board.
+                        let to = window.find("column-Merging").bounds().origin
+                            + point(px(40.), px(300.));
+                        window.drag(from, to, cx);
+                        assert_eq!(
+                            workspace
+                                .read(cx)
+                                .workflow
+                                .tickets
+                                .iter()
+                                .find(|t| t.id == progress.id)
+                                .unwrap()
+                                .stage,
+                            Stage::InProgress
+                        );
+                        workspace.update(cx, |w, cx| {
+                            for ticket in &mut w.workflow.tickets {
+                                if ticket.stage == Stage::Merge {
+                                    ticket.stage = Stage::Done;
+                                }
+                            }
+                            // Fixed merge target prevents Git discovery; missing test credentials
+                            // prevent an agent from starting after the actual transition.
+                            w.workflow
+                                .tickets
+                                .iter_mut()
+                                .find(|t| t.id == progress.id)
+                                .unwrap()
+                                .target = Some("main".into());
+                            cx.notify();
+                        });
+                        (originals, progress, from, to)
+                    })
+                    .unwrap();
+                // The board rebuilds once the change above is flushed.
+                let (originals, progress, from, to) = setup;
                 cx.update_window(handle.into(), |_, window, cx| {
                     let workspace = workspace.as_ref().unwrap();
-                    let originals = workspace.read(cx).workflow.tickets.clone();
-                    let progress_id = &workspace.read(cx).workflow.board_orders[&project.id]
-                        .column(Stage::InProgress)[0];
-                    let progress = originals
-                        .iter()
-                        .find(|t| &t.id == progress_id)
-                        .unwrap()
-                        .clone();
-
-                    window.render_frame(cx);
-                    let from = window
-                        .find(SharedString::from(format!("ticket-{}", progress.id)))
-                        .bounds()
-                        .origin
-                        + point(px(18.), px(18.));
-                    let to =
-                        window.find("column-Merging").bounds().origin + point(px(100.), px(300.));
-                    window.drag(from, to, cx);
-                    assert_eq!(
-                        workspace
-                            .read(cx)
-                            .workflow
-                            .tickets
-                            .iter()
-                            .find(|t| t.id == progress.id)
-                            .unwrap()
-                            .stage,
-                        Stage::InProgress
-                    );
-                    workspace.update(cx, |w, cx| {
-                        for ticket in &mut w.workflow.tickets {
-                            if ticket.stage == Stage::Merge {
-                                ticket.stage = Stage::Done;
-                            }
-                        }
-                        // Fixed merge target prevents Git discovery; missing test credentials
-                        // prevent an agent from starting after the actual transition.
-                        w.workflow
-                            .tickets
-                            .iter_mut()
-                            .find(|t| t.id == progress.id)
-                            .unwrap()
-                            .target = Some("main".into());
-                        cx.notify();
-                    });
                     window.render_frame(cx);
                     window.drag(from, to, cx);
                     assert_eq!(
@@ -826,5 +837,209 @@ fn kanban_ui_preview() {
             }
             store::save_settings(&settings).unwrap();
         }
+    }
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan"]
+fn code_review_moves_and_findings() {
+    use crate::code_review::{CodeReviewPrefs, Reviewer};
+    use crate::kanban::{Review, ReviewStatus};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Wisp".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let setup = AgentSetup {
+        effort: None,
+        harness: HarnessKind::Codex,
+        provider: "chatgpt".into(),
+        model: Some("gpt-5.4".into()),
+        mode: "auto".into(),
+    };
+    let mut ticket = Ticket::new(&project, "Review me".into(), "Do it".into(), setup.clone());
+    ticket.stage = Stage::InProgress;
+    ticket.prepared = true;
+    ticket.initial_sent = true;
+    let mut record = SessionRecord::new(&project, setup.clone());
+    record.id = ticket.session_id.clone();
+    store::save_session(&record).unwrap();
+    ticket.save().unwrap();
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(crate::assets::Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::design::init(cx);
+    });
+    let mut workspace = None;
+    let handle = cx
+        .open_window(size(px(1100.), px(700.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let workspace = workspace.unwrap();
+    let id = ticket.id.clone();
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            let reason = |w: &Workspace, destination, cx: &mut Context<Workspace>| {
+                let ticket = w.workflow.tickets.iter().find(|t| t.id == id).unwrap().clone();
+                let session = w.ticket_session(&ticket, cx).unwrap();
+                w.move_block_reason(&ticket, destination, Some(session.read(cx)), false, false, cx)
+            };
+            assert_eq!(
+                reason(w, Stage::CodeReview, cx).as_deref(),
+                Some("Choose a code review model in Settings → Harnesses")
+            );
+            // Skipping the review is always possible.
+            assert_eq!(reason(w, Stage::Merge, cx), None);
+            cx.set_global(CodeReviewPrefs {
+                reviewer: Some(Reviewer {
+                    harness: HarnessKind::Codex,
+                    provider: "chatgpt".into(),
+                    model: "gpt-5.4".into(),
+                    effort: None,
+                }),
+            });
+            assert_eq!(
+                reason(w, Stage::CodeReview, cx).as_deref(),
+                Some("The reviewer must use a different harness or model than the ticket")
+            );
+
+            // The reviewer stays out of the project's session list.
+            let mut reviewer = SessionRecord::new(&project, setup.clone());
+            reviewer.review_of = Some(id.clone());
+            reviewer.cwd = ticket.worktree.clone();
+            reviewer.items.push(store::ChatItem::Assistant {
+                presentation: None,
+                text: "Found one.\n<wisp_review>[{\"severity\":\"high\",\"file\":\"a.rs\",\"line\":3,\"title\":\"Off by one\",\"details\":\"Skips the last row.\"}]</wisp_review>".into(),
+            });
+            let reviewer_id = reviewer.id.clone();
+            let reviewer = cx.new(|cx| Session::new(reviewer, cx));
+            w.sessions.push(reviewer.clone());
+            assert!(!w.project_sessions(&project.id, cx).contains(&reviewer));
+
+            let t = w.ticket_mut(&id).unwrap();
+            t.stage = Stage::CodeReview;
+            t.review = Some(Review::running(reviewer_id.clone()));
+            reviewer.update(cx, |s, _| s.queue.push("Review".into()));
+            assert_eq!(
+                reason(w, Stage::Merge, cx).as_deref(),
+                Some("Wait for the code review to finish")
+            );
+            reviewer.update(cx, |s, _| s.queue.clear());
+            // A reviewer that stopped without findings doesn't hold the ticket.
+            let ticket = w.workflow.tickets.iter().find(|t| t.id == id).unwrap().clone();
+            assert!(w.review_stalled(&ticket, cx));
+            assert_eq!(reason(w, Stage::Merge, cx), None);
+            w.collect_review(&reviewer_id, window, cx);
+            assert!(reviewer.read(cx).read_only());
+            let ticket = w.workflow.tickets.iter().find(|t| t.id == id).unwrap().clone();
+            assert_eq!(ticket.review.as_ref().unwrap().status, ReviewStatus::Findings);
+            assert!(ticket.review.as_ref().unwrap().held.is_none());
+            let session = w.ticket_session(&ticket, cx).unwrap();
+            let ix = session.read(cx).pending_review().unwrap();
+            assert_eq!(
+                session.read(cx).checked_findings(ix),
+                Some((
+                    "Codex · gpt-5.4".into(),
+                    vec!["Off by one (a.rs:3)\nSkips the last row.".into()]
+                ))
+            );
+            // Findings may still be dismissed by moving on.
+            assert_eq!(reason(w, Stage::Merge, cx), None);
+            w.review_decided(&session, ix, false, window, cx);
+            assert!(session.read(cx).pending_review().is_none());
+            let ticket = w.workflow.tickets.iter().find(|t| t.id == id).unwrap();
+            assert_eq!(ticket.review.as_ref().unwrap().status, ReviewStatus::Dismissed);
+            // One round only.
+            w.ticket_mut(&id).unwrap().stage = Stage::InProgress;
+            assert_eq!(
+                reason(w, Stage::CodeReview, cx).as_deref(),
+                Some("This ticket has already been reviewed")
+            );
+        })
+    })
+    .unwrap();
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/kanban-ui-test"]
+fn review_card_preview() {
+    let output = std::env::current_dir()
+        .unwrap()
+        .join("../../target/kanban-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().join("data"));
+        let project = ProjectRecord::new("Wisp".into(), temp.path().into());
+        store::save_projects(std::slice::from_ref(&project)).unwrap();
+        let mut record = SessionRecord::new(&project, AgentSetup::default());
+        record.title = "Review me".into();
+        let findings = |sent: bool| {
+            store::ChatItem::ReviewFindings {
+            reviewer: "Codex · gpt-5.4".into(),
+            findings: vec![
+                store::ReviewItem {
+                    checked: true,
+                    text: "Off by one in pagination (src/page.rs:42)\nThe last page is skipped when the total is a multiple of the page size.".into(),
+                    severity: Some("high".into()),
+                },
+                store::ReviewItem {
+                    checked: !sent,
+                    text: "Error is swallowed (src/sync.rs:88)\nA failed write is logged but reported as success.".into(),
+                    severity: Some("medium".into()),
+                },
+                store::ReviewItem {
+                    checked: false,
+                    text: "Unused clone (src/view.rs:12)".into(),
+                    severity: Some("low".into()),
+                },
+            ],
+            decision: if sent {
+                store::Decision::Allowed
+            } else {
+                store::Decision::Pending
+            },
+        }
+        };
+        record.items.push(findings(true));
+        record.items.push(findings(false));
+        let id = record.id.clone();
+        store::save_session(&record).unwrap();
+        let mut settings = Settings::default();
+        settings.active_session = Some(id);
+        store::save_settings(&settings).unwrap();
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(crate::assets::Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let handle = cx
+            .open_window(size(px(1100.), px(900.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("review-card-{appearance}.png")))
+            .unwrap();
     }
 }
