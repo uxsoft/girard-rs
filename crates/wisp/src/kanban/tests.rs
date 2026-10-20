@@ -24,6 +24,18 @@ fn ticket_effort_initializes_session_and_old_tickets_default() {
 }
 
 #[test]
+fn ticket_flags_default_off_and_round_trip() {
+    let project = ProjectRecord::new("Project".into(), "/project".into());
+    let mut ticket = Ticket::new(&project, "T".into(), "P".into(), AgentSetup::default());
+    let mut json = serde_json::to_value(&ticket).unwrap();
+    json.as_object_mut().unwrap().remove("flagged");
+    assert!(!serde_json::from_value::<Ticket>(json).unwrap().flagged);
+    ticket.flagged = true;
+    let json = serde_json::to_value(&ticket).unwrap();
+    assert!(serde_json::from_value::<Ticket>(json).unwrap().flagged);
+}
+
+#[test]
 fn tickets_keep_their_setup_fields_on_disk() {
     let project = ProjectRecord::new("Project".into(), "/project".into());
     let setup = AgentSetup {

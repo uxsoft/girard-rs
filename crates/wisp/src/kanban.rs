@@ -120,6 +120,9 @@ pub struct Ticket {
     /// session or worktree here, and follows its issue.
     #[serde(default)]
     pub remote: bool,
+    /// Flagged to come back to; also marks its session in the sidebar.
+    #[serde(default)]
+    pub flagged: bool,
 }
 /// A ticket's GitHub issue, and the issue as last seen, to tell which side
 /// changed since.
@@ -213,6 +216,7 @@ impl Ticket {
             error: None,
             issue: None,
             remote: false,
+            flagged: false,
         }
     }
     pub fn save(&self) -> Result<()> {

@@ -160,6 +160,11 @@ tint, is too faint to tell on from off.
     - error: danger dot
     - idle: nothing
   - Assistant rows use the same marks and the same **Review** badge.
+  - Flags mark sessions to come back to: a 12px Lucide flag in `accent_text` after the title (tooltip
+    "Flagged") on session, Orchestrator, assistant and automation rows, and in a Kanban card's
+    title row. Flagging leaves the row where it is. Right-click a row or card for **Flag** /
+    **Unflag**, then its own action: Delete for sessions and cards, settings for assistants and
+    automations. A ticket keeps the flag, so it shows on the card and its session alike.
   - A collapsed project shows its sessions' most urgent status at the trailing edge: the
     ring with an **n Review** badge when any wait for you, else the error dot or spinner.
     The Kanban and actions buttons replace it on hover.
@@ -254,7 +259,7 @@ Keep it minimal: hover and active fills change instantly, the busy ring on Send 
   cannot override its 20px size. Every icon-only control keeps its tooltip.
 - Kanban columns are 272px wide, with equal-height headers and reserved action rows so
   the first cards align. Cards keep their natural content height: the title (up to two
-  lines) with the activity badge beside it, then metadata, then one action row: the first
+  lines) with the flag (when flagged) and activity badge beside it, then metadata, then one action row: the first
   workflow action primary, any others secondary, and delete as a trailing icon.
 - Settings content heights are bounded by the viewport and scroll. Native window sizes,
   OS display scaling, palette, font family, and animation timing remain unchanged.

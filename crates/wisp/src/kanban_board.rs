@@ -45,6 +45,8 @@ pub(super) struct CardPresentation {
     pub move_blocked: Option<String>,
     pub retry_blocked: Option<String>,
     pub actions: Vec<(CardAction, bool)>,
+    /// Flagged to come back to.
+    pub flagged: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -159,6 +161,12 @@ fn card_surface(
                         .line_clamp(2)
                         .child(card.title.clone()),
                 )
+                .when(card.flagged, |d| {
+                    d.child(crate::workspace::flags::flag_mark(
+                        format!("ticket-flag-{}", card.id),
+                        cx,
+                    ))
+                })
                 .child(card.activity.render(&card.id, cx)),
         )
         .child(
@@ -621,7 +629,7 @@ impl Board {
         div()
             .relative()
             .pb_2()
-            .child(surface)
+            .child(surface.context_menu(self.card_menu(&card)))
             .when(insert_before, |d| {
                 d.child(
                     div()
@@ -634,6 +642,52 @@ impl Board {
                 )
             })
             .into_any_element()
+    }
+
+    /// A card's context menu: Flag or Unflag, then its delete action.
+    fn card_menu(
+        &self,
+        card: &CardPresentation,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let workspace = self.workspace.clone();
+        let (id, flagged) = (card.id.clone(), card.flagged);
+        let delete = card.actions.iter().find_map(|(action, disabled)| {
+            matches!(action, CardAction::Delete | CardAction::RetryDeletion)
+                .then(|| (action.clone(), *disabled))
+        });
+        move |menu, _, _| {
+            let (flag_workspace, flag_id) = (workspace.clone(), id.clone());
+            let menu = menu.item(crate::workspace::flags::flag_menu_item(
+                flagged,
+                move |_, window, cx| {
+                    flag_workspace
+                        .update(cx, |workspace, cx| {
+                            workspace.set_ticket_flagged(&flag_id, !flagged, window, cx)
+                        })
+                        .ok();
+                },
+            ));
+            let Some((action, disabled)) = delete.clone() else {
+                return menu;
+            };
+            let (workspace, id) = (workspace.clone(), id.clone());
+            menu.separator().item(
+                PopupMenuItem::new(match action {
+                    CardAction::RetryDeletion => "Retry deletion…",
+                    _ => "Delete ticket and session…",
+                })
+                .icon(Icon::new(gpui_kit::assets::IconName::Trash))
+                .disabled(disabled)
+                .on_click(move |_, window, cx| {
+                    workspace
+                        .update(cx, |workspace, cx| {
+                            workspace.workflow.background_tickets.remove(&id);
+                            workspace.delete_ticket(&id, window, cx)
+                        })
+                        .ok();
+                }),
+            )
+        }
     }
 }
 
@@ -1134,6 +1188,7 @@ mod tests {
             move_blocked: None,
             retry_blocked: None,
             actions: vec![],
+            flagged: false,
         })
     }
 
