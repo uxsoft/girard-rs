@@ -2347,3 +2347,196 @@ fn todos_ui_preview() {
         shot(&mut cx, "todos-other-session");
     }
 }
+
+/// The command palette: recent targets first, a fuzzy query, Enter to open a
+/// ticket's session or a To Do ticket's form, Esc to close; in both
+/// appearances.
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/palette-ui-test"]
+fn palette_ui_preview() {
+    use crate::{
+        kanban::{Stage, Ticket},
+        session::Session,
+        store,
+    };
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/palette-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        // Each appearance starts from empty data, so restored tickets don't double up.
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().join("data"));
+        let wisp = store::ProjectRecord::new("Wisp".into(), temp.path().join("wisp"));
+        let atlas = store::ProjectRecord::new("Atlas".into(), temp.path().join("atlas"));
+        store::save_projects(&[wisp.clone(), atlas.clone()]).unwrap();
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut parts = None;
+        let handle = cx
+            .open_window(size(px(1100.), px(720.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                view.update(cx, |w, cx| {
+                    let mut started = Ticket::new(
+                        &wisp,
+                        "Fix the login bug".into(),
+                        "Prompt".into(),
+                        store::AgentSetup::default(),
+                    );
+                    started.stage = Stage::InProgress;
+                    let mut record = store::SessionRecord::new(&wisp, store::AgentSetup::default());
+                    record.title = started.title.clone();
+                    started.session_id = record.id.clone();
+                    let todo = Ticket::new(
+                        &atlas,
+                        "Write the README".into(),
+                        "Prompt".into(),
+                        store::AgentSetup::default(),
+                    );
+                    for ticket in [&started, &todo] {
+                        ticket.save().unwrap();
+                        w.workflow.tickets.push(ticket.clone());
+                    }
+                    let mut orchestrator =
+                        store::SessionRecord::new(&wisp, store::AgentSetup::default());
+                    orchestrator.project_orchestrator = true;
+                    orchestrator.title = "Orchestrator".into();
+                    for record in [record, orchestrator] {
+                        let session = cx.new(|cx| Session::new(record, cx));
+                        w._subscriptions
+                            .extend(Workspace::watch_session(&session, window, cx));
+                        w.sessions.push(session.clone());
+                        w.active = Some(session);
+                    }
+                    w.settings.recent_targets = vec![format!("project:{}", atlas.id)];
+                    w.settings.active_board = None;
+                    w.settings.canvas_open = false;
+                    cx.notify();
+                });
+                parts = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = parts.unwrap();
+        cx.update(|cx| {
+            cx.bind_keys([gpui_kit::KeyBinding::new(
+                crate::COMMAND_PALETTE_KEY,
+                crate::OpenCommandPalette,
+                None,
+            )]);
+            crate::register_palette_action(handle.into(), &workspace.downgrade(), cx);
+        });
+        let shot = |cx: &mut HeadlessAppContext, name: &str| {
+            for _ in 0..6 {
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.advance_clock(Duration::from_millis(100));
+            }
+            cx.run_until_parked();
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        };
+        let press = |cx: &mut HeadlessAppContext, keys: &str| {
+            for key in keys.split(' ') {
+                cx.update_window(handle.into(), |_, window, cx| {
+                    window.dispatch_keystroke(gpui_kit::Keystroke::parse(key).unwrap(), cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+            }
+        };
+        let open = |cx: &mut HeadlessAppContext| {
+            cx.update_window(handle.into(), |_, window, cx| {
+                let palette = workspace
+                    .read(cx)
+                    .palette
+                    .as_ref()
+                    .is_some_and(|p| p.upgrade().is_some());
+                (palette, window.has_active_dialog(cx))
+            })
+            .unwrap()
+        };
+        let ticket = |cx: &mut HeadlessAppContext, title: &str| {
+            cx.update(|cx| {
+                workspace
+                    .read(cx)
+                    .workflow
+                    .tickets
+                    .iter()
+                    .find(|t| t.title == title)
+                    .cloned()
+                    .unwrap()
+            })
+        };
+        // The key reaches the workspace from the composer.
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.clear_notifications(cx);
+            workspace.update(cx, |w, cx| {
+                w.composer.update(cx, |c, cx| c.focus(window, cx))
+            })
+        })
+        .unwrap();
+        shot(&mut cx, "palette-closed");
+
+        press(&mut cx, crate::COMMAND_PALETTE_KEY);
+        assert_eq!(open(&mut cx), (true, true));
+        shot(&mut cx, "palette-recent");
+        // The same key closes it.
+        press(&mut cx, crate::COMMAND_PALETTE_KEY);
+        assert_eq!(open(&mut cx), (false, false));
+
+        press(&mut cx, crate::COMMAND_PALETTE_KEY);
+        press(&mut cx, "l o g i n");
+        shot(&mut cx, "palette-query");
+        press(&mut cx, "enter");
+        assert_eq!(open(&mut cx), (false, false));
+        let started = ticket(&mut cx, "Fix the login bug");
+        cx.update(|cx| {
+            let w = workspace.read(cx);
+            assert_eq!(
+                w.active.as_ref().map(|s| s.read(cx).id().to_string()),
+                Some(started.session_id.clone())
+            );
+            assert_eq!(
+                w.settings.recent_targets[0],
+                format!("ticket:{}", started.id)
+            );
+            assert_eq!(
+                w.settings.recent_targets[1],
+                format!("project:{}", atlas.id)
+            );
+        });
+
+        // Esc clears the query, then closes.
+        press(&mut cx, crate::COMMAND_PALETTE_KEY);
+        press(&mut cx, "x y z");
+        shot(&mut cx, "palette-empty");
+        press(&mut cx, "escape");
+        assert_eq!(open(&mut cx), (true, true));
+        press(&mut cx, "escape");
+        assert_eq!(open(&mut cx), (false, false));
+
+        // A To Do ticket opens its form.
+        press(&mut cx, crate::COMMAND_PALETTE_KEY);
+        press(&mut cx, "r e a d m e enter");
+        let (palette, dialog) = open(&mut cx);
+        assert!(!palette && dialog, "the ticket form is open");
+        let todo = ticket(&mut cx, "Write the README");
+        cx.update(|cx| {
+            assert_eq!(
+                workspace.read(cx).settings.recent_targets[0],
+                format!("ticket:{}", todo.id)
+            );
+        });
+        shot(&mut cx, "palette-todo-form");
+    }
+}
