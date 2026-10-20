@@ -166,9 +166,11 @@ impl Workspace {
                     return;
                 }
                 let mut ticket = saved.0.clone();
-                // Its issue may have been created while the dialog was open.
+                // Its issue may have been created, or its flag changed, while
+                // the dialog was open.
                 if let Some(t) = this.workflow.tickets.iter().find(|t| t.id == ticket.id) {
                     ticket.issue = t.issue.clone();
+                    ticket.flagged = t.flagged;
                 }
                 if let Err(error) = ticket.save() {
                     window.push_notification(format!("Could not save ticket: {error:#}"), cx);

@@ -751,6 +751,7 @@ mod canvas_panel;
 mod chat_search;
 pub(crate) use chat_search::register_find_actions;
 mod composer;
+mod flags;
 mod main_view;
 mod projects;
 mod resize_band;
