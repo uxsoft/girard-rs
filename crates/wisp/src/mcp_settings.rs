@@ -8,7 +8,6 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     spinner::Spinner,
-    switch::Switch,
     v_flex,
 };
 use gpui_kit::component::{Disableable as _, StyledExt as _};
@@ -598,7 +597,7 @@ impl McpSettings {
                     .flex_shrink_0()
                     .children(sign_in)
                     .child(
-                        Switch::new(btn("enabled"))
+                        crate::design::switch(btn("enabled"))
                             .checked(s.enabled)
                             .small()
                             .tooltip(if s.enabled { "Enabled" } else { "Disabled" })
