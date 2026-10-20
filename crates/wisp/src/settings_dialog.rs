@@ -173,7 +173,7 @@ impl SettingsDialog {
                     )),
             )
             .child(
-                gpui_kit::component::switch::Switch::new("notifications")
+                crate::design::switch("notifications")
                     .checked(prefs.enabled)
                     .small()
                     .tooltip(if prefs.enabled { "Enabled" } else { "Disabled" })
