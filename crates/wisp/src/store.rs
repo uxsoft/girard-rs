@@ -414,6 +414,9 @@ pub struct Settings {
     /// Where "Clone from GitHub" puts repositories (default `~/Repos`).
     #[serde(default)]
     pub clone_dir: Option<PathBuf>,
+    /// Command palette targets, most recent first (`palette::Target::key`).
+    #[serde(default)]
+    pub recent_targets: Vec<String>,
 }
 
 #[cfg(test)]

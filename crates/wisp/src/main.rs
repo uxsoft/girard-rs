@@ -32,6 +32,7 @@ mod mcp_probe;
 mod mcp_settings;
 mod movable_dialog;
 mod notifications;
+mod palette;
 mod plan_text;
 mod provider_hub;
 mod question_card;
@@ -62,6 +63,7 @@ actions!(
     [
         Quit,
         OpenSettings,
+        OpenCommandPalette,
         NewTicket,
         OpenKanban,
         ToggleSidebar,
@@ -91,8 +93,11 @@ pub(crate) const OPEN_SETTINGS_KEY: &str = "cmd-,";
 
 /// Opens the new-ticket dialog on the Kanban board; shown on its button.
 pub(crate) const NEW_TICKET_KEY: &str = "secondary-n";
-/// Opens the Kanban board of the conversation's project.
-pub(crate) const OPEN_KANBAN_KEY: &str = "secondary-k";
+/// Opens the Kanban board of the conversation's project (Cmd+Shift+K on
+/// macOS, Ctrl+Shift+K elsewhere).
+pub(crate) const OPEN_KANBAN_KEY: &str = "secondary-shift-k";
+/// Opens the command palette (Cmd+K on macOS, Ctrl+K elsewhere).
+pub(crate) const COMMAND_PALETTE_KEY: &str = "secondary-k";
 
 /// Collapses the sidebar to its icon rail and back (Cmd+B on macOS, Ctrl+B elsewhere).
 pub(crate) const TOGGLE_SIDEBAR_KEY: &str = "secondary-b";
@@ -170,6 +175,8 @@ fn app_menus() -> Vec<Menu> {
         Menu {
             name: "Go".into(),
             items: vec![
+                MenuItem::action("Command Palette…", OpenCommandPalette),
+                MenuItem::separator(),
                 MenuItem::action("Next Session", NextSession),
                 MenuItem::action("Previous Session", PreviousSession),
                 MenuItem::separator(),
@@ -181,7 +188,7 @@ fn app_menus() -> Vec<Menu> {
 }
 
 /// Runs `run` on the workspace in `window` whenever action `A` is dispatched.
-fn on_workspace_action<A: Action>(
+fn on_workspace_action<A: Action + Clone>(
     window: AnyWindowHandle,
     workspace: &WeakEntity<workspace::Workspace>,
     cx: &mut App,
@@ -191,14 +198,18 @@ fn on_workspace_action<A: Action>(
     let workspace = workspace.clone();
     let run = std::rc::Rc::new(run);
     cx.on_action(move |action: &A, cx| {
-        let (workspace, run) = (workspace.clone(), run.clone());
-        window
-            .update(cx, |_, window, cx| {
-                workspace
-                    .update(cx, |w, cx| run(w, action, window, cx))
-                    .ok();
-            })
-            .ok();
+        let (workspace, run, action) = (workspace.clone(), run.clone(), action.clone());
+        // Actions reach app listeners while their window is still being
+        // updated, so it is updated again once dispatch is over.
+        cx.defer(move |cx| {
+            window
+                .update(cx, |_, window, cx| {
+                    workspace
+                        .update(cx, |w, cx| run(w, &action, window, cx))
+                        .ok();
+                })
+                .ok();
+        });
     });
 }
 
@@ -221,6 +232,20 @@ fn navigation_bindings() -> Vec<KeyBinding> {
     ]
 }
 
+/// Opening and closing the command palette.
+pub(crate) fn register_palette_action(
+    window: AnyWindowHandle,
+    workspace: &WeakEntity<workspace::Workspace>,
+    cx: &mut App,
+) {
+    on_workspace_action(
+        window,
+        workspace,
+        cx,
+        |w, _: &OpenCommandPalette, window, cx| w.toggle_palette(window, cx),
+    );
+}
+
 /// Moving between sessions and to the composer.
 fn register_navigation_actions(
     window: AnyWindowHandle,
@@ -239,6 +264,7 @@ fn register_navigation_actions(
     on_workspace_action(window, workspace, cx, |w, _: &FocusComposer, window, cx| {
         w.focus_composer(window, cx)
     });
+
     macro_rules! open_session {
         ($($action:ident => $ix:literal),*) => {$(
             on_workspace_action(window, workspace, cx, |w, _: &$action, window, cx| {
@@ -295,8 +321,9 @@ fn main() {
                 KeyBinding::new(OPEN_SETTINGS_KEY, OpenSettings, None),
                 // Cmd+N on macOS, Ctrl+N elsewhere; only acts on a visible board.
                 KeyBinding::new(NEW_TICKET_KEY, NewTicket, None),
-                // Cmd+K on macOS, Ctrl+K elsewhere; only acts in a project conversation.
+                // Only acts in a project conversation.
                 KeyBinding::new(OPEN_KANBAN_KEY, OpenKanban, None),
+                KeyBinding::new(COMMAND_PALETTE_KEY, OpenCommandPalette, None),
                 KeyBinding::new(TOGGLE_SIDEBAR_KEY, ToggleSidebar, None),
                 KeyBinding::new(TOGGLE_CANVAS_KEY, ToggleCanvas, None),
                 KeyBinding::new(FIND_KEY, FindInConversation, None),
@@ -312,7 +339,7 @@ fn main() {
                     TOGGLE_SIDEBAR_KEY,
                     FIND_KEY,
                     FIND_NEXT_KEY,
-                    OPEN_KANBAN_KEY,
+                    COMMAND_PALETTE_KEY,
                     NEW_TICKET_KEY,
                     FOCUS_COMPOSER_KEY,
                 ],
@@ -428,6 +455,7 @@ fn main() {
                         }
                     });
                     register_navigation_actions(window, &workspace, cx);
+                    register_palette_action(window, &workspace, cx);
                     cx.on_action(move |_: &OpenSettings, cx| {
                         let workspace = workspace.clone();
                         window
