@@ -56,6 +56,8 @@ pub(super) struct CardPresentation {
     pub actions: Vec<(CardAction, bool)>,
     /// Flagged to come back to.
     pub flagged: bool,
+    /// The tokens its sessions used and their estimated cost.
+    pub usage: Option<crate::token_usage::UsageLine>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -195,6 +197,9 @@ fn card_surface(
                 .text_color(theme.muted_foreground)
                 .child(card.metadata.clone()),
         )
+        .when_some(card.usage.as_ref(), |d, usage| {
+            d.child(usage.label(SharedString::from(format!("ticket-usage-{}", card.id)), cx))
+        })
         .when(!card.state.is_empty(), |d| {
             d.child(
                 div()
@@ -1228,6 +1233,7 @@ mod tests {
             retry_blocked: None,
             actions: vec![],
             flagged: false,
+            usage: None,
         })
     }
 

@@ -458,6 +458,7 @@ impl Workspace {
         let Some(review) = &ticket.review else {
             return;
         };
+        self.final_ticket_usage(&review.session_id, cx);
         if let Some(session) = self.session_by_id(&review.session_id, cx) {
             session.update(cx, |s, cx| s.detach_for_deletion(cx));
             let active = self.active.as_ref() == Some(&session);

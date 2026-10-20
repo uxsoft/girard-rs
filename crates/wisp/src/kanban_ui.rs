@@ -410,6 +410,7 @@ impl Workspace {
         let orchestrator_busy = self.project_orchestrator_busy(project_id, cx);
         let merge_busy = orchestrator_busy || self.other_merge_running(project_id, None);
         let deleting = self.deletion_running(project_id);
+        let prices = providers::api_cost::loaded_prices();
         let mut cards = HashMap::new();
         for ticket in self
             .workflow
@@ -471,6 +472,7 @@ impl Workspace {
                         retry_blocked: None,
                         actions,
                         flagged: ticket.flagged,
+                        usage: None,
                     }),
                 );
                 continue;
@@ -591,6 +593,7 @@ impl Workspace {
                     retry_blocked: retry_blocked.map(Into::into),
                     actions,
                     flagged: ticket.flagged,
+                    usage: crate::token_usage::ticket_summary(&ticket.usage, prices.as_deref()),
                 }),
             );
         }
@@ -645,6 +648,8 @@ mod review;
 mod tests;
 #[path = "kanban_ui/transitions.rs"]
 mod transitions;
+#[path = "kanban_ui/usage.rs"]
+pub(super) mod usage;
 
 #[derive(Default)]
 pub(super) struct WorkflowState {

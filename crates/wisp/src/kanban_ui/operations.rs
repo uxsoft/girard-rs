@@ -272,6 +272,7 @@ impl Workspace {
         ticket: &Ticket,
         cx: &mut Context<Self>,
     ) {
+        self.final_ticket_usage(&ticket.session_id, cx);
         if let Some(session) = self.ticket_session(ticket, cx) {
             session.update(cx, |s, cx| s.detach_for_deletion(cx));
             let active = self.active.as_ref() == Some(&session);
