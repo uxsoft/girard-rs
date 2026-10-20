@@ -2,7 +2,7 @@
 //! components read, and the brand orange, which the theme has no slot for.
 
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, ThemeRegistry};
-use gpui_kit::component::{Sizable as _, button::Button};
+use gpui_kit::component::{Sizable as _, button::Button, switch::Switch};
 use gpui_kit::*;
 
 // Fixed dimensions complement the theme's 15.4px rem. Relative spacing and
@@ -43,6 +43,12 @@ pub fn compact_button(id: impl Into<ElementId>) -> Button {
         .xsmall()
         .h(px(COMPACT_CONTROL))
         .min_w(px(COMPACT_CONTROL))
+}
+
+/// Off is the theme's gray track; on is the brand orange, not the pale
+/// `primary` tint the component defaults to.
+pub fn switch(id: impl Into<ElementId>) -> Switch {
+    Switch::new(id).color(rgb(ACCENT))
 }
 
 /// Scale fixed layout dimensions onto the 4px grid. Hairlines and measured

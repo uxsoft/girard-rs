@@ -7,7 +7,6 @@ use gpui_kit::component::{
     button::ButtonVariants as _,
     h_flex,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
-    switch::Switch,
     v_flex,
 };
 use gpui_kit::component::{Disableable as _, StyledExt as _};
@@ -185,7 +184,7 @@ impl SkillSettings {
                     .gap_1()
                     .flex_shrink_0()
                     .child(
-                        Switch::new(btn("enabled"))
+                        crate::design::switch(btn("enabled"))
                             .checked(s.enabled)
                             .small()
                             .tooltip(if s.enabled { "Enabled" } else { "Disabled" })

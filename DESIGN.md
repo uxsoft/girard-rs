@@ -49,7 +49,7 @@ The palette lives in [`crates/wisp/assets/themes/wisp.json`](crates/wisp/assets/
 
 | Token | Light | Dark | Use |
 |---|---|---|---|
-| `ACCENT` / `brand.accent` | `#FFA500` | `#FFA500` | CSS `orange`. Live status: spinners, the "needs you" ring, usage bars, the send button, focus ring, selection |
+| `ACCENT` / `brand.accent` | `#FFA500` | `#FFA500` | CSS `orange`. Live status: spinners, the "needs you" ring, usage bars, the send button, switches that are on, focus ring, selection |
 | `brand.on_accent` | `#1A1100` | `#1A1100` | Text and icons on solid orange. White on orange fails contrast, so never use it |
 | `brand.accent_text` | `#9A5800` | `#FFB733` | Orange text and icons on the background (≥ 4.5:1) |
 | `brand.accent_soft` | `#FFF2DB` | `#3A2A0E` | Soft fill behind accent text: badges, slash-command tokens, icon tiles, the selected option |
@@ -134,6 +134,13 @@ Rules:
   reads against the composer). If the agent ignores the interrupt for 3s, Wisp ends the process. A rounded ring in `brand.accent` ripples out to 40px while
   the agent works. The ring is an overlay: all three states keep the same 32px bounds, aligned
   with the composer pickers. Pickers wrap on narrow windows while Send/Stop stays at the right.
+
+## Switches
+
+Use `design::switch`, never `Switch::new`. Off is a neutral gray track (`switch.background`,
+`#D4D4D4` / `#4A4A4A`); on is solid `brand.accent`. The thumb is white in both states, and a
+disabled switch fades its track to 50%. The component's default on color, the pale `primary`
+tint, is too faint to tell on from off.
 
 ## Components
 

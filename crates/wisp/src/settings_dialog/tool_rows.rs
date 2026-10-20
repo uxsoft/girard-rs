@@ -1,4 +1,4 @@
-use gpui_kit::component::{accordion::Accordion, switch::Switch};
+use gpui_kit::component::accordion::Accordion;
 
 use super::*;
 use crate::{
@@ -49,7 +49,7 @@ impl SettingsDialog {
                                         ),
                                 )
                                 .child(
-                                    Switch::new(("tool-group", ix))
+                                    crate::design::switch(("tool-group", ix))
                                         .checked(on)
                                         .small()
                                         .tooltip(if on { "Enabled" } else { "Disabled" })
@@ -105,23 +105,23 @@ impl SettingsDialog {
                                         ),
                                 )
                                 .child(
-                                    Switch::new(SharedString::from(format!("tool-{tool}")))
-                                        .checked(tool_on)
-                                        .disabled(!on)
-                                        .small()
-                                        .tooltip(if !on {
-                                            "The group is off"
-                                        } else if tool_on {
-                                            "Enabled"
-                                        } else {
-                                            "Disabled"
-                                        })
-                                        .on_click(cx.listener(
-                                            move |_, checked: &bool, window, cx| {
-                                                wisp_tools::set_enabled(tool, *checked, window, cx);
-                                                cx.notify();
-                                            },
-                                        )),
+                                    crate::design::switch(SharedString::from(format!(
+                                        "tool-{tool}"
+                                    )))
+                                    .checked(tool_on)
+                                    .disabled(!on)
+                                    .small()
+                                    .tooltip(if !on {
+                                        "The group is off"
+                                    } else if tool_on {
+                                        "Enabled"
+                                    } else {
+                                        "Disabled"
+                                    })
+                                    .on_click(cx.listener(move |_, checked: &bool, window, cx| {
+                                        wisp_tools::set_enabled(tool, *checked, window, cx);
+                                        cx.notify();
+                                    })),
                                 )
                         })))
                 })

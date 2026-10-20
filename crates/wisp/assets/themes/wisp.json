@@ -102,7 +102,7 @@
         "status_bar.background": "#f9f9f9",
         "status_bar.border": "#efefef",
 
-        "switch.background": "#ffa500",
+        "switch.background": "#d4d4d4",
         "switch.thumb.background": "#ffffff",
         "slider.background": "#ffa500",
         "slider.thumb.background": "#ffffff",
@@ -228,7 +228,7 @@
         "status_bar.background": "#171717",
         "status_bar.border": "#262626",
 
-        "switch.background": "#ffa500",
+        "switch.background": "#4a4a4a",
         "switch.thumb.background": "#ffffff",
         "slider.background": "#ffa500",
         "slider.thumb.background": "#ffffff",
