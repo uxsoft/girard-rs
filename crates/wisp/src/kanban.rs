@@ -3,12 +3,14 @@
 pub mod order;
 
 use crate::session::TicketPhase;
+use crate::token_usage::TicketSessionUsage;
 use crate::{
     git::git,
     store::{self, AgentSetup, ChatItem, ProjectRecord, SessionRecord},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub const MERGE_INSTRUCTIONS: &str = "Prepare this ticket for merging in its current worktree. Commit the ticket changes, fetch the configured target branch, and merge that target into the current checkout. If a merge is already pending, resolve it and commit it first. Run relevant checks. Discuss ambiguous conflicts with the user in this chat and wait for their answer. Do not push, switch branches, modify the Orchestrator checkout, or remove the worktree; Wisp handles final integration and synchronization. Only when all conflicts are resolved, checks pass, and the worktree is clean, finish your response with <wisp_merge_ready/>.";
@@ -136,6 +138,10 @@ pub struct Ticket {
     /// Its single code review round, once one has started.
     #[serde(default)]
     pub review: Option<Review>,
+    /// The tokens each of its sessions used, by session id; kept after the
+    /// sessions are gone.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub usage: BTreeMap<String, TicketSessionUsage>,
 }
 /// A ticket's code review, run by a separate reviewer session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -265,6 +271,7 @@ impl Ticket {
             remote: false,
             flagged: false,
             review: None,
+            usage: BTreeMap::new(),
         }
     }
     pub fn save(&self) -> Result<()> {

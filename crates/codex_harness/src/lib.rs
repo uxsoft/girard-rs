@@ -141,6 +141,7 @@ impl Harness for CodexHarness {
             files: HashMap::new(),
             usage: Usage::default(),
             output_total: None,
+            usage_total: None,
             last_text: None,
             last_error: None,
             proposed_plan: None,
@@ -182,6 +183,8 @@ struct Driver {
     usage: Usage,
     /// The thread's output token total at the last usage update this turn.
     output_total: Option<u64>,
+    /// The thread's token totals at the last usage update this turn.
+    usage_total: Option<Usage>,
     last_text: Option<String>,
     last_error: Option<String>,
     /// The plan proposed in this turn, offered for approval when it ends.

@@ -14,6 +14,7 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Datelike as _, Local, TimeZone as _, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::usage::ApiValue;
@@ -97,9 +98,19 @@ impl Prices {
     }
 }
 
+static MEMORY: Mutex<Option<(SystemTime, Arc<Prices>)>> = Mutex::new(None);
+
+/// The price list [`prices`] last loaded, however old; `None` before it has.
+pub fn loaded_prices() -> Option<Arc<Prices>> {
+    MEMORY
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .map(|(_, prices)| prices.clone())
+}
+
 /// The price list, from memory, the cache file, or the web.
 pub async fn prices() -> Result<Arc<Prices>> {
-    static MEMORY: Mutex<Option<(SystemTime, Arc<Prices>)>> = Mutex::new(None);
     if let Some((at, prices)) = MEMORY
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -156,13 +167,18 @@ async fn fetch_prices() -> Result<Vec<u8>> {
 }
 
 /// Tokens of one model, split the way they're priced.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenCount {
     /// Uncached input.
+    #[serde(default)]
     pub input: u64,
+    #[serde(default)]
     pub output: u64,
+    #[serde(default)]
     pub cache_read: u64,
+    #[serde(default)]
     pub cache_write: u64,
+    #[serde(default)]
     pub cache_write_1h: u64,
 }
 
@@ -171,7 +187,7 @@ impl TokenCount {
         self.input + self.output + self.cache_read + self.cache_write + self.cache_write_1h
     }
 
-    fn add(&mut self, other: TokenCount) {
+    pub fn add(&mut self, other: TokenCount) {
         self.input += other.input;
         self.output += other.output;
         self.cache_read += other.cache_read;
@@ -189,12 +205,29 @@ impl TokenCount {
 }
 
 /// Tokens by model.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct Tally(pub BTreeMap<String, TokenCount>);
 
 impl Tally {
     pub fn add(&mut self, model: &str, tokens: TokenCount) {
         self.0.entry(model.to_string()).or_default().add(tokens);
+    }
+
+    /// Adds every model of `other`.
+    pub fn merge(&mut self, other: &Tally) {
+        for (model, tokens) in &other.0 {
+            self.add(model, *tokens);
+        }
+    }
+
+    /// The tokens of every model together.
+    pub fn tokens(&self) -> TokenCount {
+        let mut total = TokenCount::default();
+        for tokens in self.0.values() {
+            total.add(*tokens);
+        }
+        total
     }
 
     /// The tally priced with `prices`; `source` says what was counted.
@@ -275,42 +308,94 @@ pub fn claude_code_tally(since: DateTime<Utc>) -> Tally {
     let mut seen = HashSet::new();
     let mut tally = Tally::default();
     for file in files {
-        for v in lines(&file) {
-            if v["type"] != "assistant" || timestamp(&v).is_none_or(|t| t < since) {
-                continue;
-            }
-            let m = &v["message"];
-            let (Some(model), Some(u)) = (m["model"].as_str(), m["usage"].as_object()) else {
-                continue;
-            };
-            if model.starts_with('<') {
-                continue;
-            }
-            let id = format!(
-                "{}:{}",
-                m["id"].as_str().unwrap_or_default(),
-                v["requestId"].as_str().unwrap_or_default()
-            );
-            if !seen.insert(id) {
-                continue;
-            }
-            let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or_default();
-            let write_1h = m["usage"]["cache_creation"]["ephemeral_1h_input_tokens"]
-                .as_u64()
-                .unwrap_or_default();
-            tally.add(
-                model,
-                TokenCount {
-                    input: n("input_tokens"),
-                    output: n("output_tokens"),
-                    cache_read: n("cache_read_input_tokens"),
-                    cache_write: n("cache_creation_input_tokens").saturating_sub(write_1h),
-                    cache_write_1h: write_1h,
-                },
-            );
-        }
+        claude_file(&file, Some(since), &mut seen, &mut tally);
     }
     tally
+}
+
+/// Claude Code's token use in conversations `ids`, their subagents included;
+/// `None` unless every transcript is on this computer. A message a resumed
+/// conversation repeats is counted once.
+pub fn claude_code_conversations_tally(ids: &[&str]) -> Option<Tally> {
+    claude_code_conversations_tally_in(&home("CLAUDE_CONFIG_DIR", ".claude")?, ids)
+}
+
+fn claude_code_conversations_tally_in(config_dir: &Path, ids: &[&str]) -> Option<Tally> {
+    let projects: Vec<PathBuf> = std::fs::read_dir(config_dir.join("projects"))
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    let mut seen = HashSet::new();
+    let mut tally = Tally::default();
+    for id in ids {
+        let mut found = false;
+        for dir in &projects {
+            let main = dir.join(format!("{id}.jsonl"));
+            if !main.is_file() {
+                continue;
+            }
+            found = true;
+            claude_file(&main, None, &mut seen, &mut tally);
+            let subagents = std::fs::read_dir(dir.join(id).join("subagents"));
+            for entry in subagents.into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.extension().is_some_and(|e| e == "jsonl") {
+                    claude_file(&path, None, &mut seen, &mut tally);
+                }
+            }
+        }
+        if !found {
+            return None;
+        }
+    }
+    Some(tally)
+}
+
+/// Adds the assistant messages of Claude Code transcript `path` logged since
+/// `since` (all of them for `None`) that aren't in `seen` yet.
+fn claude_file(
+    path: &Path,
+    since: Option<DateTime<Utc>>,
+    seen: &mut HashSet<String>,
+    tally: &mut Tally,
+) {
+    for v in lines(path) {
+        if v["type"] != "assistant"
+            || since.is_some_and(|since| timestamp(&v).is_none_or(|t| t < since))
+        {
+            continue;
+        }
+        let m = &v["message"];
+        let (Some(model), Some(u)) = (m["model"].as_str(), m["usage"].as_object()) else {
+            continue;
+        };
+        if model.starts_with('<') {
+            continue;
+        }
+        let id = format!(
+            "{}:{}",
+            m["id"].as_str().unwrap_or_default(),
+            v["requestId"].as_str().unwrap_or_default()
+        );
+        if !seen.insert(id) {
+            continue;
+        }
+        let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or_default();
+        let write_1h = m["usage"]["cache_creation"]["ephemeral_1h_input_tokens"]
+            .as_u64()
+            .unwrap_or_default();
+        tally.add(
+            model,
+            TokenCount {
+                input: n("input_tokens"),
+                output: n("output_tokens"),
+                cache_read: n("cache_read_input_tokens"),
+                cache_write: n("cache_creation_input_tokens").saturating_sub(write_1h),
+                cache_write_1h: write_1h,
+            },
+        );
+    }
 }
 
 /// Codex's token use since `since`, from its session logs: the growth of
@@ -322,47 +407,93 @@ pub fn codex_tally(since: DateTime<Utc>) -> Tally {
     }
     let mut tally = Tally::default();
     for file in files {
-        let mut model = String::from("unknown");
-        let mut last = TokenCount::default();
-        for v in lines(&file) {
-            let p = &v["payload"];
-            match v["type"].as_str() {
-                Some("turn_context") => {
-                    if let Some(m) = p["model"].as_str() {
-                        model = m.to_string();
-                    }
-                }
-                Some("event_msg") if p["type"] == "token_count" => {
-                    let t = &p["info"]["total_token_usage"];
-                    if t.is_null() {
-                        continue;
-                    }
-                    let n = |k: &str| t[k].as_u64().unwrap_or_default();
-                    // OpenAI counts cached input within input.
-                    let total = TokenCount {
-                        input: n("input_tokens").saturating_sub(n("cached_input_tokens")),
-                        output: n("output_tokens"),
-                        cache_read: n("cached_input_tokens"),
-                        cache_write: n("cache_write_input_tokens"),
-                        cache_write_1h: 0,
-                    };
-                    let delta = TokenCount {
-                        input: total.input.saturating_sub(last.input),
-                        output: total.output.saturating_sub(last.output),
-                        cache_read: total.cache_read.saturating_sub(last.cache_read),
-                        cache_write: total.cache_write.saturating_sub(last.cache_write),
-                        cache_write_1h: 0,
-                    };
-                    last = total;
-                    if timestamp(&v).is_some_and(|t| t >= since) && delta.total() > 0 {
-                        tally.add(&model, delta);
-                    }
-                }
-                _ => {}
-            }
-        }
+        codex_file(&file, Some(since), &mut tally);
     }
     tally
+}
+
+/// Codex's token use in threads `ids`; `None` unless every log is on this
+/// computer.
+pub fn codex_threads_tally(ids: &[&str]) -> Option<Tally> {
+    codex_threads_tally_in(&home("CODEX_HOME", ".codex")?, ids)
+}
+
+fn codex_threads_tally_in(codex_home: &Path, ids: &[&str]) -> Option<Tally> {
+    let mut tally = Tally::default();
+    for id in ids {
+        let suffix = format!("-{id}.jsonl");
+        let mut files = Vec::new();
+        for dir in ["sessions", "archived_sessions"] {
+            logs_named(&codex_home.join(dir), &suffix, &mut files);
+        }
+        if files.is_empty() {
+            return None;
+        }
+        for file in files {
+            codex_file(&file, None, &mut tally);
+        }
+    }
+    Some(tally)
+}
+
+/// Files under `dir` whose names end in `suffix`.
+fn logs_named(dir: &Path, suffix: &str, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            logs_named(&path, suffix, out);
+        } else if entry.file_name().to_string_lossy().ends_with(suffix) {
+            out.push(path);
+        }
+    }
+}
+
+/// Adds the token use Codex log `path` records since `since` (all of it for
+/// `None`).
+fn codex_file(path: &Path, since: Option<DateTime<Utc>>, tally: &mut Tally) {
+    let mut model = String::from("unknown");
+    let mut last = TokenCount::default();
+    for v in lines(path) {
+        let p = &v["payload"];
+        match v["type"].as_str() {
+            Some("turn_context") => {
+                if let Some(m) = p["model"].as_str() {
+                    model = m.to_string();
+                }
+            }
+            Some("event_msg") if p["type"] == "token_count" => {
+                let t = &p["info"]["total_token_usage"];
+                if t.is_null() {
+                    continue;
+                }
+                let n = |k: &str| t[k].as_u64().unwrap_or_default();
+                // OpenAI counts cached input within input.
+                let total = TokenCount {
+                    input: n("input_tokens").saturating_sub(n("cached_input_tokens")),
+                    output: n("output_tokens"),
+                    cache_read: n("cached_input_tokens"),
+                    cache_write: n("cache_write_input_tokens"),
+                    cache_write_1h: 0,
+                };
+                let delta = TokenCount {
+                    input: total.input.saturating_sub(last.input),
+                    output: total.output.saturating_sub(last.output),
+                    cache_read: total.cache_read.saturating_sub(last.cache_read),
+                    cache_write: total.cache_write.saturating_sub(last.cache_write),
+                    cache_write_1h: 0,
+                };
+                last = total;
+                let counted = since.is_none_or(|since| timestamp(&v).is_some_and(|t| t >= since));
+                if counted && delta.total() > 0 {
+                    tally.add(&model, delta);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// `source` priced, or `None` when nothing was used or prices are unavailable.
@@ -424,5 +555,109 @@ mod tests {
         );
         assert_eq!(value.unpriced, ["codex-auto-review"]);
         assert_eq!(value.tokens, 2_200_010);
+    }
+
+    #[test]
+    fn tallies_one_claude_conversation_with_its_subagents() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("projects").join("-home-me-repo");
+        std::fs::create_dir_all(project.join("abc").join("subagents")).unwrap();
+        let msg = |id: &str, model: &str, input: u64| {
+            format!(
+                r#"{{"type":"assistant","requestId":"r-{id}","message":{{"id":"{id}","model":"{model}","usage":{{"input_tokens":{input},"output_tokens":5,"cache_read_input_tokens":100,"cache_creation_input_tokens":20}}}}}}"#
+            )
+        };
+        // Logged once per content block: counted once.
+        std::fs::write(
+            project.join("abc.jsonl"),
+            [
+                msg("m1", "claude-opus-5-5", 10),
+                msg("m1", "claude-opus-5-5", 10),
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            project.join("abc").join("subagents").join("agent-1.jsonl"),
+            msg("m2", "claude-haiku-4-5", 3),
+        )
+        .unwrap();
+        std::fs::write(
+            project.join("other.jsonl"),
+            msg("m3", "claude-opus-5-5", 999),
+        )
+        .unwrap();
+        // A resumed conversation repeating m1 doesn't count it again.
+        std::fs::write(project.join("abd.jsonl"), msg("m1", "claude-opus-5-5", 10)).unwrap();
+        let tally = claude_code_conversations_tally_in(dir.path(), &["abc", "abd"]).unwrap();
+        assert_eq!(tally.0["claude-opus-5-5"].input, 10);
+        assert_eq!(tally.0["claude-opus-5-5"].cache_read, 100);
+        assert_eq!(tally.0["claude-opus-5-5"].cache_write, 20);
+        assert_eq!(tally.0["claude-haiku-4-5"].input, 3);
+        assert_eq!(tally.tokens().total(), 135 + 128);
+        assert!(claude_code_conversations_tally_in(dir.path(), &["abc", "missing"]).is_none());
+    }
+
+    #[test]
+    fn tallies_one_codex_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let day = dir
+            .path()
+            .join("sessions")
+            .join("2026")
+            .join("10")
+            .join("20");
+        std::fs::create_dir_all(&day).unwrap();
+        let count = |input: u64, cached: u64, output: u64| {
+            format!(
+                r#"{{"type":"event_msg","timestamp":"2026-10-20T10:00:00Z","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":{input},"cached_input_tokens":{cached},"output_tokens":{output}}}}}}}}}"#
+            )
+        };
+        let log = [
+            r#"{"type":"turn_context","payload":{"model":"gpt-6.1-sol"}}"#.to_string(),
+            count(100, 40, 10),
+            count(300, 140, 30),
+        ]
+        .join("\n");
+        std::fs::write(day.join("rollout-2026-10-20T10-00-00-t-1.jsonl"), log).unwrap();
+        std::fs::write(
+            day.join("rollout-2026-10-20T11-00-00-t-2.jsonl"),
+            count(9, 0, 9),
+        )
+        .unwrap();
+        let tally = codex_threads_tally_in(dir.path(), &["t-1"]).unwrap();
+        assert_eq!(
+            tally.0["gpt-6.1-sol"],
+            TokenCount {
+                input: 160,
+                output: 30,
+                cache_read: 140,
+                ..Default::default()
+            }
+        );
+        assert!(codex_threads_tally_in(dir.path(), &["t-1", "t-3"]).is_none());
+        assert_eq!(
+            codex_threads_tally_in(dir.path(), &["t-1", "t-2"])
+                .unwrap()
+                .tokens()
+                .total(),
+            330 + 18
+        );
+    }
+
+    #[test]
+    fn tallies_round_trip() {
+        let mut tally = Tally::default();
+        tally.add(
+            "m",
+            TokenCount {
+                input: 1,
+                output: 2,
+                ..Default::default()
+            },
+        );
+        let json = serde_json::to_value(&tally).unwrap();
+        assert_eq!(json["m"]["output"], 2);
+        assert_eq!(serde_json::from_value::<Tally>(json).unwrap(), tally);
     }
 }
