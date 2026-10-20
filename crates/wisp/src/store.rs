@@ -152,6 +152,9 @@ pub struct SessionRecord {
     pub project_orchestrator: bool,
     #[serde(default)]
     pub workflow_blocked: bool,
+    /// Flagged to come back to; ticket sessions use their ticket's flag instead.
+    #[serde(default)]
+    pub flagged: bool,
     pub id: String,
     pub title: String,
     pub cwd: PathBuf,
@@ -214,6 +217,7 @@ impl SessionRecord {
             approved_plan_item: None,
             project_orchestrator: false,
             workflow_blocked: false,
+            flagged: false,
             cwd: project.path.clone(),
             project_id: Some(project.id.clone()),
             assistant_id: None,
@@ -987,6 +991,25 @@ mod tests {
         let old: ChatItem =
             serde_json::from_str(r#"{"Notice":{"kind":"Error","text":"x"}}"#).unwrap();
         assert!(matches!(old, ChatItem::Notice { action: None, .. }));
+    }
+
+    #[test]
+    fn session_flags_default_off_and_round_trip() {
+        let mut record = session("/p", None);
+        let mut json = serde_json::to_value(&record).unwrap();
+        json.as_object_mut().unwrap().remove("flagged");
+        assert!(
+            !serde_json::from_value::<SessionRecord>(json)
+                .unwrap()
+                .flagged
+        );
+        record.flagged = true;
+        let json = serde_json::to_value(&record).unwrap();
+        assert!(
+            serde_json::from_value::<SessionRecord>(json)
+                .unwrap()
+                .flagged
+        );
     }
 
     #[test]
