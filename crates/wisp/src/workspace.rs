@@ -178,6 +178,8 @@ pub struct Workspace {
     active: Option<Entity<Session>>,
     /// The search box over the active conversation, while open.
     chat_search: Option<chat_search::ChatSearch>,
+    /// The command palette, alive while its dialog is open.
+    palette: Option<WeakEntity<command_palette::PaletteView>>,
     settings: Settings,
     composer: Entity<TextareaState>,
     /// Pictures and files attached to the composer draft.
@@ -394,6 +396,7 @@ impl Workspace {
             delete_reasons_revision: None,
             active,
             chat_search: None,
+            palette: None,
             settings,
             composer,
             composer_attachments: Vec::new(),
@@ -759,6 +762,7 @@ mod automations;
 mod canvas_panel;
 mod chat_search;
 pub(crate) use chat_search::register_find_actions;
+mod command_palette;
 mod composer;
 mod flags;
 mod main_view;

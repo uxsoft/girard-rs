@@ -187,7 +187,12 @@ impl Workspace {
 
     /// Opens a tab for `tool` in the current scope. A diff or file explorer
     /// shows [`Self::canvas_cwd`]; a terminal starts there and takes focus.
-    fn add_canvas_tab(&mut self, tool: CanvasTool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn add_canvas_tab(
+        &mut self,
+        tool: CanvasTool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if matches!(tool, CanvasTool::Diff | CanvasTool::Files) {
             let cwd = self.canvas_cwd(cx);
             self.update_canvas_tabs(cx, |tabs| {

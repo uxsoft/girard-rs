@@ -58,6 +58,7 @@ impl Workspace {
     }
     pub(in crate::workspace) fn open_board(&mut self, project_id: &str, cx: &mut Context<Self>) {
         self.settings.active_board = Some(project_id.to_string());
+        self.remember_target(crate::palette::Target::Project(project_id.to_string()));
         self.switch_chat_search(None, cx);
         self.active = None;
         self.save_settings();

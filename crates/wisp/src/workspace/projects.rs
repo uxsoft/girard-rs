@@ -8,7 +8,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.settings.active_board = None;
-        self.settings.active_session = Some(session.read(cx).id().to_string());
+        let id = session.read(cx).id().to_string();
+        self.remember_target(self.session_target(&id));
+        self.settings.active_session = Some(id);
         self.save_settings();
         self.switch_chat_search(Some(&session), cx);
         self.active = Some(session);
