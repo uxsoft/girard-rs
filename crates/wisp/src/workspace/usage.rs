@@ -4,6 +4,10 @@ use super::*;
 /// again only once it is a few minutes old.
 const USAGE_CHECK: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// How often the API price list behind token cost estimates is checked; it
+/// is downloaded again only once a day old.
+const PRICES_CHECK: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
 impl Workspace {
     /// Refreshes the active session's provider usage when it's stale.
     pub(super) fn refresh_active_usage(&self, cx: &mut Context<Self>) {
@@ -18,6 +22,36 @@ impl Workspace {
             self.hub
                 .update(cx, |hub, cx| hub.refresh_usage(&id, false, cx));
         }
+    }
+
+    /// Loads the API price list sessions and tickets estimate their cost
+    /// with, and redraws once it changes.
+    pub(super) fn start_price_loading(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                let before = providers::api_cost::loaded_prices();
+                if let Err(err) = crate::runtime::on_tokio(providers::api_cost::prices()).await {
+                    tracing::warn!("API prices: {err:#}");
+                }
+                let after = providers::api_cost::loaded_prices();
+                let changed = match (&before, &after) {
+                    (Some(a), Some(b)) => !std::sync::Arc::ptr_eq(a, b),
+                    (a, b) => a.is_some() != b.is_some(),
+                };
+                if this
+                    .update(cx, |_, cx| {
+                        if changed {
+                            cx.notify()
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                cx.background_executor().timer(PRICES_CHECK).await;
+            }
+        })
+        .detach();
     }
 
     /// Keeps the sidebar's usage card current without checking on every draw.

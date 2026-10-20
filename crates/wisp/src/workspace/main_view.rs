@@ -36,6 +36,27 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// The session's token use for the header; a ticket's sessions also
+    /// give their ticket's total in the tooltip.
+    fn session_usage_line(&self, s: &Session) -> Option<crate::token_usage::UsageLine> {
+        let prices = providers::api_cost::loaded_prices();
+        let mut line = crate::token_usage::summary(s.record.usage.as_ref()?, prices.as_deref())?;
+        let ticket = self.workflow.tickets.iter().find(|t| {
+            t.session_id == s.id()
+                || s.record.review_of.as_deref() == Some(t.id.as_str())
+                || t.review.as_ref().is_some_and(|r| r.session_id == s.id())
+        });
+        if let Some(total) =
+            ticket.and_then(|t| crate::token_usage::ticket_summary(&t.usage, prices.as_deref()))
+        {
+            line.tooltip.push_str(&format!(
+                "\n\nTicket total (incl. code review): {}",
+                total.text
+            ));
+        }
+        Some(line)
+    }
+
     pub(super) fn render_main(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if let Some(id) = self
             .settings
@@ -130,6 +151,9 @@ impl Workspace {
             None => path,
         };
         let full_path = cwd.display().to_string();
+        let usage = self
+            .session_usage_line(s)
+            .map(|line| line.label("session-usage", cx));
         let project_id = s.record.project_id.clone();
         let ticket = self
             .workflow
@@ -228,6 +252,7 @@ impl Workspace {
                         })),
                 )
             })
+            .children(usage)
             .child(search_button)
             .children(context_button)
             .child(

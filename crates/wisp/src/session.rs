@@ -93,6 +93,8 @@ pub enum SessionEvent {
     },
     /// The user asked to see the reviewer's conversation.
     OpenReview,
+    /// The session's token total changed.
+    UsageChanged,
 }
 
 /// Where a ticket's session is in the ticket's workflow: what the session
@@ -132,6 +134,7 @@ pub struct SessionSummary {
     has_process: bool,
     search_status: Option<(Option<usize>, usize)>,
     todos: Option<Vec<Todo>>,
+    usage: Option<crate::token_usage::UsageTotal>,
 }
 
 impl SessionSummary {
@@ -248,6 +251,11 @@ pub struct Session {
     /// The agent's task list, re-read from the transcript when tool calls or
     /// their results arrive rather than on every streamed token.
     pub todos: Option<Vec<Todo>>,
+    /// The model the running process said it uses.
+    init_model: Option<String>,
+    /// Token use is being counted; `true` inside when it must be counted
+    /// again once that finishes.
+    usage_refresh: Option<bool>,
 }
 
 impl EventEmitter<SessionEvent> for Session {}
@@ -316,8 +324,14 @@ impl Session {
             _scroller_subscription: scroller_subscription,
             workflow_running: false,
             todos,
+            init_model: None,
+            usage_refresh: None,
         };
         session.plan_ui = session.plan_ui_state();
+        // Sessions predating token totals count theirs once.
+        if session.record.usage.is_none() && session.record.started() {
+            session.refresh_usage(cx);
+        }
         session
     }
 
@@ -352,6 +366,7 @@ impl Session {
             has_process: self.has_process(),
             search_status: self.search_status(),
             todos: self.todos.clone(),
+            usage: r.usage.clone(),
         }
     }
 
@@ -726,6 +741,35 @@ impl Session {
             }
         });
         cx.notify();
+    }
+
+    /// Counts the session's token use again off the UI thread, then saves
+    /// and reports it if it changed.
+    pub fn refresh_usage(&mut self, cx: &mut Context<Self>) {
+        if let Some(again) = &mut self.usage_refresh {
+            *again = true;
+            return;
+        }
+        self.usage_refresh = Some(false);
+        let input = crate::token_usage::UsageInput::of(&self.record);
+        let counting = cx.background_spawn(async move { crate::token_usage::tally(&input) });
+        cx.spawn(async move |this, cx| {
+            let usage = counting.await;
+            this.update(cx, |this, cx| {
+                let again = this.usage_refresh.take() == Some(true);
+                if usage.replaces(this.record.usage.as_ref()) {
+                    this.record.usage = Some(usage);
+                    this.save();
+                    cx.emit(SessionEvent::UsageChanged);
+                    cx.notify();
+                }
+                if again {
+                    this.refresh_usage(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub fn save(&self) {

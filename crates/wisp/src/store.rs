@@ -119,6 +119,12 @@ pub enum ChatItem {
         /// When the turn ended (missing in older transcripts).
         #[serde(default)]
         at: Option<DateTime<Utc>>,
+        /// The model and harness that ran the turn (missing in older
+        /// transcripts, which used the session's).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        harness: Option<HarnessKind>,
     },
     Notice {
         kind: NoticeKind,
@@ -201,6 +207,13 @@ pub struct SessionRecord {
     /// The harness's own conversation id, used to resume it.
     #[serde(alias = "claude_session_id")]
     pub harness_session_id: Option<String>,
+    /// Every harness conversation the session has had, cleared ones and
+    /// earlier review attempts included, for its token use.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conversations: Vec<(HarnessKind, String)>,
+    /// The tokens it used, as last counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<crate::token_usage::UsageTotal>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     #[serde(default)]
@@ -253,6 +266,8 @@ impl SessionRecord {
             review_done: false,
             setup,
             harness_session_id: None,
+            conversations: Vec::new(),
+            usage: None,
             created_at: now,
             updated_at: now,
             items: Vec::new(),
@@ -720,11 +735,12 @@ pub fn copilot_tally(since: DateTime<Utc>) -> providers::api_cost::Tally {
                 output_tokens,
                 cached_tokens,
                 at: Some(at),
+                model: turn_model,
             }) = turn
                 && at >= since
             {
                 tally.add(
-                    &model,
+                    turn_model.as_deref().unwrap_or(&model),
                     TokenCount {
                         input: input_tokens.saturating_sub(cached_tokens),
                         output: output_tokens,
@@ -761,6 +777,8 @@ struct TallyTurn {
     cached_tokens: u64,
     #[serde(default)]
     at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    model: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for TallyItem {
@@ -1307,6 +1325,8 @@ mod tests {
             output_tokens: 7,
             cached_tokens: 40,
             at,
+            model: None,
+            harness: None,
         };
         let mut copilot = session("/project", None);
         copilot.setup.provider = providers::COPILOT_ID.into();
@@ -1320,6 +1340,18 @@ mod tests {
             turn(Some(Utc::now())),
             turn(Some(since - chrono::Duration::days(1))),
             turn(None),
+            // A turn on a model picked later counts under it.
+            ChatItem::Result {
+                is_error: false,
+                duration_ms: 1,
+                num_turns: 1,
+                input_tokens: 10,
+                output_tokens: 1,
+                cached_tokens: 0,
+                at: Some(Utc::now()),
+                model: Some("gpt-y".into()),
+                harness: Some(HarnessKind::CopilotCli),
+            },
         ];
         let mut other = copilot.clone();
         other.id = uuid::Uuid::new_v4().to_string();
@@ -1328,8 +1360,64 @@ mod tests {
         save_session(&other).unwrap();
 
         let tally = copilot_tally(since);
-        assert_eq!(tally.0.len(), 1);
+        assert_eq!(tally.0.len(), 2);
         let count = &tally.0["gpt-x"];
         assert_eq!((count.input, count.output, count.cache_read), (60, 7, 40));
+        assert_eq!(tally.0["gpt-y"].input, 10);
+    }
+
+    #[test]
+    fn usage_fields_default_and_round_trip() {
+        let mut record = session("/p", None);
+        let json = serde_json::to_value(&record).unwrap();
+        assert!(json.get("usage").is_none() && json.get("conversations").is_none());
+        let loaded: SessionRecord = serde_json::from_value(json).unwrap();
+        assert!(loaded.usage.is_none() && loaded.conversations.is_empty());
+
+        record.conversations = vec![(HarnessKind::Codex, "t1".into())];
+        let mut usage = crate::token_usage::UsageTotal {
+            turns: 2,
+            unreported_turns: 1,
+            ..Default::default()
+        };
+        usage.models.add(
+            "gpt-x",
+            providers::api_cost::TokenCount {
+                input: 5,
+                ..Default::default()
+            },
+        );
+        record.usage = Some(usage);
+        record.items = vec![ChatItem::Result {
+            is_error: false,
+            duration_ms: 1,
+            num_turns: 1,
+            input_tokens: 5,
+            output_tokens: 1,
+            cached_tokens: 0,
+            at: None,
+            model: Some("gpt-x".into()),
+            harness: Some(HarnessKind::Codex),
+        }];
+        let loaded: SessionRecord =
+            serde_json::from_value(serde_json::to_value(&record).unwrap()).unwrap();
+        assert_eq!(loaded.usage, record.usage);
+        assert_eq!(loaded.conversations, record.conversations);
+        assert!(matches!(
+            &loaded.items[0],
+            ChatItem::Result { model: Some(m), harness: Some(HarnessKind::Codex), .. } if m == "gpt-x"
+        ));
+        let old: ChatItem = serde_json::from_str(
+            r#"{"Result":{"is_error":false,"duration_ms":1,"num_turns":1,"input_tokens":1,"output_tokens":1}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            old,
+            ChatItem::Result {
+                model: None,
+                harness: None,
+                ..
+            }
+        ));
     }
 }

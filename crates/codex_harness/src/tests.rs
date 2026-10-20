@@ -57,6 +57,7 @@ fn test_driver(script: &str) -> (Driver, EventStream, mpsc::UnboundedReceiver<In
         files: HashMap::new(),
         usage: Usage::default(),
         output_total: None,
+        usage_total: None,
         last_text: None,
         last_error: None,
         proposed_plan: None,
@@ -292,6 +293,34 @@ async fn reports_output_tokens_per_usage_update() {
     update(&mut driver, 400, 150);
     update(&mut driver, 400, 0);
     assert_eq!(output(), [150]);
+    driver.rpc.kill();
+}
+
+#[tokio::test]
+async fn turn_usage_sums_every_response() {
+    let (mut driver, _events, _) = test_driver("sleep 5");
+    let update = |driver: &mut Driver, total: (u64, u64, u64), last: (u64, u64, u64)| {
+        let usage = |(input, cached, output): (u64, u64, u64)| json!({"inputTokens": input, "cachedInputTokens": cached, "outputTokens": output});
+        driver.notification(
+            "thread/tokenUsage/updated",
+            &json!({"threadId": "old-thread", "tokenUsage": {
+                "total": usage(total),
+                "last": usage(last),
+            }}),
+        );
+    };
+    // Earlier turns of the thread are not this turn's.
+    update(&mut driver, (5_000, 4_000, 500), (1_000, 800, 100));
+    update(&mut driver, (7_000, 5_500, 700), (2_000, 1_500, 200));
+    assert_eq!(
+        driver.usage,
+        Usage {
+            input_tokens: 200 + 500,
+            output_tokens: 300,
+            cache_read_input_tokens: 2_300,
+            cache_creation_input_tokens: 0,
+        }
+    );
     driver.rpc.kill();
 }
 
