@@ -141,9 +141,14 @@ pub fn resolve_claude_model(requested: &str, models: &[UpstreamModel]) -> Option
     }
     let normalize = |s: &str| -> String {
         let s = s.split('[').next().unwrap_or(s);
+        // Bedrock wraps the Anthropic id in a region prefix and a revision
+        // suffix: `us.anthropic.claude-sonnet-4-5-20250929-v1:0`.
+        let s = s.rsplit_once("anthropic.").map_or(s, |(_, id)| id);
+        let s = s.split(':').next().unwrap_or(s);
         let parts: Vec<&str> = s
             .split(['-', '.'])
             .filter(|p| !(p.len() == 8 && p.chars().all(|c| c.is_ascii_digit())))
+            .filter(|p| !(p.starts_with('v') && p.len() > 1 && p[1..].parse::<u32>().is_ok()))
             .collect();
         parts.join("-")
     };

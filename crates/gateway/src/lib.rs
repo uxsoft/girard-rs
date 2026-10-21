@@ -86,6 +86,39 @@ pub enum UpstreamReply {
     Sse(BoxStream<'static, Bytes>),
 }
 
+/// A failure an upstream answering requests itself (see [`Upstream::send`])
+/// attaches to its error, so the client sees the HTTP status the upstream
+/// meant rather than a blanket 502: a harness retries a 5xx, but should not
+/// retry an invalid request, and should report a rate limit as one.
+#[derive(Debug)]
+pub struct UpstreamError {
+    pub status: u16,
+    pub message: String,
+}
+
+impl std::fmt::Display for UpstreamError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for UpstreamError {}
+
+/// The Anthropic error `type` for an HTTP status; OpenAI clients go by the
+/// status and take the same names.
+pub fn error_type(status: u16) -> &'static str {
+    match status {
+        400 => "invalid_request_error",
+        401 => "authentication_error",
+        403 => "permission_error",
+        404 => "not_found_error",
+        413 => "request_too_large",
+        429 => "rate_limit_error",
+        503 | 529 => "overloaded_error",
+        _ => "api_error",
+    }
+}
+
 /// Something that can produce fresh upstream credentials and model metadata.
 /// The provided methods describe a plain OpenAI-compatible API; providers
 /// with their own conventions (GitHub Copilot) override them.

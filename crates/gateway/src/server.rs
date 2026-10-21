@@ -17,8 +17,8 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use crate::{
-    CHAT_PATH, MESSAGES_PATH, RESPONSES_PATH, Upstream, UpstreamCredentials, UpstreamModel,
-    UpstreamReply, responses, translate,
+    CHAT_PATH, MESSAGES_PATH, RESPONSES_PATH, Upstream, UpstreamCredentials, UpstreamError,
+    UpstreamModel, UpstreamReply, responses, translate,
 };
 
 /// A running gateway. Dropping it shuts the server down.
@@ -306,12 +306,10 @@ async fn responses_route(
             Ok(UpstreamReply::Json(v)) => {
                 Json(responses::response_from_chat(&v, &model, &ctx)).into_response()
             }
-            Err(e) => api_error(
-                Api::OpenAi,
-                StatusCode::BAD_GATEWAY,
-                "api_error",
-                format!("{e:#}"),
-            ),
+            Err(e) => {
+                tracing::warn!("upstream failed on {CHAT_PATH}: {e:#}");
+                reply_error(Api::OpenAi, &e)
+            }
         };
     }
     let resp = match upstream_request(&st, upstream, &p.creds, CHAT_PATH, chat_initiator)
@@ -467,6 +465,7 @@ use forward::error_message;
 use forward::forward_openai;
 use forward::own_reply;
 use forward::relay;
+use forward::reply_error;
 use forward::sse_response;
 use forward::upstream_request;
 #[cfg(test)]

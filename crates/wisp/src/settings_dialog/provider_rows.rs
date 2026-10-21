@@ -173,15 +173,29 @@ impl SettingsDialog {
                 );
                 if signs_in {
                     let id = id.clone();
-                    actions = actions.child(
-                        crate::design::compact_button(btn("sign-out"))
-                            .label("Sign out")
-                            .xsmall()
-                            .secondary()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.hub.update(cx, |h, cx| h.sign_out(&id, cx))
-                            })),
-                    );
+                    // The AWS CLI can only sign out of every SSO profile at
+                    // once, so say so rather than surprise the user.
+                    let (label, tooltip) = if kind == ProviderKind::Bedrock {
+                        (
+                            "Sign out of AWS SSO",
+                            Some(
+                                "Runs `aws sso logout`, which signs out of AWS SSO for every \
+                                 profile on this machine",
+                            ),
+                        )
+                    } else {
+                        ("Sign out", None)
+                    };
+                    let mut button = crate::design::compact_button(btn("sign-out"))
+                        .label(label)
+                        .xsmall()
+                        .secondary();
+                    if let Some(tooltip) = tooltip {
+                        button = button.tooltip(tooltip);
+                    }
+                    actions = actions.child(button.on_click(cx.listener(move |this, _, _, cx| {
+                        this.hub.update(cx, |h, cx| h.sign_out(&id, cx))
+                    })));
                 }
             }
             ProviderStatus::SignedOut | ProviderStatus::Error(_) => {

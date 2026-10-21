@@ -12,9 +12,17 @@ mod body;
 mod profiles;
 pub mod sso;
 
+use std::{
+    sync::{Mutex, PoisonError},
+    time::{Duration, SystemTime},
+};
+
 use anyhow::{Context as _, Result, anyhow};
 use aws_config::BehaviorVersion;
-use aws_sdk_bedrockruntime::{error::DisplayErrorContext, primitives::Blob};
+use aws_sdk_bedrockruntime::{
+    error::{DisplayErrorContext, ProvideErrorMetadata, SdkError},
+    primitives::Blob,
+};
 use aws_types::sdk_config::SdkConfig;
 use futures::Stream;
 use serde_json::Value;
@@ -54,12 +62,40 @@ pub struct Identity {
     pub detail: Option<String>,
 }
 
+/// How long before its credentials expire a session stops vouching for them,
+/// and how long it trusts credentials that carry no expiry.
+const CREDENTIALS_MARGIN: Duration = Duration::from_secs(300);
+
+/// A failed Bedrock call, with the HTTP status its AWS error code stands
+/// for, so the gateway can answer a harness with the status it would have
+/// had from Anthropic rather than a blanket 502.
+#[derive(Debug)]
+pub struct ServiceError {
+    /// `None` when the call never got an answer (a network failure).
+    pub status: Option<u16>,
+    pub code: Option<String>,
+    pub message: String,
+}
+
+impl std::fmt::Display for ServiceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ServiceError {}
+
 /// One AWS profile and region. Credentials are resolved lazily and cached by
 /// the SDK, which refreshes them from the CLI's SSO cache as they expire.
 pub struct Session {
     profile: String,
     region: String,
     config: tokio::sync::OnceCell<SdkConfig>,
+    runtime: tokio::sync::OnceCell<aws_sdk_bedrockruntime::Client>,
+    /// Until when the last credentials that resolved can be trusted, so the
+    /// gateway's check before every request doesn't fetch them again —
+    /// for an SSO profile that is a network call each time.
+    valid_until: Mutex<Option<SystemTime>>,
 }
 
 impl Session {
@@ -68,6 +104,8 @@ impl Session {
             profile: profile.into(),
             region: region.into(),
             config: tokio::sync::OnceCell::new(),
+            runtime: tokio::sync::OnceCell::new(),
+            valid_until: Mutex::new(None),
         }
     }
 
@@ -91,6 +129,12 @@ impl Session {
             .await
     }
 
+    async fn runtime(&self) -> &aws_sdk_bedrockruntime::Client {
+        self.runtime
+            .get_or_init(|| async { aws_sdk_bedrockruntime::Client::new(self.config().await) })
+            .await
+    }
+
     /// Who the profile signs in as, or `Ok(None)` when it has no usable
     /// credentials — an expired or missing SSO token, which the user fixes by
     /// signing in again rather than by changing anything in Wisp.
@@ -99,7 +143,7 @@ impl Session {
         let profile = known.iter().find(|p| p.name == self.profile);
         if profile.is_none() && !known.is_empty() {
             return Err(anyhow!(
-                "No profile named `{}` in ~/.aws/config",
+                "No profile named `{}` in ~/.aws/config or ~/.aws/credentials",
                 self.profile
             ));
         }
@@ -123,21 +167,50 @@ impl Session {
         self.credentials_valid().await
     }
 
+    /// Drops the cached verdict on the credentials, after signing in or out
+    /// changed them behind the SDK's back.
+    pub fn forget_credentials(&self) {
+        *self
+            .valid_until
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
     /// Whether the profile's credentials resolve right now. Any failure here
     /// means "sign in again": the chain reports a missing profile, an expired
     /// SSO token and a failed refresh the same way.
     async fn credentials_valid(&self) -> bool {
         use aws_sdk_bedrock::config::ProvideCredentials as _;
+        let now = SystemTime::now();
+        let cached = *self
+            .valid_until
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if cached.is_some_and(|until| now < until) {
+            return true;
+        }
         let Some(provider) = self.config().await.credentials_provider() else {
             return false;
         };
-        match provider.provide_credentials().await {
-            Ok(_) => true,
+        let (valid, until) = match provider.provide_credentials().await {
+            // Credentials close to expiry are valid, but not worth caching.
+            Ok(creds) => (
+                true,
+                match creds.expiry() {
+                    Some(expiry) => expiry.checked_sub(CREDENTIALS_MARGIN),
+                    None => Some(now + CREDENTIALS_MARGIN),
+                },
+            ),
             Err(err) => {
                 tracing::debug!("{}: no AWS credentials: {err}", self.profile);
-                false
+                (false, None)
             }
-        }
+        };
+        *self
+            .valid_until
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = until.filter(|until| *until > now);
+        valid
     }
 
     /// The Claude models this role can invoke.
@@ -150,7 +223,9 @@ impl Session {
         match self.inference_profiles().await {
             Ok(models) if !models.is_empty() => return Ok(models),
             Ok(_) => tracing::debug!("{}: no Claude inference profiles", self.profile),
-            Err(err) => tracing::debug!("{}: could not list inference profiles: {err}", self.profile),
+            Err(err) => {
+                tracing::debug!("{}: could not list inference profiles: {err}", self.profile)
+            }
         }
         match self.foundation_models().await {
             Ok(models) if !models.is_empty() => Ok(models),
@@ -184,8 +259,7 @@ impl Session {
                 .map_err(aws_error)?;
             out.extend(page.inference_profile_summaries().iter().filter_map(|p| {
                 let id = p.inference_profile_id();
-                let active =
-                    *p.status() == aws_sdk_bedrock::types::InferenceProfileStatus::Active;
+                let active = *p.status() == aws_sdk_bedrock::types::InferenceProfileStatus::Active;
                 (active && is_claude(id)).then(|| Model {
                     id: id.to_string(),
                     name: p.inference_profile_name().to_string(),
@@ -211,7 +285,7 @@ impl Session {
         let models = page
             .model_summaries()
             .iter()
-            .filter(|m| m.response_streaming_supported() == Some(true))
+            .filter(|m| is_claude(m.model_id()) && m.response_streaming_supported() == Some(true))
             .map(|m| Model {
                 id: format!("{prefix}{}", m.model_id()),
                 name: m.model_name().unwrap_or(m.model_id()).to_string(),
@@ -223,8 +297,9 @@ impl Session {
     /// Invokes `model` with an Anthropic Messages `body` and returns its
     /// Anthropic response.
     pub async fn invoke(&self, model: &str, body: &Value) -> Result<Value> {
-        let client = aws_sdk_bedrockruntime::Client::new(self.config().await);
-        let out = client
+        let out = self
+            .runtime()
+            .await
             .invoke_model()
             .model_id(model)
             .content_type("application/json")
@@ -244,8 +319,9 @@ impl Session {
         model: &str,
         body: &Value,
     ) -> Result<impl Stream<Item = Result<Value>> + Send + 'static> {
-        let client = aws_sdk_bedrockruntime::Client::new(self.config().await);
-        let out = client
+        let out = self
+            .runtime()
+            .await
             .invoke_model_with_response_stream()
             .model_id(model)
             .content_type("application/json")
@@ -255,32 +331,42 @@ impl Session {
             .await
             .map_err(aws_error)
             .with_context(|| format!("Bedrock rejected a request for {model}"))?;
-        Ok(futures::stream::unfold(Some(out.body), |state| async move {
-            let mut events = state?;
-            loop {
-                let event = match events.recv().await {
-                    Ok(Some(event)) => event,
-                    Ok(None) => return None,
-                    // The stream cannot continue past a transport error.
-                    Err(err) => return Some((Err(aws_error(err)), None)),
-                };
-                let Ok(chunk) = event.as_chunk() else { continue };
-                let Some(bytes) = chunk.bytes() else { continue };
-                let parsed = serde_json::from_slice::<Value>(bytes.as_ref())
-                    .context("Unreadable Bedrock stream chunk");
-                return Some((parsed, Some(events)));
-            }
-        }))
+        Ok(futures::stream::unfold(
+            Some(out.body),
+            |state| async move {
+                let mut events = state?;
+                loop {
+                    let event = match events.recv().await {
+                        Ok(Some(event)) => event,
+                        Ok(None) => return None,
+                        // The stream cannot continue past a transport error.
+                        Err(err) => return Some((Err(aws_error(err)), None)),
+                    };
+                    let Ok(chunk) = event.as_chunk() else {
+                        continue;
+                    };
+                    let Some(bytes) = chunk.bytes() else { continue };
+                    let parsed = serde_json::from_slice::<Value>(bytes.as_ref())
+                        .context("Unreadable Bedrock stream chunk");
+                    return Some((parsed, Some(events)));
+                }
+            },
+        ))
     }
 }
 
 /// The cross-region inference prefix for `region`. On-demand invocation of
-/// the current Claude models goes through one of these profiles.
+/// the current Claude models goes through one of these profiles; a region
+/// outside the geographies that have their own takes the global one.
 fn region_prefix(region: &str) -> &'static str {
+    if region.starts_with("us-gov-") {
+        return "us-gov.";
+    }
     match region.split('-').next().unwrap_or_default() {
+        "us" => "us.",
         "eu" => "eu.",
         "ap" => "apac.",
-        _ => "us.",
+        _ => "global.",
     }
 }
 
@@ -315,18 +401,43 @@ fn prefer_regional(models: Vec<Model>, prefix: &str) -> Vec<Model> {
         .collect()
 }
 
-/// Newest first within a family, as the composer lists them.
+/// Sorted by id, so a family's models sit together, without duplicates.
 fn sorted(mut models: Vec<Model>) -> Vec<Model> {
     models.sort_by(|a, b| a.id.cmp(&b.id));
     models.dedup_by(|a, b| a.id == b.id);
     models
 }
 
-/// AWS errors print as "service error" unless their source chain is walked.
-fn aws_error<E: std::error::Error + Send + Sync + 'static, R: std::fmt::Debug>(
-    err: aws_sdk_bedrockruntime::error::SdkError<E, R>,
-) -> anyhow::Error {
-    anyhow!("{}", DisplayErrorContext(&err))
+/// A failed AWS call as a [`ServiceError`]. AWS errors print as "service
+/// error" unless their source chain is walked, so the message does that.
+fn aws_error<E, R>(err: SdkError<E, R>) -> anyhow::Error
+where
+    E: std::error::Error + ProvideErrorMetadata + Send + Sync + 'static,
+    R: std::fmt::Debug,
+{
+    let code = match &err {
+        SdkError::ServiceError(_) => err.code().map(str::to_string),
+        _ => None,
+    };
+    anyhow::Error::new(ServiceError {
+        status: code.as_deref().map(status_for),
+        message: DisplayErrorContext(&err).to_string(),
+        code,
+    })
+}
+
+/// The HTTP status Bedrock's error `code` stands for.
+fn status_for(code: &str) -> u16 {
+    match code {
+        "ValidationException" => 400,
+        "UnrecognizedClientException" | "ExpiredTokenException" => 401,
+        "AccessDeniedException" => 403,
+        "ResourceNotFoundException" => 404,
+        "ThrottlingException" | "ServiceQuotaExceededException" => 429,
+        "ServiceUnavailableException" | "ModelNotReadyException" => 503,
+        "ModelTimeoutException" => 504,
+        _ => 500,
+    }
 }
 
 #[cfg(test)]
@@ -338,7 +449,21 @@ mod tests {
         assert_eq!(region_prefix("us-east-1"), "us.");
         assert_eq!(region_prefix("eu-central-1"), "eu.");
         assert_eq!(region_prefix("ap-southeast-2"), "apac.");
-        assert_eq!(region_prefix(""), "us.");
+        assert_eq!(region_prefix("us-gov-west-1"), "us-gov.");
+        assert_eq!(region_prefix("ca-central-1"), "global.");
+        assert_eq!(region_prefix(""), "global.");
+    }
+
+    #[test]
+    fn maps_aws_error_codes_to_http_statuses() {
+        assert_eq!(status_for("ValidationException"), 400);
+        assert_eq!(status_for("ExpiredTokenException"), 401);
+        assert_eq!(status_for("AccessDeniedException"), 403);
+        assert_eq!(status_for("ResourceNotFoundException"), 404);
+        assert_eq!(status_for("ThrottlingException"), 429);
+        assert_eq!(status_for("ServiceUnavailableException"), 503);
+        assert_eq!(status_for("ModelTimeoutException"), 504);
+        assert_eq!(status_for("ModelStreamErrorException"), 500);
     }
 
     #[test]
@@ -387,6 +512,9 @@ mod tests {
                 "global.anthropic.claude-fable-5"
             ]
         );
-        assert_eq!(base_model("us.anthropic.claude-opus-5-5"), "anthropic.claude-opus-5-5");
+        assert_eq!(
+            base_model("us.anthropic.claude-opus-5-5"),
+            "anthropic.claude-opus-5-5"
+        );
     }
 }

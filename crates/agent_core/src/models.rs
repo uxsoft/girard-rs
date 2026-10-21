@@ -45,6 +45,24 @@ pub fn claude_family(id: &str) -> Option<ClaudeFamily> {
     .or_else(|| id.contains("claude").then_some(ClaudeFamily::Other))
 }
 
+/// The `(major, minor)` version of the Claude model `id`, wherever the id
+/// puts it: `claude-opus-4-5-20251101`, `claude-3-7-sonnet`,
+/// `us.anthropic.claude-sonnet-4-5-20250929-v1:0`, `claude-sonnet-4.5`.
+/// `None` when the id has no version, such as an alias.
+pub fn claude_version(id: &str) -> Option<(u32, u32)> {
+    let id = id.to_ascii_lowercase();
+    let rest = &id[id.find("claude")?..];
+    let rest = rest.split(':').next().unwrap_or(rest);
+    let mut numbers = rest
+        .split(['-', '.'])
+        // A `-v1` suffix is Bedrock's revision, not the model's version.
+        .take_while(|part| !(part.starts_with('v') && part[1..].parse::<u32>().is_ok()))
+        .filter(|part| part.len() <= 2)
+        .filter_map(|part| part.parse::<u32>().ok());
+    let major = numbers.next()?;
+    Some((major, numbers.next().unwrap_or(0)))
+}
+
 /// The newest model of `family` in `models`: ids sort by version.
 pub fn newest_of(models: &[ModelInfo], family: ClaudeFamily) -> Option<&ModelInfo> {
     models
@@ -76,6 +94,24 @@ mod tests {
         }
         assert_eq!(ClaudeFamily::from_alias("Haiku"), Some(Haiku));
         assert_eq!(ClaudeFamily::from_alias("claude"), None);
+    }
+
+    #[test]
+    fn reads_versions_wherever_the_id_puts_them() {
+        for (id, version) in [
+            ("claude-opus-4-5-20251101", Some((4, 5))),
+            ("claude-opus-4-20250514", Some((4, 0))),
+            ("claude-3-7-sonnet-20250219", Some((3, 7))),
+            ("us.anthropic.claude-sonnet-4-5-20250929-v1:0", Some((4, 5))),
+            ("anthropic.claude-3-haiku-20240307-v1:0", Some((3, 0))),
+            ("claude-sonnet-4.5", Some((4, 5))),
+            ("us.anthropic.claude-opus-5-5", Some((5, 5))),
+            ("claude-fable-5", Some((5, 0))),
+            ("sonnet", None),
+            ("gpt-5", None),
+        ] {
+            assert_eq!(claude_version(id), version, "{id}");
+        }
     }
 
     #[test]
