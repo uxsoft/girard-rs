@@ -1,4 +1,5 @@
 use super::*;
+use crate::harness_picker::HarnessPicker;
 
 impl Workspace {
     /// Ghost buttons picking the active session's harness, model and mode.
@@ -14,19 +15,6 @@ impl Workspace {
         };
         let mode = record.setup.mode.clone();
         let hub = self.hub.read(cx);
-        let harnesses: Vec<(HarnessKind, String, bool)> = HarnessKind::ALL
-            .into_iter()
-            .map(|kind| {
-                let installed = harnesses::binary(kind).is_some();
-                let usable = hub.harness_usable(kind);
-                let title = match (installed, usable) {
-                    (false, _) => format!("{} (not installed)", kind.label()),
-                    (true, false) => format!("{} (no provider)", kind.label()),
-                    (true, true) => kind.label().to_string(),
-                };
-                (kind, title, installed && usable)
-            })
-            .collect();
         let models = hub.models_for(harness);
         let model_label = models
             .iter()
@@ -42,37 +30,19 @@ impl Workspace {
             .unwrap_or_else(|| mode.clone());
         let this = cx.entity().downgrade();
 
-        let harness_button = crate::design::button("harness-picker")
+        let harness_button = HarnessPicker::new("harness-picker", Some(harness), hub)
             .ghost()
-            .small()
-            .icon(harness_icon(harness))
-            .label(harness.label())
-            .dropdown_caret(true)
             .disabled(started)
             .tooltip(if started {
                 "The agent can't change once the session started"
             } else {
                 "Agent"
             })
-            .dropdown_menu({
+            .on_select({
                 let this = this.clone();
-                move |mut menu, _, _| {
-                    // Keep the logos; the check goes on the right.
-                    menu = menu.check_side(Side::Right);
-                    for (kind, title, enabled) in &harnesses {
-                        let (this, kind) = (this.clone(), *kind);
-                        menu = menu.item(
-                            PopupMenuItem::new(title.clone())
-                                .icon(harness_icon(kind))
-                                .checked(kind == harness)
-                                .disabled(!enabled)
-                                .on_click(move |_, _, cx| {
-                                    this.update(cx, |this, cx| this.apply_harness(kind, cx))
-                                        .ok();
-                                }),
-                        );
-                    }
-                    menu
+                move |kind, _, cx| {
+                    this.update(cx, |this, cx| this.apply_harness(kind, cx))
+                        .ok();
                 }
             });
 

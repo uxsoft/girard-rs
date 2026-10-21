@@ -1,10 +1,10 @@
 use crate::{
-    harnesses, kanban::Ticket, movable_dialog::MovableDialogExt as _, provider_hub::ProviderHub,
-    store::AgentSetup,
+    assets::model_icon, harness_picker::HarnessPicker, harnesses, kanban::Ticket,
+    movable_dialog::MovableDialogExt as _, provider_hub::ProviderHub, store::AgentSetup,
 };
 use agent_core::HarnessKind;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, StyledExt as _, WindowExt as _,
+    ActiveTheme as _, Side, Sizable as _, StyledExt as _, WindowExt as _,
     button::{ButtonVariant, ButtonVariants as _},
     h_flex,
     input::{Input, InputState, Textarea, TextareaState},
@@ -202,17 +202,15 @@ impl Render for TicketDialog {
             .map(|m| m.model.display_name().to_string())
             .or(self.ticket.setup.model.clone())
             .unwrap_or("Choose model".into());
-        let weak_h = weak.clone();
         let weak_m = weak.clone();
-        let harnesses = HarnessKind::ALL
-            .into_iter()
-            .map(|h| {
-                (
-                    h,
-                    harnesses::binary(h).is_some() && self.hub.read(cx).harness_usable(h),
-                )
-            })
-            .collect::<Vec<_>>();
+        let harness_picker = HarnessPicker::new("ticket-harness", Some(harness), self.hub.read(cx))
+            .on_select({
+                let weak = weak.clone();
+                move |kind, _, cx| {
+                    weak.update(cx, |this, cx| this.select_harness(kind, cx))
+                        .ok();
+                }
+            });
         let effort = self
             .hub
             .read(cx)
@@ -287,11 +285,10 @@ impl Render for TicketDialog {
             // The prompt spans the dialog, so it widens as the dialog is resized.
             .child(v_flex().gap_1().child(field_label("Prompt")).child(Textarea::new(&self.prompt).w_full()))
             .child(h_flex().gap_2().flex_wrap()
-                .child(crate::design::button("ticket-harness").secondary().small().label(harness.label()).dropdown_caret(true).dropdown_menu(move |mut menu,_,_| {
-                    for (kind,enabled) in &harnesses { let weak = weak_h.clone(); let kind = *kind; menu = menu.item(PopupMenuItem::new(kind.label()).disabled(!enabled).checked(kind == harness).on_click(move |_,_,cx| { weak.update(cx,|this,cx|this.select_harness(kind,cx)).ok(); })); } menu
-                }))
-                .child(crate::design::button("ticket-model").secondary().small().label(model_label).dropdown_caret(true).dropdown_menu(move |mut menu,_,_| {
+                .child(harness_picker)
+                .child(crate::design::button("ticket-model").secondary().small().when_some(selected_model.as_deref(), |b, id| b.icon(model_icon(id))).label(model_label).dropdown_caret(true).dropdown_menu(move |mut menu,_,_| {
                     // Grouped by provider, as in the composer's model picker.
+                    menu = menu.check_side(Side::Right);
                     let mut group: Option<&str> = None;
                     for model in &models {
                         if group != Some(model.provider_id.as_str()) {
@@ -300,7 +297,7 @@ impl Render for TicketDialog {
                             group = Some(&model.provider_id);
                         }
                         let checked = model.provider_id == selected_provider && Some(&model.model.id) == selected_model.as_ref();
-                        let weak = weak_m.clone(); let provider = model.provider_id.clone(); let id = model.model.id.clone(); menu = menu.item(PopupMenuItem::new(model.model.display_name().to_string()).checked(checked).on_click(move |_,_,cx| { weak.update(cx,|this,cx| { this.ticket.setup.provider=provider.clone(); this.ticket.setup.model=Some(id.clone()); this.normalize_effort(cx); cx.notify(); }).ok(); })); } menu
+                        let weak = weak_m.clone(); let provider = model.provider_id.clone(); let id = model.model.id.clone(); menu = menu.item(PopupMenuItem::new(model.model.display_name().to_string()).icon(model_icon(&model.model.id)).checked(checked).on_click(move |_,_,cx| { weak.update(cx,|this,cx| { this.ticket.setup.provider=provider.clone(); this.ticket.setup.model=Some(id.clone()); this.normalize_effort(cx); cx.notify(); }).ok(); })); } menu
                 }))
                 .children(effort)
                 .child(crate::design::button("ticket-mode").secondary().small().label(format!("Execution: {mode_label}")).dropdown_caret(true).dropdown_menu(move |mut menu,_,_| {
