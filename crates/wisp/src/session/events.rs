@@ -125,7 +125,7 @@ impl Session {
             self.record.setup.harness.id()
         );
         self.got_init = true;
-        let conversation = (self.record.setup.harness, session_id.clone());
+        let conversation = (self.process_harness, session_id.clone());
         if !self.record.conversations.contains(&conversation) {
             // Older sessions remember only the conversation they resume.
             if self.record.conversations.is_empty()
@@ -134,12 +134,19 @@ impl Session {
             {
                 self.record
                     .conversations
-                    .push((self.record.setup.harness, previous));
+                    .push((self.process_harness, previous));
             }
             self.record.conversations.push(conversation);
         }
-        self.record.harness_session_id = Some(session_id);
         self.init_model = Some(model.clone()).filter(|m| !m.is_empty());
+        if self.process_harness != self.record.setup.harness {
+            // The harness was switched during this turn: this process ends
+            // with it, and its conversation can't be resumed by the new one.
+            self.save();
+            self.changed(cx);
+            return;
+        }
+        self.record.harness_session_id = Some(session_id);
         let harness = harnesses::get(self.record.setup.harness);
         let requested = harness.normalize_mode(&self.record.setup.mode);
         let known = harness.modes().iter().any(|m| m.id == permission_mode);
@@ -485,7 +492,7 @@ in again; the session restarts to load it."
                     .init_model
                     .clone()
                     .or_else(|| self.record.setup.model.clone()),
-                harness: Some(self.record.setup.harness),
+                harness: Some(self.process_harness),
             });
         }
         self.recover(&info, error_notice);

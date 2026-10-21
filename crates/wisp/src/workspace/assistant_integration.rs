@@ -13,18 +13,16 @@ impl Workspace {
         }
     }
 
-    pub(super) fn remember_assistant_defaults(&mut self, cx: &mut Context<Self>) {
-        if let Some(session) = &self.active {
-            let r = &session.read(cx).record;
-            if let Some(id) = &r.assistant_id {
-                self.pending_assistant_defaults.insert(
-                    id.clone(),
-                    AgentSetup {
-                        effort: None,
-                        ..r.setup.clone()
-                    },
-                );
-            }
+    pub(super) fn remember_assistant_defaults(&mut self, session: &Entity<Session>, cx: &App) {
+        let r = &session.read(cx).record;
+        if let Some(id) = &r.assistant_id {
+            self.pending_assistant_defaults.insert(
+                id.clone(),
+                AgentSetup {
+                    effort: None,
+                    ..r.setup.clone()
+                },
+            );
         }
     }
 
@@ -96,9 +94,7 @@ impl Workspace {
                     let config = &snapshot.config;
                     let mut setup = s.record.setup.clone();
                     if config.apply(&mut setup) {
-                        // Different CLIs cannot share a harness conversation ID.
-                        s.stop(cx);
-                        s.record.harness_session_id = None;
+                        s.set_harness(setup.harness, setup.mode.clone(), cx);
                     }
                     s.record.setup = setup;
                     s.record.title = config.name.clone();
@@ -254,11 +250,20 @@ impl Workspace {
             window.push_notification("This assistant no longer exists.", cx);
             return;
         }
+        let session = self
+            .assistants
+            .read(cx)
+            .entry_for(&id)
+            .and_then(|a| self.session_by_id(&a.record.session_id, cx));
         let view = cx.new(|cx| {
             AssistantSettings::new(
                 self.assistants.clone(),
                 self.mcp.clone(),
                 self.wakeups.clone(),
+                session.map(|session| AssistantChat {
+                    session,
+                    providers: self.hub.clone(),
+                }),
                 id.clone(),
                 window,
                 cx,
@@ -290,6 +295,20 @@ impl Workspace {
                     }
                     AssistantSettingsEvent::CancelWakeup(wakeup) => {
                         this.cancel_wakeup(wakeup, true, cx);
+                    }
+                    AssistantSettingsEvent::SetHarness(kind) => {
+                        if let Some(s) = session {
+                            this.set_session_harness(&s, *kind, cx);
+                        }
+                    }
+                    AssistantSettingsEvent::SetModel { provider, model } => {
+                        if let Some(s) = session {
+                            let key = ModelKey {
+                                provider: provider.clone().into(),
+                                model: model.clone().into(),
+                            };
+                            this.set_session_model(&s, key, cx);
+                        }
                     }
                     AssistantSettingsEvent::Remove => {
                         if let Some(s) = session {

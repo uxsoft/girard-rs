@@ -16,8 +16,12 @@ use gpui_kit::*;
 
 use crate::{
     assistants::{self, AssistantConfig, AssistantHub},
+    harness_picker::HarnessPicker,
     mcp::{McpHub, McpServerConfig},
     mcp_settings::McpSettings,
+    model_picker::ModelPicker,
+    provider_hub::ProviderHub,
+    session::Session,
     wakeups::{self, WakeupStore},
 };
 
@@ -39,6 +43,13 @@ pub enum AssistantSettingsEvent {
     Remove,
     /// Cancel the wake-up call with this id.
     CancelWakeup(String),
+    /// Switch the assistant to this harness.
+    SetHarness(agent_core::HarnessKind),
+    /// Switch the assistant to `provider`'s `model`.
+    SetModel {
+        provider: String,
+        model: String,
+    },
 }
 
 /// Where the assistant writes icon options, inside its repository. Kept out of
@@ -71,10 +82,18 @@ enum IconGen {
     Failed(String),
 }
 
+/// The assistant's chat, whose harness and model the Identity tab picks,
+/// and the providers its models come from.
+pub struct AssistantChat {
+    pub session: Entity<Session>,
+    pub providers: Entity<ProviderHub>,
+}
+
 pub struct AssistantSettings {
     hub: Entity<AssistantHub>,
     global_mcp: Entity<McpHub>,
     wakeups: Entity<WakeupStore>,
+    chat: Option<AssistantChat>,
     id: String,
     tab: usize,
     name: Entity<InputState>,
@@ -141,6 +160,7 @@ impl AssistantSettings {
         hub: Entity<AssistantHub>,
         global_mcp: Entity<McpHub>,
         wakeups: Entity<WakeupStore>,
+        chat: Option<AssistantChat>,
         id: String,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -157,7 +177,7 @@ impl AssistantSettings {
         let mcp_hub = assistant.mcp.clone();
         let mcp = cx.new(|cx| McpSettings::new(mcp_hub.clone(), cx));
         let global_checks = global_mcp.read(cx).checks().clone();
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.observe(&hub, |this, _, cx| {
                 this.watch_icon_turn(cx);
                 cx.notify()
@@ -167,6 +187,10 @@ impl AssistantSettings {
             cx.observe(&mcp_hub, |_, _, cx| cx.notify()),
             cx.observe(&wakeups, |_, _, cx| cx.notify()),
         ];
+        if let Some(chat) = &chat {
+            subscriptions.push(cx.observe(&chat.session, |_, _, cx| cx.notify()));
+            subscriptions.push(cx.observe(&chat.providers, |_, _, cx| cx.notify()));
+        }
         let mut this = Self {
             name: cx.new(|cx| InputState::new(window, cx).default_value(name)),
             filename: cx
@@ -190,6 +214,7 @@ impl AssistantSettings {
             hub,
             global_mcp,
             wakeups,
+            chat,
             id,
             tab: 0,
             mcp,
@@ -695,6 +720,50 @@ impl AssistantSettings {
     }
 }
 
+impl AssistantSettings {
+    /// Harness and model dropdowns for the assistant's chat, once it loaded.
+    fn agent_pickers(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let chat = self.chat.as_ref()?;
+        let setup = chat.session.read(cx).record.setup.clone();
+        let hub = chat.providers.read(cx);
+        let weak = cx.entity().downgrade();
+        let harness = HarnessPicker::new("assistant-harness", Some(setup.harness), hub)
+            .tooltip("Harness")
+            .on_select({
+                let weak = weak.clone();
+                move |kind, _, cx| {
+                    weak.update(cx, |_, cx| {
+                        cx.emit(AssistantSettingsEvent::SetHarness(kind))
+                    })
+                    .ok();
+                }
+            });
+        let model = ModelPicker::new(
+            "assistant-model",
+            hub.models_for(setup.harness),
+            &setup.provider,
+            setup.model.as_deref(),
+        )
+        .max_w(px(280.))
+        .tooltip("Model")
+        .on_select(move |c, _, cx| {
+            let event = AssistantSettingsEvent::SetModel {
+                provider: c.provider_id.clone(),
+                model: c.model.id.clone(),
+            };
+            weak.update(cx, |_, cx| cx.emit(event)).ok();
+        });
+        let label = |text: &'static str| div().w(px(64.)).text_sm().font_semibold().child(text);
+        Some(
+            v_flex()
+                .gap_2()
+                .child(h_flex().gap_2().child(label("Harness")).child(harness))
+                .child(h_flex().gap_2().child(label("Model")).child(model))
+                .into_any_element(),
+        )
+    }
+}
+
 impl Render for AssistantSettings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -868,7 +937,8 @@ it was closed then.",
                             .on_click(cx.listener(|this, _, window, cx| { if this.file != "assistant.json" { this.load("assistant.json".into(), window, cx); } this.show_source = true; })))
                         .child(crate::design::button("identity-icon").label("SVG source").small().secondary().disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| { this.load("icon.svg".into(), window, cx); this.show_source = true; }))))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child("Defaults apply between turns. Changing the harness starts a new harness conversation while preserving the full transcript and repository memory."))
+                    .when_some(self.agent_pickers(cx), |d, pickers| d.child(pickers))
+                    .child(div().text_xs().text_color(theme.muted_foreground).child("Harness and model apply after the current turn. Switching harness starts a new harness conversation that gets the recent chat as context; the full transcript and repository memory are kept."))
                     .child(self.icon_section(busy, cx));
             }
             if self.tab == 2 || self.tab == 4 {
@@ -1077,7 +1147,15 @@ mod tests {
         let (_, cx) = cx.add_window_view(|window, cx| {
             let wakeups = cx.new(crate::wakeups::WakeupStore::new);
             let view = cx.new(|cx| {
-                AssistantSettings::new(hub.clone(), mcp.clone(), wakeups, "fox".into(), window, cx)
+                AssistantSettings::new(
+                    hub.clone(),
+                    mcp.clone(),
+                    wakeups,
+                    None,
+                    "fox".into(),
+                    window,
+                    cx,
+                )
             });
             settings = Some(view.clone());
             gpui_kit::base::Root::new(view, window, cx)
