@@ -196,7 +196,7 @@ impl Session {
                 break;
             }
         }
-        Ok(sorted(out))
+        Ok(sorted(prefer_regional(out, region_prefix(&self.region))))
     }
 
     async fn foundation_models(&self) -> Result<Vec<Model>> {
@@ -288,6 +288,33 @@ fn is_claude(id: &str) -> bool {
     id.contains("anthropic.") && agent_core::models::claude_family(id).is_some()
 }
 
+/// The model an id names, without its inference-profile prefix.
+fn base_model(id: &str) -> &str {
+    id.split_once('.').map(|(_, rest)| rest).unwrap_or(id)
+}
+
+/// Bedrock offers most models twice: once as the region's inference profile
+/// (`us.anthropic.…`) and once as the global one (`global.anthropic.…`).
+/// They are the same model, and two entries each makes the model picker
+/// unreadable, so keep the region's — which is also what the setup guide
+/// documents — and keep a global profile only where there is no regional one.
+fn prefer_regional(models: Vec<Model>, prefix: &str) -> Vec<Model> {
+    let regional: std::collections::HashSet<&str> = models
+        .iter()
+        .filter(|m| m.id.starts_with(prefix))
+        .map(|m| base_model(&m.id))
+        .collect();
+    let keep: Vec<bool> = models
+        .iter()
+        .map(|m| m.id.starts_with(prefix) || !regional.contains(base_model(&m.id)))
+        .collect();
+    models
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(m, keep)| keep.then_some(m))
+        .collect()
+}
+
 /// Newest first within a family, as the composer lists them.
 fn sorted(mut models: Vec<Model>) -> Vec<Model> {
     models.sort_by(|a, b| a.id.cmp(&b.id));
@@ -336,5 +363,30 @@ mod tests {
             models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
             ["us.anthropic.claude-opus-5", "us.anthropic.claude-sonnet-5"]
         );
+    }
+
+    #[test]
+    fn keeps_the_regional_profile_over_the_global_one() {
+        let model = |id: &str| Model {
+            id: id.into(),
+            name: id.into(),
+        };
+        let kept = prefer_regional(
+            vec![
+                model("global.anthropic.claude-opus-5-5"),
+                model("us.anthropic.claude-opus-5-5"),
+                // No regional twin: the global profile is the only way in.
+                model("global.anthropic.claude-fable-5"),
+            ],
+            "us.",
+        );
+        assert_eq!(
+            kept.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            [
+                "us.anthropic.claude-opus-5-5",
+                "global.anthropic.claude-fable-5"
+            ]
+        );
+        assert_eq!(base_model("us.anthropic.claude-opus-5-5"), "anthropic.claude-opus-5-5");
     }
 }

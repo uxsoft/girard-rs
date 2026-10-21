@@ -35,7 +35,14 @@ async fn main() -> anyhow::Result<()> {
         println!("  {} — {}", m.id, m.name);
     }
 
-    let Some(model) = models.first() else {
+    // The newest Sonnet, as the provider's default model picks it — not the
+    // first id, which sorts to a model the account may not be subscribed to.
+    let model = models
+        .iter()
+        .filter(|m| m.id.contains("sonnet"))
+        .max_by(|a, b| a.id.cmp(&b.id))
+        .or_else(|| models.first());
+    let Some(model) = model else {
         return Ok(());
     };
     println!("\nstreaming from {}:", model.id);
