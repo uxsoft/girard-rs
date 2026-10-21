@@ -88,7 +88,8 @@ impl SettingsDialog {
         form.profile
             .update(cx, |i, cx| i.set_value(profile.name, window, cx));
         if let Some(region) = profile.region {
-            form.region.update(cx, |i, cx| i.set_value(region, window, cx));
+            form.region
+                .update(cx, |i, cx| i.set_value(region, window, cx));
         }
         form.error = None;
         cx.notify();
@@ -142,31 +143,22 @@ impl SettingsDialog {
             } else {
                 "Add AWS Bedrock connection"
             }))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(
-                        "Wisp uses the AWS CLI's credentials for this profile and stores no \
+            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                "Wisp uses the AWS CLI's credentials for this profile and stores no \
                          secret of its own. Sign in afterwards to run `aws sso login`.",
-                    ),
-            )
+            ))
             .when(!form.profiles.is_empty(), |d| {
-                d.child(
-                    h_flex()
-                        .gap_1()
-                        .flex_wrap()
-                        .child(label("Found"))
-                        .children(form.profiles.iter().enumerate().map(|(ix, profile)| {
-                            crate::design::compact_button(("aws-profile", ix))
-                                .label(profile.name.clone())
-                                .xsmall()
-                                .secondary()
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.apply_profile(ix, window, cx)
-                                }))
-                        })),
-                )
+                d.child(h_flex().gap_1().flex_wrap().child(label("Found")).children(
+                    form.profiles.iter().enumerate().map(|(ix, profile)| {
+                        crate::design::compact_button(("aws-profile", ix))
+                            .label(profile.name.clone())
+                            .xsmall()
+                            .secondary()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.apply_profile(ix, window, cx)
+                            }))
+                    }),
+                ))
             })
             .child(
                 h_flex()

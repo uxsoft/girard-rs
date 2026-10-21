@@ -7,12 +7,108 @@
 //! reaches this through the existing Responses → Chat step, so both OpenAI
 //! harnesses share one path.
 
+use agent_core::models::claude_version;
 use bytes::Bytes;
 use futures::{Stream, StreamExt};
 use serde_json::{Map, Value, json};
 
-/// Anthropic requires `max_tokens`; OpenAI clients may leave it out.
-const DEFAULT_MAX_TOKENS: u64 = 8192;
+/// What a Claude model takes, by generation, where the translation has to
+/// choose for a client that doesn't know: OpenAI clients send neither
+/// `max_tokens` nor thinking settings Anthropic would accept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Generation {
+    version: Option<(u32, u32)>,
+}
+
+impl Generation {
+    fn of(model: &str) -> Self {
+        Self {
+            version: claude_version(model),
+        }
+    }
+
+    /// Before Claude 3.7 there was no extended thinking.
+    fn legacy(self) -> bool {
+        self.version.is_some_and(|v| v < (3, 7))
+    }
+
+    /// From Claude 4.6 on, thinking is adaptive and steered by
+    /// `output_config.effort`; a thinking budget and sampling parameters are
+    /// rejected, and so is forced tool use. An id with no version is taken
+    /// to be current.
+    fn adaptive(self) -> bool {
+        self.version.is_none_or(|v| v >= (4, 6))
+    }
+
+    /// Anthropic requires `max_tokens`; OpenAI clients may leave it out, and
+    /// the largest every model of the generation takes is the safe choice.
+    fn default_max_tokens(self) -> u64 {
+        match self.version {
+            Some(v) if v < (3, 5) => 4096,
+            Some(v) if v < (3, 7) => 8192,
+            _ => 32_000,
+        }
+    }
+
+    /// Bedrock caches prompts from Claude 3.5 Haiku and 3.7 Sonnet on, and
+    /// rejects `cache_control` on the models before.
+    fn caches(self, model: &str) -> bool {
+        match self.version {
+            Some(v) if v < (3, 5) => false,
+            Some(v) if v < (3, 7) => model.contains("haiku"),
+            _ => true,
+        }
+    }
+}
+
+/// The thinking budget for an OpenAI `reasoning_effort`, on the models that
+/// take a budget rather than an effort.
+fn thinking_budget(effort: &str) -> Option<u64> {
+    match effort {
+        "low" => Some(4096),
+        "medium" => Some(10_000),
+        "high" => Some(16_000),
+        "xhigh" | "max" => Some(24_000),
+        _ => None,
+    }
+}
+
+/// The `output_config.effort` for an OpenAI `reasoning_effort`, on the
+/// adaptive models: thinking can't be turned off on all of them, so the
+/// lowest effort stands in for none. `xhigh` arrived with Claude 4.7.
+fn adaptive_effort(effort: &str, generation: Generation) -> Option<&'static str> {
+    match effort {
+        "none" | "minimal" | "low" => Some("low"),
+        "medium" => Some("medium"),
+        "high" => Some("high"),
+        "xhigh" if generation.version.is_none_or(|v| v >= (4, 7)) => Some("xhigh"),
+        "xhigh" => Some("high"),
+        "max" => Some("max"),
+        _ => None,
+    }
+}
+
+/// Whether `messages` ends where a new turn starts — on what the user said,
+/// not on tool results. Chat Completions can't carry the signed thinking
+/// blocks a tool loop has to send back, so a thinking budget is only asked
+/// for at the start of a turn.
+fn starts_turn(messages: &[Value]) -> bool {
+    messages.last().is_some_and(|last| {
+        last["role"] == "user"
+            && !last["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|b| b["type"] == "tool_result")
+    })
+}
+
+/// Marks the end of `message` as a prompt-cache breakpoint.
+fn cache_breakpoint(message: &mut Value) {
+    if let Some(last) = message["content"].as_array_mut().and_then(|c| c.last_mut()) {
+        last["cache_control"] = json!({"type": "ephemeral"});
+    }
+}
 
 /// The text of an OpenAI message's `content`, which is either a string or
 /// an array of typed parts.
@@ -120,22 +216,46 @@ pub fn request_from_openai(req: &Value) -> Value {
         }
     }
 
+    let model = req["model"].as_str().unwrap_or_default();
+    let generation = Generation::of(model);
+    let caches = generation.caches(model);
+    // An agent resends its whole conversation every turn: cache up to the
+    // end of this request, and up to the user's previous message so the
+    // next request finds this one's prefix.
+    if caches {
+        let users: Vec<usize> = messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m["role"] == "user")
+            .map(|(i, _)| i)
+            .collect();
+        let previous = users.iter().rev().nth(1).copied();
+        if let Some(last) = messages.last_mut() {
+            cache_breakpoint(last);
+        }
+        if let Some(i) = previous.filter(|i| *i + 1 != messages.len()) {
+            cache_breakpoint(&mut messages[i]);
+        }
+    }
+    let new_turn = starts_turn(&messages);
+
     let mut out = Map::new();
     out.insert("model".into(), req["model"].clone());
     out.insert("messages".into(), Value::Array(messages));
     let system = system.join("\n");
     if !system.is_empty() {
-        out.insert("system".into(), Value::String(system));
+        let mut block = json!({"type": "text", "text": system});
+        if caches {
+            block["cache_control"] = json!({"type": "ephemeral"});
+        }
+        out.insert("system".into(), json!([block]));
     }
-    let max_tokens = ["max_tokens", "max_completion_tokens"]
+    let mut max_tokens = ["max_tokens", "max_completion_tokens"]
         .iter()
         .find_map(|k| req[*k].as_u64())
-        .unwrap_or(DEFAULT_MAX_TOKENS);
-    out.insert("max_tokens".into(), json!(max_tokens));
-    for key in ["temperature", "top_p", "stream"] {
-        if !req[key].is_null() {
-            out.insert(key.into(), req[key].clone());
-        }
+        .unwrap_or(generation.default_max_tokens());
+    if !req["stream"].is_null() {
+        out.insert("stream".into(), req["stream"].clone());
     }
     match &req["stop"] {
         Value::String(s) => _ = out.insert("stop_sequences".into(), json!([s])),
@@ -165,24 +285,64 @@ pub fn request_from_openai(req: &Value) -> Value {
             .collect();
         out.insert("tools".into(), Value::Array(tools));
     }
-    match &req["tool_choice"] {
-        Value::String(s) => {
-            let choice = match s.as_str() {
-                "required" => Some(json!({"type": "any"})),
-                "none" => Some(json!({"type": "none"})),
-                "auto" => Some(json!({"type": "auto"})),
-                _ => None,
-            };
-            if let Some(choice) = choice {
-                out.insert("tool_choice".into(), choice);
-            }
+    let mut tool_choice = match &req["tool_choice"] {
+        Value::String(s) => match s.as_str() {
+            "required" => Some(json!({"type": "any"})),
+            "none" => Some(json!({"type": "none"})),
+            "auto" => Some(json!({"type": "auto"})),
+            _ => None,
+        },
+        Value::Object(o) => o["function"]["name"]
+            .as_str()
+            .map(|name| json!({"type": "tool", "name": name})),
+        _ => None,
+    };
+    let forced = tool_choice
+        .as_ref()
+        .is_some_and(|c| c["type"] == "any" || c["type"] == "tool");
+    // The adaptive models reject forced tool use; the tools stay offered.
+    if forced && generation.adaptive() {
+        tool_choice = Some(json!({"type": "auto"}));
+    }
+    if req["parallel_tool_calls"] == false && out.contains_key("tools") {
+        let choice = tool_choice.get_or_insert_with(|| json!({"type": "auto"}));
+        if choice["type"] != "none" {
+            choice["disable_parallel_tool_use"] = Value::Bool(true);
         }
-        Value::Object(o) => {
-            if let Some(name) = o["function"]["name"].as_str() {
-                out.insert("tool_choice".into(), json!({"type": "tool", "name": name}));
-            }
+    }
+    if let Some(choice) = tool_choice {
+        out.insert("tool_choice".into(), choice);
+    }
+
+    let effort = req["reasoning_effort"].as_str();
+    // Sampling parameters don't mix with thinking, and the adaptive models
+    // reject them (or both together) whether or not they think.
+    let mut sampling = !generation.adaptive();
+    if generation.adaptive() {
+        if let Some(effort) = effort.and_then(|e| adaptive_effort(e, generation)) {
+            out.insert("thinking".into(), json!({"type": "adaptive"}));
+            out.insert("output_config".into(), json!({"effort": effort}));
         }
-        _ => {}
+    } else if !generation.legacy()
+        && new_turn
+        && !forced
+        && let Some(budget) = effort.and_then(thinking_budget)
+    {
+        out.insert(
+            "thinking".into(),
+            json!({"type": "enabled", "budget_tokens": budget}),
+        );
+        max_tokens = max_tokens.max(budget + 4096);
+        sampling = false;
+    }
+    out.insert("max_tokens".into(), json!(max_tokens));
+    if sampling {
+        // Never both: newer models refuse `temperature` with `top_p`.
+        if !req["temperature"].is_null() {
+            out.insert("temperature".into(), req["temperature"].clone());
+        } else if !req["top_p"].is_null() {
+            out.insert("top_p".into(), req["top_p"].clone());
+        }
     }
     Value::Object(out)
 }
@@ -191,17 +351,24 @@ fn finish_reason(stop: Option<&str>) -> &'static str {
     match stop {
         Some("tool_use") => "tool_calls",
         Some("max_tokens") => "length",
+        Some("refusal") => "content_filter",
         _ => "stop",
     }
 }
 
+/// OpenAI usage for Anthropic's: Anthropic counts cached input apart from
+/// `input_tokens`, OpenAI counts it in `prompt_tokens` and says how much
+/// of that was a cache hit.
 fn usage(anthropic: &Value) -> Value {
-    let input = anthropic["input_tokens"].as_u64().unwrap_or(0);
-    let output = anthropic["output_tokens"].as_u64().unwrap_or(0);
+    let count = |key: &str| anthropic[key].as_u64().unwrap_or(0);
+    let cached = count("cache_read_input_tokens");
+    let input = count("input_tokens") + cached + count("cache_creation_input_tokens");
+    let output = count("output_tokens");
     json!({
         "prompt_tokens": input,
         "completion_tokens": output,
         "total_tokens": input + output,
+        "prompt_tokens_details": {"cached_tokens": cached},
     })
 }
 
@@ -261,6 +428,8 @@ struct StreamState {
     tools: Vec<(u64, usize)>,
     finish: Option<String>,
     input_tokens: u64,
+    cache_read_input_tokens: u64,
+    cache_creation_input_tokens: u64,
     output_tokens: u64,
 }
 
@@ -283,9 +452,14 @@ impl StreamState {
                 if let Some(id) = msg["id"].as_str() {
                     self.id = id.to_string();
                 }
-                self.input_tokens = msg["usage"]["input_tokens"]
+                let usage = &msg["usage"];
+                self.input_tokens = usage["input_tokens"].as_u64().unwrap_or(self.input_tokens);
+                self.cache_read_input_tokens = usage["cache_read_input_tokens"]
                     .as_u64()
-                    .unwrap_or(self.input_tokens);
+                    .unwrap_or(self.cache_read_input_tokens);
+                self.cache_creation_input_tokens = usage["cache_creation_input_tokens"]
+                    .as_u64()
+                    .unwrap_or(self.cache_creation_input_tokens);
                 out.push(self.chunk(json!({"role": "assistant", "content": ""}), None));
             }
             Some("content_block_start") => {
@@ -315,8 +489,11 @@ impl StreamState {
                         out.push(self.chunk(json!({"reasoning_content": delta["thinking"]}), None))
                     }
                     Some("input_json_delta") => {
-                        let Some((_, tool_index)) =
-                            self.tools.iter().find(|(block, _)| *block == index).copied()
+                        let Some((_, tool_index)) = self
+                            .tools
+                            .iter()
+                            .find(|(block, _)| *block == index)
+                            .copied()
                         else {
                             return;
                         };
@@ -355,6 +532,8 @@ impl StreamState {
             "choices": [],
             "usage": usage(&json!({
                 "input_tokens": self.input_tokens,
+                "cache_read_input_tokens": self.cache_read_input_tokens,
+                "cache_creation_input_tokens": self.cache_creation_input_tokens,
                 "output_tokens": self.output_tokens,
             })),
         })));
@@ -405,7 +584,7 @@ mod tests {
     #[test]
     fn translates_a_request_with_tools_and_a_result() {
         let req = json!({
-            "model": "us.anthropic.claude-opus-5-5",
+            "model": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
             "max_tokens": 100,
             "stop": "END",
             "messages": [
@@ -423,7 +602,7 @@ mod tests {
             "tool_choice": "required",
         });
         let out = request_from_openai(&req);
-        assert_eq!(out["system"], "be brief");
+        assert_eq!(out["system"][0]["text"], "be brief");
         assert_eq!(out["max_tokens"], 100);
         assert_eq!(out["stop_sequences"][0], "END");
         let msgs = out["messages"].as_array().unwrap();
@@ -446,10 +625,134 @@ mod tests {
                 {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
             ]}],
         }));
-        assert_eq!(out["max_tokens"], DEFAULT_MAX_TOKENS);
+        assert_eq!(out["max_tokens"], 32_000);
         let blocks = out["messages"][0]["content"].as_array().unwrap();
         assert_eq!(blocks[1]["source"]["media_type"], "image/png");
         assert_eq!(blocks[1]["source"]["data"], "AAAA");
+    }
+
+    fn chat(model: &str, extra: Value) -> Value {
+        let mut req = json!({
+            "model": model,
+            "messages": [
+                {"role": "system", "content": "be brief"},
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "hello"},
+                {"role": "user", "content": "list files"},
+            ],
+            "tools": [{"type": "function", "function": {"name": "Bash"}}],
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            req[k] = v.clone();
+        }
+        request_from_openai(&req)
+    }
+
+    #[test]
+    fn steers_adaptive_models_by_effort() {
+        let out = chat(
+            "us.anthropic.claude-opus-5-5",
+            json!({"reasoning_effort": "high", "temperature": 0.2, "top_p": 0.9,
+                   "tool_choice": "required"}),
+        );
+        assert_eq!(out["thinking"]["type"], "adaptive");
+        assert_eq!(out["output_config"]["effort"], "high");
+        assert!(out.get("temperature").is_none() && out.get("top_p").is_none());
+        // Forced tool use is rejected by these models.
+        assert_eq!(out["tool_choice"]["type"], "auto");
+        assert_eq!(
+            chat(
+                "anthropic.claude-sonnet-4-6",
+                json!({"reasoning_effort": "xhigh"})
+            )["output_config"]["effort"],
+            "high"
+        );
+        assert!(
+            chat("us.anthropic.claude-opus-5-5", json!({}))
+                .get("thinking")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn budgets_thinking_only_where_a_turn_starts() {
+        let model = "us.anthropic.claude-sonnet-4-5-20250929-v1:0";
+        let out = chat(
+            model,
+            json!({"reasoning_effort": "medium", "temperature": 0.2}),
+        );
+        assert_eq!(out["thinking"]["budget_tokens"], 10_000);
+        assert!(out["max_tokens"].as_u64().unwrap() > 10_000);
+        assert!(out.get("temperature").is_none());
+
+        // Mid tool loop: the signed thinking blocks can't be sent back.
+        let out = request_from_openai(&json!({
+            "model": model,
+            "reasoning_effort": "medium",
+            "temperature": 0.2,
+            "top_p": 0.9,
+            "messages": [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "tool_calls": [{"id": "t1", "type": "function",
+                    "function": {"name": "Bash", "arguments": "{}"}}]},
+                {"role": "tool", "tool_call_id": "t1", "content": "done"},
+            ],
+        }));
+        assert!(out.get("thinking").is_none());
+        assert_eq!(out["temperature"], 0.2);
+        assert!(out.get("top_p").is_none());
+
+        let out = chat(
+            model,
+            json!({"reasoning_effort": "high", "tool_choice": "required"}),
+        );
+        assert!(
+            out.get("thinking").is_none(),
+            "forced tool use rules thinking out"
+        );
+    }
+
+    #[test]
+    fn leaves_legacy_models_as_they_were() {
+        let out = chat(
+            "anthropic.claude-3-haiku-20240307-v1:0",
+            json!({"reasoning_effort": "high"}),
+        );
+        assert!(out.get("thinking").is_none());
+        assert_eq!(out["max_tokens"], 4096);
+        assert!(!out.to_string().contains("cache_control"));
+    }
+
+    #[test]
+    fn marks_cache_breakpoints() {
+        let out = chat("us.anthropic.claude-opus-5-5", json!({}));
+        assert_eq!(out["system"][0]["cache_control"]["type"], "ephemeral");
+        let msgs = out["messages"].as_array().unwrap();
+        assert_eq!(msgs[2]["content"][0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(msgs[0]["content"][0]["cache_control"]["type"], "ephemeral");
+        assert!(msgs[1]["content"][0].get("cache_control").is_none());
+    }
+
+    #[test]
+    fn maps_parallel_tool_calls_and_refusals() {
+        let out = chat(
+            "us.anthropic.claude-opus-5-5",
+            json!({"parallel_tool_calls": false}),
+        );
+        assert_eq!(out["tool_choice"]["type"], "auto");
+        assert_eq!(out["tool_choice"]["disable_parallel_tool_use"], true);
+        assert_eq!(finish_reason(Some("refusal")), "content_filter");
+    }
+
+    #[test]
+    fn counts_cached_input_as_prompt_tokens() {
+        let out = usage(&json!({
+            "input_tokens": 10, "cache_read_input_tokens": 100,
+            "cache_creation_input_tokens": 5, "output_tokens": 7,
+        }));
+        assert_eq!(out["prompt_tokens"], 115);
+        assert_eq!(out["prompt_tokens_details"]["cached_tokens"], 100);
+        assert_eq!(out["total_tokens"], 122);
     }
 
     #[test]

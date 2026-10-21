@@ -61,7 +61,8 @@ const COPILOT_CLI: HarnessSpec = HarnessSpec {
     // Copilot CLI takes one OpenAI-compatible endpoint; the gateway is one,
     // and is the only way it reaches a provider it can't call directly.
     gateway_wire: Some(WireApi::ChatCompletions),
-    direct_wire: Some(WireApi::ChatCompletions),    effort_levels: &["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+    direct_wire: Some(WireApi::ChatCompletions),
+    effort_levels: &["none", "minimal", "low", "medium", "high", "xhigh", "max"],
     effort_needs_default: true,
     preferred_family: None,
 };

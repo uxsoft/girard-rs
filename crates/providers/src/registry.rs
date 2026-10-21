@@ -311,7 +311,10 @@ mod tests {
         // Reloading sees what was written, and nothing secret is stored.
         let written = std::fs::read_to_string(&path).unwrap();
         assert!(written.contains("us-east-1"));
-        assert_eq!(Registry::load(&path).bedrock(&id).unwrap().region, "us-east-1");
+        assert_eq!(
+            Registry::load(&path).bedrock(&id).unwrap().region,
+            "us-east-1"
+        );
 
         reg.save_bedrock(Some(&id), "Bedrock", "cline", "eu-west-1")
             .unwrap();

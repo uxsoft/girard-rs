@@ -17,8 +17,8 @@ use anyhow::Result;
 use bytes::Bytes;
 use futures::{StreamExt as _, future::BoxFuture, stream::Stream};
 use gateway::{
-    CHAT_PATH, MESSAGES_PATH, Upstream, UpstreamCredentials, UpstreamModel, UpstreamReply,
-    translate,
+    CHAT_PATH, MESSAGES_PATH, Upstream, UpstreamCredentials, UpstreamError, UpstreamModel,
+    UpstreamReply, translate,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -34,6 +34,25 @@ pub struct BedrockConfig {
     /// The profile in `~/.aws/config`.
     pub profile: String,
     pub region: String,
+}
+
+/// The HTTP status a failed Bedrock call stands for, when it got an answer.
+fn status_of(err: &anyhow::Error) -> Option<u16> {
+    err.chain()
+        .find_map(|cause| cause.downcast_ref::<bedrock::ServiceError>())
+        .and_then(|e| e.status)
+}
+
+/// A failed Bedrock call as the gateway reports it: with the status Bedrock
+/// answered, so a harness doesn't retry a request that can never succeed.
+fn upstream_error(err: anyhow::Error) -> anyhow::Error {
+    match status_of(&err) {
+        Some(status) => anyhow::Error::new(UpstreamError {
+            status,
+            message: format!("{err:#}"),
+        }),
+        None => err,
+    }
 }
 
 /// One Anthropic SSE event, as Claude Code expects to read it.
@@ -59,10 +78,13 @@ fn anthropic_sse(
             let kind = event["type"].as_str().unwrap_or("message").to_string();
             sse(&kind, &event)
         }
-        Err(err) => sse(
-            "error",
-            &json!({"type": "error", "error": {"type": "api_error", "message": format!("{err:#}")}}),
-        ),
+        Err(err) => {
+            let kind = status_of(&err).map_or("api_error", gateway::error_type);
+            sse(
+                "error",
+                &json!({"type": "error", "error": {"type": kind, "message": format!("{err:#}")}}),
+            )
+        }
     })
 }
 
@@ -95,10 +117,18 @@ impl BedrockUpstream {
         let model = req["model"].as_str().unwrap_or_default().to_string();
         let body = bedrock::bedrock_body(&req);
         if streaming {
-            let events = self.session.invoke_stream(&model, &body).await?;
+            let events = self
+                .session
+                .invoke_stream(&model, &body)
+                .await
+                .map_err(upstream_error)?;
             Ok(UpstreamReply::Sse(anthropic_sse(events, model).boxed()))
         } else {
-            let mut message = self.session.invoke(&model, &body).await?;
+            let mut message = self
+                .session
+                .invoke(&model, &body)
+                .await
+                .map_err(upstream_error)?;
             message["model"] = Value::String(model);
             Ok(UpstreamReply::Json(message))
         }
@@ -110,12 +140,20 @@ impl BedrockUpstream {
         let model = req["model"].as_str().unwrap_or_default().to_string();
         let body = bedrock::bedrock_body(&translate::request_from_openai(&req));
         if streaming {
-            let events = self.session.invoke_stream(&model, &body).await?;
+            let events = self
+                .session
+                .invoke_stream(&model, &body)
+                .await
+                .map_err(upstream_error)?;
             Ok(UpstreamReply::Sse(
                 translate::stream_anthropic_to_openai(events, model).boxed(),
             ))
         } else {
-            let message = self.session.invoke(&model, &body).await?;
+            let message = self
+                .session
+                .invoke(&model, &body)
+                .await
+                .map_err(upstream_error)?;
             Ok(UpstreamReply::Json(translate::response_to_openai(
                 &message, &model,
             )))
@@ -149,6 +187,13 @@ impl Upstream for BedrockUpstream {
     /// models with a region prefix and a version suffix.
     fn map_model(&self, requested: &str, models: &[UpstreamModel]) -> Option<String> {
         gateway::resolve_claude_model(requested, models)
+    }
+
+    /// Bedrock answers for any model id itself — with a clear error when it
+    /// doesn't serve it — so an unlisted model is sent as it is rather than
+    /// to an HTTP endpoint this upstream doesn't have.
+    fn serves_unlisted(&self, path: &str) -> bool {
+        path == MESSAGES_PATH || path == CHAT_PATH
     }
 
     fn send(
@@ -205,7 +250,10 @@ impl Provider for BedrockProvider {
                 account: identity.account,
                 detail: identity.detail,
                 models: model_infos(&models),
-                upstream: Some(Arc::new(BedrockUpstream::new(self.session.clone(), &models))),
+                upstream: Some(Arc::new(BedrockUpstream::new(
+                    self.session.clone(),
+                    &models,
+                ))),
                 direct: None,
                 env: Vec::new(),
             }))
@@ -214,16 +262,33 @@ impl Provider for BedrockProvider {
 
     fn login(&self, prompt: PromptFn) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
-            bedrock::sso::login(&self.config.profile, move |url| {
+            let profile = &self.config.profile;
+            // `aws sso login` can only refresh an SSO profile; keys and
+            // credential processes are renewed outside Wisp.
+            if bedrock::profiles()
+                .iter()
+                .any(|p| &p.name == profile && !p.sso)
+            {
+                anyhow::bail!(
+                    "Profile `{profile}` doesn't use AWS SSO; refresh its credentials with the AWS CLI"
+                );
+            }
+            let result = bedrock::sso::login(profile, move |url| {
                 // The AWS CLI opens the browser itself.
                 prompt(LoginPrompt::Browser { url, opened: true });
             })
-            .await
+            .await;
+            self.session.forget_credentials();
+            result
         })
     }
 
     fn logout(&self) -> BoxFuture<'_, Result<()>> {
-        Box::pin(async move { bedrock::sso::logout(&self.config.profile).await })
+        Box::pin(async move {
+            let result = bedrock::sso::logout(&self.config.profile).await;
+            self.session.forget_credentials();
+            result
+        })
     }
 
     fn removable(&self) -> bool {
@@ -232,13 +297,12 @@ impl Provider for BedrockProvider {
 }
 
 /// Bedrock names an inference profile after its region and vendor
-/// ("US Anthropic Claude Sonnet 4.5"); the composer only needs the model.
+/// ("US Anthropic Claude Sonnet 4.5", "Global Anthropic Claude Opus 4.5");
+/// the composer only needs the model.
 fn display_name(name: &str) -> String {
-    let mut rest = name;
-    for prefix in ["US ", "EU ", "APAC ", "US-GOV "] {
-        rest = rest.strip_prefix(prefix).unwrap_or(rest);
-    }
-    rest.strip_prefix("Anthropic ").unwrap_or(rest).to_string()
+    name.split_once("Anthropic ")
+        .map_or(name, |(_, model)| model)
+        .to_string()
 }
 
 /// Bedrock reports no effort levels or wire formats, so models say only what
@@ -265,7 +329,10 @@ mod tests {
 
     fn models() -> Vec<bedrock::Model> {
         [
-            ("us.anthropic.claude-opus-4-5", "US Anthropic Claude Opus 4.5"),
+            (
+                "us.anthropic.claude-opus-4-5",
+                "US Anthropic Claude Opus 4.5",
+            ),
             (
                 "us.anthropic.claude-sonnet-4-5",
                 "US Anthropic Claude Sonnet 4.5",
@@ -294,17 +361,75 @@ mod tests {
 
     #[test]
     fn serves_both_wire_formats_and_maps_aliases() {
-        let upstream = BedrockUpstream::new(
-            Arc::new(bedrock::Session::new("p", "us-east-1")),
-            &models(),
+        let upstream =
+            BedrockUpstream::new(Arc::new(bedrock::Session::new("p", "us-east-1")), &models());
+        assert!(
+            upstream.models[0]
+                .endpoints
+                .iter()
+                .any(|e| e == MESSAGES_PATH)
         );
-        assert!(upstream.models[0].endpoints.iter().any(|e| e == MESSAGES_PATH));
         assert!(upstream.models[0].endpoints.iter().any(|e| e == CHAT_PATH));
         assert_eq!(
             upstream.map_model("claude-sonnet-4-5-20250929", &upstream.models),
+            Some("us.anthropic.claude-sonnet-4-5".into())
+        );
+        // An alias still means the newest of its family.
+        assert_eq!(
+            upstream.map_model("sonnet", &upstream.models),
             Some("us.anthropic.claude-sonnet-5-5".into())
         );
         assert!(upstream.send("/v1/responses", &json!({}), true).is_none());
+        assert!(upstream.serves_unlisted(MESSAGES_PATH));
+        assert!(!upstream.serves_unlisted(gateway::RESPONSES_PATH));
+    }
+
+    #[test]
+    fn maps_bedrock_revision_ids_exactly() {
+        let models = [
+            "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "us.anthropic.claude-sonnet-4-20250514-v1:0",
+        ]
+        .map(|id| bedrock::Model {
+            id: id.into(),
+            name: id.into(),
+        });
+        let upstream =
+            BedrockUpstream::new(Arc::new(bedrock::Session::new("p", "us-east-1")), &models);
+        assert_eq!(
+            upstream.map_model("claude-sonnet-4-20250514", &upstream.models),
+            Some("us.anthropic.claude-sonnet-4-20250514-v1:0".into())
+        );
+    }
+
+    #[test]
+    fn names_models_without_their_profile_prefix() {
+        assert_eq!(
+            display_name("US Anthropic Claude Sonnet 4.5"),
+            "Claude Sonnet 4.5"
+        );
+        assert_eq!(
+            display_name("Global Anthropic Claude Opus 4.5"),
+            "Claude Opus 4.5"
+        );
+        assert_eq!(
+            display_name("JP Anthropic Claude Haiku 4.5"),
+            "Claude Haiku 4.5"
+        );
+        assert_eq!(display_name("Claude Sonnet 4.5"), "Claude Sonnet 4.5");
+    }
+
+    #[test]
+    fn keeps_the_status_bedrock_answered() {
+        let err = anyhow::Error::new(bedrock::ServiceError {
+            status: Some(429),
+            code: Some("ThrottlingException".into()),
+            message: "slow down".into(),
+        })
+        .context("Bedrock rejected a request");
+        let mapped = upstream_error(err);
+        assert_eq!(mapped.downcast_ref::<UpstreamError>().unwrap().status, 429);
+        assert!(mapped.to_string().contains("slow down"));
     }
 
     #[tokio::test]
