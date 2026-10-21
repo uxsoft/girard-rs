@@ -179,6 +179,10 @@ pub struct Workspace {
     file_explorers: HashMap<String, canvas_panel::ExplorerTab>,
     /// Shells of open terminal tabs, by tab id; dropping one ends its shell.
     terminals: HashMap<String, canvas_panel::TerminalTab>,
+    /// The terminal tab each session's Launch button opened, by session id.
+    launch_terminals: HashMap<String, String>,
+    /// Sessions whose Launch button is still checking for a `dev` task.
+    launch_probes: HashSet<String>,
     /// Views of browser tabs drawn so far, by tab id.
     browsers: HashMap<String, canvas_panel::BrowserTab>,
     /// Pages opened for browser tabs not drawn yet, by tab id: their scope
@@ -387,6 +391,8 @@ impl Workspace {
             diff_viewers: HashMap::new(),
             file_explorers: HashMap::new(),
             terminals: HashMap::new(),
+            launch_terminals: HashMap::new(),
+            launch_probes: HashSet::new(),
             browsers: HashMap::new(),
             browser_targets: HashMap::new(),
             peers,
@@ -742,6 +748,7 @@ pub(crate) use chat_search::register_find_actions;
 mod command_palette;
 mod composer;
 mod flags;
+mod launch_dev;
 mod main_view;
 mod projects;
 mod resize_band;

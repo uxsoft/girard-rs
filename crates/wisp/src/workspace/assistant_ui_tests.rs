@@ -1044,6 +1044,133 @@ fn terminal_preview() {
     }
 }
 
+/// The header's Launch button runs `mise run dev` in a canvas terminal in the
+/// session's folder; a second click shows that terminal instead of another.
+#[test]
+#[ignore = "requires Vulkan and mise; starts a shell"]
+fn launch_dev_runs_in_a_terminal() {
+    use crate::{canvas::CanvasTool, session::Session, store};
+    if std::process::Command::new("mise")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("mise isn't installed; skipping");
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let checkout = temp.path().join("checkout");
+    std::fs::create_dir_all(&checkout).unwrap();
+    std::fs::write(
+        checkout.join("mise.toml"),
+        "[tasks.dev]\nrun = \"echo launch-$((40 + 2))-ok\"\n",
+    )
+    .unwrap();
+    let project = store::ProjectRecord::new("Launch".into(), checkout.clone());
+    // SAFETY: this ignored test runs alone, before any shell thread starts.
+    unsafe {
+        std::env::set_var("SHELL", "/bin/sh");
+        std::env::set_var("MISE_TRUSTED_CONFIG_PATHS", &checkout);
+    }
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+        crate::canvas::terminal::init(cx, &[]);
+    });
+    let mut workspace = None;
+    let handle = cx
+        .open_window(size(px(1240.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            view.update(cx, |w, cx| {
+                let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
+                record.title = "Launch".into();
+                let session = cx.new(|cx| Session::new(record, cx));
+                w.sessions.push(session.clone());
+                w.active = Some(session);
+                w.settings.active_board = None;
+                w.settings.canvas_tabs.clear();
+                w.settings.canvas_open = false;
+                cx.notify();
+            });
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    let workspace = workspace.unwrap();
+    // mise and the shell run on real threads: give them wall-clock time.
+    let settle = |cx: &mut HeadlessAppContext, rounds: usize| {
+        for _ in 0..rounds {
+            std::thread::sleep(Duration::from_millis(100));
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.advance_clock(Duration::from_millis(100));
+        }
+    };
+    let click = |cx: &mut HeadlessAppContext| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("launch-dev", cx);
+        })
+        .unwrap();
+    };
+    let terminal_tabs = |cx: &mut HeadlessAppContext| {
+        cx.update(|cx| {
+            let w = workspace.read(cx);
+            w.settings
+                .canvas_tabs
+                .get(&project.id)
+                .map(|tabs| {
+                    tabs.tabs
+                        .iter()
+                        .filter(|t| t.tool == CanvasTool::Terminal)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        })
+    };
+
+    click(&mut cx);
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let mut text = String::new();
+    while std::time::Instant::now() < deadline {
+        settle(&mut cx, 5);
+        text = cx.update(|cx| {
+            workspace
+                .read(cx)
+                .terminals
+                .values()
+                .next()
+                .map(|t| t.view.read(cx).screen_text())
+                .unwrap_or_default()
+        });
+        if text.contains("launch-42-ok") {
+            break;
+        }
+    }
+    assert!(text.contains("launch-42-ok"), "{text}");
+    let tabs = terminal_tabs(&mut cx);
+    assert_eq!(tabs.len(), 1);
+    assert_eq!(tabs[0].path.as_deref(), Some(checkout.as_path()));
+    assert!(cx.update(|cx| workspace.read(cx).settings.canvas_open));
+
+    click(&mut cx);
+    settle(&mut cx, 10);
+    assert_eq!(
+        terminal_tabs(&mut cx).len(),
+        1,
+        "a second launch adds no tab"
+    );
+}
+
 /// A browser tab in the canvas: a page loads, takes a click and typing, and
 /// shows in both appearances. Needs Vulkan, and the wisp binary built (CEF
 /// runs its subprocesses from it): `cargo build -p wisp` first.
