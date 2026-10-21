@@ -355,7 +355,8 @@ pub fn assign_projects(
 }
 
 impl SessionRecord {
-    /// Whether the conversation has started (the harness can't change then).
+    /// Whether the conversation has started (only assistants can change
+    /// harness then).
     pub fn started(&self) -> bool {
         self.harness_session_id.is_some()
             || self

@@ -8,7 +8,11 @@ impl Workspace {
             return Vec::new();
         };
         let record = &session.read(cx).record;
-        let (harness, started) = (record.setup.harness, record.started());
+        let harness = record.setup.harness;
+        let started = record.started();
+        // Assistants switch harness at any time; other sessions only before
+        // their conversation starts.
+        let locked = started && record.assistant_id.is_none();
         let mode = record.setup.mode.clone();
         let hub = self.hub.read(cx);
         let models = hub.models_for(harness);
@@ -22,9 +26,11 @@ impl Workspace {
 
         let harness_button = HarnessPicker::new("harness-picker", Some(harness), hub)
             .ghost()
-            .disabled(started)
-            .tooltip(if started {
+            .disabled(locked)
+            .tooltip(if locked {
                 "The agent can't change once the session started"
+            } else if started {
+                "Agent · switching starts a new conversation (after the current turn)"
             } else {
                 "Agent"
             })
