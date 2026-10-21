@@ -18,6 +18,7 @@ mod crash;
 mod design;
 mod git;
 mod github;
+mod harness_picker;
 mod harnesses;
 mod http;
 mod image_viewer;

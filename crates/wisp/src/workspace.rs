@@ -30,7 +30,7 @@ use gpui_kit::*;
 mod kanban_ui;
 
 use crate::{
-    assets::{BrandIcon, app_logo},
+    assets::{app_logo, harness_icon, model_icon},
     assistant_settings::{AssistantSettings, AssistantSettingsEvent},
     assistants::{self, AssistantConfig, AssistantEvent, AssistantHub, AssistantRecord},
     chat,
@@ -55,22 +55,6 @@ use crate::{
 pub struct ModelKey {
     provider: SharedString,
     model: SharedString,
-}
-
-fn harness_icon(kind: HarnessKind) -> Icon {
-    Icon::new(match kind {
-        HarnessKind::ClaudeCode => BrandIcon::Claude,
-        HarnessKind::Codex => BrandIcon::OpenAi,
-        HarnessKind::CopilotCli => BrandIcon::Copilot,
-    })
-}
-
-/// The logo of the model's maker, or a generic chip.
-fn model_icon(id: &str) -> Icon {
-    match BrandIcon::for_model(id) {
-        Some(brand) => Icon::new(brand),
-        None => Icon::new(Lucide::Cpu),
-    }
 }
 
 fn mode_icon(id: &str) -> Icon {

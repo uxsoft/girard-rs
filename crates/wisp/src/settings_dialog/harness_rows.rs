@@ -1,4 +1,8 @@
 use super::*;
+use crate::{
+    assets::{harness_icon, model_icon},
+    harness_picker::HarnessPicker,
+};
 
 impl SettingsDialog {
     pub(super) fn render_harnesses(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -28,11 +32,7 @@ impl SettingsDialog {
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(
-                            Icon::new(IconName::SquareTerminal)
-                                .small()
-                                .text_color(theme.muted_foreground),
-                        )
+                        .child(harness_icon(kind).small())
                         .child(div().font_semibold().text_sm().child(kind.label()))
                         .child(
                             div()
@@ -120,59 +120,31 @@ impl SettingsDialog {
         let current = code_review::reviewer(cx);
         let hub = self.hub.read(cx);
         let this = cx.entity().downgrade();
-        let choices: Vec<(HarnessKind, bool)> = HarnessKind::ALL
-            .into_iter()
-            .map(|kind| {
-                (
-                    kind,
-                    harnesses::binary(kind).is_some() && hub.harness_usable(kind),
-                )
-            })
-            .collect();
         let selected = current.as_ref().map(|r| r.harness);
-        let harness_button = crate::design::button("review-harness")
-            .secondary()
-            .small()
-            .label(selected.map_or("Not set", |k| k.label()))
-            .dropdown_caret(true)
-            .dropdown_menu({
+        let harness_button = HarnessPicker::new("review-harness", selected, hub)
+            .unset("Not set", {
+                let this = this.clone();
+                move |window, cx| {
+                    code_review::set(None, window, cx);
+                    this.update(cx, |_, cx| cx.notify()).ok();
+                }
+            })
+            .on_select({
                 let (this, hub) = (this.clone(), self.hub.clone());
-                move |mut menu, _, _| {
-                    let none = this.clone();
-                    menu = menu.check_side(Side::Right).item(
-                        PopupMenuItem::new("Not set")
-                            .checked(selected.is_none())
-                            .on_click(move |_, window, cx| {
-                                code_review::set(None, window, cx);
-                                none.update(cx, |_, cx| cx.notify()).ok();
+                move |kind, window, cx| {
+                    if let Some(choice) = hub.read(cx).default_choice(kind, None, None) {
+                        code_review::set(
+                            Some(Reviewer {
+                                harness: kind,
+                                provider: choice.provider_id,
+                                model: choice.model.id,
+                                effort: None,
                             }),
-                    );
-                    for (kind, enabled) in &choices {
-                        let (this, hub, kind) = (this.clone(), hub.clone(), *kind);
-                        menu = menu.item(
-                            PopupMenuItem::new(kind.label())
-                                .checked(selected == Some(kind))
-                                .disabled(!enabled)
-                                .on_click(move |_, window, cx| {
-                                    if let Some(choice) =
-                                        hub.read(cx).default_choice(kind, None, None)
-                                    {
-                                        code_review::set(
-                                            Some(Reviewer {
-                                                harness: kind,
-                                                provider: choice.provider_id,
-                                                model: choice.model.id,
-                                                effort: None,
-                                            }),
-                                            window,
-                                            cx,
-                                        );
-                                    }
-                                    this.update(cx, |_, cx| cx.notify()).ok();
-                                }),
+                            window,
+                            cx,
                         );
                     }
-                    menu
+                    this.update(cx, |_, cx| cx.notify()).ok();
                 }
             });
         let mut pickers = vec![harness_button.into_any_element()];
@@ -186,6 +158,7 @@ impl SettingsDialog {
             let model_button = crate::design::button("review-model")
                 .secondary()
                 .small()
+                .icon(model_icon(&reviewer.model))
                 .max_w(px(240.))
                 .label(model_label)
                 .dropdown_caret(true)
@@ -215,6 +188,7 @@ impl SettingsDialog {
                             };
                             menu = menu.item(
                                 PopupMenuItem::new(c.model.display_name().to_string())
+                                    .icon(model_icon(&c.model.id))
                                     .checked(
                                         c.provider_id == reviewer.provider
                                             && c.model.id == reviewer.model,
