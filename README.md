@@ -24,7 +24,7 @@ mise run run          # build & launch (debug)
 mise run bundle       # macOS: target/release/Wisp.app
 ```
 
-1. Open **Settings** (gear in the sidebar footer, **⌘,** or *Wisp → Settings…*) and, on the **Providers** tab, sign in to one or more subscriptions or add an endpoint.
+1. Open **Settings** (gear in the sidebar footer, **⌘,** or *Wisp → Settings…*) and, on the **Providers** tab, sign in to one or more subscriptions, connect to AWS Bedrock, or add an endpoint.
 2. Click **+** next to Projects and pick or clone a repository. Each project has **Kanban** and **Orchestrator**.
 3. Open **Kanban**, click **New ticket**, and enter a title, prompt, harness, model, and execution mode. Click **Edit** on a To Do ticket to update it.
 4. Move the ticket to **Planning** to create its branch, worktree, and planning session. Answer the agent’s questions and review its final plan.
@@ -108,16 +108,18 @@ A **provider** is where models come from; a **harness** is the agent CLI that do
 | Claude subscription | `claude auth login` (browser) | native | – | – |
 | ChatGPT subscription | Codex ChatGPT login (browser) | – | native | – |
 | GitHub Copilot | GitHub device flow | via gateway | via gateway | native |
+| AWS Bedrock | `aws sso login` (browser) | via gateway | via gateway | via gateway |
 | OpenAI-compatible endpoint | base URL + API key | via gateway | via gateway | direct (BYOK) |
 
-- **Settings → Providers** shows each provider's account, status and models, with *Sign in*, *Sign out*, *Refresh*, and *Edit* / *Remove* for endpoints. Presets fill in common endpoints such as OpenRouter.
+- **Settings → Providers** shows each provider's account, status and models, with *Sign in*, *Sign out*, *Refresh*, and *Edit* / *Remove* for endpoints and Bedrock connections. Presets fill in common endpoints such as OpenRouter.
+- **Add AWS Bedrock** connects to the Claude models in an AWS account: give it a name, an AWS profile and a region, and Wisp uses that profile's credentials — the ones the [AWS CLI](https://aws.amazon.com/cli/) resolves, including an SSO role. *Sign in* runs `aws sso login --profile <profile>` and opens your browser; the row shows *Not signed in* once the token expires. Wisp lists the Claude inference profiles the role can see (falling back to the foundation models, and then to a built-in list when the role may invoke models but not list them), and serves them to all three harnesses through the gateway: Claude Code's requests go to Bedrock as they are, and Codex's and Copilot CLI's are translated from the OpenAI wire formats. Several connections can coexist, for different profiles or regions.
 - **Settings → Harnesses** shows which CLIs are installed and which providers each one can use. Its **Code review** section picks the harness, model and effort that review tickets in the Code Review stage.
 - **Settings → MCP servers** lists the MCP servers every harness gets: a local command (stdio) with environment variables, or a remote URL (streamable HTTP) with headers. Each can be switched off; changes apply to new sessions. Wisp checks each enabled server by starting it briefly (or connecting to its URL) and listing its tools, and shows on its card whether it is connected, failed, needs sign-in, or isn't started. A remote server can sign in with OAuth instead of headers (such as Atlassian's `https://mcp.atlassian.com/v1/mcp` for Jira and Confluence): **Sign in** on its card opens your browser, see [MCP OAuth sign-in](#mcp-oauth-sign-in). **Settings → General** picks the appearance (system, light or dark), whether to show [desktop notifications](#features), and the canvas terminal's font: an autocomplete list of the installed monospace fonts, and a size from 8 to 32 px.
 - **Settings → Skills** lists the global skills, kept as `skills/<name>/SKILL.md` in Wisp's data directory. Every new session (project chats, tickets and assistants) gets an index of the enabled skills in its context and reads a skill's file when it fits the task. Skills can be added, edited, switched off and deleted there. With **Global Skills** on (Settings → Wisp tools), agents list skills with `list_skills` and create or update them with `save_skill`; an assistant skill becomes global with **Make global** in the assistant's Skills tab, or by asking the assistant to save it with `save_skill`.
 - The composer lists only harnesses that are installed and have a connected provider, and only models from those providers. The last harness and model used become the defaults for new sessions. The harness is fixed once a session has messages; the model can still change.
 - Attach pictures and files to a message by pasting them, dropping them on the composer, or clicking **+** next to the pickers. Pictures are sent for the model to see (converted to PNG and scaled to at most 2000 px when needed, and kept under `images/` in the app data directory). Other files and folders are listed by path at the end of the prompt, for the agent to read with its own tools.
 
-Secrets live in the system keychain (macOS Keychain, Windows Credential Manager, the Secret Service on Linux): the GitHub token under `dev.uxsoft.wisp.github`, endpoint API keys under `dev.uxsoft.wisp.provider.<id>`, MCP environment variable and header values under `dev.uxsoft.wisp.mcp.<id>` (`mcp.json` only holds their names), and the Serper search key under `dev.uxsoft.wisp.web_search.serper`. Entries saved under the old `dev.zedpilot.*` names are moved to the new ones the first time they are read. On macOS all of these are kept together in one Keychain item, `dev.uxsoft.wisp.vault`, so a new build of Wisp asks for Keychain access once instead of once per secret; secrets saved in their own items by earlier versions are moved into it the first time they are read. Subscription sign-ins are owned by the CLIs themselves.
+Secrets live in the system keychain (macOS Keychain, Windows Credential Manager, the Secret Service on Linux): the GitHub token under `dev.uxsoft.wisp.github`, endpoint API keys under `dev.uxsoft.wisp.provider.<id>`, MCP environment variable and header values under `dev.uxsoft.wisp.mcp.<id>` (`mcp.json` only holds their names), and the Serper search key under `dev.uxsoft.wisp.web_search.serper`. Entries saved under the old `dev.zedpilot.*` names are moved to the new ones the first time they are read. On macOS all of these are kept together in one Keychain item, `dev.uxsoft.wisp.vault`, so a new build of Wisp asks for Keychain access once instead of once per secret; secrets saved in their own items by earlier versions are moved into it the first time they are read. Subscription sign-ins are owned by the CLIs themselves, as are AWS credentials: a Bedrock connection names a profile, and the AWS CLI keeps the token it signs in with.
 
 Secrets reach the harnesses through the process environment or stdin, never the command line: Claude Code gets an `--mcp-config` file of `${ZP_MCP_…}` references it expands from its environment, Codex gets `-c` overrides naming variables (`env_vars`, `env_http_headers`), and Copilot CLI gets the servers over ACP. Because the values sit in the harness's environment, an agent's shell tool can still read them. Keep that in mind for agents you don't trust.
 
@@ -193,10 +195,11 @@ flowchart LR
 | Crate | Purpose |
 |---|---|
 | `agent_core` | Shared vocabulary: `HarnessKind`, `ProviderKind`, the `route(harness, provider)` compatibility matrix, the `Harness`/`Session` traits, models, modes, and the agent event stream. |
-| `providers` | The `Provider` trait (sign in/out, connect → account + models + optional gateway `Upstream`), the four implementations, the endpoint `Registry`, and `launch`, which turns a provider connection plus a route into a harness `Binding`. |
+| `providers` | The `Provider` trait (sign in/out, connect → account + models + optional gateway `Upstream`), the five implementations, the endpoint and Bedrock `Registry`, and `launch`, which turns a provider connection plus a route into a harness `Binding`. |
 | `secrets` | The OS keychain (`keyring`), with the Linux kernel-keyring fallback. |
 | `copilot_auth` | GitHub device-flow login, keychain storage, Copilot token exchange/refresh, user and model listing. |
-| `gateway` | The local gateway (secret-protected). Serves `/v1/messages`, `/v1/responses` and `/v1/chat/completions` for every connected upstream, translating between the Messages, Responses and Chat Completions wire formats where an upstream lacks one. |
+| `bedrock` | One AWS profile and region: credentials through the AWS SDK, `aws sso login`, Claude model discovery, and `InvokeModel` with Anthropic's own request body. |
+| `gateway` | The local gateway (secret-protected). Serves `/v1/messages`, `/v1/responses` and `/v1/chat/completions` for every connected upstream, translating between the Messages, Responses and Chat Completions wire formats where an upstream lacks one. An upstream that isn't a plain HTTP endpoint (Bedrock) answers the request itself through `Upstream::send`. |
 | `claude_harness` | Drives `claude -p` in stream-json mode: permission prompts over the control protocol, interrupt / set-model / set-mode. |
 | `codex_harness` | Drives `codex app-server` (JSON-RPC). |
 | `copilot_harness` | Drives `copilot --acp` (Agent Client Protocol). |
@@ -210,6 +213,7 @@ Through the gateway, Claude Code is configured with a private `--settings` file 
 | Variable | Meaning |
 |---|---|
 | `WISP_CLAUDE_PATH` / `WISP_CODEX_PATH` / `WISP_COPILOT_PATH` | Paths to the harness binaries (otherwise PATH and common mise/npm/native install locations are searched). |
+| `WISP_AWS_PATH` | Path to the `aws` CLI, which a Bedrock connection signs in with. |
 | `WISP_GITHUB_TOKEN` | GitHub OAuth token to use instead of the keychain (must be a Copilot-enabled token from the device flow). |
 | `WISP_DATA_DIR` | Overrides the directory for all Wisp config and app data (default: `~/.wisp`). |
 | `GPUI_WEB_PRESENTER=cpu` | Draws canvas browser pages through the CPU instead of compositing them under the window (troubleshooting). |

@@ -15,12 +15,14 @@ use providers::{Provider, Usage, UsageMeter, api_cost, money};
 
 use crate::{assets::BrandIcon, chat::human_tokens, design, provider_hub::ProviderHub};
 
-/// The provider's logo: the brand for subscriptions, a globe for endpoints.
+/// The provider's logo: the brand for subscriptions, a cloud for Bedrock,
+/// a globe for endpoints.
 pub fn provider_icon(provider: &dyn Provider) -> Icon {
     match provider.kind() {
         ProviderKind::ClaudeSubscription => Icon::new(BrandIcon::Claude),
         ProviderKind::ChatGpt => Icon::new(BrandIcon::OpenAi),
         ProviderKind::Copilot => Icon::new(BrandIcon::Copilot),
+        ProviderKind::Bedrock => Icon::new(Lucide::Cloud),
         _ => Icon::new(Lucide::Globe),
     }
 }

@@ -1,5 +1,25 @@
 use super::*;
 
+/// Lets an upstream that isn't a plain HTTP endpoint answer the request
+/// itself (see [`Upstream::send`]). `None` means it didn't, and the caller
+/// should POST the request as usual.
+pub(super) async fn own_reply(
+    upstream: &dyn Upstream,
+    path: &str,
+    body: &Value,
+    streaming: bool,
+    api: Api,
+) -> Option<Response> {
+    Some(match upstream.send(path, body, streaming)?.await {
+        Ok(UpstreamReply::Json(v)) => Json(v).into_response(),
+        Ok(UpstreamReply::Sse(events)) => sse_response(events),
+        Err(e) => {
+            tracing::warn!("upstream failed on {path}: {e:#}");
+            api_error(api, StatusCode::BAD_GATEWAY, "api_error", format!("{e:#}"))
+        }
+    })
+}
+
 pub(super) fn upstream_request(
     st: &AppState,
     upstream: &dyn Upstream,
@@ -34,6 +54,10 @@ pub(super) async fn forward_openai(
     initiator: &str,
 ) -> Response {
     let model = req["model"].as_str().unwrap_or_default().to_string();
+    let streaming = req["stream"].as_bool().unwrap_or(false);
+    if let Some(resp) = own_reply(upstream, path, &req, streaming, Api::OpenAi).await {
+        return resp;
+    }
     for attempt in 0..5 {
         let resp = match upstream_request(st, upstream, creds, path, initiator)
             .json(&req)

@@ -14,12 +14,14 @@ futures.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 copilot_auth.workspace = true
+bedrock.workspace = true
 gateway.workspace = true
 claude_harness.workspace = true
 codex_harness.workspace = true
 copilot_harness.workspace = true
 secrets.workspace = true
 reqwest.workspace = true
+bytes = "1"
 chrono = "0.4"
 dirs = "6"
 

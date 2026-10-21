@@ -58,9 +58,10 @@ const COPILOT_CLI: HarnessSpec = HarnessSpec {
     env_override: "WISP_COPILOT_PATH",
     npm_package: "@github/copilot",
     native: ProviderKind::Copilot,
-    gateway_wire: None,
-    direct_wire: Some(WireApi::ChatCompletions),
-    effort_levels: &["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+    // Copilot CLI takes one OpenAI-compatible endpoint; the gateway is one,
+    // and is the only way it reaches a provider it can't call directly.
+    gateway_wire: Some(WireApi::ChatCompletions),
+    direct_wire: Some(WireApi::ChatCompletions),    effort_levels: &["none", "minimal", "low", "medium", "high", "xhigh", "max"],
     effort_needs_default: true,
     preferred_family: None,
 };
@@ -116,7 +117,7 @@ impl HarnessSpec {
 impl ProviderKind {
     /// The gateway can serve the provider's models (it has an HTTP API).
     pub fn serves_gateway(self) -> bool {
-        matches!(self, Self::Copilot | Self::OpenAiCompatible)
+        matches!(self, Self::Copilot | Self::OpenAiCompatible | Self::Bedrock)
     }
 
     /// Harnesses can reach the provider's endpoint with its API key.
