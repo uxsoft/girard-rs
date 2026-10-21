@@ -635,3 +635,275 @@ fn explicit_plan_only() {
         Some("Do the work".into())
     );
 }
+
+/// GitHub as far as a ticket's pull request goes, over the test remote.
+struct FakeGitHub {
+    remote: PathBuf,
+    pull: std::cell::RefCell<Option<pulls::Pull>>,
+    /// The branch the pull request is from.
+    branch: std::cell::RefCell<String>,
+    /// The answers to the next check requests; passed once they run out.
+    checks: std::cell::RefCell<Vec<pulls::Checks>>,
+    readied: std::cell::Cell<bool>,
+}
+
+impl FakeGitHub {
+    fn new(remote: &Path, checks: Vec<pulls::Checks>) -> Self {
+        Self {
+            remote: remote.into(),
+            pull: Default::default(),
+            branch: Default::default(),
+            checks: std::cell::RefCell::new(checks),
+            readied: Default::default(),
+        }
+    }
+
+    fn head(&self, branch: &str) -> String {
+        text(
+            &self.remote,
+            &["rev-parse", &format!("refs/heads/{branch}")],
+        )
+        .unwrap_or_default()
+    }
+
+    fn current(&self) -> Option<pulls::Pull> {
+        let mut pull = self.pull.borrow().clone()?;
+        if pull.state == pulls::PullState::Open {
+            pull.head_sha = self.head(&self.branch.borrow());
+        }
+        Some(pull)
+    }
+}
+
+impl pulls::PullRequests for FakeGitHub {
+    fn get(&self, number: u64) -> Result<Option<pulls::Pull>> {
+        Ok(self.current().filter(|p| p.link.number == number))
+    }
+    fn find_open(&self, _: &str) -> Result<Option<pulls::Pull>> {
+        Ok(self.current().filter(|p| p.state == pulls::PullState::Open))
+    }
+    fn create(&self, new: &pulls::NewPull) -> Result<pulls::Pull> {
+        ensure!(!self.head(&new.head).is_empty(), "No such branch");
+        *self.branch.borrow_mut() = new.head.clone();
+        *self.pull.borrow_mut() = Some(pulls::Pull {
+            link: PullRequest {
+                number: 1,
+                url: "https://github.com/o/r/pull/1".into(),
+                node_id: "PR_1".into(),
+            },
+            draft: new.draft,
+            state: pulls::PullState::Open,
+            head_sha: String::new(),
+        });
+        Ok(self.current().unwrap())
+    }
+    fn mark_ready(&self, _: &PullRequest) -> Result<()> {
+        self.readied.set(true);
+        if let Some(pull) = self.pull.borrow_mut().as_mut() {
+            pull.draft = false;
+        }
+        Ok(())
+    }
+    fn checks(&self, _: &str) -> Result<pulls::Checks> {
+        let mut checks = self.checks.borrow_mut();
+        Ok(if checks.is_empty() {
+            pulls::Checks::Passed
+        } else {
+            checks.remove(0)
+        })
+    }
+    fn merge_squash(&self, number: u64, sha: &str, title: &str) -> Result<String> {
+        let pull = self.current().unwrap();
+        ensure!(pull.head_sha == sha, "HTTP 409: Head branch was modified");
+        let tree = text(&self.remote, &["rev-parse", &format!("{sha}^{{tree}}")])?;
+        let squash = text(
+            &self.remote,
+            &[
+                "-c",
+                "user.name=GitHub",
+                "-c",
+                "user.email=noreply@github.com",
+                "commit-tree",
+                &tree,
+                "-p",
+                "main",
+                "-m",
+                &format!("{title} (#{number})"),
+            ],
+        )?;
+        git(&self.remote, &["update-ref", "refs/heads/main", &squash])?;
+        self.pull.borrow_mut().as_mut().unwrap().state = pulls::PullState::Merged(squash.clone());
+        Ok(squash)
+    }
+}
+
+fn pr_ticket(r: &mut Repo) -> Ticket {
+    r.project.pull_requests = true;
+    let mut t = r.ticket();
+    prepare(&r.project, &mut t).unwrap();
+    t
+}
+
+#[test]
+fn start_commit_is_made_only_on_an_empty_branch() {
+    let mut r = Repo::new();
+    let t = pr_ticket(&mut r);
+    let count = || {
+        text(
+            &t.worktree,
+            &[
+                "rev-list",
+                "--count",
+                &format!("{}..HEAD", t.base.as_deref().unwrap()),
+            ],
+        )
+        .unwrap()
+    };
+    start_commit(&t).unwrap();
+    assert_eq!(count(), "1");
+    start_commit(&t).unwrap();
+    assert_eq!(count(), "1");
+}
+
+#[test]
+fn opening_the_pull_request_pushes_the_branch_as_a_draft() {
+    let mut r = Repo::new();
+    let t = pr_ticket(&mut r);
+    start_commit(&t).unwrap();
+    let github = FakeGitHub::new(&r.remote, vec![]);
+    let link =
+        git_workflow::open_pull_request_with(&r.project, &t, Some("Plan"), true, true, &github)
+            .unwrap();
+    assert_eq!(link.number, 1);
+    assert_eq!(github.head(&t.branch), head(&t.worktree).unwrap());
+    assert!(github.current().unwrap().draft && !github.readied.get());
+    // Moving on marks it ready, and finds the same pull request again.
+    let mut t = t;
+    t.pull_request = Some(link.clone());
+    let again =
+        git_workflow::open_pull_request_with(&r.project, &t, None, false, false, &github).unwrap();
+    assert_eq!(again, link);
+    assert!(github.readied.get());
+}
+
+#[test]
+fn pull_request_merge_waits_for_checks_then_squashes() {
+    let mut r = Repo::new();
+    let mut t = pr_ticket(&mut r);
+    start_commit(&t).unwrap();
+    std::fs::write(t.worktree.join("feature.txt"), "ticket").unwrap();
+    git(&t.worktree, &["add", "."]).unwrap();
+    git(&t.worktree, &["commit", "-m", "Agent commits ticket"]).unwrap();
+    std::fs::write(r.project.path.join("target.txt"), "target").unwrap();
+    git(&r.project.path, &["add", "."]).unwrap();
+    git(&r.project.path, &["commit", "-m", "Target advances"]).unwrap();
+    git(&r.project.path, &["push", "origin", "main"]).unwrap();
+    let target = text(&r.remote, &["rev-parse", "main"]).unwrap();
+    t.stage = Stage::Merge;
+    let prompt = merge_prompt(&r.project, &t).unwrap();
+    assert!(prompt.contains(&format!("git push origin HEAD:{}", t.branch)));
+    assert!(prompt.contains(MERGE_PR_INSTRUCTIONS));
+    let github = FakeGitHub::new(&r.remote, vec![pulls::Checks::Pending]);
+    git_workflow::merge_with(&r.project, &mut t, Some(&github)).unwrap();
+    // Integrated on the branch itself and pushed; the target is untouched.
+    assert!(waiting_for_checks(&t));
+    assert_eq!(
+        text(&t.worktree, &["symbolic-ref", "--short", "HEAD"]).unwrap(),
+        t.branch
+    );
+    git(
+        &t.worktree,
+        &["merge-base", "--is-ancestor", &target, "HEAD"],
+    )
+    .unwrap();
+    assert_eq!(github.head(&t.branch), head(&t.worktree).unwrap());
+    assert_eq!(text(&r.remote, &["rev-parse", "main"]).unwrap(), target);
+    assert_eq!(t.pull_request.as_ref().unwrap().number, 1);
+    git_workflow::merge_with(&r.project, &mut t, Some(&github)).unwrap();
+    assert_eq!(t.stage, Stage::Done);
+    let merged = text(&r.remote, &["rev-parse", "main"]).unwrap();
+    assert_eq!(t.integration.as_deref(), Some(merged.as_str()));
+    assert_eq!(head(&r.project.path).unwrap(), merged);
+    assert_eq!(
+        text(&r.project.path, &["log", "-1", "--format=%s %P"]).unwrap(),
+        format!("Build feature (#1) {target}")
+    );
+    assert!(r.project.path.join("feature.txt").exists());
+    assert!(github.head(&t.branch).is_empty());
+    assert_eq!(
+        text(
+            &r.project.path,
+            &["rev-parse", &format!("refs/wisp/merges/{}", t.id)]
+        )
+        .unwrap(),
+        merged
+    );
+}
+
+#[test]
+fn failed_checks_send_the_merge_back_to_the_agent() {
+    let mut r = Repo::new();
+    let mut t = pr_ticket(&mut r);
+    start_commit(&t).unwrap();
+    t.stage = Stage::Merge;
+    let github = FakeGitHub::new(
+        &r.remote,
+        vec![pulls::Checks::Failed(vec!["build".into(), "lint".into()])],
+    );
+    let error = git_workflow::merge_with(&r.project, &mut t, Some(&github)).unwrap_err();
+    assert_eq!(error.to_string(), "Checks failed on PR #1: build, lint");
+    assert_eq!(t.step, MergeStep::Integrate);
+    assert_eq!(
+        text(&r.remote, &["rev-parse", "main"]).unwrap(),
+        t.base.clone().unwrap()
+    );
+    t.error = Some(error.to_string());
+    assert!(
+        merge_prompt(&r.project, &t)
+            .unwrap()
+            .contains("The last merge attempt failed: Checks failed on PR #1: build, lint")
+    );
+}
+
+#[test]
+fn pull_request_state_loads_from_older_files() {
+    let project = ProjectRecord::new("Project".into(), "/project".into());
+    let mut ticket = Ticket::new(&project, "T".into(), "P".into(), AgentSetup::default());
+    let mut json = serde_json::to_value(&ticket).unwrap();
+    assert!(
+        json.as_object_mut()
+            .unwrap()
+            .remove("pull_request")
+            .is_some()
+    );
+    assert!(
+        serde_json::from_value::<Ticket>(json)
+            .unwrap()
+            .pull_request
+            .is_none()
+    );
+    let mut project_json = serde_json::to_value(&project).unwrap();
+    project_json
+        .as_object_mut()
+        .unwrap()
+        .remove("pull_requests");
+    assert!(
+        !serde_json::from_value::<ProjectRecord>(project_json)
+            .unwrap()
+            .pull_requests
+    );
+    ticket.step = MergeStep::PullRequest;
+    let json = serde_json::to_value(&ticket).unwrap();
+    assert_eq!(json["step"], "PullRequest");
+    assert_eq!(
+        serde_json::from_value::<Ticket>(json).unwrap().step,
+        MergeStep::PullRequest
+    );
+    assert_eq!(implement_prefix(&project, &ticket), IMPLEMENT_PREFIX);
+    let mut pr_project = project.clone();
+    pr_project.pull_requests = true;
+    assert!(
+        implement_prefix(&pr_project, &ticket)
+            .contains(&format!("git push origin HEAD:{}", ticket.branch))
+    );
+}

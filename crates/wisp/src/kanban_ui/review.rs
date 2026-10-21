@@ -328,12 +328,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(id) = self
+        let Some((id, push)) = self
             .workflow
             .tickets
             .iter()
             .find(|t| t.session_id == session.read(cx).id())
-            .map(|t| t.id.clone())
+            .map(|t| {
+                let push = self
+                    .project(&t.project_id)
+                    .is_some_and(|p| kanban::via_pull_request(p, t));
+                (t.id.clone(), push)
+            })
         else {
             return;
         };
@@ -353,7 +358,7 @@ impl Workspace {
                 s.settle_review(item, Decision::Allowed, cx);
                 s.send(
                     QueuedMessage {
-                        text: review::message(&reviewer, &items),
+                        text: review::message(&reviewer, &items, push),
                         presentation: Some(ChatPresentation::ReviewFindings),
                         attachments: Vec::new(),
                     },

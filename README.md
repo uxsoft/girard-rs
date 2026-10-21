@@ -30,7 +30,7 @@ mise run bundle       # macOS: target/release/Wisp.app
 4. Move the ticket to **Planning** to create its branch, worktree, and planning session. Answer the agent’s questions and review its final plan.
 5. Move it to **In Progress** to approve the plan and start implementation. Discuss follow-ups in the same session.
 6. Optionally, move it to **Code Review** to have a second agent review the changes, then pick which findings the ticket's agent should fix (see [Code review](#code-review)).
-7. Move it to **Merge** to commit the work, merge into the configured target, push, and fast-forward the Orchestrator. Successful tickets move to **Done** after their worktree is removed.
+7. Move it to **Merge** to commit the work, merge into the configured target, push, and fast-forward the Orchestrator. Successful tickets move to **Done** after their worktree is removed. With **Merge through pull requests** on, the ticket instead gets a GitHub pull request when it moves to In Progress, and Merging squash-merges it once its checks pass (see [Pull requests](#pull-requests)).
 
 ## Project Kanban
 
@@ -42,11 +42,23 @@ The **branch button** in the board's header shows the merge target and opens the
 
 The **sync button** next to it turns **Sync tickets with GitHub issues** on or off (applied with **Save**); a green dot marks a healthy sync and a red one a failed sync, and its popover shows the status and a **Sync now** button. Sync shares the board between your computers through the remote's GitHub issues, using your `gh` sign-in. Each ticket becomes an issue labelled `wisp`, and its stage is a label: `wisp:todo`, `wisp:planning`, `wisp:in-progress`, `wisp:code-review` or `wisp:merge`. Done closes the issue as completed; deleting a ticket closes it as not planned. Adding the `wisp` label to any issue brings it onto the board, and closing a To Do ticket's issue takes it off. To Do tickets can be edited on either side and started on any computer. The computer that starts a ticket runs it: its session, worktree and branch stay there, and other computers show the card read-only, marked *Started on another computer*, until its issue closes. Wisp syncs every minute while the board is open, every five minutes otherwise, and right after changes on the board. While GitHub can't be reached, the board keeps working, the sync button's dot turns red and its popover shows the error.
 
+### Pull requests
+
+Turn on **Merge through pull requests** in the branch button's repository settings (applied with **Save**) to merge a project's tickets through GitHub pull requests from their `wisp/…` branches, using your `gh` sign-in. Projects that leave it off merge directly as described above.
+
+- **In Progress**: Wisp gives the branch a `Start: <title>` commit if it has none (GitHub opens no pull request without one), pushes it and opens a draft pull request into the merge target. The description holds the ticket's request and approved plan, plus `Closes #N` when the ticket is synced with an issue. The agent is told to commit each finished piece of work and push the branch, never force-pushing, so the pull request follows the implementation. If GitHub can't be reached, a notification says so and the pull request opens when the ticket moves on.
+- **Code Review**: the pull request is marked ready for review, and findings sent to the agent ask it to commit and push the fixes.
+- **Merging**: the agent merges the target into the ticket branch, resolves conflicts, runs checks and pushes. Wisp then pushes the branch again (never forced) and waits for the pull request's checks, asking GitHub every 20 seconds while the card shows *Waiting for the pull request's checks*. Once they pass, it squash-merges the pull request as `<title> (#N)`, fast-forwards the Orchestrator, deletes the remote branch and removes the worktree.
+
+When a check fails, the card shows which ones and **Retry merge** reopens the merge in the ticket's chat, telling the agent what failed. If GitHub refuses the merge, for example for a required review, the error shows with **Retry merge**. Checks that are still running after two hours, or a restart of Wisp, also leave the card on **Retry merge**, which goes back to waiting. A pull request merged by hand on GitHub is picked up on the next try. The card's **#N** button opens the pull request. Once a ticket has a pull request, it merges through it even if the setting is turned off later.
+
 ### Code review
 
 Moving an In Progress ticket to **Code Review** (drag it, or click **Move to Code Review**) starts a review by a separate agent. Choose its harness, model and effort in **Settings → Harnesses → Code review**. It must differ from the ticket's harness or model, so the ticket gets a second opinion. The reviewer runs in the ticket's worktree in read-only plan mode, with no Wisp tools. It reads the changes since the ticket branched from its merge target (committed, uncommitted and untracked), together with the ticket's request and approved plan, and looks for correctness bugs and real problems rather than style.
 
 While it works, the card shows the review's progress and **Open review** opens the reviewer's conversation, where you answer any permission request. When it finishes, its findings appear as a checklist in the ticket's chat, each with its severity. Uncheck the findings you don't want fixed, edit their text, or add your own with **Add finding**. **Send N to agent** sends the checked ones to the ticket's agent as one message, and it fixes them in the same chat. **Dismiss** sends nothing. Findings that arrive while the agent is mid-turn join the chat when the turn ends.
+
+For a project that merges through pull requests, the review also marks the ticket's draft pull request ready for review (see [Pull requests](#pull-requests)).
 
 A ticket gets one review. Once the findings are sent or dismissed, move it to **Merging** yourself; moving it while findings still wait dismisses them. A review that fails or is interrupted (for example by quitting Wisp) shows **Retry review**, or the ticket can move on to Merging without one. The reviewer's conversation is removed when the ticket is done or deleted.
 

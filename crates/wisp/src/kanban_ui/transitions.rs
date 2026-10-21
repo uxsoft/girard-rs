@@ -63,9 +63,11 @@ impl Workspace {
                     window.push_notification("Wait for a final plan and answer all questions before starting implementation.",cx);
                     return;
                 }
+                let via_pr = kanban::via_pull_request(&project, &ticket);
                 let ctx = match self.spawn_context(&session, cx) {
                     Ok(mut ctx) => {
-                        ctx.agent_context = None;
+                        ctx.agent_context =
+                            via_pr.then(|| kanban::PR_IMPLEMENT_INSTRUCTIONS.into());
                         ctx
                     }
                     Err(error) => {
@@ -73,6 +75,13 @@ impl Workspace {
                         return;
                     }
                 };
+                // GitHub opens no pull request for a branch without commits.
+                if via_pr && let Err(error) = kanban::start_commit(&ticket) {
+                    window.push_notification(
+                        format!("Couldn't open the pull request: {error:#}"),
+                        cx,
+                    );
+                }
                 let mut changed = ticket;
                 changed.stage = Stage::InProgress;
                 if let Err(error) = changed.save() {
@@ -80,11 +89,15 @@ impl Workspace {
                     return;
                 }
                 self.replace_ticket(changed.clone());
+                let prefix = kanban::implement_prefix(&project, &changed);
                 session.update(cx, |s, cx| {
                     s.record.ticket = changed.stage.phase();
-                    s.implement_ticket(changed.setup.mode, kanban::IMPLEMENT_PREFIX, &ctx, cx)
+                    s.implement_ticket(changed.setup.mode, &prefix, &ctx, cx)
                 });
                 self.activate_workflow_session(session, window, cx);
+                if via_pr {
+                    self.publish_pull_request(id, true, true, window, cx);
+                }
             }
             Stage::CodeReview => {
                 let mut changed = ticket;
@@ -94,6 +107,7 @@ impl Workspace {
                     return;
                 }
                 self.replace_ticket(changed);
+                self.publish_pull_request(id, true, false, window, cx);
                 self.start_review(id, window, cx);
             }
             Stage::Merge => {
@@ -127,7 +141,11 @@ impl Workspace {
                     window.push_notification(format!("Cannot save transition: {error:#}"), cx);
                     return;
                 }
+                let has_pr = changed.pull_request.is_some();
                 self.replace_ticket(changed);
+                if has_pr {
+                    self.publish_pull_request(id, false, false, window, cx);
+                }
                 self.start_merge_chat(id, window, cx);
             }
             _ => {}
@@ -184,12 +202,16 @@ impl Workspace {
                 return;
             }
             session.update(cx, |s, cx| s.send(text, &ctx, cx));
-        } else if ticket.stage == Stage::InProgress && session.read(cx).record.final_plan.is_some()
+        } else if ticket.stage == Stage::InProgress
+            && session.read(cx).record.final_plan.is_some()
+            && let Some(project) = self.project(&ticket.project_id)
         {
-            ctx.agent_context = None;
+            let via_pr = kanban::via_pull_request(project, &ticket);
+            ctx.agent_context = via_pr.then(|| kanban::PR_IMPLEMENT_INSTRUCTIONS.into());
+            let prefix = kanban::implement_prefix(project, &ticket);
             session.update(cx, |s, cx| {
                 s.record.ticket = ticket.stage.phase();
-                s.implement_ticket(ticket.setup.mode, kanban::IMPLEMENT_PREFIX, &ctx, cx)
+                s.implement_ticket(ticket.setup.mode, &prefix, &ctx, cx)
             });
         }
         self.activate(session, window, cx);

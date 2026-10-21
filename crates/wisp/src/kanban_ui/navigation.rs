@@ -210,6 +210,7 @@ impl Workspace {
         project_id: &str,
         remote: &str,
         target: &str,
+        pull_requests: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -227,6 +228,7 @@ impl Workspace {
         };
         project.target_branch = (!target.is_empty()).then(|| target.to_owned());
         project.remote = remote.to_owned();
+        project.pull_requests = pull_requests;
         self.save_projects();
         self.workflow.default_branches.remove(project_id);
         cx.notify();
