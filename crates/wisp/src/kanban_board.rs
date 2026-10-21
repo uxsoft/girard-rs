@@ -58,6 +58,8 @@ pub(super) struct CardPresentation {
     pub flagged: bool,
     /// The tokens its sessions used and their estimated cost.
     pub usage: Option<crate::token_usage::UsageLine>,
+    /// Its pull request's number and address.
+    pub pull_request: Option<(u64, String)>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -66,6 +68,8 @@ pub(super) struct BoardModel {
     pub name: String,
     pub remote: String,
     pub target_branch: Option<String>,
+    /// Tickets merge through pull requests.
+    pub pull_requests: bool,
     /// The merge target the header's branch button shows.
     pub branch: String,
     /// Why the repository settings can't change now.
@@ -319,7 +323,31 @@ fn card_surface(
             actions = actions.child(button);
         }
     }
-    surface = surface.child(actions.child(div().flex_1()).children(delete));
+    let pull_request = card.pull_request.clone().map(|(number, url)| {
+        div()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .child(
+                crate::design::button(SharedString::from(format!("ticket-pr-{}", card.id)))
+                    .small()
+                    .ghost()
+                    .icon(Lucide::GitPullRequest)
+                    .label(format!("#{number}"))
+                    .accessibility_label(format!("Open pull request #{number}"))
+                    .tooltip("Open the pull request on GitHub")
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        crate::launch::open_url(&url);
+                    }),
+            )
+    });
+    surface = surface.child(
+        actions
+            .child(div().flex_1())
+            .children(pull_request)
+            .children(delete),
+    );
     surface
 }
 
@@ -346,6 +374,8 @@ pub(crate) struct Board {
     settings_inputs: Option<(Entity<InputState>, Entity<InputState>)>,
     /// The sync popover's on/off choice until it's saved.
     sync_draft: Rc<Cell<bool>>,
+    /// The repository settings' pull request choice until it's saved.
+    pull_requests_draft: Rc<Cell<bool>>,
     _theme: Subscription,
 }
 
@@ -369,6 +399,7 @@ impl Board {
             drag_generation: 0,
             settings_inputs: None,
             sync_draft: Rc::default(),
+            pull_requests_draft: Rc::default(),
             _theme: cx.observe_global::<Theme>(|_, cx| cx.notify()),
         };
         for column in &mut board.model.columns {
@@ -753,15 +784,18 @@ impl Board {
             model.remote.clone(),
             model.target_branch.clone().unwrap_or_default(),
         );
+        let (draft, saved_pull_requests) = (self.pull_requests_draft.clone(), model.pull_requests);
+        let board = cx.weak_entity();
         Popover::new("board-settings")
             .anchor(Anchor::TopRight)
             .w(crate::design::layout_px(320.))
             .on_open_change({
-                let (remote, branch) = (remote.clone(), branch.clone());
+                let (remote, branch, draft) = (remote.clone(), branch.clone(), draft.clone());
                 move |open, window, cx| {
                     if *open {
                         remote.update(cx, |i, cx| i.set_value(saved_remote.clone(), window, cx));
                         branch.update(cx, |i, cx| i.set_value(saved_target.clone(), window, cx));
+                        draft.set(saved_pull_requests);
                     }
                 }
             })
@@ -786,6 +820,22 @@ impl Board {
                     .child(Input::new(&remote))
                     .child("Merge target (blank uses remote default)")
                     .child(Input::new(&branch))
+                    .child(
+                        crate::design::switch("merge-pull-requests")
+                            .label("Merge through pull requests")
+                            .checked(draft.get())
+                            .on_click({
+                                let (draft, board) = (draft.clone(), board.clone());
+                                move |checked: &bool, _, cx| {
+                                    draft.set(*checked);
+                                    board.update(cx, |_, cx| cx.notify()).ok();
+                                }
+                            }),
+                    )
+                    .child(div().text_xs().text_color(muted).child(
+                        "Each ticket gets a GitHub pull request when it moves to In Progress. \
+Its agent pushes to it, and Merging squash-merges it once its checks pass.",
+                    ))
                     .when_some(blocked.clone(), |d, blocked| {
                         d.child(div().text_xs().text_color(muted).child(blocked))
                     })
@@ -796,13 +846,20 @@ impl Board {
                         {
                             let (workspace, project) = (workspace.clone(), project.clone());
                             let (remote, branch) = (remote.clone(), branch.clone());
+                            let draft = draft.clone();
                             move |window, cx| {
                                 let remote = remote.read(cx).value().to_string();
                                 let target = branch.read(cx).value().to_string();
+                                let pull_requests = draft.get();
                                 workspace
                                     .update(cx, |w, cx| {
                                         w.save_repository_settings(
-                                            &project, &remote, &target, window, cx,
+                                            &project,
+                                            &remote,
+                                            &target,
+                                            pull_requests,
+                                            window,
+                                            cx,
                                         )
                                     })
                                     .unwrap_or(false)
@@ -1234,6 +1291,7 @@ mod tests {
             actions: vec![],
             flagged: false,
             usage: None,
+            pull_request: None,
         })
     }
 
@@ -1244,6 +1302,7 @@ mod tests {
             name: "Test".into(),
             remote: "origin".into(),
             target_branch: None,
+            pull_requests: false,
             branch: "main".into(),
             settings_blocked: None,
             error: None,
