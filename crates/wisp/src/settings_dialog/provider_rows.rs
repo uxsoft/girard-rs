@@ -7,35 +7,56 @@ impl SettingsDialog {
             v_flex()
                 .gap_2()
                 .child(div().text_sm().text_color(theme.muted_foreground).child(
-                    "Sign in to your subscriptions, or add any OpenAI-compatible endpoint. \
-                     Pick the harness and model per session in the composer.",
+                    "Sign in to your subscriptions, or add an AWS Bedrock connection or any \
+                     OpenAI-compatible endpoint. Pick the harness and model per session in the \
+                     composer.",
                 ));
         list = list.children(keychain_warning(theme));
         for p in &providers {
-            let editing = self
+            let editing_endpoint = self
                 .form
                 .as_ref()
                 .is_some_and(|f| f.id.as_deref() == Some(p.id()));
-            list = list.child(if editing {
+            let editing_bedrock = self
+                .bedrock
+                .as_ref()
+                .is_some_and(|f| f.id.as_deref() == Some(p.id()));
+            list = list.child(if editing_endpoint {
                 self.render_form(theme, cx)
+            } else if editing_bedrock {
+                self.render_bedrock_form(theme, cx)
             } else {
                 self.render_provider(&**p, theme, cx)
             });
         }
         if self.form.as_ref().is_some_and(|f| f.id.is_none()) {
             list = list.child(self.render_form(theme, cx));
-        } else if self.form.is_none() {
+        } else if self.bedrock.as_ref().is_some_and(|f| f.id.is_none()) {
+            list = list.child(self.render_bedrock_form(theme, cx));
+        } else if self.form.is_none() && self.bedrock.is_none() {
             list = list.child(
-                h_flex().child(
-                    crate::design::button("add-endpoint")
-                        .icon(IconName::Plus)
-                        .label("Add OpenAI-compatible endpoint")
-                        .small()
-                        .secondary()
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.open_form(None, window, cx)),
-                        ),
-                ),
+                h_flex()
+                    .gap_2()
+                    .child(
+                        crate::design::button("add-endpoint")
+                            .icon(IconName::Plus)
+                            .label("Add OpenAI-compatible endpoint")
+                            .small()
+                            .secondary()
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_form(None, window, cx)),
+                            ),
+                    )
+                    .child(
+                        crate::design::button("add-bedrock")
+                            .icon(IconName::Plus)
+                            .label("Add AWS Bedrock")
+                            .small()
+                            .secondary()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_bedrock_form(None, window, cx)
+                            })),
+                    ),
             );
         }
         list.into_any_element()
@@ -56,9 +77,11 @@ impl SettingsDialog {
         let expanded = self.expanded.contains(&id);
 
         let icon = match kind {
-            ProviderKind::Copilot => IconName::Github,
-            ProviderKind::OpenAiCompatible => IconName::Globe,
-            ProviderKind::ClaudeSubscription | ProviderKind::ChatGpt => IconName::Bot,
+            ProviderKind::Copilot => Icon::new(IconName::Github),
+            ProviderKind::OpenAiCompatible => Icon::new(IconName::Globe),
+            // The component set has no cloud; the icon assets do.
+            ProviderKind::Bedrock => Icon::new(gpui_kit::assets::IconName::Cloud),
+            ProviderKind::ClaudeSubscription | ProviderKind::ChatGpt => Icon::new(IconName::Bot),
         };
         let (dot, line): (Hsla, AnyElement) = match &status {
             ProviderStatus::Checking => (
@@ -190,15 +213,20 @@ impl SettingsDialog {
         if removable && !matches!(status, ProviderStatus::SigningIn(_)) {
             let edit_id = id.clone();
             let remove_id = id.clone();
+            let is_bedrock = kind == ProviderKind::Bedrock;
             actions = actions
                 .child(
                     crate::design::compact_button(btn("edit"))
                         .label("Edit")
                         .xsmall()
                         .ghost()
-                        .disabled(self.form.is_some())
+                        .disabled(self.form.is_some() || self.bedrock.is_some())
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_form(Some(edit_id.clone()), window, cx)
+                            if is_bedrock {
+                                this.open_bedrock_form(Some(edit_id.clone()), window, cx)
+                            } else {
+                                this.open_form(Some(edit_id.clone()), window, cx)
+                            }
                         })),
                 )
                 .child(
@@ -206,13 +234,17 @@ impl SettingsDialog {
                         .icon(IconName::Delete)
                         .xsmall()
                         .ghost()
-                        .tooltip("Remove endpoint")
+                        .tooltip(if is_bedrock {
+                            "Remove connection"
+                        } else {
+                            "Remove endpoint"
+                        })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let result = this
                                 .hub
-                                .update(cx, |h, cx| h.remove_endpoint(&remove_id, cx));
+                                .update(cx, |h, cx| h.remove_provider(&remove_id, cx));
                             if let Err(err) = result {
-                                tracing::warn!("remove endpoint: {err:#}");
+                                tracing::warn!("remove provider: {err:#}");
                             }
                         })),
                 );
@@ -276,7 +308,7 @@ impl SettingsDialog {
                     .child(
                         div()
                             .pt_0p5()
-                            .child(Icon::new(icon).small().text_color(theme.muted_foreground)),
+                            .child(icon.small().text_color(theme.muted_foreground)),
                     )
                     .child(
                         v_flex()

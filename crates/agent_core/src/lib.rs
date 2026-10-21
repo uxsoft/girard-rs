@@ -63,6 +63,9 @@ pub enum ProviderKind {
     ChatGpt,
     /// GitHub Copilot subscription.
     Copilot,
+    /// Claude models on Amazon Bedrock, reached with an AWS profile's
+    /// credentials.
+    Bedrock,
     /// Any OpenAI-compatible endpoint with an API key (OpenRouter, ...).
     OpenAiCompatible,
 }
@@ -73,6 +76,7 @@ impl ProviderKind {
             Self::ClaudeSubscription => "Claude subscription",
             Self::ChatGpt => "ChatGPT subscription",
             Self::Copilot => "GitHub Copilot",
+            Self::Bedrock => "AWS Bedrock",
             Self::OpenAiCompatible => "OpenAI-compatible",
         }
     }
@@ -311,14 +315,17 @@ mod tests {
             (ClaudeCode, ClaudeSubscription, Some(Route::Native)),
             (ClaudeCode, ChatGpt, None),
             (ClaudeCode, Copilot, Some(Route::Gateway(Messages))),
+            (ClaudeCode, Bedrock, Some(Route::Gateway(Messages))),
             (ClaudeCode, OpenAiCompatible, Some(Route::Gateway(Messages))),
             (Codex, ClaudeSubscription, None),
             (Codex, ChatGpt, Some(Route::Native)),
             (Codex, Copilot, Some(Route::Gateway(Responses))),
+            (Codex, Bedrock, Some(Route::Gateway(Responses))),
             (Codex, OpenAiCompatible, Some(Route::Gateway(Responses))),
             (CopilotCli, ClaudeSubscription, None),
             (CopilotCli, ChatGpt, None),
             (CopilotCli, Copilot, Some(Route::Native)),
+            (CopilotCli, Bedrock, Some(Route::Gateway(ChatCompletions))),
             (
                 CopilotCli,
                 OpenAiCompatible,

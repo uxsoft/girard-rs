@@ -11,6 +11,7 @@ impl SettingsDialog {
                 ProviderKind::ClaudeSubscription,
                 ProviderKind::ChatGpt,
                 ProviderKind::Copilot,
+                ProviderKind::Bedrock,
                 ProviderKind::OpenAiCompatible,
             ]
             .into_iter()
