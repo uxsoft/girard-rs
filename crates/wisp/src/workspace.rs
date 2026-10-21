@@ -30,7 +30,7 @@ use gpui_kit::*;
 mod kanban_ui;
 
 use crate::{
-    assets::{app_logo, harness_icon, model_icon},
+    assets::{app_logo, harness_icon},
     assistant_settings::{AssistantSettings, AssistantSettingsEvent},
     assistants::{self, AssistantConfig, AssistantEvent, AssistantHub, AssistantRecord},
     chat,
@@ -66,13 +66,6 @@ fn mode_icon(id: &str) -> Icon {
         "read-only" => Lucide::Eye,
         _ => Lucide::Hand,
     })
-}
-
-fn model_title(model: &agent_core::ModelInfo) -> String {
-    match model.multiplier {
-        Some(x) if x != 1.0 => format!("{} · {x}x", model.display_name()),
-        _ => model.display_name().to_string(),
-    }
 }
 
 /// Compact age of a timestamp for the sidebar: "now", "5m", "3h", "2d", "4w".
