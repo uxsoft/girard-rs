@@ -2,7 +2,9 @@
 
 use std::borrow::Cow;
 
-use gpui_kit::assets::{AllAssets, IconNamed};
+use agent_core::HarnessKind;
+use gpui_kit::assets::{AllAssets, IconName as Lucide, IconNamed};
+use gpui_kit::component::Icon;
 use gpui_kit::*;
 
 macro_rules! brand_icons {
@@ -113,6 +115,23 @@ impl BrandIcon {
 impl IconNamed for BrandIcon {
     fn path(self) -> SharedString {
         self.asset_path().into()
+    }
+}
+
+/// The logo of the harness's maker.
+pub fn harness_icon(kind: HarnessKind) -> Icon {
+    Icon::new(match kind {
+        HarnessKind::ClaudeCode => BrandIcon::Claude,
+        HarnessKind::Codex => BrandIcon::OpenAi,
+        HarnessKind::CopilotCli => BrandIcon::Copilot,
+    })
+}
+
+/// The logo of the model's maker, or a generic chip.
+pub fn model_icon(id: &str) -> Icon {
+    match BrandIcon::for_model(id) {
+        Some(brand) => Icon::new(brand),
+        None => Icon::new(Lucide::Cpu),
     }
 }
 
