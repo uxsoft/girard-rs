@@ -1,5 +1,6 @@
 use super::*;
 use crate::github::with_account_repair;
+use pulls::{Checks, PullRequests, PullState};
 
 pub(super) fn text(path: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(git(path, args)?)?.trim().to_string())
@@ -97,7 +98,18 @@ pub(super) fn checkpoint(ticket: &mut Ticket, step: MergeStep) -> Result<()> {
     ticket.save()
 }
 /// Each phase reconciles Git state, so a crash between a side effect and its checkpoint is safe.
+/// A pull request ticket whose checks still run returns on [`MergeStep::PullRequest`]
+/// without an error; run it again to check again.
 pub fn merge(project: &ProjectRecord, ticket: &mut Ticket) -> Result<()> {
+    merge_with(project, ticket, None)
+}
+
+/// [`merge`], calling GitHub through `pulls`, else the project's repository.
+pub(super) fn merge_with(
+    project: &ProjectRecord,
+    ticket: &mut Ticket,
+    pulls: Option<&dyn PullRequests>,
+) -> Result<()> {
     ensure!(!ticket.deletion_pending, "Ticket is pending deletion");
     if ticket.target.is_none() {
         ticket.target = Some(target(project)?);
@@ -109,14 +121,38 @@ pub fn merge(project: &ProjectRecord, ticket: &mut Ticket) -> Result<()> {
         .context("Ticket has no target branch")?;
     orchestrator_ready(project, &branch)?;
     let path = &ticket.worktree.clone();
+    let via_pr = via_pull_request(project, ticket);
     if ticket.step == MergeStep::Commit {
         commit(ticket, path)?;
     }
     if ticket.step == MergeStep::Integrate {
-        integrate(project, ticket, path, &branch)?;
+        if via_pr {
+            integrate_branch(project, ticket, path, &branch)?;
+        } else {
+            integrate(project, ticket, path, &branch)?;
+        }
     }
     if ticket.step == MergeStep::Push {
-        push(project, ticket, path, &branch)?;
+        if via_pr {
+            push_branch(project, ticket, path)?;
+        } else {
+            push(project, ticket, path, &branch)?;
+        }
+    }
+    if ticket.step == MergeStep::PullRequest {
+        let repo;
+        let api = match pulls {
+            Some(api) => api,
+            None => {
+                repo = pulls::Repo::open(project)?;
+                &repo
+            }
+        };
+        merge_pull_request(ticket, path, &branch, api)?;
+        if ticket.step == MergeStep::PullRequest {
+            // Its checks are still running.
+            return Ok(());
+        }
     }
     if ticket.step == MergeStep::UpdateOrchestrator {
         update_orchestrator(project, ticket, &branch)?;
@@ -136,12 +172,10 @@ fn commit(ticket: &mut Ticket, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn integrate(
-    project: &ProjectRecord,
-    ticket: &mut Ticket,
-    path: &Path,
-    branch: &str,
-) -> Result<()> {
+/// Checks the worktree has no unfinished merge or uncommitted changes, then
+/// fetches the target: its commit, once the Orchestrator has nothing the
+/// target lacks.
+fn fetch_target(project: &ProjectRecord, path: &Path, branch: &str) -> Result<String> {
     ensure!(
         git(path, &["diff", "--name-only", "--diff-filter=U"])?.is_empty(),
         "Resolve merge conflicts in the ticket session, commit, then Retry merge"
@@ -173,6 +207,16 @@ fn integrate(
         .is_ok(),
         "Orchestrator has unpublished or diverged commits; synchronize the Orchestrator first"
     );
+    Ok(remote_head)
+}
+
+fn integrate(
+    project: &ProjectRecord,
+    ticket: &mut Ticket,
+    path: &Path,
+    branch: &str,
+) -> Result<()> {
+    let remote_head = fetch_target(project, path, branch)?;
     let ticket_head = text(path, &["rev-parse", &ticket.branch])?;
     let current = head(path)?;
     let detached = git(path, &["symbolic-ref", "--quiet", "HEAD"]).is_err();
@@ -247,6 +291,183 @@ fn push(project: &ProjectRecord, ticket: &mut Ticket, path: &Path, branch: &str)
     Ok(())
 }
 
+/// Merges the target into the ticket branch itself, for its pull request.
+fn integrate_branch(
+    project: &ProjectRecord,
+    ticket: &mut Ticket,
+    path: &Path,
+    branch: &str,
+) -> Result<()> {
+    let remote_head = fetch_target(project, path, branch)?;
+    ensure!(
+        text(path, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+            .ok()
+            .as_deref()
+            == Some(ticket.branch.as_str()),
+        "Check out {} in the ticket worktree, then Retry merge",
+        ticket.branch
+    );
+    if git(path, &["merge-base", "--is-ancestor", &remote_head, "HEAD"]).is_err() {
+        git(
+            path,
+            &[
+                "merge",
+                "--no-ff",
+                "-m",
+                "Update merge target",
+                &remote_head,
+            ],
+        )?;
+    }
+    checkpoint(ticket, MergeStep::Push)?;
+    Ok(())
+}
+
+/// Pushes the ticket branch, never forced, to update its pull request.
+fn push_branch(project: &ProjectRecord, ticket: &mut Ticket, path: &Path) -> Result<()> {
+    let refspec = format!("HEAD:refs/heads/{}", ticket.branch);
+    if let Err(error) = with_account_repair(&project.path, &project.remote, || {
+        git(path, &["push", &project.remote, &refspec])
+    }) {
+        checkpoint(ticket, MergeStep::Integrate)?;
+        return Err(error);
+    }
+    checkpoint(ticket, MergeStep::PullRequest)?;
+    Ok(())
+}
+
+/// Squash-merges the ticket's pull request once its checks pass; stays on
+/// [`MergeStep::PullRequest`] while they run.
+fn merge_pull_request(
+    ticket: &mut Ticket,
+    path: &Path,
+    branch: &str,
+    api: &dyn PullRequests,
+) -> Result<()> {
+    let pull = pulls::ensure(api, ticket, branch, None, false)?;
+    let number = pull.link.number;
+    if ticket.pull_request.as_ref() != Some(&pull.link) {
+        ticket.pull_request = Some(pull.link.clone());
+        ticket.save()?;
+    }
+    let merged = match pull.state {
+        // Merged before a crash, or by hand.
+        PullState::Merged(sha) => sha,
+        _ => {
+            let local = head(path)?;
+            if pull.head_sha != local {
+                // GitHub hasn't seen the push yet, or the branch has new commits: push again.
+                checkpoint(ticket, MergeStep::Push)?;
+                return Ok(());
+            }
+            if pull.draft {
+                api.mark_ready(&pull.link)?;
+            }
+            match api.checks(&local)? {
+                Checks::Pending => return Ok(()),
+                Checks::Failed(names) => {
+                    checkpoint(ticket, MergeStep::Integrate)?;
+                    bail!("Checks failed on PR #{number}: {}", names.join(", "));
+                }
+                Checks::Passed => {}
+            }
+            match api.merge_squash(number, &local, &ticket.title) {
+                Ok(sha) => sha,
+                Err(error) => {
+                    // Not mergeable, or its branch moved: back to the ticket's agent.
+                    let message = format!("{error:#}");
+                    if message.contains("HTTP 405") || message.contains("HTTP 409") {
+                        checkpoint(ticket, MergeStep::Integrate)?;
+                    }
+                    return Err(error.context(format!("Merging PR #{number}")));
+                }
+            }
+        }
+    };
+    ensure!(
+        !merged.is_empty(),
+        "GitHub didn't say how PR #{number} was merged"
+    );
+    ticket.integration = Some(merged);
+    checkpoint(ticket, MergeStep::UpdateOrchestrator)?;
+    Ok(())
+}
+
+/// Whether `ticket` waits for its pull request's checks before merging it.
+pub fn waiting_for_checks(ticket: &Ticket) -> bool {
+    ticket.stage == Stage::Merge && ticket.step == MergeStep::PullRequest && ticket.error.is_none()
+}
+
+/// Gives a ticket starting implementation a commit when it has none yet:
+/// GitHub opens no pull request without one, and the squash merge folds it in.
+pub fn start_commit(ticket: &Ticket) -> Result<()> {
+    let base = ticket
+        .base
+        .as_deref()
+        .context("Ticket has no base commit")?;
+    if text(
+        &ticket.worktree,
+        &["rev-list", "--count", &format!("{base}..HEAD")],
+    )? == "0"
+    {
+        git(
+            &ticket.worktree,
+            &[
+                "commit",
+                "--allow-empty",
+                "-m",
+                &format!("Start: {}", ticket.title),
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// Opens `ticket`'s pull request, or the one it has, and returns it: pushes
+/// its branch first when `push`, and marks a draft ready unless `draft`.
+pub fn open_pull_request(
+    project: &ProjectRecord,
+    ticket: &Ticket,
+    plan: Option<&str>,
+    push: bool,
+    draft: bool,
+) -> Result<PullRequest> {
+    open_pull_request_with(
+        project,
+        ticket,
+        plan,
+        push,
+        draft,
+        &pulls::Repo::open(project)?,
+    )
+}
+
+pub(super) fn open_pull_request_with(
+    project: &ProjectRecord,
+    ticket: &Ticket,
+    plan: Option<&str>,
+    push: bool,
+    draft: bool,
+    api: &dyn PullRequests,
+) -> Result<PullRequest> {
+    let branch = ticket
+        .target
+        .clone()
+        .map(Ok)
+        .unwrap_or_else(|| target(project))?;
+    if push {
+        let refspec = format!("HEAD:refs/heads/{}", ticket.branch);
+        with_account_repair(&project.path, &project.remote, || {
+            git(&ticket.worktree, &["push", "-u", &project.remote, &refspec])
+        })?;
+    }
+    let pull = pulls::ensure(api, ticket, &branch, plan, draft)?;
+    if !draft && pull.draft && pull.state == PullState::Open {
+        api.mark_ready(&pull.link)?;
+    }
+    Ok(pull.link)
+}
+
 fn update_orchestrator(project: &ProjectRecord, ticket: &mut Ticket, branch: &str) -> Result<()> {
     orchestrator_ready(project, branch)?;
     with_account_repair(&project.path, &project.remote, || {
@@ -271,6 +492,20 @@ fn update_orchestrator(project: &ProjectRecord, ticket: &mut Ticket, branch: &st
         .is_ok(),
         "Orchestrator does not contain the ticket merge"
     );
+    if ticket.pull_request.is_some() {
+        // GitHub made the merge commit; anchor it now that it is here.
+        git(
+            &project.path,
+            &[
+                "update-ref",
+                &format!("refs/wisp/merges/{}", ticket.id),
+                ticket
+                    .integration
+                    .as_deref()
+                    .context("Missing integration commit")?,
+            ],
+        )?;
+    }
     checkpoint(ticket, MergeStep::Cleanup)?;
     Ok(())
 }
@@ -291,6 +526,18 @@ fn cleanup(project: &ProjectRecord, ticket: &mut Ticket, path: &Path) -> Result<
     }
     // The ticket branch is merged and pushed; Done keeps only the card.
     let reference = format!("refs/heads/{}", ticket.branch);
+    if ticket.pull_request.is_some() && ticket.branch == format!("wisp/{}", ticket.id) {
+        // Its pull request is merged; GitHub may have deleted the branch already.
+        let deleted = with_account_repair(&project.path, &project.remote, || {
+            git(
+                &project.path,
+                &["push", &project.remote, "--delete", &ticket.branch],
+            )
+        });
+        if let Err(error) = deleted {
+            tracing::debug!("Not deleting the remote ticket branch: {error:#}");
+        }
+    }
     if ticket.branch == format!("wisp/{}", ticket.id)
         && project.target_branch.as_deref() != Some(&ticket.branch)
         && !text(

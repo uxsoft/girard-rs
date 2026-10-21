@@ -284,11 +284,26 @@ pub async fn api(
     path: &str,
     fields: &[(&str, String)],
 ) -> Result<Vec<u8>> {
+    api_typed(auth, method, path, fields, &[]).await
+}
+
+/// [`api`] with `typed` fields too, sent with `-F` so `true`, `false` and
+/// numbers keep their JSON type.
+pub async fn api_typed(
+    auth: &ApiAuth,
+    method: &str,
+    path: &str,
+    fields: &[(&str, String)],
+    typed: &[(&str, String)],
+) -> Result<Vec<u8>> {
     let mut cmd = gh()?;
     auth.account.apply(&mut cmd, &auth.token);
     cmd.args(["api", "-X", method, path]);
     for (key, value) in fields {
         cmd.arg("-f").arg(format!("{key}={value}"));
+    }
+    for (key, value) in typed {
+        cmd.arg("-F").arg(format!("{key}={value}"));
     }
     let out = cmd.output().await.context("running gh")?;
     if !out.status.success() {

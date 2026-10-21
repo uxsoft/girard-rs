@@ -393,6 +393,7 @@ impl Workspace {
             name: project.name.clone(),
             remote: project.remote.clone(),
             target_branch: project.target_branch.clone(),
+            pull_requests: project.pull_requests,
             branch: self.branch_label(&project, cx),
             settings_blocked: self
                 .settings_blocked(project_id)
@@ -422,6 +423,10 @@ impl Workspace {
             let working = self.workflow.ticket_operations.contains(&ticket.id);
             let state = if ticket.deletion_pending {
                 "Deletion pending"
+            } else if kanban::waiting_for_checks(ticket)
+                && (working || self.workflow.checks.waiting(&ticket.id))
+            {
+                "Waiting for the pull request's checks"
             } else {
                 ""
             };
@@ -473,6 +478,7 @@ impl Workspace {
                         actions,
                         flagged: ticket.flagged,
                         usage: None,
+                        pull_request: None,
                     }),
                 );
                 continue;
@@ -594,6 +600,10 @@ impl Workspace {
                     actions,
                     flagged: ticket.flagged,
                     usage: crate::token_usage::ticket_summary(&ticket.usage, prices.as_deref()),
+                    pull_request: ticket
+                        .pull_request
+                        .as_ref()
+                        .map(|pr| (pr.number, pr.url.clone())),
                 }),
             );
         }
@@ -641,6 +651,8 @@ mod navigation;
 mod operations;
 #[path = "kanban_ui/ordering.rs"]
 mod ordering;
+#[path = "kanban_ui/pull_requests.rs"]
+mod pull_requests;
 #[path = "kanban_ui/review.rs"]
 mod review;
 #[cfg(all(test, target_os = "linux"))]
@@ -665,6 +677,8 @@ pub(super) struct WorkflowState {
     pub(super) background_tickets: std::collections::HashSet<String>,
     pub(super) ticket_operations: std::collections::HashSet<String>,
     pub(super) merge_assisting: std::collections::HashSet<String>,
+    /// Merging tickets waiting for their pull request's checks.
+    pub(super) checks: pull_requests::ChecksWait,
     pub(super) issue_sync: issue_sync::IssueSync,
     /// The remote default branch by project, once looked up; `None` while
     /// looking or when unknown.
