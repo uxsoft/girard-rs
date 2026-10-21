@@ -96,47 +96,72 @@ impl Workspace {
         }
     }
 
-    /// Use `kind` for the active session (before it started) and as the
-    /// default for new ones.
+    /// Use `kind` for the active session and as the default for new ones.
     pub(super) fn apply_harness(&mut self, kind: HarnessKind, cx: &mut Context<Self>) {
         self.settings.last_harness = Some(kind);
         self.save_settings();
         if let Some(session) = self.active.clone() {
-            let (started, provider, model) = {
-                let r = &session.read(cx).record;
-                (r.started(), r.setup.provider.clone(), r.setup.model.clone())
-            };
-            if !started {
-                let mode = self.mode_for(kind);
-                let choice = self.hub.read(cx).default_choice(
-                    kind,
-                    Some(provider.as_str()),
-                    model.as_deref(),
-                );
-                session.update(cx, |s, cx| {
-                    s.set_harness(kind, mode, cx);
-                    if let Some(c) = choice {
-                        s.set_model(c.provider_id, c.model.id, cx);
-                    }
-                });
-            }
+            self.set_session_harness(&session, kind, cx);
         }
-        self.revalidate_active_effort(cx);
-        self.remember_assistant_defaults(cx);
+        cx.notify();
+    }
+
+    /// Switches `session` to `kind` with its preferred mode and model. Only
+    /// sessions that haven't started, and assistants, can switch.
+    pub(super) fn set_session_harness(
+        &mut self,
+        session: &Entity<Session>,
+        kind: HarnessKind,
+        cx: &mut Context<Self>,
+    ) {
+        let (locked, provider, model) = {
+            let r = &session.read(cx).record;
+            (
+                r.started() && r.assistant_id.is_none(),
+                r.setup.provider.clone(),
+                r.setup.model.clone(),
+            )
+        };
+        if !locked {
+            let mode = self.mode_for(kind);
+            let choice =
+                self.hub
+                    .read(cx)
+                    .default_choice(kind, Some(provider.as_str()), model.as_deref());
+            session.update(cx, |s, cx| {
+                s.set_harness(kind, mode, cx);
+                if let Some(c) = choice {
+                    s.set_model(c.provider_id, c.model.id, cx);
+                }
+            });
+        }
+        self.revalidate_effort_of(session, cx);
+        self.remember_assistant_defaults(session, cx);
         cx.notify();
     }
 
     /// Use `key` for the active session and as the default for new ones.
     pub(super) fn apply_model(&mut self, key: ModelKey, cx: &mut Context<Self>) {
-        let (provider, model) = (key.provider.to_string(), key.model.to_string());
-        self.settings.last_provider = Some(provider.clone());
-        self.settings.last_model = Some(model.clone());
+        self.settings.last_provider = Some(key.provider.to_string());
+        self.settings.last_model = Some(key.model.to_string());
         self.save_settings();
-        if let Some(s) = &self.active {
-            s.update(cx, |s, cx| s.set_model(provider, model, cx));
+        if let Some(session) = self.active.clone() {
+            self.set_session_model(&session, key, cx);
         }
-        self.revalidate_active_effort(cx);
-        self.remember_assistant_defaults(cx);
+        cx.notify();
+    }
+
+    /// Uses `key` for `session`.
+    pub(super) fn set_session_model(
+        &mut self,
+        session: &Entity<Session>,
+        key: ModelKey,
+        cx: &mut Context<Self>,
+    ) {
+        let (provider, model) = (key.provider.to_string(), key.model.to_string());
+        session.update(cx, |s, cx| s.set_model(provider, model, cx));
+        self.revalidate_effort_of(session, cx);
+        self.remember_assistant_defaults(session, cx);
         cx.notify();
     }
 
@@ -175,16 +200,18 @@ impl Workspace {
         }
     }
 
-    pub(super) fn revalidate_active_effort(&mut self, cx: &mut Context<Self>) {
-        if let Some(session) = self.active.clone() {
-            let r = &session.read(cx).record;
-            let caps = self.hub.read(cx).effort_capabilities(
-                r.setup.harness,
-                &r.setup.provider,
-                r.setup.model.as_deref(),
-            );
-            session.update(cx, |s, cx| s.revalidate_effort(caps.as_ref(), cx));
-        }
+    pub(super) fn revalidate_effort_of(
+        &mut self,
+        session: &Entity<Session>,
+        cx: &mut Context<Self>,
+    ) {
+        let r = &session.read(cx).record;
+        let caps = self.hub.read(cx).effort_capabilities(
+            r.setup.harness,
+            &r.setup.provider,
+            r.setup.model.as_deref(),
+        );
+        session.update(cx, |s, cx| s.revalidate_effort(caps.as_ref(), cx));
     }
 
     pub(super) fn apply_effort(&mut self, effort: Option<String>, cx: &mut Context<Self>) {
@@ -211,10 +238,10 @@ impl Workspace {
         let harness = self.active_harness(cx);
         self.settings.last_modes.insert(harness, mode.clone());
         self.save_settings();
-        if let Some(s) = &self.active {
-            s.update(cx, |s, cx| s.set_mode(mode, cx));
+        if let Some(session) = self.active.clone() {
+            session.update(cx, |s, cx| s.set_mode(mode, cx));
+            self.remember_assistant_defaults(&session, cx);
         }
-        self.remember_assistant_defaults(cx);
         cx.notify();
     }
 }

@@ -125,6 +125,7 @@ impl Session {
         self.process = Some(process);
         self.process_effort = process_effort;
         self.process_provider = self.record.setup.provider.clone();
+        self.process_harness = self.record.setup.harness;
         self.restart_after_turn = false;
         self.killing = false;
         self.got_init = false;
@@ -236,7 +237,11 @@ impl Session {
             return;
         }
         let in_place = match &self.process {
-            Some(p) => provider == self.process_provider && p.set_model(&model),
+            Some(p) => {
+                provider == self.process_provider
+                    && self.process_harness == self.record.setup.harness
+                    && p.set_model(&model)
+            }
             None => true,
         };
         self.record.setup.provider = provider;
@@ -252,19 +257,40 @@ impl Session {
         cx.notify();
     }
 
-    /// Switches to another harness; only before the conversation started.
+    /// Switches to another harness. Only assistants can switch once the
+    /// conversation started: the new harness starts a new conversation
+    /// (Wisp gives its first turn the recent chat) after the current turn.
     pub fn set_harness(
         &mut self,
         harness: agent_core::HarnessKind,
         mode: String,
         cx: &mut Context<Self>,
     ) {
-        if self.record.setup.harness == harness || self.record.started() {
+        if self.record.setup.harness == harness || self.read_only() {
             return;
         }
-        self.restart();
+        let started = self.record.started();
+        if started && self.record.assistant_id.is_none() {
+            return;
+        }
+        if self.busy {
+            self.restart_after_turn = true;
+        } else {
+            self.restart();
+        }
         self.record.setup.harness = harness;
         self.record.setup.mode = mode;
+        if started {
+            // Different CLIs cannot share a harness conversation ID.
+            self.record.harness_session_id = None;
+            self.notice(
+                NoticeKind::Info,
+                format!(
+                    "Switched to {}. It starts a new conversation with the recent chat as context.",
+                    harness.label()
+                ),
+            );
+        }
         self.commands.clear();
         self.save();
         cx.emit(SessionEvent::ModeChanged);
@@ -319,7 +345,9 @@ impl Session {
         if self.record.setup.mode == mode {
             return;
         }
-        if let Some(p) = &self.process {
+        if let Some(p) = &self.process
+            && self.process_harness == self.record.setup.harness
+        {
             p.set_mode(&mode);
         }
         self.record.setup.mode = mode;
