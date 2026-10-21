@@ -31,7 +31,7 @@ mod kanban_ui;
 
 use crate::{
     assets::{app_logo, harness_icon},
-    assistant_settings::{AssistantSettings, AssistantSettingsEvent},
+    assistant_settings::{AssistantChat, AssistantSettings, AssistantSettingsEvent},
     assistants::{self, AssistantConfig, AssistantEvent, AssistantHub, AssistantRecord},
     chat,
     clone_dialog::{CloneDialog, CloneDialogEvent},

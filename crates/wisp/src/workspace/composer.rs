@@ -43,6 +43,59 @@ fn swap_draft(
     to.and_then(|to| drafts.remove(to)).unwrap_or_default()
 }
 
+/// How much of an assistant's recent chat a new harness conversation gets.
+const ASSISTANT_HANDOFF_CHARS: usize = 40_000;
+
+/// The chat's messages as text, for a harness conversation that can't resume
+/// the earlier one. With `max_chars`, only the newest whole messages that fit
+/// (or the end of the newest one, if it alone is longer).
+fn previous_conversation(items: &[store::ChatItem], max_chars: Option<usize>) -> String {
+    let messages: Vec<String> = items
+        .iter()
+        .filter_map(|i| match i {
+            store::ChatItem::User {
+                text, attachments, ..
+            } if !attachments.is_empty() => {
+                let names: Vec<_> = attachments.iter().map(|a| a.name()).collect();
+                Some(format!("User: {text} [Attached: {}]", names.join(", ")))
+            }
+            store::ChatItem::User { text, .. }
+            | store::ChatItem::ImplementationRequest { text } => Some(format!("User: {text}")),
+            store::ChatItem::Assistant { text, .. } => Some(format!("Assistant: {text}")),
+            _ => None,
+        })
+        .collect();
+    let Some(max) = max_chars else {
+        return messages.join("\n\n");
+    };
+    let mut kept: Vec<&str> = Vec::new();
+    let mut len = 0;
+    for message in messages.iter().rev() {
+        let size = message.chars().count() + 2;
+        if len + size > max {
+            if kept.is_empty() {
+                let skip = message.chars().count().saturating_sub(max);
+                let start = message.char_indices().nth(skip).map_or(0, |(i, _)| i);
+                kept.push(&message[start..]);
+            }
+            break;
+        }
+        len += size;
+        kept.push(message);
+    }
+    let omitted = kept.len() < messages.len()
+        || kept
+            .first()
+            .is_some_and(|k| k.len() < messages.last().map_or(0, String::len));
+    kept.reverse();
+    let text = kept.join("\n\n");
+    if omitted {
+        format!("[Earlier messages omitted]\n\n{text}")
+    } else {
+        text
+    }
+}
+
 impl Workspace {
     /// Gives the composer the draft of the conversation in view, keeping the
     /// one it held for its own session.
@@ -195,29 +248,18 @@ impl Workspace {
         ctx.agent_context =
             crate::skills::with_context(ctx.agent_context, &crate::skills::context(cx));
         if r.ticket.is_some() && r.harness_session_id.is_none() && !r.items.is_empty() {
-            let history = r
-                .items
-                .iter()
-                .filter_map(|i| match i {
-                    store::ChatItem::User {
-                        text, attachments, ..
-                    } if !attachments.is_empty() => {
-                        let names: Vec<_> = attachments.iter().map(|a| a.name()).collect();
-                        Some(format!("User: {text} [Attached: {}]", names.join(", ")))
-                    }
-                    store::ChatItem::User { text, .. }
-                    | store::ChatItem::ImplementationRequest { text } => {
-                        Some(format!("User: {text}"))
-                    }
-                    store::ChatItem::Assistant { text, .. } => Some(format!("Assistant: {text}")),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n\n");
             ctx.agent_context = Some(format!(
                 "{}\nPrevious conversation (historical context):\n{}",
                 ctx.agent_context.unwrap_or_default(),
-                history
+                previous_conversation(&r.items, None)
+            ));
+        } else if r.assistant_id.is_some() && r.harness_session_id.is_none() && r.started() {
+            // A new harness conversation (after a harness switch, or when the
+            // old one couldn't resume) continues from the recent chat.
+            ctx.agent_context = Some(format!(
+                "{}\nPrevious conversation (historical context):\n{}",
+                ctx.agent_context.unwrap_or_default(),
+                previous_conversation(&r.items, Some(ASSISTANT_HANDOFF_CHARS))
             ));
         }
         Ok(ctx)
@@ -733,7 +775,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Draft, InputContent, swap_draft};
+    use super::{Draft, InputContent, previous_conversation, swap_draft};
     use crate::store;
     use std::collections::HashMap;
 
@@ -786,5 +828,47 @@ mod tests {
         let a = swap_draft(&mut drafts, None, Draft::default(), Some("a"));
         assert_eq!(text(&a), "kept");
         assert!(drafts.is_empty());
+    }
+
+    fn user(text: &str) -> store::ChatItem {
+        store::ChatItem::User {
+            text: text.into(),
+            presentation: None,
+            attachments: Vec::new(),
+        }
+    }
+
+    fn assistant(text: &str) -> store::ChatItem {
+        store::ChatItem::Assistant {
+            text: text.into(),
+            presentation: None,
+        }
+    }
+
+    #[test]
+    fn previous_conversation_lists_messages() {
+        let items = [user("Hi"), assistant("Hello"), user("Bye")];
+        assert_eq!(
+            previous_conversation(&items, None),
+            "User: Hi\n\nAssistant: Hello\n\nUser: Bye"
+        );
+        assert_eq!(
+            previous_conversation(&items, Some(1000)),
+            "User: Hi\n\nAssistant: Hello\n\nUser: Bye"
+        );
+    }
+
+    #[test]
+    fn capped_previous_conversation_keeps_the_newest_whole_messages() {
+        let items = [user("first message"), assistant("second"), user("third")];
+        // "Assistant: second" and "User: third", each with a separator.
+        assert_eq!(
+            previous_conversation(&items, Some(32)),
+            "[Earlier messages omitted]\n\nAssistant: second\n\nUser: third"
+        );
+        assert_eq!(
+            previous_conversation(&[user("abcdefgh")], Some(4)),
+            "[Earlier messages omitted]\n\nefgh"
+        );
     }
 }

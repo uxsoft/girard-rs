@@ -188,6 +188,10 @@ pub struct Session {
     process: Option<Box<dyn AgentProcess>>,
     /// The provider the running process was started with.
     process_provider: String,
+    /// The harness the running process belongs to. It differs from
+    /// `record.setup.harness` after a switch during a turn, until the
+    /// process ends.
+    process_harness: agent_core::HarnessKind,
     process_effort: (Option<String>, Option<String>),
     /// The model changed in a way the running process can't follow; restart
     /// (resuming the conversation) once the current turn ends.
@@ -281,12 +285,14 @@ impl Session {
                 cwd: record.cwd.clone(),
                 session: cx.weak_entity(),
             });
+        let process_harness = record.setup.harness;
         let mut session = Self {
             record,
             commands: Vec::new(),
             context: ContextState::Unavailable,
             process: None,
             process_provider: String::new(),
+            process_harness,
             process_effort: (None, None),
             restart_after_turn: false,
             busy: false,

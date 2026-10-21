@@ -1,5 +1,9 @@
 use super::Workspace;
-use crate::{assets::Assets, assistant_settings::AssistantSettings, design};
+use crate::{
+    assets::Assets,
+    assistant_settings::{AssistantChat, AssistantSettings},
+    design,
+};
 use gpui_kit::component::{Theme, ThemeMode, WindowExt as _};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, HeadlessAppContext, ParentElement as _, px, size};
@@ -382,21 +386,25 @@ fn assistant_ui_preview() {
             let settings = cx
                 .update_window(handle.into(), |_, window, cx| {
                     workspace.update(cx, |w, cx| {
-                        let id = w
+                        let record = w
                             .assistants
                             .read(cx)
                             .entries
                             .first()
                             .expect("Seed an assistant fixture")
                             .record
-                            .id
                             .clone();
+                        let session = w.session_by_id(&record.session_id, cx);
                         cx.new(|cx| {
                             AssistantSettings::new(
                                 w.assistants.clone(),
                                 w.mcp.clone(),
                                 w.wakeups.clone(),
-                                id,
+                                session.map(|session| AssistantChat {
+                                    session,
+                                    providers: w.hub.clone(),
+                                }),
+                                record.id,
                                 window,
                                 cx,
                             )
