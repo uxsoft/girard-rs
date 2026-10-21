@@ -1,8 +1,5 @@
 use super::*;
-use crate::{
-    assets::{harness_icon, model_icon},
-    harness_picker::HarnessPicker,
-};
+use crate::{assets::harness_icon, harness_picker::HarnessPicker, model_picker::ModelPicker};
 
 impl SettingsDialog {
     pub(super) fn render_harnesses(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -150,58 +147,26 @@ impl SettingsDialog {
         let mut pickers = vec![harness_button.into_any_element()];
         if let Some(reviewer) = current {
             let models = hub.models_for(reviewer.harness);
-            let model_label = models
-                .iter()
-                .find(|c| c.provider_id == reviewer.provider && c.model.id == reviewer.model)
-                .map(|c| c.model.display_name().to_string())
-                .unwrap_or_else(|| reviewer.model.clone());
-            let model_button = crate::design::button("review-model")
-                .secondary()
-                .small()
-                .icon(model_icon(&reviewer.model))
-                .max_w(px(240.))
-                .label(model_label)
-                .dropdown_caret(true)
-                .dropdown_menu({
-                    let (this, reviewer) = (this.clone(), reviewer.clone());
-                    move |mut menu, _, _| {
-                        menu = menu
-                            .check_side(Side::Right)
-                            .scrollable(true)
-                            .max_h(crate::design::layout_px(420.))
-                            .min_w(crate::design::layout_px(260.));
-                        let mut provider: Option<&str> = None;
-                        for c in &models {
-                            if provider != Some(c.provider_id.as_str()) {
-                                if provider.is_some() {
-                                    menu = menu.separator();
-                                }
-                                menu = menu.label(c.provider_name.clone());
-                                provider = Some(&c.provider_id);
-                            }
-                            let this = this.clone();
-                            let chosen = Reviewer {
-                                provider: c.provider_id.clone(),
-                                model: c.model.id.clone(),
-                                effort: None,
-                                ..reviewer.clone()
-                            };
-                            menu = menu.item(
-                                PopupMenuItem::new(c.model.display_name().to_string())
-                                    .icon(model_icon(&c.model.id))
-                                    .checked(
-                                        c.provider_id == reviewer.provider
-                                            && c.model.id == reviewer.model,
-                                    )
-                                    .on_click(move |_, window, cx| {
-                                        code_review::set(Some(chosen.clone()), window, cx);
-                                        this.update(cx, |_, cx| cx.notify()).ok();
-                                    }),
-                            );
-                        }
-                        menu
-                    }
-                });
+            let model_button = ModelPicker::new(
+                "review-model",
+                models,
+                &reviewer.provider,
+                Some(&reviewer.model),
+            )
+            .max_w(px(240.))
+            .on_select({
+                let (this, reviewer) = (this.clone(), reviewer.clone());
+                move |c, window, cx| {
+                    let chosen = Reviewer {
+                        provider: c.provider_id.clone(),
+                        model: c.model.id.clone(),
+                        effort: None,
+                        ..reviewer.clone()
+                    };
+                    code_review::set(Some(chosen), window, cx);
+                    this.update(cx, |_, cx| cx.notify()).ok();
+                }
+            });
             pickers.push(model_button.into_any_element());
             if let Some(caps) = hub
                 .effort_capabilities(reviewer.harness, &reviewer.provider, Some(&reviewer.model))

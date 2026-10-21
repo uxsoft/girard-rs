@@ -31,9 +31,11 @@ mod mcp_card;
 mod mcp_oauth;
 mod mcp_probe;
 mod mcp_settings;
+mod model_picker;
 mod movable_dialog;
 mod notifications;
 mod palette;
+mod pinned_models;
 mod plan_text;
 mod provider_hub;
 mod question_card;
@@ -315,6 +317,7 @@ fn main() {
             canvas::terminal::font::init(cx);
             notifications::init(cx);
             code_review::init(cx);
+            pinned_models::init(cx);
 
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.bind_keys([

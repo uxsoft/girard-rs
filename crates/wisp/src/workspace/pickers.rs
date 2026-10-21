@@ -1,5 +1,5 @@
 use super::*;
-use crate::harness_picker::HarnessPicker;
+use crate::{harness_picker::HarnessPicker, model_picker::ModelPicker};
 
 impl Workspace {
     /// Ghost buttons picking the active session's harness, model and mode.
@@ -9,19 +9,9 @@ impl Workspace {
         };
         let record = &session.read(cx).record;
         let (harness, started) = (record.setup.harness, record.started());
-        let current = ModelKey {
-            provider: record.setup.provider.clone().into(),
-            model: record.setup.model.clone().unwrap_or_default().into(),
-        };
         let mode = record.setup.mode.clone();
         let hub = self.hub.read(cx);
         let models = hub.models_for(harness);
-        let model_label = models
-            .iter()
-            .find(|c| c.provider_id == *current.provider && c.model.id == *current.model)
-            .map(|c| c.model.display_name().to_string())
-            .or_else(|| record.setup.model.clone())
-            .unwrap_or_else(|| "Model".into());
         let modes = harnesses::get(harness).modes();
         let mode_label = modes
             .iter()
@@ -46,49 +36,25 @@ impl Workspace {
                 }
             });
 
-        let model_button = crate::design::button("model-picker")
-            .max_w(px(200.))
-            .ghost()
-            .small()
-            .icon(model_icon(&current.model))
-            .label(model_label)
-            .dropdown_caret(true)
-            .tooltip("Model")
-            .dropdown_menu({
-                let this = this.clone();
-                move |mut menu, _, _| {
-                    menu = menu
-                        .check_side(Side::Right)
-                        .scrollable(true)
-                        .max_h(crate::design::layout_px(420.))
-                        .min_w(crate::design::layout_px(260.));
-                    let mut provider: Option<&str> = None;
-                    for c in &models {
-                        if provider != Some(c.provider_id.as_str()) {
-                            if provider.is_some() {
-                                menu = menu.separator();
-                            }
-                            menu = menu.label(c.provider_name.clone());
-                            provider = Some(&c.provider_id);
-                        }
-                        let key = ModelKey {
-                            provider: c.provider_id.clone().into(),
-                            model: c.model.id.clone().into(),
-                        };
-                        let this = this.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(model_title(&c.model))
-                                .icon(model_icon(&c.model.id))
-                                .checked(key == current)
-                                .on_click(move |_, _, cx| {
-                                    let key = key.clone();
-                                    this.update(cx, |this, cx| this.apply_model(key, cx)).ok();
-                                }),
-                        );
-                    }
-                    menu
-                }
-            });
+        let model_button = ModelPicker::new(
+            "model-picker",
+            models,
+            &record.setup.provider,
+            record.setup.model.as_deref(),
+        )
+        .ghost()
+        .max_w(px(200.))
+        .tooltip("Model")
+        .on_select({
+            let this = this.clone();
+            move |c, _, cx| {
+                let key = ModelKey {
+                    provider: c.provider_id.clone().into(),
+                    model: c.model.id.clone().into(),
+                };
+                this.update(cx, |this, cx| this.apply_model(key, cx)).ok();
+            }
+        });
 
         let mode_button = crate::design::button("mode-picker")
             .disabled(record.ticket == Some(crate::session::TicketPhase::Planning))
