@@ -130,6 +130,8 @@ impl Workspace {
 
         let context_button =
             (!session.read(cx).read_only()).then(|| self.render_context_button(&session, cx));
+        let launch_button =
+            (!session.read(cx).read_only()).then(|| self.launch_button(&session, cx));
         let search_button = self.chat_search_button(cx);
         let search_box = self.render_chat_search(&session, cx);
         let s = session.read(cx);
@@ -255,6 +257,7 @@ impl Workspace {
             .children(usage)
             .child(search_button)
             .children(context_button)
+            .children(launch_button)
             .child(
                 crate::design::button("reveal")
                     .icon(IconName::FolderOpen)

@@ -102,6 +102,14 @@ impl TerminalView {
         self.core.as_ref().ok()?.title()
     }
 
+    /// Types `command` at the prompt and runs it; the shell keeps the tab
+    /// open after the command ends.
+    pub fn run_command(&self, command: &str) {
+        if let Ok(core) = &self.core {
+            core.input(format!("{command}\r").into_bytes());
+        }
+    }
+
     /// Sends `text` to the shell as if typed.
     #[cfg(test)]
     pub fn type_text(&self, text: &str) {
