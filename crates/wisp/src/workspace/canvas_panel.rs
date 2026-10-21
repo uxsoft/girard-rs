@@ -273,7 +273,7 @@ impl Workspace {
 
     /// The shell of terminal tab `id`, started in `cwd` (else the home
     /// folder) when it has none yet. It closes its tab when it exits.
-    fn terminal_view(
+    pub(super) fn terminal_view(
         &mut self,
         id: &str,
         cwd: Option<&Path>,
