@@ -294,6 +294,9 @@ pub struct ProjectRecord {
     /// The Kanban board is synced with the remote's GitHub issues.
     #[serde(default)]
     pub sync_issues: bool,
+    /// Tickets merge through GitHub pull requests instead of a direct push.
+    #[serde(default)]
+    pub pull_requests: bool,
 }
 
 fn default_remote() -> String {
@@ -312,6 +315,7 @@ impl ProjectRecord {
             created_at: Utc::now(),
             collapsed: false,
             sync_issues: false,
+            pull_requests: false,
         }
     }
 }

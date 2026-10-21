@@ -165,10 +165,28 @@ impl Workspace {
         {
             ctx.mcp_servers.push(peers.browser_mcp_server(&r.id, &npx));
         }
+        // A ticket that merges through a pull request keeps it up to date.
+        let via_pr = r.ticket.is_some()
+            && self
+                .workflow
+                .tickets
+                .iter()
+                .find(|t| t.session_id == r.id)
+                .zip(r.project_id.as_deref().and_then(|p| self.project(p)))
+                .is_some_and(|(t, p)| crate::kanban::via_pull_request(p, t));
         if r.ticket == Some(crate::session::TicketPhase::Planning) {
             ctx.agent_context = Some(crate::kanban::PLAN_INSTRUCTIONS.into());
+        } else if r.ticket == Some(crate::session::TicketPhase::Implementing) && via_pr {
+            ctx.agent_context = Some(crate::kanban::PR_IMPLEMENT_INSTRUCTIONS.into());
         } else if r.ticket == Some(crate::session::TicketPhase::Merging) {
-            ctx.agent_context = Some(crate::kanban::MERGE_INSTRUCTIONS.into());
+            ctx.agent_context = Some(
+                if via_pr {
+                    crate::kanban::MERGE_PR_INSTRUCTIONS
+                } else {
+                    crate::kanban::MERGE_INSTRUCTIONS
+                }
+                .into(),
+            );
         } else if r.automation_id.is_some() {
             ctx.agent_context = Some(crate::automations::AUTOMATION_INSTRUCTIONS.into());
         } else if r.review_of.is_some() {

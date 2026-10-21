@@ -160,12 +160,18 @@ pub fn parse(text: &str) -> Option<Vec<Finding>> {
 }
 
 /// The message that asks the ticket's agent to address `items`.
-pub fn message(reviewer: &str, items: &[String]) -> String {
+/// With `push`, it also asks to commit and push the fixes, for the ticket's
+/// pull request.
+pub fn message(reviewer: &str, items: &[String], push: bool) -> String {
     let mut out = format!("Code review findings to address (reviewer: {reviewer}):\n");
     for (ix, item) in items.iter().enumerate() {
         out.push_str(&format!("\n{}. {}\n", ix + 1, item.trim()));
     }
-    out.push_str("\nFix each one, run the relevant checks, and summarize what you changed.");
+    out.push_str(if push {
+        "\nFix each one, run the relevant checks, commit and push the fixes to the ticket branch, and summarize what you changed."
+    } else {
+        "\nFix each one, run the relevant checks, and summarize what you changed."
+    });
     out
 }
 
@@ -203,10 +209,17 @@ mod tests {
 
     #[test]
     fn message_numbers_the_items() {
-        let text = message("Codex · gpt-5", &["First\nwhy".into(), "Second".into()]);
+        let text = message(
+            "Codex · gpt-5",
+            &["First\nwhy".into(), "Second".into()],
+            false,
+        );
         assert!(text.starts_with("Code review findings to address (reviewer: Codex · gpt-5):"));
         assert!(text.contains("\n1. First\nwhy\n"));
         assert!(text.contains("\n2. Second\n"));
         assert!(text.ends_with("summarize what you changed."));
+        assert!(!text.contains("push"));
+        let text = message("Codex · gpt-5", &["First".into()], true);
+        assert!(text.contains("commit and push the fixes to the ticket branch"));
     }
 }

@@ -15,17 +15,71 @@ use std::path::{Path, PathBuf};
 
 pub const MERGE_INSTRUCTIONS: &str = "Prepare this ticket for merging in its current worktree. Commit the ticket changes, fetch the configured target branch, and merge that target into the current checkout. If a merge is already pending, resolve it and commit it first. Run relevant checks. Discuss ambiguous conflicts with the user in this chat and wait for their answer. Do not push, switch branches, modify the Orchestrator checkout, or remove the worktree; Wisp handles final integration and synchronization. Only when all conflicts are resolved, checks pass, and the worktree is clean, finish your response with <wisp_merge_ready/>.";
 
+/// The merge preparation the ticket's agent does before Wisp pushes a pull
+/// request ticket's branch and merges its pull request.
+pub const MERGE_PR_INSTRUCTIONS: &str = "Prepare this ticket for merging in its current worktree. It merges through a GitHub pull request from its own branch. Commit the ticket changes, fetch the configured target branch, and merge that target into the ticket branch. If a merge is already pending, resolve it and commit it first. Run relevant checks. Discuss ambiguous conflicts with the user in this chat and wait for their answer. Then push the ticket branch to its remote branch, never force-pushing. Do not push to any other branch, switch branches, merge the pull request, modify the Orchestrator checkout, or remove the worktree; Wisp waits for the pull request's checks, merges it and synchronizes the Orchestrator. Only when all conflicts are resolved, checks pass, the worktree is clean and the branch is pushed, finish your response with <wisp_merge_ready/>.";
+
+/// The standing instructions of a ticket that merges through a pull request,
+/// while it is implemented and reviewed.
+pub const PR_IMPLEMENT_INSTRUCTIONS: &str = "This Kanban ticket merges through a GitHub pull request from its own branch. Commit each finished piece of work with a descriptive message and push the branch to its remote branch so the pull request stays up to date. Never force-push, rebase pushed commits, or push to any other branch. Do not merge or close the pull request; Wisp merges it when the ticket moves to Merging.";
+
+/// Whether `ticket` merges through a pull request: the project does so, or
+/// the ticket already has one.
+pub fn via_pull_request(project: &ProjectRecord, ticket: &Ticket) -> bool {
+    project.pull_requests || ticket.pull_request.is_some()
+}
+
+/// The merge preparation instructions for `ticket`.
+pub fn merge_instructions(project: &ProjectRecord, ticket: &Ticket) -> &'static str {
+    if via_pull_request(project, ticket) {
+        MERGE_PR_INSTRUCTIONS
+    } else {
+        MERGE_INSTRUCTIONS
+    }
+}
+
 pub fn merge_prompt(project: &ProjectRecord, ticket: &Ticket) -> Result<String> {
     let branch = ticket
         .target
         .clone()
         .map(Ok)
         .unwrap_or_else(|| target(project))?;
-    Ok(format!(
-        "Merge this ticket using this chat. The target is branch {branch:?} on remote {:?}. You are working in {}.\n\n{MERGE_INSTRUCTIONS}",
+    let mut prompt = format!(
+        "Merge this ticket using this chat. The target is branch {branch:?} on remote {:?}. You are working in {}.",
         project.remote,
         ticket.worktree.display()
-    ))
+    );
+    if via_pull_request(project, ticket) {
+        prompt.push_str(&format!(
+            " The ticket branch is {:?}; push it with `git push {} HEAD:{}`.",
+            ticket.branch, project.remote, ticket.branch
+        ));
+        if let Some(pr) = &ticket.pull_request {
+            prompt.push_str(&format!(
+                " Its pull request is #{} ({}).",
+                pr.number, pr.url
+            ));
+        }
+    }
+    if let Some(error) = &ticket.error {
+        prompt.push_str(&format!(
+            "\n\nThe last merge attempt failed: {error}\nFix that first."
+        ));
+    }
+    prompt.push_str("\n\n");
+    prompt.push_str(merge_instructions(project, ticket));
+    Ok(prompt)
+}
+
+/// The message that starts implementing `ticket`; the approved plan follows it.
+pub fn implement_prefix(project: &ProjectRecord, ticket: &Ticket) -> String {
+    if !via_pull_request(project, ticket) {
+        return IMPLEMENT_PREFIX.into();
+    }
+    format!(
+        "The ticket is now In Progress in Wisp. It merges through a GitHub pull request from branch {:?} on remote {:?}. Commit each finished piece of work with a descriptive message and push it with `git push {} HEAD:{}`. Never force-push, rebase pushed commits, or push to any other branch. Implement the approved plan:\n",
+        ticket.branch, project.remote, project.remote, ticket.branch
+    )
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,6 +149,8 @@ pub enum MergeStep {
     Commit,
     Integrate,
     Push,
+    /// Waiting for the pull request's checks, then merging it.
+    PullRequest,
     #[serde(alias = "UpdateMaster")]
     UpdateOrchestrator,
     Cleanup,
@@ -128,6 +184,9 @@ pub struct Ticket {
     /// The GitHub issue the ticket is synced with.
     #[serde(default)]
     pub issue: Option<IssueLink>,
+    /// The GitHub pull request the ticket merges through.
+    #[serde(default)]
+    pub pull_request: Option<PullRequest>,
     /// A read-only copy of a ticket another computer started: it has no
     /// session or worktree here, and follows its issue.
     #[serde(default)]
@@ -187,6 +246,14 @@ pub struct IssueLink {
     pub stage: Stage,
     /// Closed, or no longer synced: nothing is written to it any more.
     pub closed: bool,
+}
+/// A ticket's GitHub pull request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullRequest {
+    pub number: u64,
+    pub url: String,
+    /// The GraphQL id, to mark a draft ready for review.
+    pub node_id: String,
 }
 /// Ticket files name the mode `execution_mode`.
 mod ticket_setup {
@@ -268,6 +335,7 @@ impl Ticket {
             target: None,
             error: None,
             issue: None,
+            pull_request: None,
             remote: false,
             flagged: false,
             review: None,
@@ -315,13 +383,17 @@ pub mod review;
 pub use deletion::{delete_ticket, issue_to_close};
 mod git_workflow;
 pub mod issues;
+pub mod pulls;
 pub mod sync;
 use git_workflow::head;
 pub use git_workflow::merge;
 pub use git_workflow::merge_base;
+pub use git_workflow::open_pull_request;
 pub use git_workflow::prepare;
+pub use git_workflow::start_commit;
 pub use git_workflow::target;
 use git_workflow::text;
+pub use git_workflow::waiting_for_checks;
 mod migration;
 pub use migration::migrate;
 #[cfg(test)]

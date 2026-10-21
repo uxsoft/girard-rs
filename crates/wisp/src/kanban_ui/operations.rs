@@ -115,6 +115,21 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.workflow.ticket_operations.remove(&ticket.id);
+        // Its pull request may have opened while this ran.
+        if ticket.pull_request.is_none()
+            && let Some(link) = self
+                .workflow
+                .tickets
+                .iter()
+                .find(|t| t.id == ticket.id)
+                .and_then(|t| t.pull_request.clone())
+        {
+            ticket.pull_request = Some(link);
+            if let Err(e) = ticket.save() {
+                window
+                    .push_notification(format!("Could not save ticket's pull request: {e:#}"), cx);
+            }
+        }
         // An issue sync may have linked the ticket while this ran.
         if ticket.issue.is_none()
             && let Some(link) = self
@@ -141,6 +156,9 @@ impl Workspace {
         };
         *saved = ticket.clone();
         self.finish_board_move(&ticket.id, window, cx);
+        if merging {
+            self.wait_for_checks(&ticket, window, cx);
+        }
         if ticket.remote {
             window.push_notification(
                 format!("“{}” was started on another computer.", ticket.title),
@@ -228,12 +246,14 @@ impl Workspace {
                             return;
                         }
                         self.workflow.merge_assisting.insert(ticket.id.clone());
+                        let instructions = self
+                            .project(&ticket.project_id)
+                            .map_or(kanban::MERGE_INSTRUCTIONS, |p| {
+                                kanban::merge_instructions(p, &ticket)
+                            });
                         session.update(cx, |s, cx| {
                             s.send_merge_instructions(
-                                format!(
-                                    "Resolve this pending merge in this chat. {}",
-                                    kanban::MERGE_INSTRUCTIONS
-                                ),
+                                format!("Resolve this pending merge in this chat. {instructions}"),
                                 &ctx,
                                 cx,
                             )
