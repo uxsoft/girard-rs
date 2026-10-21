@@ -17,7 +17,11 @@ async fn main() -> anyhow::Result<()> {
 
     println!("profiles in ~/.aws/config:");
     for p in bedrock::profiles() {
-        println!("  {} ({})", p.name, p.region.as_deref().unwrap_or("no region"));
+        println!(
+            "  {} ({})",
+            p.name,
+            p.region.as_deref().unwrap_or("no region")
+        );
     }
 
     let session = bedrock::Session::new(&profile, &region);

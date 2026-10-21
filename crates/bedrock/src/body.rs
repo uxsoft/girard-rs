@@ -24,6 +24,9 @@ const ALLOWED: &[&str] = &[
     "tools",
     "tool_choice",
     "thinking",
+    // Effort and structured output, which Bedrock takes on the models that
+    // support them.
+    "output_config",
 ];
 
 /// `req` (an Anthropic Messages request as a client sent it) as a Bedrock
@@ -71,12 +74,14 @@ mod tests {
             "tools": [{"name": "Read", "input_schema": {"type": "object"}}],
             "metadata": {"user_id": "someone"},
             "effort": "high",
+            "output_config": {"effort": "high"},
         }));
         assert_eq!(body["anthropic_version"], ANTHROPIC_VERSION);
         assert_eq!(body["max_tokens"], 4096);
         assert_eq!(body["system"], "be brief");
         assert_eq!(body["thinking"]["budget_tokens"], 1024);
         assert!(body["tools"].is_array());
+        assert_eq!(body["output_config"]["effort"], "high");
         for gone in ["model", "stream", "metadata", "effort"] {
             assert!(body.get(gone).is_none(), "{gone} should be dropped");
         }
@@ -84,6 +89,9 @@ mod tests {
 
     #[test]
     fn survives_a_body_that_is_not_an_object() {
-        assert_eq!(bedrock_body(&json!("nonsense"))["anthropic_version"], ANTHROPIC_VERSION);
+        assert_eq!(
+            bedrock_body(&json!("nonsense"))["anthropic_version"],
+            ANTHROPIC_VERSION
+        );
     }
 }

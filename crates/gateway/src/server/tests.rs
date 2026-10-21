@@ -485,16 +485,16 @@ impl Upstream for SelfServingUpstream {
             .lock()
             .unwrap()
             .push((path.to_string(), body.clone()));
-        let events = futures::stream::iter(
-            anthropic_events()
-                .into_iter()
-                .map(Ok::<_, std::io::Error>),
-        );
+        let events =
+            futures::stream::iter(anthropic_events().into_iter().map(Ok::<_, std::io::Error>));
         match path {
             MESSAGES_PATH => Some(Box::pin(async move {
                 let sse = events.map(|e| {
                     let e = e.unwrap();
-                    Bytes::from(format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+                    Bytes::from(format!(
+                        "event: {}\ndata: {e}\n\n",
+                        e["type"].as_str().unwrap()
+                    ))
                 });
                 Ok(crate::UpstreamReply::Sse(sse.boxed()))
             })),
@@ -535,12 +535,22 @@ async fn self_serving_upstreams_answer_all_three_harness_routes() {
     let prompt = json!({"model": "bedrock-model", "max_tokens": 16, "stream": true,
                         "messages": [{"role": "user", "content": "hi"}]});
 
-    let claude_code = stream_text(format!("{anthropic}/v1/messages"), &gateway.secret, prompt.clone()).await;
+    let claude_code = stream_text(
+        format!("{anthropic}/v1/messages"),
+        &gateway.secret,
+        prompt.clone(),
+    )
+    .await;
     assert!(claude_code.contains("event: content_block_delta"));
     assert!(claude_code.contains(r#""text":"ready""#));
     assert!(claude_code.contains(r#""name":"Bash""#));
 
-    let copilot_cli = stream_text(format!("{openai}/chat/completions"), &gateway.secret, prompt).await;
+    let copilot_cli = stream_text(
+        format!("{openai}/chat/completions"),
+        &gateway.secret,
+        prompt,
+    )
+    .await;
     assert!(copilot_cli.contains("chat.completion.chunk"));
     assert!(copilot_cli.contains(r#""content":"ready""#));
     assert!(copilot_cli.trim_end().ends_with("data: [DONE]"));
@@ -562,4 +572,89 @@ async fn self_serving_upstreams_answer_all_three_harness_routes() {
     let paths: Vec<&str> = seen.iter().map(|(p, _)| p.as_str()).collect();
     assert_eq!(paths, [MESSAGES_PATH, CHAT_PATH, CHAT_PATH]);
     assert!(seen[2].1["messages"][0]["content"].is_string());
+}
+
+/// An upstream answering for itself that rejects every request with `status`,
+/// as Bedrock does an invalid or throttled one.
+struct FailingUpstream {
+    status: u16,
+}
+
+impl Upstream for FailingUpstream {
+    fn credentials(&self) -> futures::future::BoxFuture<'_, Result<UpstreamCredentials>> {
+        Box::pin(async {
+            Ok(UpstreamCredentials {
+                api_base: String::new(),
+                headers: vec![],
+            })
+        })
+    }
+
+    fn models(&self) -> futures::future::BoxFuture<'_, Result<Vec<UpstreamModel>>> {
+        Box::pin(async {
+            Ok(vec![UpstreamModel::new(
+                "bedrock-model",
+                &[MESSAGES_PATH, CHAT_PATH],
+            )])
+        })
+    }
+
+    fn send(
+        &self,
+        _path: &str,
+        _body: &Value,
+        _streaming: bool,
+    ) -> Option<futures::future::BoxFuture<'_, Result<crate::UpstreamReply>>> {
+        let status = self.status;
+        Some(Box::pin(async move {
+            Err(anyhow::Error::new(UpstreamError {
+                status,
+                message: "Input is too long for requested model.".into(),
+            })
+            .context("Bedrock rejected a request"))
+        }))
+    }
+}
+
+/// A harness retries a 5xx but not a 4xx, so an upstream's own failure has
+/// to reach it with the status the upstream meant, on every route.
+#[tokio::test]
+async fn self_serving_upstream_errors_keep_their_status() {
+    let gateway = start().await.unwrap();
+    let client = reqwest::Client::new();
+    let send = |url: String, body: Value| {
+        client
+            .post(url)
+            .header("x-api-key", &gateway.secret)
+            .header(header::AUTHORIZATION, format!("Bearer {}", gateway.secret))
+            .json(&body)
+            .send()
+    };
+    let prompt = json!({"model": "bedrock-model", "max_tokens": 16,
+                        "messages": [{"role": "user", "content": "hi"}]});
+    let responses = json!({"model": "bedrock-model",
+                           "input": [{"type": "message", "role": "user", "content": "hi"}]});
+
+    for (status, kind) in [(400, "invalid_request_error"), (429, "rate_limit_error")] {
+        gateway.set_upstream("bedrock", Arc::new(FailingUpstream { status }));
+        let anthropic = gateway.anthropic_base("bedrock");
+        let openai = gateway.openai_base("bedrock");
+        for (url, body) in [
+            (format!("{anthropic}/v1/messages"), prompt.clone()),
+            (format!("{openai}/chat/completions"), prompt.clone()),
+            (format!("{openai}/responses"), responses.clone()),
+        ] {
+            let response = send(url.clone(), body).await.unwrap();
+            assert_eq!(response.status().as_u16(), status, "{url}");
+            let body: Value = response.json().await.unwrap();
+            assert_eq!(body["error"]["type"], kind, "{url}");
+            assert!(
+                body["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Input is too long"),
+                "{url}"
+            );
+        }
+    }
 }
