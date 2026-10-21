@@ -429,3 +429,137 @@ fn drops_web_search_tools_copilot_rejects() {
         true
     ));
 }
+
+/// An upstream that answers requests itself rather than being proxied to,
+/// as the Bedrock one does: it speaks Anthropic on the Messages path and
+/// translates on the Chat path.
+#[derive(Default)]
+struct SelfServingUpstream {
+    seen: Arc<Mutex<Vec<(String, Value)>>>,
+}
+
+/// What a Claude model streams back: a word and a tool call.
+fn anthropic_events() -> Vec<Value> {
+    vec![
+        json!({"type": "message_start", "message": {"id": "msg_1", "usage": {"input_tokens": 3}}}),
+        json!({"type": "content_block_start", "index": 0,
+               "content_block": {"type": "text", "text": ""}}),
+        json!({"type": "content_block_delta", "index": 0,
+               "delta": {"type": "text_delta", "text": "ready"}}),
+        json!({"type": "content_block_start", "index": 1,
+               "content_block": {"type": "tool_use", "id": "t1", "name": "Bash"}}),
+        json!({"type": "content_block_delta", "index": 1,
+               "delta": {"type": "input_json_delta", "partial_json": "{\"c\":1}"}}),
+        json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"},
+               "usage": {"output_tokens": 5}}),
+        json!({"type": "message_stop"}),
+    ]
+}
+
+impl Upstream for SelfServingUpstream {
+    fn credentials(&self) -> futures::future::BoxFuture<'_, Result<UpstreamCredentials>> {
+        Box::pin(async {
+            Ok(UpstreamCredentials {
+                api_base: String::new(),
+                headers: vec![],
+            })
+        })
+    }
+
+    fn models(&self) -> futures::future::BoxFuture<'_, Result<Vec<UpstreamModel>>> {
+        Box::pin(async {
+            Ok(vec![UpstreamModel::new(
+                "bedrock-model",
+                &[MESSAGES_PATH, CHAT_PATH],
+            )])
+        })
+    }
+
+    fn send(
+        &self,
+        path: &str,
+        body: &Value,
+        _streaming: bool,
+    ) -> Option<futures::future::BoxFuture<'_, Result<crate::UpstreamReply>>> {
+        self.seen
+            .lock()
+            .unwrap()
+            .push((path.to_string(), body.clone()));
+        let events = futures::stream::iter(
+            anthropic_events()
+                .into_iter()
+                .map(Ok::<_, std::io::Error>),
+        );
+        match path {
+            MESSAGES_PATH => Some(Box::pin(async move {
+                let sse = events.map(|e| {
+                    let e = e.unwrap();
+                    Bytes::from(format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+                });
+                Ok(crate::UpstreamReply::Sse(sse.boxed()))
+            })),
+            CHAT_PATH => Some(Box::pin(async move {
+                Ok(crate::UpstreamReply::Sse(
+                    translate::stream_anthropic_to_openai(events, "bedrock-model".into()).boxed(),
+                ))
+            })),
+            _ => None,
+        }
+    }
+}
+
+async fn stream_text(url: String, secret: &str, body: Value) -> String {
+    let response = reqwest::Client::new()
+        .post(url)
+        .header("x-api-key", secret)
+        .header(header::AUTHORIZATION, format!("Bearer {secret}"))
+        .json(&body)
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    response.text().await.unwrap()
+}
+
+/// The route every harness takes to an upstream that isn't an HTTP endpoint:
+/// Claude Code on Messages, Copilot CLI on Chat Completions, and Codex on
+/// Responses — which arrives as a Chat request and leaves as Responses events.
+#[tokio::test]
+async fn self_serving_upstreams_answer_all_three_harness_routes() {
+    let gateway = start().await.unwrap();
+    let upstream = Arc::new(SelfServingUpstream::default());
+    gateway.set_upstream("bedrock", upstream.clone());
+    let anthropic = gateway.anthropic_base("bedrock");
+    let openai = gateway.openai_base("bedrock");
+    let prompt = json!({"model": "bedrock-model", "max_tokens": 16, "stream": true,
+                        "messages": [{"role": "user", "content": "hi"}]});
+
+    let claude_code = stream_text(format!("{anthropic}/v1/messages"), &gateway.secret, prompt.clone()).await;
+    assert!(claude_code.contains("event: content_block_delta"));
+    assert!(claude_code.contains(r#""text":"ready""#));
+    assert!(claude_code.contains(r#""name":"Bash""#));
+
+    let copilot_cli = stream_text(format!("{openai}/chat/completions"), &gateway.secret, prompt).await;
+    assert!(copilot_cli.contains("chat.completion.chunk"));
+    assert!(copilot_cli.contains(r#""content":"ready""#));
+    assert!(copilot_cli.trim_end().ends_with("data: [DONE]"));
+
+    let codex = stream_text(
+        format!("{openai}/responses"),
+        &gateway.secret,
+        json!({"model": "bedrock-model", "stream": true,
+               "input": [{"type": "message", "role": "user", "content": "hi"}]}),
+    )
+    .await;
+    assert!(codex.contains("response.output_text.delta"));
+    assert!(codex.contains("ready"));
+    assert!(codex.contains("response.completed"));
+
+    // Codex's Responses request reached the upstream as a Chat one, so an
+    // Anthropic-only upstream never has to understand Responses.
+    let seen = upstream.seen.lock().unwrap();
+    let paths: Vec<&str> = seen.iter().map(|(p, _)| p.as_str()).collect();
+    assert_eq!(paths, [MESSAGES_PATH, CHAT_PATH, CHAT_PATH]);
+    assert!(seen[2].1["messages"][0]["content"].is_string());
+}

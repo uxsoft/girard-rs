@@ -18,7 +18,7 @@ use tokio::net::TcpListener;
 
 use crate::{
     CHAT_PATH, MESSAGES_PATH, RESPONSES_PATH, Upstream, UpstreamCredentials, UpstreamModel,
-    responses, translate,
+    UpstreamReply, responses, translate,
 };
 
 /// A running gateway. Dropping it shuts the server down.
@@ -194,6 +194,13 @@ async fn messages(
             .await;
     }
 
+    sanitize_messages_request(&mut req);
+    // An upstream that speaks Anthropic but not HTTP+JSON (Bedrock) takes the
+    // request from here; it needs none of the repairs below.
+    if let Some(resp) = own_reply(upstream, MESSAGES_PATH, &req, streaming, Api::Anthropic).await {
+        return resp;
+    }
+
     let mut up = upstream_request(&st, upstream, &creds, MESSAGES_PATH, initiator).header(
         "anthropic-version",
         headers
@@ -205,7 +212,6 @@ async fn messages(
         up = up.header("anthropic-beta", beta.clone());
     }
     let explicit_effort = explicit_effort(&headers, &requested, &model);
-    sanitize_messages_request(&mut req);
     let known = registration
         .learned_fixes
         .lock()
@@ -288,6 +294,26 @@ async fn responses_route(
     let streaming = p.req["stream"].as_bool().unwrap_or(false);
     let (body, ctx) = responses::request_to_chat(&p.req);
     let chat_initiator = initiator;
+    // An Anthropic-only upstream (Bedrock) answers the Chat request itself,
+    // in Chat format, which the Responses translation below then consumes.
+    if let Some(reply) = upstream.send(CHAT_PATH, &body, streaming) {
+        return match reply.await {
+            Ok(UpstreamReply::Sse(events)) => sse_response(responses::stream_chat_to_responses(
+                events.map(Ok::<_, std::convert::Infallible>),
+                model,
+                ctx,
+            )),
+            Ok(UpstreamReply::Json(v)) => {
+                Json(responses::response_from_chat(&v, &model, &ctx)).into_response()
+            }
+            Err(e) => api_error(
+                Api::OpenAi,
+                StatusCode::BAD_GATEWAY,
+                "api_error",
+                format!("{e:#}"),
+            ),
+        };
+    }
     let resp = match upstream_request(&st, upstream, &p.creds, CHAT_PATH, chat_initiator)
         .json(&body)
         .send()
@@ -439,6 +465,7 @@ mod forward;
 use forward::chat_completions_fallback;
 use forward::error_message;
 use forward::forward_openai;
+use forward::own_reply;
 use forward::relay;
 use forward::sse_response;
 use forward::upstream_request;

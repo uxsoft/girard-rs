@@ -49,12 +49,26 @@ struct EndpointForm {
     _subscriptions: Vec<Subscription>,
 }
 
+/// Adding or editing a Bedrock connection: one AWS profile in one region.
+struct BedrockForm {
+    /// The connection being edited; `None` when adding one.
+    id: Option<String>,
+    name: Entity<InputState>,
+    profile: Entity<InputState>,
+    region: Entity<InputState>,
+    /// The profiles found in `~/.aws/config`, offered as quick picks.
+    profiles: Vec<bedrock::Profile>,
+    error: Option<String>,
+    _subscriptions: Vec<Subscription>,
+}
+
 pub struct SettingsDialog {
     hub: Entity<ProviderHub>,
     mcp: Entity<McpSettings>,
     skills: Entity<crate::skill_settings::SkillSettings>,
     tab: usize,
     form: Option<EndpointForm>,
+    bedrock: Option<BedrockForm>,
     /// Providers whose model list is shown.
     expanded: HashSet<String>,
     shortcut_search: Entity<InputState>,
@@ -115,6 +129,7 @@ impl SettingsDialog {
             skills: cx.new(crate::skill_settings::SkillSettings::new),
             tab,
             form: None,
+            bedrock: None,
             expanded: HashSet::new(),
             shortcut_search,
             tools_open: HashSet::new(),
@@ -289,6 +304,7 @@ impl Render for SettingsDialog {
     }
 }
 
+mod bedrock_rows;
 mod endpoints;
 mod harness_rows;
 mod provider_rows;

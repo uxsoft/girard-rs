@@ -10,8 +10,8 @@ use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ChatGptProvider, ClaudeProvider, CopilotProvider, DevProvider, OpenAiCompatibleProvider,
-    Provider,
+    BedrockConfig, BedrockProvider, ChatGptProvider, ClaudeProvider, CopilotProvider, DevProvider,
+    OpenAiCompatibleProvider, Provider,
     openai::{clear_key, save_key},
 };
 
@@ -56,6 +56,8 @@ pub const PRESETS: &[Preset] = &[
 struct Config {
     #[serde(default)]
     endpoints: Vec<EndpointConfig>,
+    #[serde(default)]
+    bedrock: Vec<BedrockConfig>,
 }
 
 pub struct Registry {
@@ -97,6 +99,12 @@ impl Registry {
                 .iter()
                 .map(|c| Arc::new(OpenAiCompatibleProvider::new(c.clone())) as Arc<dyn Provider>),
         );
+        providers.extend(
+            self.config
+                .bedrock
+                .iter()
+                .map(|c| Arc::new(BedrockProvider::new(c.clone())) as Arc<dyn Provider>),
+        );
         self.providers = providers;
     }
 
@@ -110,6 +118,51 @@ impl Registry {
 
     pub fn endpoint(&self, id: &str) -> Option<&EndpointConfig> {
         self.config.endpoints.iter().find(|e| e.id == id)
+    }
+
+    pub fn bedrock(&self, id: &str) -> Option<&BedrockConfig> {
+        self.config.bedrock.iter().find(|b| b.id == id)
+    }
+
+    /// Adds (or, when `id` is given, updates) a Bedrock connection: one AWS
+    /// profile in one region. Nothing secret is stored — the AWS CLI owns the
+    /// credentials the profile resolves to.
+    pub fn save_bedrock(
+        &mut self,
+        id: Option<&str>,
+        name: &str,
+        profile: &str,
+        region: &str,
+    ) -> Result<Arc<dyn Provider>> {
+        let name = name.trim();
+        let profile = profile.trim();
+        let region = region.trim();
+        if name.is_empty() {
+            bail!("Enter a name");
+        }
+        if profile.is_empty() {
+            bail!("Enter the AWS profile to connect with");
+        }
+        if region.is_empty() {
+            bail!("Enter the AWS region, e.g. us-east-1");
+        }
+        let id = match id {
+            Some(id) => id.to_string(),
+            None => new_id(name, |id| self.get(id).is_some()),
+        };
+        let config = BedrockConfig {
+            id: id.clone(),
+            name: name.to_string(),
+            profile: profile.to_string(),
+            region: region.to_string(),
+        };
+        match self.config.bedrock.iter_mut().find(|b| b.id == id) {
+            Some(b) => *b = config,
+            None => self.config.bedrock.push(config),
+        }
+        self.save()?;
+        self.rebuild();
+        self.get(&id).context("Bedrock connection vanished")
     }
 
     /// Adds (or, when `id` is given, updates) an OpenAI-compatible endpoint.
@@ -152,9 +205,14 @@ impl Registry {
         self.get(&id).context("endpoint vanished")
     }
 
-    pub fn remove_endpoint(&mut self, id: &str) -> Result<()> {
+    /// Removes a user-added provider: an endpoint (with its stored API key)
+    /// or a Bedrock connection.
+    pub fn remove_provider(&mut self, id: &str) -> Result<()> {
+        if self.endpoint(id).is_some() {
+            clear_key(id)?;
+        }
         self.config.endpoints.retain(|e| e.id != id);
-        clear_key(id)?;
+        self.config.bedrock.retain(|b| b.id != id);
         self.save()?;
         self.rebuild();
         Ok(())
@@ -231,6 +289,52 @@ mod tests {
             assert_eq!(reg.get("or").unwrap().name(), "OpenRouter");
             assert!(reg.get("or").unwrap().removable());
         }
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn saves_and_removes_bedrock_connections() {
+        if std::env::var("WISP_DEV_UPSTREAM").is_ok() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("wisp-reg-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("providers.json");
+        let mut reg = Registry::load(&path);
+        let provider = reg
+            .save_bedrock(None, "Bedrock", "cline", "us-east-1")
+            .unwrap();
+        let id = provider.id().to_string();
+        assert_eq!(provider.kind(), agent_core::ProviderKind::Bedrock);
+        assert!(provider.removable());
+        assert_eq!(reg.bedrock(&id).unwrap().profile, "cline");
+        // Reloading sees what was written, and nothing secret is stored.
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains("us-east-1"));
+        assert_eq!(Registry::load(&path).bedrock(&id).unwrap().region, "us-east-1");
+
+        reg.save_bedrock(Some(&id), "Bedrock", "cline", "eu-west-1")
+            .unwrap();
+        assert_eq!(reg.bedrock(&id).unwrap().region, "eu-west-1");
+        assert_eq!(reg.config.bedrock.len(), 1);
+
+        reg.remove_provider(&id).unwrap();
+        assert!(reg.get(&id).is_none());
+        assert!(Registry::load(&path).bedrock(&id).is_none());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn rejects_incomplete_bedrock_connections() {
+        if std::env::var("WISP_DEV_UPSTREAM").is_ok() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("wisp-reg-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut reg = Registry::load(&dir.join("providers.json"));
+        assert!(reg.save_bedrock(None, "", "cline", "us-east-1").is_err());
+        assert!(reg.save_bedrock(None, "Bedrock", " ", "us-east-1").is_err());
+        assert!(reg.save_bedrock(None, "Bedrock", "cline", "").is_err());
         std::fs::remove_dir_all(dir).ok();
     }
 }
