@@ -15,9 +15,25 @@ pub(super) async fn own_reply(
         Ok(UpstreamReply::Sse(events)) => sse_response(events),
         Err(e) => {
             tracing::warn!("upstream failed on {path}: {e:#}");
-            api_error(api, StatusCode::BAD_GATEWAY, "api_error", format!("{e:#}"))
+            reply_error(api, &e)
         }
     })
+}
+
+/// The error response for an upstream's own failure: the status it attached
+/// as an [`UpstreamError`], or 502 when it attached none.
+pub(super) fn reply_error(api: Api, e: &anyhow::Error) -> Response {
+    let status = e
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<UpstreamError>())
+        .and_then(|e| StatusCode::from_u16(e.status).ok())
+        .unwrap_or(StatusCode::BAD_GATEWAY);
+    api_error(
+        api,
+        status,
+        crate::error_type(status.as_u16()),
+        format!("{e:#}"),
+    )
 }
 
 pub(super) fn upstream_request(

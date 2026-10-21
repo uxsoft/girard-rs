@@ -46,9 +46,7 @@ pub async fn login(profile: &str, on_url: impl Fn(String) + Send) -> Result<()> 
     let read = async {
         use futures::StreamExt as _;
         while let Some(line) = lines.next().await {
-            if !prompted
-                && let Some(url) = find_url(&line)
-            {
+            if !prompted && let Some(url) = find_url(&line) {
                 prompted = true;
                 on_url(url);
             }
@@ -66,8 +64,9 @@ pub async fn login(profile: &str, on_url: impl Fn(String) + Send) -> Result<()> 
     Ok(())
 }
 
-/// Runs `aws sso logout`, which clears the cached token for the profile's
-/// whole SSO session.
+/// Runs `aws sso logout`. Despite `--profile`, the CLI clears every cached
+/// SSO token, and the credentials obtained with them, for all profiles on
+/// the machine — there is no way to sign out of just one.
 pub async fn logout(profile: &str) -> Result<()> {
     let out = command(profile, &["sso", "logout"])?.output().await?;
     if !out.status.success() {
@@ -110,7 +109,8 @@ mod tests {
     #[test]
     fn finds_the_verification_url() {
         assert_eq!(
-            find_url("https://device.sso.us-east-1.amazonaws.com/ (then enter ABCD-1234)").as_deref(),
+            find_url("https://device.sso.us-east-1.amazonaws.com/ (then enter ABCD-1234)")
+                .as_deref(),
             Some("https://device.sso.us-east-1.amazonaws.com/")
         );
         assert_eq!(find_url("Attempting to open the page"), None);
