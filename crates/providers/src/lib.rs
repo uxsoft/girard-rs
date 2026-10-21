@@ -7,6 +7,7 @@
 //! with.
 
 pub mod api_cost;
+mod bedrock;
 mod chatgpt;
 mod claude;
 mod copilot;
@@ -24,6 +25,7 @@ use anyhow::{Result, bail};
 use futures::future::BoxFuture;
 use gateway::{CHAT_PATH, MESSAGES_PATH, ProxyHandle, RESPONSES_PATH, Upstream, UpstreamModel};
 
+pub use bedrock::{BedrockConfig, BedrockProvider, BedrockUpstream};
 pub use chatgpt::ChatGptProvider;
 pub use claude::ClaudeProvider;
 pub use copilot::{CopilotProvider, CopilotUpstream};

@@ -14,7 +14,9 @@ use anyhow::Result;
 use futures::{FutureExt as _, StreamExt as _, channel::mpsc};
 use gateway::ProxyHandle;
 use gpui_kit::*;
-use providers::{Connection, EndpointConfig, LoginPrompt, PromptFn, Provider, Registry, Usage};
+use providers::{
+    BedrockConfig, Connection, EndpointConfig, LoginPrompt, PromptFn, Provider, Registry, Usage,
+};
 
 use crate::{
     harnesses,
@@ -193,6 +195,10 @@ impl ProviderHub {
 
     pub fn endpoint(&self, id: &str) -> Option<&EndpointConfig> {
         self.registry.endpoint(id)
+    }
+
+    pub fn bedrock(&self, id: &str) -> Option<&BedrockConfig> {
+        self.registry.bedrock(id)
     }
 
     pub fn status(&self, id: &str) -> ProviderStatus {
@@ -464,8 +470,25 @@ impl ProviderHub {
         Ok(id)
     }
 
-    pub fn remove_endpoint(&mut self, id: &str, cx: &mut Context<Self>) -> Result<()> {
-        self.registry.remove_endpoint(id)?;
+    /// Adds (or updates) a Bedrock connection and connects to it. Returns its
+    /// provider id.
+    pub fn save_bedrock(
+        &mut self,
+        id: Option<&str>,
+        name: &str,
+        profile: &str,
+        region: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<String> {
+        let provider = self.registry.save_bedrock(id, name, profile, region)?;
+        let id = provider.id().to_string();
+        self.refresh(&id, cx);
+        Ok(id)
+    }
+
+    /// Removes a user-added provider: an endpoint or a Bedrock connection.
+    pub fn remove_provider(&mut self, id: &str, cx: &mut Context<Self>) -> Result<()> {
+        self.registry.remove_provider(id)?;
         self.tasks.remove(id);
         self.status.remove(id);
         if let Some(gateway) = &self.gateway {

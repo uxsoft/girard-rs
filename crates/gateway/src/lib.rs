@@ -19,7 +19,9 @@ mod server;
 pub mod translate;
 
 use anyhow::Result;
-use futures::future::BoxFuture;
+use bytes::Bytes;
+use futures::{future::BoxFuture, stream::BoxStream};
+use serde_json::Value;
 
 pub use server::{ProxyHandle, resolve_claude_model, start};
 
@@ -75,12 +77,35 @@ impl UpstreamModel {
     }
 }
 
+/// A reply an upstream produced itself, in the wire format of the path it
+/// was asked for (see [`Upstream::send`]).
+pub enum UpstreamReply {
+    /// A complete body, for a non-streaming request.
+    Json(Value),
+    /// Server-sent events, already framed.
+    Sse(BoxStream<'static, Bytes>),
+}
+
 /// Something that can produce fresh upstream credentials and model metadata.
 /// The provided methods describe a plain OpenAI-compatible API; providers
 /// with their own conventions (GitHub Copilot) override them.
 pub trait Upstream: Send + Sync + 'static {
     fn credentials(&self) -> BoxFuture<'_, Result<UpstreamCredentials>>;
     fn models(&self) -> BoxFuture<'_, Result<Vec<UpstreamModel>>>;
+
+    /// Sends the request itself, for upstreams that are not a plain HTTP+JSON
+    /// endpoint: Bedrock signs each request, puts the model in the URL and
+    /// frames its own stream. `None` — the default — leaves the gateway to
+    /// POST `body` to `{api_base}{path}` as usual.
+    fn send(
+        &self,
+        path: &str,
+        body: &Value,
+        streaming: bool,
+    ) -> Option<BoxFuture<'_, Result<UpstreamReply>>> {
+        let _ = (path, body, streaming);
+        None
+    }
 
     /// Extra headers for a request, given whether the user (`"user"`) or
     /// the agent (`"agent"`) initiated it.

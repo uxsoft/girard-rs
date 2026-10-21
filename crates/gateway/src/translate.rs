@@ -1,5 +1,11 @@
 //! Anthropic Messages ⇄ OpenAI Chat Completions translation, used for models
 //! that Copilot does not serve through `/v1/messages`.
+//!
+//! The reverse direction — for upstreams such as Bedrock that only speak
+//! Anthropic — is in [`from_anthropic`].
+
+mod from_anthropic;
+pub use from_anthropic::{request_from_openai, response_to_openai, stream_anthropic_to_openai};
 
 use bytes::Bytes;
 use futures::{Stream, StreamExt};
