@@ -1,5 +1,5 @@
 //! Copies each ticket session's token use onto its ticket, which keeps it
-//! after the sessions are deleted.
+//! after the sessions are deleted, and onto a finished ticket's summary.
 use super::*;
 use crate::token_usage::{self, TicketSessionUsage, UsageInput, UsageRole, UsageTotal};
 
@@ -80,8 +80,16 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(ix) = apply_usage(&mut self.workflow.tickets, session_id, review_of, usage) {
-            if let Err(e) = self.workflow.tickets[ix].save() {
+            let ticket = &self.workflow.tickets[ix];
+            if let Err(e) = ticket.save() {
                 tracing::warn!("Cannot save ticket token use: {e:#}");
+            }
+            // A finished ticket's summary shows its final count.
+            if ticket.stage == Stage::Done
+                && let Some(session) = self.ticket_session(ticket, cx)
+            {
+                let usage = ticket.usage.clone();
+                session.update(cx, |s, cx| s.update_ticket_summary(&usage, cx));
             }
             cx.notify();
         }

@@ -514,4 +514,6 @@ fn elapsed_time_reads_at_a_glance() {
     assert_eq!(f(59), "59s");
     assert_eq!(f(61), "1m 01s");
     assert_eq!(f(3725), "1h 02m");
+    assert_eq!(f(86399), "23h 59m");
+    assert_eq!(f(2 * 86400 + 3 * 3600 + 59), "2d 03h");
 }

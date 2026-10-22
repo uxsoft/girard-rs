@@ -14,14 +14,18 @@ pub(super) struct TurnProgress {
     reported: u64,
     /// Characters streamed since the last report.
     pending_chars: usize,
+    /// Where the turn's time goes.
+    pub(super) clock: TurnClock,
 }
 
 impl TurnProgress {
     fn new() -> Self {
+        let started = Instant::now();
         Self {
-            started: Instant::now(),
+            started,
             reported: 0,
             pending_chars: 0,
+            clock: TurnClock::new(started),
         }
     }
 
@@ -32,6 +36,63 @@ impl TurnProgress {
     fn tokens(&self) -> u64 {
         self.reported + self.estimate()
     }
+}
+
+/// What a turn's time is spent on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Phase {
+    Model,
+    Tool,
+    Waiting,
+}
+
+/// Splits a turn's wall-clock time between the model, tools and the user.
+pub(super) struct TurnClock {
+    phase: Phase,
+    since: Instant,
+    /// Milliseconds by phase: model, tool, waiting.
+    ms: [u64; 3],
+}
+
+impl TurnClock {
+    fn new(now: Instant) -> Self {
+        Self {
+            phase: Phase::Model,
+            since: now,
+            ms: [0; 3],
+        }
+    }
+
+    /// Counts the time since the last switch towards the phase it ran in.
+    pub(super) fn switch(&mut self, phase: Phase, now: Instant) {
+        if phase == self.phase {
+            return;
+        }
+        self.close(now);
+        self.phase = phase;
+    }
+
+    fn close(&mut self, now: Instant) {
+        let elapsed = now.saturating_duration_since(self.since).as_millis() as u64;
+        self.ms[self.phase as usize] += elapsed;
+        self.since = now;
+    }
+
+    /// The turn's time so far.
+    pub(super) fn finish(&mut self, now: Instant) -> TurnTiming {
+        self.close(now);
+        TurnTiming {
+            llm_ms: self.ms[Phase::Model as usize],
+            tool_ms: self.ms[Phase::Tool as usize],
+            waiting_ms: self.ms[Phase::Waiting as usize],
+        }
+    }
+}
+
+/// Tools that run a subagent, whose own model and tool calls are counted
+/// in their place.
+pub(super) fn runs_subagent(name: &str) -> bool {
+    matches!(name, "Task" | "Agent")
 }
 
 /// What the agent is doing right now.
@@ -95,6 +156,32 @@ impl Session {
         self.busy = false;
         self.progress = None;
         self._clock = None;
+        self.open_tools.clear();
+    }
+
+    /// Moves the turn clock to what the agent does now.
+    pub(super) fn clock_turn(&mut self) {
+        if self.progress.is_none() {
+            return;
+        }
+        let phase = if self.has_pending() {
+            Phase::Waiting
+        } else if !self.open_tools.is_empty() {
+            Phase::Tool
+        } else {
+            Phase::Model
+        };
+        if let Some(p) = &mut self.progress {
+            p.clock.switch(phase, Instant::now());
+        }
+    }
+
+    /// The running turn's time split, ending its clock.
+    pub(super) fn finish_turn_clock(&mut self) -> Option<TurnTiming> {
+        self.clock_turn();
+        self.progress
+            .as_mut()
+            .map(|p| p.clock.finish(Instant::now()))
     }
 
     /// Counts streamed characters towards the token estimate.
@@ -181,6 +268,26 @@ pub(crate) fn tool_parts(name: &str) -> (Option<&str>, &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn turn_clock_splits_time_by_phase() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut clock = TurnClock::new(start);
+        clock.switch(Phase::Tool, at(100));
+        clock.switch(Phase::Tool, at(150));
+        clock.switch(Phase::Waiting, at(400));
+        clock.switch(Phase::Tool, at(1400));
+        clock.switch(Phase::Model, at(1500));
+        assert_eq!(
+            clock.finish(at(1700)),
+            TurnTiming {
+                llm_ms: 300,
+                tool_ms: 400,
+                waiting_ms: 1000,
+            }
+        );
+    }
 
     #[::core::prelude::v1::test]
     fn tool_labels_drop_mcp_prefixes() {
