@@ -146,6 +146,11 @@ pub type Iter<'a> =
 pub struct Transcript {
     items: Vec<Arc<ChatItem>>,
     unloaded: Option<Arc<TranscriptDigest>>,
+    /// The session file an unloaded transcript is read back from.
+    source: Option<Arc<std::path::Path>>,
+    /// Reading it back failed: it shows empty and is never written, which
+    /// would replace the conversation on disk.
+    failed: bool,
     /// Counts changes, so derived state can tell it is stale.
     rev: u64,
     flags: OnceLock<DigestFlags>,
@@ -178,8 +183,67 @@ impl Transcript {
         }
     }
 
+    /// A transcript known by its digest, its items kept in session file
+    /// `source`.
+    pub fn unloaded_from(digest: TranscriptDigest, source: &std::path::Path) -> Self {
+        Self {
+            source: Some(source.into()),
+            ..Self::unloaded(digest)
+        }
+    }
+
     pub fn is_loaded(&self) -> bool {
         self.unloaded.is_none()
+    }
+
+    /// The items, read from the session file for a peek if they aren't
+    /// loaded (empty if that fails).
+    pub fn peek(&self) -> std::borrow::Cow<'_, Transcript> {
+        match (&self.unloaded, &self.source) {
+            (Some(_), Some(source)) => {
+                std::borrow::Cow::Owned(crate::store::read_transcript(source).unwrap_or_default())
+            }
+            (Some(_), None) => std::borrow::Cow::Owned(Transcript::default()),
+            (None, _) => std::borrow::Cow::Borrowed(self),
+        }
+    }
+
+    /// Takes `loaded`'s items, read back elsewhere.
+    pub fn replace_with(&mut self, loaded: Transcript) {
+        let rev = self.rev + 1;
+        *self = Self { rev, ..loaded };
+    }
+
+    /// Reading the items back failed.
+    pub fn is_failed(&self) -> bool {
+        self.failed
+    }
+
+    /// Reads the items back from the session file; `true` if they weren't
+    /// loaded. On failure the transcript is left empty and never written.
+    pub fn load(&mut self) -> anyhow::Result<bool> {
+        if self.is_loaded() {
+            return Ok(false);
+        }
+        let read = match &self.source {
+            Some(source) => crate::store::read_transcript(source),
+            None => Err(anyhow::anyhow!("the transcript has no file to read")),
+        };
+        let rev = self.rev + 1;
+        match read {
+            Ok(items) => {
+                *self = Self { rev, ..items };
+                Ok(true)
+            }
+            Err(err) => {
+                *self = Self {
+                    rev,
+                    failed: true,
+                    ..Self::default()
+                };
+                Err(err)
+            }
+        }
     }
 
     /// The digest of an unloaded transcript.
@@ -239,9 +303,12 @@ impl Transcript {
 
     // MARK: Changing
 
-    /// Marks the items changed; every change goes through here.
+    /// Marks the items changed; every change goes through here. Items not
+    /// loaded are read back first, so a change never replaces them.
     fn changed(&mut self) -> &mut Vec<Arc<ChatItem>> {
-        assert!(self.is_loaded(), "changed an unloaded transcript");
+        if let Err(err) = self.load() {
+            tracing::error!("Can't read the conversation back: {err:#}");
+        }
         self.rev += 1;
         self.flags = OnceLock::new();
         &mut self.items
@@ -392,7 +459,7 @@ impl<'a> IntoIterator for &'a Transcript {
 
 impl Serialize for Transcript {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !self.is_loaded() {
+        if !self.is_loaded() || self.failed {
             // Writing it would replace the conversation on disk with nothing.
             return Err(serde::ser::Error::custom("the transcript isn't loaded"));
         }

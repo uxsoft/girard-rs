@@ -15,6 +15,7 @@ pub enum SetupAction {
 impl Session {
     /// Adds a running setup's card; returns its row.
     pub fn begin_worktree_setup(&mut self, command: String, cx: &mut Context<Self>) -> usize {
+        self.ensure_transcript(cx);
         let ix = self.push(ChatItem::WorktreeSetup {
             status: SetupStatus::Running,
             command,
@@ -70,6 +71,7 @@ impl Session {
 
     /// Marks the last setup card skipped, once the user went on without it.
     pub fn skip_worktree_setup(&mut self, cx: &mut Context<Self>) {
+        self.ensure_transcript(cx);
         if let Some(ix) = self.last_setup_item()
             && let Some(ChatItem::WorktreeSetup { status, .. }) = self.record.items.get_mut(ix)
             && *status == SetupStatus::Failed
@@ -97,6 +99,11 @@ impl Session {
 
 /// Marks a setup card left running when Wisp closed as failed.
 pub fn interrupt_worktree_setup(record: &mut SessionRecord) -> bool {
+    // Only a ticket whose setup ran has the card; read it back to find it.
+    if let Err(err) = record.items.load() {
+        tracing::warn!("Can't read conversation {}: {err:#}", record.id);
+        return false;
+    }
     let running: Vec<usize> = record
         .items
         .iter()

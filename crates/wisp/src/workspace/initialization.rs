@@ -11,7 +11,8 @@ pub(super) fn restore() -> Restored {
     let _span = crate::perf::span("restore");
     let mut settings = store::load_settings();
     let mut projects = store::load_projects();
-    let (mut records, load_stats) = store::load_sessions_measured();
+    let (mut records, load_stats) =
+        store::load_sessions_measured(store::Load::Only(settings.active_session.as_deref()));
     let migrated = assistants::migrate_legacy(&mut settings, &mut records);
     for &ix in &migrated.sessions {
         if let Err(err) = store::save_session(&records[ix]) {

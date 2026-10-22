@@ -710,9 +710,148 @@ fn session_path(id: &str) -> PathBuf {
     sessions_dir().join(format!("{id}.json"))
 }
 
+/// Writes `record` to `path` (compact: long transcripts are large) and its
+/// meta file beside it. A record whose transcript isn't loaded keeps the
+/// items on disk and changes only what precedes them.
 fn write_session(path: &Path, record: &SessionRecord) -> Result<()> {
-    write_atomic(path, &serde_json::to_vec_pretty(record)?)
+    let digest = match record.items.digest() {
+        None => {
+            write_atomic(path, &serde_json::to_vec(record)?)
+                .with_context(|| format!("saving {}", path.display()))?;
+            crate::transcript::TranscriptDigest::of(&record.items, record.approved_plan_item)
+        }
+        Some(digest) => {
+            write_header(path, record)?;
+            digest.clone()
+        }
+    };
+    write_meta(path, record, digest)
+}
+
+/// Rewrites the session file at `path` with `record`'s fields, keeping its
+/// items as they are.
+fn write_header(path: &Path, record: &SessionRecord) -> Result<()> {
+    #[derive(Deserialize)]
+    struct StoredItems<'a> {
+        #[serde(borrow, default)]
+        items: Option<&'a serde_json::value::RawValue>,
+    }
+    let stored = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let items = serde_json::from_slice::<StoredItems>(&stored)
+        .with_context(|| format!("reading {}", path.display()))?
+        .items
+        .map_or("[]", |raw| raw.get());
+    let header = SessionRecord {
+        items: Default::default(),
+        ..record.clone()
+    };
+    let mut bytes = serde_json::to_vec(&header)?;
+    // `items` is the last field, so the stored items go where its `[]` is.
+    const EMPTY_TAIL: &[u8] = b"\"items\":[]}";
+    anyhow::ensure!(
+        bytes.ends_with(EMPTY_TAIL),
+        "the session header doesn't end with its items"
+    );
+    bytes.truncate(bytes.len() - 3);
+    bytes.extend_from_slice(items.as_bytes());
+    bytes.push(b'}');
+    write_atomic(path, &bytes).with_context(|| format!("saving {}", path.display()))
+}
+
+/// What loading a session needs without parsing its transcript: the
+/// session's fields and a digest of its items, valid while the session
+/// file is as `stamp` says.
+#[derive(Serialize, Deserialize)]
+struct SessionMeta {
+    version: u32,
+    stamp: FileStamp,
+    record: SessionRecord,
+    digest: crate::transcript::TranscriptDigest,
+}
+
+const META_VERSION: u32 = 1;
+
+/// Identifies a version of a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct FileStamp {
+    len: u64,
+    modified_ns: u128,
+    inode: u64,
+}
+
+impl FileStamp {
+    fn of(path: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        let inode = std::os::unix::fs::MetadataExt::ino(&meta);
+        #[cfg(not(unix))]
+        let inode = 0;
+        Some(Self {
+            len: meta.len(),
+            modified_ns: meta
+                .modified()
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_nanos(),
+            inode,
+        })
+    }
+}
+
+/// Session `<id>.json`'s meta file: `meta/<id>.json` beside it, a folder
+/// older versions of Wisp don't read sessions from.
+fn meta_path(session: &Path) -> PathBuf {
+    let name = session.file_name().unwrap_or_default();
+    session.with_file_name("meta").join(name)
+}
+
+fn write_meta(
+    session: &Path,
+    record: &SessionRecord,
+    digest: crate::transcript::TranscriptDigest,
+) -> Result<()> {
+    let stamp = FileStamp::of(session).context("the session file is gone")?;
+    let meta = SessionMeta {
+        version: META_VERSION,
+        stamp,
+        record: SessionRecord {
+            items: Default::default(),
+            ..record.clone()
+        },
+        digest,
+    };
+    let path = meta_path(session);
+    write_atomic(&path, &serde_json::to_vec(&meta)?)
         .with_context(|| format!("saving {}", path.display()))
+}
+
+/// Session `path`'s meta file, if it describes the file as it is.
+fn read_meta(path: &Path) -> Option<SessionMeta> {
+    let meta: SessionMeta = read_json(&meta_path(path))?;
+    (meta.version == META_VERSION && Some(meta.stamp) == FileStamp::of(path)).then_some(meta)
+}
+
+/// Session `path`'s transcript, read again after it was let go.
+pub fn read_transcript(path: &Path) -> Result<crate::transcript::Transcript> {
+    #[derive(Deserialize)]
+    struct StoredItems {
+        #[serde(default)]
+        items: crate::transcript::Transcript,
+    }
+    flush_session_saves();
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let mut items = serde_json::from_slice::<StoredItems>(&bytes)
+        .with_context(|| format!("reading {}", path.display()))?
+        .items;
+    // As when the session was loaded: these can no longer be answered.
+    items.cancel_pending();
+    Ok(items)
+}
+
+/// Where session `id` is saved.
+pub fn session_file(id: &str) -> PathBuf {
+    session_path(id)
 }
 
 /// Saves `record` on the session writer thread: a long transcript takes a
@@ -743,6 +882,12 @@ pub fn delete_session(id: &str) -> Result<()> {
 
 enum WriteOp {
     Save(PathBuf, Box<SessionRecord>),
+    /// A meta file for the session file at the path, computed as it loaded.
+    Meta(
+        PathBuf,
+        Box<SessionRecord>,
+        Box<crate::transcript::TranscriptDigest>,
+    ),
     Delete(PathBuf, std::sync::mpsc::Sender<Result<()>>),
     Flush(std::sync::mpsc::Sender<()>),
 }
@@ -785,7 +930,17 @@ fn run_write_batch(batch: Vec<WriteOp>) {
                     tracing::warn!("{err:#}");
                 }
             }
+            WriteOp::Meta(path, record, digest) => {
+                // A later save writes its own.
+                let replaced = batch[ix + 1..]
+                    .iter()
+                    .any(|later| matches!(later, WriteOp::Save(p, _) if p == path));
+                if !replaced && let Err(err) = write_meta(path, record, (**digest).clone()) {
+                    tracing::warn!("{err:#}");
+                }
+            }
             WriteOp::Delete(path, done) => {
+                std::fs::remove_file(meta_path(path)).ok();
                 let result = match std::fs::remove_file(path) {
                     Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.into()),
                     _ => Ok(()),
@@ -813,13 +968,29 @@ pub fn copilot_tally(since: DateTime<Utc>) -> providers::api_cost::Tally {
         if path.extension().is_none_or(|x| x != "json") {
             continue;
         }
-        // Only the turn footers count; the rest of each transcript is skipped
-        // rather than built.
-        let Some(record) = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<TallyRecord>(&bytes).ok())
-        else {
-            continue;
+        // Only the turn footers count: a current meta file has them, or the
+        // rest of the transcript is skipped rather than built.
+        let record = match read_meta(&path) {
+            Some(meta) => TallyRecord {
+                harness: meta.record.setup.harness,
+                provider: meta.record.setup.provider,
+                model: meta.record.setup.model,
+                items: meta
+                    .digest
+                    .results
+                    .iter()
+                    .map(|item| TallyItem(TallyTurn::of(item)))
+                    .collect(),
+            },
+            None => {
+                let Some(record) = std::fs::read(&path)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<TallyRecord>(&bytes).ok())
+                else {
+                    continue;
+                };
+                record
+            }
         };
         if record.provider != providers::COPILOT_ID || record.harness != HarnessKind::CopilotCli {
             continue;
@@ -877,6 +1048,28 @@ struct TallyTurn {
     model: Option<String>,
 }
 
+impl TallyTurn {
+    fn of(item: &ChatItem) -> Option<Self> {
+        match item {
+            ChatItem::Result {
+                input_tokens,
+                output_tokens,
+                cached_tokens,
+                at,
+                model,
+                ..
+            } => Some(Self {
+                input_tokens: *input_tokens,
+                output_tokens: *output_tokens,
+                cached_tokens: *cached_tokens,
+                at: *at,
+                model: model.clone(),
+            }),
+            _ => None,
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for TallyItem {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::{IgnoredAny, MapAccess, Visitor};
@@ -906,34 +1099,57 @@ impl<'de> Deserialize<'de> for TallyItem {
     }
 }
 
+/// Every session, transcripts loaded.
 pub fn load_sessions() -> Vec<SessionRecord> {
-    load_sessions_measured().0
+    load_sessions_measured(Load::Everything).0
+}
+
+/// Which transcripts [`load_sessions_measured`] loads.
+#[derive(Clone, Copy, Debug)]
+pub enum Load<'a> {
+    Everything,
+    /// Only this session's; the others are known by their meta files.
+    Only(Option<&'a str>),
 }
 
 /// What [`load_sessions_measured`] read.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LoadStats {
     pub sessions: usize,
-    /// Bytes of session files read.
+    /// Bytes of session and meta files read.
     pub bytes: u64,
     /// Transcripts parsed in full.
     pub full_parses: usize,
+    /// Sessions known by their meta files.
+    pub meta_hits: usize,
 }
 
 impl std::fmt::Display for LoadStats {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         write!(
             f,
-            "sessions={} bytes={} full_parses={}",
-            self.sessions, self.bytes, self.full_parses
+            "sessions={} bytes={} full_parses={} meta_hits={}",
+            self.sessions, self.bytes, self.full_parses, self.meta_hits
         )
     }
 }
 
-pub fn load_sessions_measured() -> (Vec<SessionRecord>, LoadStats) {
+/// One session file as loaded.
+struct Loaded {
+    record: SessionRecord,
+    bytes: u64,
+    from_meta: bool,
+}
+
+/// Loads every session, newest first. A transcript [`Load`] leaves out is
+/// replaced by its digest, from the session's meta file while that matches
+/// the session file, or else parsed (and the meta file written for next
+/// time).
+pub fn load_sessions_measured(load: Load) -> (Vec<SessionRecord>, LoadStats) {
     let _span = crate::perf::span("load_sessions");
     flush_session_saves();
-    let Ok(entries) = std::fs::read_dir(sessions_dir()) else {
+    let dir = sessions_dir();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
         return Default::default();
     };
     let paths: Vec<PathBuf> = entries
@@ -941,39 +1157,94 @@ pub fn load_sessions_measured() -> (Vec<SessionRecord>, LoadStats) {
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "json"))
         .collect();
+    remove_orphan_metas(&dir, &paths);
+    let load_one = |path: &PathBuf| -> Option<Loaded> {
+        let id = path.file_stem()?.to_str()?;
+        let keep = match load {
+            Load::Everything => true,
+            Load::Only(keep) => keep == Some(id),
+        };
+        if !keep && let Some(meta) = read_meta(path) {
+            let mut record = meta.record;
+            record.items =
+                crate::transcript::Transcript::unloaded_from(meta.digest.after_restart(), path);
+            return Some(Loaded {
+                record,
+                bytes: std::fs::metadata(meta_path(path)).map_or(0, |m| m.len()),
+                from_meta: true,
+            });
+        }
+        let stamp = FileStamp::of(path);
+        let mut record = load_session_file(path)?;
+        let digest =
+            crate::transcript::TranscriptDigest::of(&record.items, record.approved_plan_item);
+        // Only if the file didn't change while it was read.
+        if stamp.is_some() && stamp == FileStamp::of(path) && read_meta(path).is_none() {
+            let header = SessionRecord {
+                items: Default::default(),
+                ..record.clone()
+            };
+            session_writer().send(WriteOp::Meta(
+                path.clone(),
+                Box::new(header),
+                Box::new(digest.clone()),
+            ));
+        }
+        if !keep {
+            record.items = crate::transcript::Transcript::unloaded_from(digest, path);
+        }
+        Some(Loaded {
+            record,
+            bytes: stamp.map_or(0, |s| s.len),
+            from_meta: false,
+        })
+    };
     // Long transcripts take a while to parse; spread the files over the cores.
     let threads = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .min(paths.len().max(1));
     let chunk = paths.len().div_ceil(threads).max(1);
-    let mut out: Vec<SessionRecord> = std::thread::scope(|scope| {
+    let loaded: Vec<Loaded> = std::thread::scope(|scope| {
         let workers: Vec<_> = paths
             .chunks(chunk)
-            .map(|chunk| {
-                scope.spawn(move || {
-                    chunk
-                        .iter()
-                        .filter_map(|p| load_session_file(p))
-                        .collect::<Vec<_>>()
-                })
-            })
+            .map(|chunk| scope.spawn(|| chunk.iter().filter_map(load_one).collect::<Vec<_>>()))
             .collect();
         workers
             .into_iter()
             .flat_map(|worker| worker.join().unwrap_or_default())
             .collect()
     });
-    out.sort_by_key(|r| std::cmp::Reverse(r.updated_at));
-    let stats = LoadStats {
-        sessions: out.len(),
-        bytes: paths
-            .iter()
-            .filter_map(|p| std::fs::metadata(p).ok())
-            .map(|m| m.len())
-            .sum(),
-        full_parses: out.len(),
+    let mut stats = LoadStats {
+        sessions: loaded.len(),
+        ..Default::default()
     };
+    let mut out: Vec<SessionRecord> = loaded
+        .into_iter()
+        .map(|l| {
+            stats.bytes += l.bytes;
+            if l.from_meta {
+                stats.meta_hits += 1;
+            } else {
+                stats.full_parses += 1;
+            }
+            l.record
+        })
+        .collect();
+    out.sort_by_key(|r| std::cmp::Reverse(r.updated_at));
     (out, stats)
+}
+
+/// Removes meta files whose session is gone.
+fn remove_orphan_metas(dir: &Path, sessions: &[PathBuf]) {
+    let Ok(metas) = std::fs::read_dir(dir.join("meta")) else {
+        return;
+    };
+    for meta in metas.flatten() {
+        let name = meta.file_name();
+        if !sessions.iter().any(|s| s.file_name() == Some(&name)) {
+            std::fs::remove_file(meta.path()).ok();
+        }
+    }
 }
 
 fn load_session_file(path: &Path) -> Option<SessionRecord> {
@@ -1535,6 +1806,9 @@ mod tests {
         let count = &tally.0["gpt-x"];
         assert_eq!((count.input, count.output, count.cache_read), (60, 7, 40));
         assert_eq!(tally.0["gpt-y"].input, 10);
+        // From the meta files above; the same from the transcripts.
+        std::fs::remove_dir_all(sessions_dir().join("meta")).unwrap();
+        assert_eq!(copilot_tally(since), tally);
     }
 
     #[test]
@@ -1591,5 +1865,150 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    fn items_bytes(id: &str) -> Vec<u8> {
+        #[derive(Deserialize)]
+        struct Stored<'a> {
+            #[serde(borrow)]
+            items: &'a serde_json::value::RawValue,
+        }
+        let bytes = std::fs::read(session_path(id)).unwrap();
+        serde_json::from_slice::<Stored>(&bytes)
+            .unwrap()
+            .items
+            .get()
+            .as_bytes()
+            .to_vec()
+    }
+
+    fn talk() -> Vec<ChatItem> {
+        vec![
+            ChatItem::User {
+                text: "Plan it".into(),
+                presentation: None,
+                attachments: Vec::new(),
+            },
+            ChatItem::Assistant {
+                text: "Here it is.".into(),
+                presentation: None,
+            },
+            ChatItem::Question {
+                request_id: "q".into(),
+                input: Value::Null,
+                answers: Vec::new(),
+                decision: Decision::Pending,
+            },
+        ]
+    }
+
+    #[test]
+    fn sessions_load_from_meta_files_without_their_transcripts() {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = TestDataDir::new(temp.path().to_path_buf());
+        let mut kept = session("/p", None);
+        kept.items = crate::transcript::Transcript::from(talk());
+        let mut other = kept.clone();
+        other.id = uuid::Uuid::new_v4().to_string();
+        save_session(&kept).unwrap();
+        save_session(&other).unwrap();
+        assert!(
+            sessions_dir()
+                .join("meta")
+                .join(format!("{}.json", kept.id))
+                .is_file()
+        );
+
+        let (records, stats) = load_sessions_measured(Load::Only(Some(&kept.id)));
+        assert_eq!(records.len(), 2, "meta files aren't sessions");
+        assert_eq!((stats.full_parses, stats.meta_hits), (1, 1));
+        let loaded = records.iter().find(|r| r.id == kept.id).unwrap();
+        assert!(loaded.items.is_loaded());
+        let unloaded = records.iter().find(|r| r.id == other.id).unwrap();
+        assert!(!unloaded.items.is_loaded());
+        assert_eq!(unloaded.items.item_count(), 3);
+        // The question can't be answered after a restart, as when loaded.
+        assert_eq!(unloaded.items.flags(), loaded.items.flags());
+        assert!(!unloaded.items.flags().pending_question);
+        assert!(unloaded.items.flags().last_turn_question_open);
+        assert_eq!(unloaded.items.last_request(), Some("Plan it"));
+        assert!(unloaded.started());
+    }
+
+    #[test]
+    fn header_only_saves_keep_the_stored_transcript() {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = TestDataDir::new(temp.path().to_path_buf());
+        let mut record = session("/p", None);
+        record.items = crate::transcript::Transcript::from(talk());
+        save_session(&record).unwrap();
+        let before = items_bytes(&record.id);
+
+        let (mut records, _) = load_sessions_measured(Load::Only(None));
+        let mut unloaded = records.pop().unwrap();
+        assert!(!unloaded.items.is_loaded());
+        unloaded.title = "Renamed".into();
+        save_session(&unloaded).unwrap();
+        assert_eq!(items_bytes(&record.id), before);
+
+        let (records, stats) = load_sessions_measured(Load::Only(None));
+        assert_eq!(stats.meta_hits, 1, "the save rewrote the meta file too");
+        assert_eq!(records[0].title, "Renamed");
+        let full = load_sessions();
+        assert_eq!(full[0].title, "Renamed");
+        assert_eq!(full[0].items.len(), 3);
+        assert_eq!(read_transcript(&session_path(&record.id)).unwrap().len(), 3);
+
+        // Without its file, a header-only save writes nothing rather than
+        // an empty transcript.
+        std::fs::remove_file(session_path(&record.id)).unwrap();
+        assert!(save_session(&unloaded).is_err());
+        assert!(!session_path(&record.id).exists());
+    }
+
+    #[test]
+    fn changed_session_files_are_read_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = TestDataDir::new(temp.path().to_path_buf());
+        let mut record = session("/p", None);
+        record.items = crate::transcript::Transcript::from(talk());
+        save_session(&record).unwrap();
+        // Another version of Wisp writes the file, leaving the meta file.
+        record.items.push(ChatItem::User {
+            text: "Newer".into(),
+            presentation: None,
+            attachments: Vec::new(),
+        });
+        write_atomic(
+            &session_path(&record.id),
+            &serde_json::to_vec_pretty(&record).unwrap(),
+        )
+        .unwrap();
+        let (records, stats) = load_sessions_measured(Load::Only(None));
+        assert_eq!((stats.full_parses, stats.meta_hits), (1, 0));
+        assert_eq!(records[0].items.item_count(), 4);
+        assert_eq!(records[0].items.last_request(), Some("Newer"));
+        flush_session_saves();
+        let (_, stats) = load_sessions_measured(Load::Only(None));
+        assert_eq!(stats.meta_hits, 1, "the meta file was written again");
+    }
+
+    #[test]
+    fn deleting_a_session_deletes_its_meta_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = TestDataDir::new(temp.path().to_path_buf());
+        let record = session("/p", None);
+        save_session(&record).unwrap();
+        let meta = sessions_dir()
+            .join("meta")
+            .join(format!("{}.json", record.id));
+        assert!(meta.is_file());
+        delete_session(&record.id).unwrap();
+        assert!(!meta.exists());
+        // One left behind by a file removed otherwise goes on the next load.
+        save_session(&record).unwrap();
+        std::fs::remove_file(session_path(&record.id)).unwrap();
+        load_sessions();
+        assert!(!meta.exists());
     }
 }

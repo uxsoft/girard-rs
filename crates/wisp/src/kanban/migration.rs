@@ -10,6 +10,10 @@ pub fn migrate(
     if !projects.iter().any(|p| p.orchestrator_session_id.is_none()) {
         return Ok(());
     }
+    // The backup and the tickets made from conversations need the items.
+    for record in records.iter_mut() {
+        record.items.load()?;
+    }
     let backup = store::data_dir().join("backups/pre-kanban.json");
     if !backup.exists() {
         store::write_atomic(

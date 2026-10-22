@@ -140,9 +140,11 @@ pub enum Counter {
     HarnessEvents,
     EventBatches,
     SessionSave,
+    TranscriptLoad,
+    TranscriptUnload,
 }
 
-pub const COUNTERS: usize = 11;
+pub const COUNTERS: usize = 13;
 
 const NAMES: [&str; COUNTERS] = [
     "workspace_renders",
@@ -156,6 +158,8 @@ const NAMES: [&str; COUNTERS] = [
     "events",
     "event_batches",
     "saves",
+    "transcript_loads",
+    "transcript_unloads",
 ];
 
 static COUNTS: [AtomicU64; COUNTERS] = [const { AtomicU64::new(0) }; COUNTERS];
@@ -336,7 +340,7 @@ mod tests {
         counts.0[Counter::SessionRender as usize] = 3;
         counts.0[Counter::SessionSave as usize] = 1;
         assert_eq!(counts.to_string(), "session_renders=3 saves=1");
-        assert_eq!(NAMES.len(), Counter::SessionSave as usize + 1);
+        assert_eq!(NAMES.len(), Counter::TranscriptUnload as usize + 1);
     }
 
     #[test]

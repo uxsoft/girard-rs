@@ -204,6 +204,8 @@ pub struct Workspace {
     composer_placeholder: String,
     /// The send button's ring while the agent works, a view of its own.
     busy_ring: Entity<crate::send_button::BusyRing>,
+    /// The session whose conversation was shown last.
+    shown_session: Option<EntityId>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -310,6 +312,11 @@ impl Workspace {
             .or(sessions.first())
             .filter(|_| settings.active_board.is_none())
             .cloned();
+        // Startup read only the active session's transcript (or none).
+        if let Some(active) = &active {
+            active.update(cx, |s, cx| s.ensure_transcript(cx));
+        }
+        Self::start_unloading(cx);
 
         for kind in HarnessKind::ALL {
             if harnesses::binary(kind).is_none() {
@@ -411,10 +418,59 @@ impl Workspace {
             pending_mcp: HashMap::new(),
             composer_placeholder: COMPOSER_HINT.into(),
             busy_ring: cx.new(|_| crate::send_button::BusyRing),
+            shown_session: None,
             _subscriptions: subs,
         };
         crate::perf::mark("workspace_new");
         this
+    }
+
+    /// When another conversation shows, the last one drops what showing
+    /// it built, and the new one is read back if it was let go.
+    fn follow_shown_session(&mut self, cx: &mut Context<Self>) {
+        let shown = self.active.as_ref().map(Entity::entity_id);
+        if shown == self.shown_session {
+            return;
+        }
+        if let Some(previous) = self
+            .shown_session
+            .and_then(|id| self.sessions.iter().find(|s| s.entity_id() == id).cloned())
+        {
+            previous.update(cx, |s, cx| s.release_view_state(cx));
+        }
+        if let Some(active) = self.active.clone() {
+            active.update(cx, |s, cx| s.request_transcript(cx));
+        }
+        self.shown_session = shown;
+    }
+
+    /// Lets go of transcripts not shown for a while; see
+    /// the session's `UNLOAD_IDLE`.
+    fn start_unloading(cx: &mut Context<Self>) {
+        const CHECK: std::time::Duration = std::time::Duration::from_secs(60);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(CHECK).await;
+                let unloaded = this.update(cx, |this, cx| {
+                    let now = cx.background_executor().now();
+                    let active = this.active.as_ref().map(Entity::entity_id);
+                    for session in this.sessions.clone() {
+                        if Some(session.entity_id()) == active {
+                            continue;
+                        }
+                        session.update(cx, |s, cx| {
+                            if s.can_unload(now) {
+                                s.unload_transcript(cx);
+                            }
+                        });
+                    }
+                });
+                if unloaded.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     fn watch_session(
@@ -624,6 +680,7 @@ impl Render for Workspace {
         crate::perf::count(crate::perf::Counter::WorkspaceRender);
         static FIRST_RENDER: std::sync::Once = std::sync::Once::new();
         FIRST_RENDER.call_once(|| crate::perf::mark("first_render"));
+        self.follow_shown_session(cx);
         self.sync_composer_draft(window, cx);
         self.sync_composer_placeholder(window, cx);
         // Only what the workspace notifies for changes these; redraws for

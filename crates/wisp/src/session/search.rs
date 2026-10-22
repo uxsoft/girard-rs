@@ -344,6 +344,7 @@ impl Session {
 
     /// Searches the transcript for `query`, selecting the newest match.
     pub fn set_search(&mut self, query: &str, case_sensitive: bool, cx: &mut Context<Self>) {
+        self.ensure_transcript(cx);
         let auto_expanded = match self.search.take() {
             Some(search) => {
                 self.clear_highlights(search.found.keys(), cx);

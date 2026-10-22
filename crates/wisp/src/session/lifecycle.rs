@@ -7,6 +7,7 @@ impl Session {
     /// Starts the harness if it isn't running. Starting is local (no model
     /// request) and reports the session's slash commands.
     pub fn ensure_started(&mut self, spawn: &SpawnContext, cx: &mut Context<Self>) -> Result<()> {
+        self.ensure_transcript(cx);
         anyhow::ensure!(
             !self.read_only(),
             "This session is locked by its ticket workflow"
@@ -77,12 +78,14 @@ impl Session {
 
     /// Adds an informational line to the transcript.
     pub fn info(&mut self, text: String, cx: &mut Context<Self>) {
+        self.ensure_transcript(cx);
         self.notice(NoticeKind::Info, text);
         self.changed(cx);
         self.save();
     }
 
     pub(super) fn start(&mut self, spawn: &SpawnContext, cx: &mut Context<Self>) -> Result<()> {
+        self.ensure_transcript(cx);
         if !self.record.cwd.is_dir() {
             anyhow::bail!("folder {} does not exist", self.record.cwd.display());
         }
@@ -182,6 +185,7 @@ impl Session {
     /// Starts a turn without a harness, for benches.
     #[cfg(test)]
     pub(crate) fn bench_begin_turn(&mut self, cx: &mut Context<Self>) {
+        self.ensure_transcript(cx);
         self.start_busy(cx);
         self.turn_start = Some(self.record.items.len());
         self.changed(cx);
