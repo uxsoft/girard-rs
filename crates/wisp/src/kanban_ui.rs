@@ -44,22 +44,8 @@ struct ActivitySignals {
 
 impl ActivitySignals {
     fn from_session(session: Option<&Session>) -> Self {
-        use store::{ChatItem, Decision};
         Self {
-            pending_action: session.is_some_and(|s| {
-                s.record.items.iter().any(|item| {
-                    matches!(
-                        item,
-                        ChatItem::Question {
-                            decision: Decision::Pending,
-                            ..
-                        } | ChatItem::Permission {
-                            decision: Decision::Pending,
-                            ..
-                        }
-                    )
-                })
-            }),
+            pending_action: session.is_some_and(Session::has_pending_action),
             busy: session.is_some_and(|s| s.is_busy()),
             error: session.is_some_and(|s| s.error().is_some()),
             needs_input: session.is_some_and(|s| s.status() == Status::NeedsInput),

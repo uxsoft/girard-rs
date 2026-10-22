@@ -55,6 +55,7 @@ mod store;
 mod ticket_dialog;
 mod todos;
 mod token_usage;
+mod transcript;
 mod usage_panel;
 mod wakeups;
 mod wisp_tools;

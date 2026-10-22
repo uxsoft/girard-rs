@@ -49,9 +49,12 @@ const ASSISTANT_HANDOFF_CHARS: usize = 40_000;
 /// The chat's messages as text, for a harness conversation that can't resume
 /// the earlier one. With `max_chars`, only the newest whole messages that fit
 /// (or the end of the newest one, if it alone is longer).
-fn previous_conversation(items: &[store::ChatItem], max_chars: Option<usize>) -> String {
+fn previous_conversation<'a>(
+    items: impl IntoIterator<Item = &'a store::ChatItem>,
+    max_chars: Option<usize>,
+) -> String {
     let messages: Vec<String> = items
-        .iter()
+        .into_iter()
         .filter_map(|i| match i {
             store::ChatItem::User {
                 text, attachments, ..

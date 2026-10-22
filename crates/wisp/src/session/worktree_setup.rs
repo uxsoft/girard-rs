@@ -97,15 +97,26 @@ impl Session {
 
 /// Marks a setup card left running when Wisp closed as failed.
 pub fn interrupt_worktree_setup(record: &mut SessionRecord) -> bool {
-    let mut changed = false;
-    for item in &mut record.items {
-        if let ChatItem::WorktreeSetup { status, output, .. } = item
-            && *status == SetupStatus::Running
-        {
+    let running: Vec<usize> = record
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| {
+            matches!(
+                item,
+                ChatItem::WorktreeSetup {
+                    status: SetupStatus::Running,
+                    ..
+                }
+            )
+        })
+        .map(|(ix, _)| ix)
+        .collect();
+    for &ix in &running {
+        if let Some(ChatItem::WorktreeSetup { status, output, .. }) = record.items.get_mut(ix) {
             *status = SetupStatus::Failed;
             output.push_str("\nWisp closed while setup was running.\n");
-            changed = true;
         }
     }
-    changed
+    !running.is_empty()
 }

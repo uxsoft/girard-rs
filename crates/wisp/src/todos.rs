@@ -2,11 +2,12 @@
 //! `TodoWrite` (which Codex and Copilot CLI plans are mapped onto) replaces
 //! the list, and its newer `TaskCreate` / `TaskUpdate` edit it item by item.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::store::ChatItem;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TodoStatus {
     Pending,
     InProgress,
@@ -24,7 +25,7 @@ impl TodoStatus {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Todo {
     /// `TaskCreate`'s id, which `TaskUpdate` names.
     id: Option<String>,
@@ -36,7 +37,7 @@ pub struct Todo {
 
 /// The latest task list of the main agent (subagents' are left out), or
 /// `None` when it never made one.
-pub fn todos(items: &[ChatItem]) -> Option<Vec<Todo>> {
+pub fn todos<'a>(items: impl IntoIterator<Item = &'a ChatItem>) -> Option<Vec<Todo>> {
     let mut list: Option<Vec<Todo>> = None;
     for item in items {
         let ChatItem::Tool {

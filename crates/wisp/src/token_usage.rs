@@ -158,7 +158,8 @@ impl UsageInput {
             conversations.push((record.setup.harness, id.clone()));
         }
         let mut time = TimeTotal::default();
-        for item in &record.items {
+        // Turn footers, which a transcript not loaded keeps in its digest.
+        for item in record.items.results() {
             if let ChatItem::Result {
                 duration_ms,
                 timing,
@@ -170,7 +171,7 @@ impl UsageInput {
         }
         let turns = record
             .items
-            .iter()
+            .results()
             .filter_map(|item| match item {
                 ChatItem::Result {
                     is_error,
@@ -503,7 +504,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        r.items = items;
+        r.items = crate::transcript::Transcript::from(items);
         r
     }
 
