@@ -660,4 +660,60 @@ mod tests {
         assert_eq!(json["m"]["output"], 2);
         assert_eq!(serde_json::from_value::<Tally>(json).unwrap(), tally);
     }
+
+    /// Token counting over a long Claude Code transcript, once and again
+    /// after the conversation grew; see scripts/perf-compare.sh.
+    #[test]
+    #[ignore = "perf bench; run via scripts/perf-compare.sh"]
+    fn perf_bench_token_tally() {
+        use std::io::Write as _;
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("projects").join("-repo");
+        std::fs::create_dir_all(&project).unwrap();
+        let filler = "x".repeat(1500);
+        let mut line = 0u64;
+        let mut write = |file: &mut std::fs::File, n: usize| {
+            for _ in 0..n {
+                line += 1;
+                let entry = if line.is_multiple_of(3) {
+                    serde_json::json!({"type": "assistant", "requestId": format!("req_{line}"),
+                        "timestamp": "2026-10-01T10:00:00Z",
+                        "message": {"id": format!("msg_{line}"), "model": "claude-opus-5-5",
+                            "content": [{"type": "text", "text": filler}],
+                            "usage": {"input_tokens": 10, "output_tokens": 20,
+                                "cache_read_input_tokens": 30, "cache_creation_input_tokens": 5}}})
+                } else {
+                    serde_json::json!({"type": "user", "timestamp": "2026-10-01T10:00:00Z",
+                        "message": {"role": "user", "content": [{"type": "tool_result", "content": filler}]}})
+                };
+                writeln!(file, "{entry}").unwrap();
+            }
+        };
+        let mut first = Vec::new();
+        let mut again = Vec::new();
+        // A conversation of its own per round, so the first scan is one.
+        for round in 0..5 {
+            let id = format!("conv{round}");
+            let mut file = std::fs::File::create(project.join(format!("{id}.jsonl"))).unwrap();
+            write(&mut file, 12_000);
+            let start = std::time::Instant::now();
+            let tally = claude_code_conversations_tally_in(dir.path(), &[&id]).unwrap();
+            first.push(start.elapsed().as_secs_f64() * 1000.);
+            write(&mut file, 10);
+            let start = std::time::Instant::now();
+            let grown = claude_code_conversations_tally_in(dir.path(), &[&id]).unwrap();
+            again.push(start.elapsed().as_secs_f64() * 1000.);
+            assert!(grown.tokens().total() > tally.tokens().total());
+        }
+        for (metric, samples) in [("first_scan", &mut first), ("rescan", &mut again)] {
+            samples.sort_by(f64::total_cmp);
+            eprintln!(
+                "PERF scenario=token_tally metric={metric} unit=ms median={:.3} p95={:.3} min={:.3} n={}",
+                samples[samples.len() / 2],
+                samples[samples.len() - 1],
+                samples[0],
+                samples.len()
+            );
+        }
+    }
 }

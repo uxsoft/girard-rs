@@ -358,6 +358,7 @@ impl Session {
     /// workspace redraws only when this changes, not on every streamed token,
     /// clock tick or scroll of the transcript.
     pub fn summary(&self) -> SessionSummary {
+        crate::perf::count(crate::perf::Counter::SessionSummary);
         let r = &self.record;
         SessionSummary {
             status: self.status(),
@@ -763,6 +764,7 @@ impl Session {
 
     /// Syncs the virtual list with the transcript and re-renders.
     fn changed(&mut self, cx: &mut Context<Self>) {
+        crate::perf::count(crate::perf::Counter::SessionChanged);
         self.clock_turn();
         let plan_ui = self.plan_ui_state();
         if plan_ui != self.plan_ui {
@@ -844,6 +846,8 @@ impl Session {
         if self.deletion_detached {
             return;
         }
+        crate::perf::count(crate::perf::Counter::SessionSave);
+        let _span = crate::perf::span("session_save_clone");
         // Written on the session writer thread; a long transcript takes too
         // long to serialize here.
         store::save_session_in_background(self.record.clone());

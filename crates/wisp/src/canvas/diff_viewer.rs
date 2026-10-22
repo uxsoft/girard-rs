@@ -463,6 +463,7 @@ impl DiffViewer {
 
 impl Render for DiffViewer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::perf::count(crate::perf::Counter::CanvasRender);
         self.drawn = Some(Instant::now());
         // A light or dark switch changes the highlight colors.
         if self

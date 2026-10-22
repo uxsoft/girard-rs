@@ -118,7 +118,7 @@ impl Session {
             .map(|(key, server)| (key, server.name.clone()))
             .collect();
         let process_effort = (req.effort.clone(), req.default_effort.clone());
-        let (process, mut events) = {
+        let (process, events) = {
             let _guard = runtime::rt().enter();
             spawn.harness.spawn(req)?
         };
@@ -132,14 +132,46 @@ impl Session {
         self.mcp_reported.clear();
         self.mcp_oauth = mcp_oauth;
         self.stderr_tail.clear();
-        self._events = Some(cx.spawn(async move |this, cx| {
+        self._events = Some(Self::spawn_event_loop(events, cx));
+        Ok(())
+    }
+
+    /// Hands the harness's events to [`Self::handle_event`] as they arrive.
+    pub(super) fn spawn_event_loop(
+        mut events: agent_core::EventStream,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn(async move |this, cx| {
             while let Some(event) = events.next().await {
-                if this.update(cx, |s, cx| s.handle_event(event, cx)).is_err() {
+                crate::perf::count(crate::perf::Counter::HarnessEvents);
+                crate::perf::count(crate::perf::Counter::EventBatches);
+                let handled = this.update(cx, |s, cx| {
+                    let _span = crate::perf::span("handle_events");
+                    s.handle_event(event, cx)
+                });
+                if handled.is_err() {
                     break;
                 }
             }
-        }));
-        Ok(())
+        })
+    }
+
+    /// Feeds `events` to the session as a harness process would.
+    #[cfg(test)]
+    pub(crate) fn bench_attach_events(
+        &mut self,
+        events: agent_core::EventStream,
+        cx: &mut Context<Self>,
+    ) {
+        self._events = Some(Self::spawn_event_loop(events, cx));
+    }
+
+    /// Starts a turn without a harness, for benches.
+    #[cfg(test)]
+    pub(crate) fn bench_begin_turn(&mut self, cx: &mut Context<Self>) {
+        self.start_busy(cx);
+        self.turn_start = Some(self.record.items.len());
+        self.changed(cx);
     }
 
     pub fn interrupt(&mut self) {

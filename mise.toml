@@ -22,6 +22,9 @@ run = "scripts/gen-icons.sh"
 [tasks.install-linux]
 description = "Install Wisp for this user with its desktop entry and icon (Linux)"
 run = "scripts/install-linux.sh"
+[tasks.perf]
+description = "Bench this tree against a commit: mise run perf <base-ref> [head-ref] (see docs/performance.md)"
+run = "scripts/perf-compare.sh"
 [tasks.fake-upstream]
 description = "Offline fake Anthropic API on :8765 for UI development"
 run = "python3 scripts/fake_anthropic.py 8765"
