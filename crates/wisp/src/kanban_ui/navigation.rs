@@ -100,13 +100,22 @@ impl Workspace {
                     .effort
                     .clone()
                     .filter(|e| caps.as_ref().is_some_and(|c| c.supports(e)));
-                return AgentSetup {
+                let mut setup = AgentSetup {
+                    agent: None,
                     effort,
                     harness: last.harness,
                     provider,
                     model,
                     mode,
                 };
+                // The last ticket's agent, while it still exists.
+                if let Some(id) = &last.agent
+                    && let Some(hub) = crate::agents::try_hub(cx)
+                    && let Some(config) = hub.read(cx).config(id)
+                {
+                    crate::agents::apply(id, config, &mut setup, false).ok();
+                }
+                return setup;
             }
         }
         let mut defaults = self.defaults(cx);

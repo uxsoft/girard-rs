@@ -41,6 +41,7 @@ fn effort_ui_preview() {
                         let mut record = store::SessionRecord::new(
                             &project,
                             store::AgentSetup {
+                                agent: None,
                                 harness: HarnessKind::Codex,
                                 provider: providers::CHATGPT_ID.into(),
                                 model: Some("effort-model".into()),
@@ -148,6 +149,7 @@ fn effort_ui_preview() {
                         "Configure model effort".into(),
                         "Plan and implement this ticket.".into(),
                         store::AgentSetup {
+                            agent: None,
                             harness: HarnessKind::Codex,
                             provider: providers::CHATGPT_ID.into(),
                             model: Some("effort-model".into()),
@@ -581,6 +583,292 @@ fn wisp_tools_ui_preview() {
             assert!(wisp_tools::enabled("intercom", cx));
         })
         .unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/agents-ui-test"]
+fn agents_ui_preview() {
+    use crate::{agents, settings_dialog::SettingsDialog, skills, store};
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/agents-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    skills::save("release-notes", "Write release notes", "Do it").unwrap();
+    skills::save("triage", "Triage issues", "Do it").unwrap();
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect x="6" y="6" width="52" height="52" rx="14" fill="#2f6fde"/><circle cx="32" cy="32" r="12" fill="#fff"/></svg>"##;
+    let config = agents::AgentConfig {
+        name: "Code Reviewer".into(),
+        harness: agent_core::HarnessKind::Codex,
+        provider: "chatgpt".into(),
+        model: "gpt-5".into(),
+        effort: Some("high".into()),
+        wisp_tools: Some(["list_sessions".to_string(), "browser".to_string()].into()),
+        mcp_servers: None,
+        skills: Some(["triage".to_string()].into()),
+    };
+    let icon = agents::Icon::from_bytes(svg.as_bytes().to_vec()).unwrap();
+    let id = agents::create(config, Some(icon)).unwrap();
+    let plain = agents::AgentConfig {
+        name: "Planner".into(),
+        harness: agent_core::HarnessKind::ClaudeCode,
+        provider: "claude".into(),
+        model: "opus".into(),
+        effort: None,
+        wisp_tools: None,
+        mcp_servers: None,
+        skills: None,
+    };
+    agents::create(plain, None).unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            crate::wisp_tools::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(900.), px(900.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            let dialog = workspace.update(cx, |w, cx| {
+                cx.new(|cx| SettingsDialog::new(w.hub.clone(), w.mcp.clone(), window, cx))
+            });
+            dialog.update(cx, |s, _| s.preview_agents());
+            window.open_dialog(cx, move |d, _, _| {
+                d.title("Settings").w(px(720.)).child(dialog.clone())
+            });
+        })
+        .unwrap();
+        let shoot = |cx: &mut HeadlessAppContext, name: &str| {
+            for _ in 0..4 {
+                cx.advance_clock(Duration::from_millis(250));
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        };
+        shoot(&mut cx, "agents");
+        let edit = gpui_kit::SharedString::from(format!("agent-edit-{id}"));
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(edit.clone(), cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        shoot(&mut cx, "agent-form");
+        cx.update_window(handle.into(), |_, window, cx| {
+            // Wheel over a control inside the scrolling settings content.
+            window.scroll(
+                "agent-all-tools",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-2000.))),
+                cx,
+            );
+            window.render_frame(cx);
+        })
+        .unwrap();
+        shoot(&mut cx, "agent-form-bottom");
+        cx.update_window(handle.into(), |_, window, cx| {
+            // Turning skills back to "All" and saving clears that list.
+            window.click("agent-all-skills", cx);
+            window.render_frame(cx);
+            window.click("agent-save", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let saved = agents::load().into_iter().find(|a| a.id == id).unwrap();
+        let saved = saved.config.unwrap();
+        assert_eq!(saved.skills, None);
+        assert_eq!(saved.name, "Code Reviewer");
+        assert!(saved.wisp_tools.as_ref().unwrap().contains("list_sessions"));
+        // Restore the fixture for the next appearance.
+        let mut restored = saved.clone();
+        restored.skills = Some(["triage".to_string()].into());
+        agents::update(&id, restored, agents::IconChange::Keep).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/agents-ui-test"]
+fn agent_composer_preview() {
+    use crate::{agents, session::Session, store};
+    use agent_core::HarnessKind;
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/agents-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Agents preview".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect x="6" y="6" width="52" height="52" rx="14" fill="#2f6fde"/><circle cx="32" cy="32" r="12" fill="#fff"/></svg>"##;
+    let reviewer = agents::create(
+        agents::AgentConfig {
+            name: "Code Reviewer".into(),
+            harness: HarnessKind::Codex,
+            provider: providers::CHATGPT_ID.into(),
+            model: "effort-model".into(),
+            effort: Some("high".into()),
+            wisp_tools: Some(["list_sessions".to_string()].into()),
+            mcp_servers: Some(Default::default()),
+            skills: None,
+        },
+        Some(agents::Icon::from_bytes(svg.as_bytes().to_vec()).unwrap()),
+    )
+    .unwrap();
+    agents::create(
+        agents::AgentConfig {
+            name: "Planner".into(),
+            harness: HarnessKind::ClaudeCode,
+            provider: "claude".into(),
+            model: "opus".into(),
+            effort: None,
+            wisp_tools: None,
+            mcp_servers: None,
+            skills: None,
+        },
+        None,
+    )
+    .unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(1240.), px(700.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                view.update(cx, |w, cx| {
+                    w.hub.update(cx, |h, _| h.seed_effort_preview());
+                    let mut record = store::SessionRecord::new(
+                        &project,
+                        store::AgentSetup {
+                            agent: None,
+                            harness: HarnessKind::Codex,
+                            provider: providers::CHATGPT_ID.into(),
+                            model: Some("basic-model".into()),
+                            mode: "auto".into(),
+                            effort: None,
+                        },
+                    );
+                    record.title = "Review the parser".into();
+                    let session = cx.new(|cx| Session::new(record, cx));
+                    w._subscriptions
+                        .extend(Workspace::watch_session(&session, window, cx));
+                    w.sessions.push(session.clone());
+                    w.active = Some(session);
+                    w.settings.active_board = None;
+                    cx.notify();
+                });
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        let shoot = |cx: &mut HeadlessAppContext, name: &str| {
+            for _ in 0..20 {
+                cx.advance_clock(Duration::from_millis(250));
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        };
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("agent-picker").label(), Some("No agent"));
+            // The icon survives the start-up migrations.
+            let icon = agents::hub(cx)
+                .read(cx)
+                .get(&reviewer)
+                .unwrap()
+                .icon
+                .clone();
+            assert!(icon.is_some_and(|p| p.is_file()));
+            window.click("agent-picker", cx);
+        })
+        .unwrap();
+        shoot(&mut cx, "composer-agent-menu");
+        cx.update_window(handle.into(), |_, window, cx| {
+            // "No agent", then the agents by name.
+            window.within("popup-menu").click(1usize, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            workspace.update(cx, |w, cx| {
+                let setup = w.active.as_ref().unwrap().read(cx).record.setup.clone();
+                assert_eq!(setup.agent.as_deref(), Some(reviewer.as_str()));
+                assert_eq!(setup.model.as_deref(), Some("effort-model"));
+                assert_eq!(setup.effort.as_deref(), Some("high"));
+            });
+            window.render_frame(cx);
+            assert_eq!(window.find("agent-picker").label(), Some("Code Reviewer"));
+            // The agent locks the model: its menu doesn't open.
+            window.click("model-picker", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("popup-menu").is_none());
+        })
+        .unwrap();
+        shoot(&mut cx, "composer-agent");
+        // A deleted agent stops the session from starting until another is picked.
+        cx.update_window(handle.into(), |_, _, cx| {
+            agents::change(cx, || agents::delete(&reviewer)).unwrap();
+            workspace.update(cx, |w, cx| {
+                let session = w.active.clone().unwrap();
+                let error = w.spawn_context(&session, cx).err().unwrap();
+                assert!(error.contains("no longer exists"), "{error}");
+                w.apply_agent(None, cx);
+                let error = w.spawn_context(&session, cx).err();
+                assert!(!error.is_some_and(|e| e.contains("agent")));
+            });
+        })
+        .unwrap();
+        // Restore the fixture for the next appearance.
+        let restored = agents::create(
+            agents::AgentConfig {
+                name: "Code Reviewer".into(),
+                harness: HarnessKind::Codex,
+                provider: providers::CHATGPT_ID.into(),
+                model: "effort-model".into(),
+                effort: Some("high".into()),
+                wisp_tools: Some(["list_sessions".to_string()].into()),
+                mcp_servers: Some(Default::default()),
+                skills: None,
+            },
+            Some(agents::Icon::from_bytes(svg.as_bytes().to_vec()).unwrap()),
+        )
+        .unwrap();
+        assert_eq!(restored, reviewer);
+        // The next appearance starts without this run's session.
+        store::flush_session_saves();
+        std::fs::remove_dir_all(store::data_dir().join("sessions")).ok();
     }
 }
 

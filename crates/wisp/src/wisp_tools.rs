@@ -62,8 +62,17 @@ pub fn enabled(id: &str, cx: &App) -> bool {
 }
 
 /// Whether any tool of `scope` is on, so its sessions get the server.
+#[cfg(test)]
 pub fn any_enabled(scope: Scope, cx: &App) -> bool {
-    !enabled_tools(&disabled(cx), scope).is_empty()
+    any_enabled_for(scope, None, cx)
+}
+
+/// Whether any tool of `scope` is on and allowed by an agent's `allowed`
+/// list (`None` for no agent).
+pub fn any_enabled_for(scope: Scope, allowed: Option<&BTreeSet<String>>, cx: &App) -> bool {
+    enabled_tools(&disabled(cx), scope)
+        .into_iter()
+        .any(|tool| crate::local_server::agent_allows(allowed, tool))
 }
 
 pub fn set_enabled(id: &str, on: bool, window: &mut Window, cx: &mut App) {

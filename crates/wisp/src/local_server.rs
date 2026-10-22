@@ -30,9 +30,12 @@ mod mcp;
 mod mcp_tools;
 mod tools;
 pub use mcp_tools::{McpCall, McpChange};
-pub use tools::{BROWSER_GROUP, SEARCH_GROUP, TOOL_GROUPS};
+pub use tools::{BROWSER_GROUP, SEARCH_GROUP, TOOL_GROUPS, ToolGroup};
 #[cfg(test)]
-use {mcp::handle_rpc, tools::instructions};
+use {
+    mcp::{handle_rpc, handle_session_rpc},
+    tools::instructions,
+};
 
 /// The MCP server's name, as agents see it in tool names.
 pub const SERVER_NAME: &str = "wisp";
@@ -84,6 +87,22 @@ pub fn enabled_tools(disabled: &BTreeSet<String>, scope: Scope) -> Vec<&'static 
 
 fn enabled_now(disabled: &DisabledTools, scope: Scope) -> Vec<&'static str> {
     enabled_tools(&disabled.read().unwrap_or_else(|e| e.into_inner()), scope)
+}
+
+/// The tools each session's agent allows, by session id: tool names, and
+/// ids of groups without tools of their own. Sessions without an entry may
+/// use every tool turned on in settings.
+pub type SessionTools = Arc<RwLock<HashMap<String, BTreeSet<String>>>>;
+
+/// Whether an agent's `allowed` list (`None` for no agent) lets `tool` (a
+/// tool name, or a group id) through.
+pub fn agent_allows(allowed: Option<&BTreeSet<String>>, tool: &str) -> bool {
+    allowed.is_none_or(|allowed| {
+        allowed.contains(tool)
+            || TOOL_GROUPS
+                .iter()
+                .any(|g| g.has(tool) && allowed.contains(g.id))
+    })
 }
 
 /// Whether sessions get the browser tools: the group is on and Node.js's
@@ -172,6 +191,7 @@ pub struct LocalServer {
     secret: String,
     browser: Arc<OnceLock<BrowserSender>>,
     cdp_tokens: CdpTokens,
+    session_tools: SessionTools,
     _task: tokio::task::JoinHandle<()>,
 }
 
@@ -184,12 +204,14 @@ impl LocalServer {
         let secret = format!("zp-{}", uuid::Uuid::new_v4().simple());
         let browser = Arc::new(OnceLock::new());
         let cdp_tokens = CdpTokens::default();
+        let session_tools = SessionTools::default();
         let app = router(
             secret.clone(),
             tx,
             disabled,
             browser.clone(),
             cdp_tokens.clone(),
+            session_tools.clone(),
         )
         .merge(crate::mcp_oauth::proxy().router());
         crate::mcp_oauth::proxy().start(format!("http://{addr}"), secret.clone());
@@ -208,8 +230,26 @@ impl LocalServer {
             secret,
             browser,
             cdp_tokens,
+            session_tools,
             _task: task,
         })
+    }
+
+    /// Limits session `session_id` to the Wisp tools its agent allows;
+    /// `None` lifts the limit.
+    pub fn set_session_tools(&self, session_id: &str, allowed: Option<BTreeSet<String>>) {
+        let mut map = self
+            .session_tools
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        match allowed {
+            Some(allowed) => {
+                map.insert(session_id.to_string(), allowed);
+            }
+            None => {
+                map.remove(session_id);
+            }
+        }
     }
 
     /// Where agents' browser tools ask for the canvas browser.
@@ -279,6 +319,7 @@ struct AppState {
     disabled: DisabledTools,
     browser: Arc<OnceLock<BrowserSender>>,
     cdp_tokens: CdpTokens,
+    session_tools: SessionTools,
 }
 
 fn router(
@@ -287,6 +328,7 @@ fn router(
     disabled: DisabledTools,
     browser: Arc<OnceLock<BrowserSender>>,
     cdp_tokens: CdpTokens,
+    session_tools: SessionTools,
 ) -> Router {
     Router::new()
         .route(
@@ -308,6 +350,7 @@ fn router(
             disabled,
             browser,
             cdp_tokens,
+            session_tools,
         }))
 }
 

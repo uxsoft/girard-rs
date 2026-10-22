@@ -297,6 +297,11 @@ pub struct AgentSetup {
     /// `PermissionMode` names, which the Claude harness still accepts).
     #[serde(default)]
     pub mode: String,
+    /// The folder name of the agent preset (see [`crate::agents`]) that sets
+    /// the harness, model and effort and limits the tools, MCP servers and
+    /// skills.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 impl SessionRecord {
@@ -1390,6 +1395,7 @@ mod tests {
     fn sessions_keep_their_setup_fields_on_disk() {
         let mut record = session("/project", None);
         record.setup = AgentSetup {
+            agent: None,
             harness: HarnessKind::Codex,
             provider: "chatgpt".into(),
             model: Some("gpt-5".into()),
@@ -1522,6 +1528,7 @@ mod tests {
         let legacy: Settings = serde_json::from_str(r#"{"last_model":null}"#).unwrap();
         assert_eq!(legacy.last_ticket, None);
         let prefs = AgentSetup {
+            agent: None,
             harness: HarnessKind::ClaudeCode,
             provider: "claude".into(),
             model: Some("opus".into()),

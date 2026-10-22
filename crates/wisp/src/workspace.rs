@@ -276,6 +276,12 @@ impl Workspace {
             ),
         ];
 
+        let agent_hub = crate::agents::hub(cx);
+        subs.push(cx.subscribe(
+            &agent_hub,
+            |this, _, event: &crate::agents::AgentsChanged, cx| this.sync_agents(&event.ids, cx),
+        ));
+        subs.push(cx.observe(&agent_hub, |_, _, cx| cx.notify()));
         subs.push(Self::start_wakeups(&wakeup_store, window, cx));
         subs.push(cx.observe(&automation_store, |_, _, cx| cx.notify()));
         Self::start_usage_checks(cx);

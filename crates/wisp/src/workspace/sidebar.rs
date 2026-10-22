@@ -1193,6 +1193,15 @@ impl Workspace {
         let title = s.record.title.clone();
         let age = ago(s.record.updated_at);
         let key = session.entity_id().as_u64();
+        // The session's agent preset, shown in place of the harness logo.
+        let agent = s.record.setup.agent.as_deref().and_then(|id| {
+            let hub = crate::agents::try_hub(cx)?;
+            let agent = hub.read(cx).get(id)?;
+            Some((
+                SharedString::from(format!("Agent: {}", agent.name())),
+                agent.icon.clone(),
+            ))
+        });
         let group = SharedString::from(format!("session-{key}"));
         h_flex()
             .id(group.clone())
@@ -1220,15 +1229,26 @@ impl Workspace {
                     .justify_center()
                     .child(indicator),
             )
-            .child(
-                if s.record.project_orchestrator {
-                    Icon::new(Lucide::House)
-                } else {
-                    harness_icon(s.record.setup.harness)
-                }
-                .size(px(design::ROW_ICON))
-                .flex_shrink_0(),
-            )
+            .child(if s.record.project_orchestrator {
+                Icon::new(Lucide::House)
+                    .size(px(design::ROW_ICON))
+                    .flex_shrink_0()
+                    .into_any_element()
+            } else if let Some((name, icon)) = agent {
+                div()
+                    .id(SharedString::from(format!("session-agent-{key}")))
+                    .flex_shrink_0()
+                    .child(crate::agent_picker::agent_icon(icon, px(design::ROW_ICON)))
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(name.clone()).build(window, cx)
+                    })
+                    .into_any_element()
+            } else {
+                harness_icon(s.record.setup.harness)
+                    .size(px(design::ROW_ICON))
+                    .flex_shrink_0()
+                    .into_any_element()
+            })
             .child(
                 div()
                     .flex_1()
