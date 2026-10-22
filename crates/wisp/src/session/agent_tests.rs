@@ -1839,3 +1839,112 @@ fn finished_tickets_end_with_one_summary_that_follows_usage(cx: &mut TestAppCont
         ));
     });
 }
+
+#[gpui_kit::test]
+fn batched_events_end_as_events_handled_one_by_one(cx: &mut TestAppContext) {
+    use agent_core::{ContentBlock, PermissionRequest, ToolResult};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let script = || {
+        let mut events = vec![Event::MessageStart {
+            parent_tool_use_id: None,
+        }];
+        for ix in 0..6 {
+            events.push(Event::ThinkingDelta {
+                parent_tool_use_id: None,
+                text: format!("think {ix} "),
+            });
+            events.push(Event::TextDelta {
+                parent_tool_use_id: None,
+                text: format!("word {ix} "),
+            });
+            events.push(Event::TextDelta {
+                parent_tool_use_id: Some("task".into()),
+                text: "nested".into(),
+            });
+            events.push(Event::Stderr(format!("log {ix}")));
+        }
+        events.extend([
+            Event::OutputTokens {
+                parent_tool_use_id: None,
+                tokens: 40,
+            },
+            Event::Assistant {
+                message_id: Some("m1".into()),
+                parent_tool_use_id: None,
+                content: vec![
+                    ContentBlock::Text("Here is the list.".into()),
+                    ContentBlock::ToolUse {
+                        id: "todo".into(),
+                        name: "TodoWrite".into(),
+                        input: serde_json::json!({"todos": [
+                            {"content": "Build", "status": "in_progress", "activeForm": "Building"}
+                        ]}),
+                    },
+                ],
+            },
+            Event::ToolResults {
+                parent_tool_use_id: None,
+                results: vec![ToolResult {
+                    tool_use_id: "todo".into(),
+                    content: "ok".into(),
+                    images: Vec::new(),
+                    is_error: false,
+                }],
+            },
+            Event::MessageStart {
+                parent_tool_use_id: None,
+            },
+            Event::TextDelta {
+                parent_tool_use_id: None,
+                text: "May I run it?".into(),
+            },
+            Event::PermissionRequest(PermissionRequest {
+                request_id: "p1".into(),
+                tool_name: "Bash".into(),
+                tool_use_id: None,
+                input: serde_json::json!({"command": "cargo test"}),
+                decision_reason: None,
+                blocked_path: None,
+                permission_suggestions: serde_json::Value::Null,
+            }),
+            Event::System {
+                subtype: "hook".into(),
+                raw: serde_json::Value::Null,
+            },
+        ]);
+        events
+    };
+    let run = |cx: &mut TestAppContext, batch: usize| {
+        let session =
+            cx.new(|cx| Session::new(SessionRecord::new(&project, AgentSetup::default()), cx));
+        session.update(cx, |s, cx| {
+            s.start_busy(cx);
+            let events = script();
+            if batch == 0 {
+                for event in events {
+                    s.handle_event(event, cx);
+                }
+            } else {
+                let mut events = events.into_iter().peekable();
+                while events.peek().is_some() {
+                    s.handle_events(events.by_ref().take(batch).collect(), cx);
+                }
+            }
+            let mut summary = s.summary();
+            // The only difference: when it was handled.
+            summary.updated_at = Default::default();
+            (
+                serde_json::to_value(&s.record.items).unwrap(),
+                summary,
+                s.scroller.read(cx).item_count(),
+            )
+        })
+    };
+    let one_by_one = run(cx, 0);
+    assert!(one_by_one.1.has_todos());
+    for batch in [1, 3, 7, 256] {
+        assert_eq!(run(cx, batch), one_by_one, "batches of {batch}");
+    }
+}

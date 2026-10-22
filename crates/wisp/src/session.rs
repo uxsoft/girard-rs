@@ -267,6 +267,12 @@ pub struct Session {
     init_model: Option<String>,
     /// When the transcript was last drawn: its spinners turn while it shows.
     pub(crate) last_render: std::time::Instant,
+    /// Events are being handled together: see [`Self::handle_events`].
+    defer_changes: bool,
+    /// A change waits for the events being handled together.
+    change_deferred: bool,
+    /// Counts the event streams the session has had.
+    events_generation: u64,
     /// The hash of the final plan last checked, and whether it was whole.
     final_plan_checked: std::cell::Cell<Option<(u64, bool)>>,
     /// Token use is being counted; `true` inside when it must be counted
@@ -346,6 +352,9 @@ impl Session {
             init_model: None,
             last_render: std::time::Instant::now(),
             final_plan_checked: Default::default(),
+            defer_changes: false,
+            change_deferred: false,
+            events_generation: 0,
             usage_refresh: None,
         };
         session.plan_ui = session.plan_ui_state();
@@ -709,6 +718,7 @@ impl Session {
     /// Syncs the virtual list with the transcript and re-renders.
     fn changed(&mut self, cx: &mut Context<Self>) {
         crate::perf::count(crate::perf::Counter::SessionChanged);
+        self.change_deferred = false;
         self.clock_turn();
         let plan_ui = self.plan_ui_state();
         if plan_ui != self.plan_ui {

@@ -7,6 +7,24 @@ enum StreamKind {
 }
 
 impl Session {
+    /// Handles events that arrived together, syncing the transcript view
+    /// once rather than after each. Stops if the process is replaced, as
+    /// its remaining events no longer apply.
+    pub(super) fn handle_events(&mut self, events: Vec<Event>, cx: &mut Context<Self>) {
+        let generation = self.events_generation;
+        self.defer_changes = true;
+        for event in events {
+            self.handle_event(event, cx);
+            if self.events_generation != generation {
+                break;
+            }
+        }
+        self.defer_changes = false;
+        if self.change_deferred {
+            self.changed(cx);
+        }
+    }
+
     pub(super) fn handle_event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
             Event::ImplementationRequest { text } => {
@@ -102,13 +120,25 @@ impl Session {
                     self.stderr_tail.pop_front();
                 }
                 self.stderr_tail.push_back(line);
+                // Only shown if the process fails.
+                return;
             }
             Event::Exited { code } => {
                 return self.process_exited(code, cx);
             }
-            _ => {}
+            // Sub-agents' streaming and other status messages show nothing.
+            _ => return,
         }
-        self.changed(cx);
+        self.change_soon(cx);
+    }
+
+    /// [`Self::changed`], once the events being handled together are.
+    fn change_soon(&mut self, cx: &mut Context<Self>) {
+        if self.defer_changes {
+            self.change_deferred = true;
+        } else {
+            self.changed(cx);
+        }
     }
 
     fn initialized(

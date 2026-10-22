@@ -132,22 +132,34 @@ impl Session {
         self.mcp_reported.clear();
         self.mcp_oauth = mcp_oauth;
         self.stderr_tail.clear();
+        self.events_generation += 1;
         self._events = Some(Self::spawn_event_loop(events, cx));
         Ok(())
     }
 
-    /// Hands the harness's events to [`Self::handle_event`] as they arrive.
+    /// Hands the harness's events to [`Self::handle_events`]: each that
+    /// arrives, with the others already waiting behind it.
     pub(super) fn spawn_event_loop(
         mut events: agent_core::EventStream,
         cx: &mut Context<Self>,
     ) -> Task<()> {
+        /// Bounds the time one batch holds the UI thread.
+        const MAX_BATCH: usize = 256;
         cx.spawn(async move |this, cx| {
             while let Some(event) = events.next().await {
-                crate::perf::count(crate::perf::Counter::HarnessEvents);
+                let mut batch = vec![event];
+                while batch.len() < MAX_BATCH
+                    && let Ok(event) = events.try_recv()
+                {
+                    batch.push(event);
+                }
+                for _ in &batch {
+                    crate::perf::count(crate::perf::Counter::HarnessEvents);
+                }
                 crate::perf::count(crate::perf::Counter::EventBatches);
                 let handled = this.update(cx, |s, cx| {
                     let _span = crate::perf::span("handle_events");
-                    s.handle_event(event, cx)
+                    s.handle_events(batch, cx)
                 });
                 if handled.is_err() {
                     break;
@@ -163,6 +175,7 @@ impl Session {
         events: agent_core::EventStream,
         cx: &mut Context<Self>,
     ) {
+        self.events_generation += 1;
         self._events = Some(Self::spawn_event_loop(events, cx));
     }
 
