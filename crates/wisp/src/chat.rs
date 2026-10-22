@@ -41,6 +41,7 @@ pub fn transcript(session: &Entity<Session>) -> Div {
 impl Render for Session {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::perf::count(crate::perf::Counter::SessionRender);
+        self.last_render = std::time::Instant::now();
         #[cfg(test)]
         if tests::TRACKED.get() == Some(cx.entity_id()) {
             tests::RENDERS.with(|count| count.set(count.get() + 1));
@@ -939,10 +940,9 @@ fn turn_status_row(sid: &str, indicator: &TurnIndicator, cx: &App) -> AnyElement
             .border_1()
             .border_color(brand.accent)
             .into_any_element(),
-        _ => Spinner::new()
-            .xsmall()
-            .color(brand.accent)
-            .into_any_element(),
+        // Turned by the session's clock, not an animation that would redraw
+        // the transcript every frame.
+        _ => crate::design::stepped_spinner(brand.accent).into_any_element(),
     };
     let stat = |text: String| {
         div()

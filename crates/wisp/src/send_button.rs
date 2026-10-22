@@ -19,14 +19,48 @@ const RING: f32 = design::BUSY_RING;
 
 type Handler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
+/// The ring that ripples out of the send button while the agent works. It
+/// is a view of its own: an animation redraws the view it is in every frame,
+/// and notifies it, which would otherwise be the whole workspace.
+pub struct BusyRing;
+
+impl Render for BusyRing {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let brand = design::brand(cx);
+        let radius = cx.theme().radius;
+        div().size(px(BUTTON)).child(
+            div()
+                .absolute()
+                .rounded(radius + px(2.))
+                .border_2()
+                .border_color(brand.accent)
+                .with_animation(
+                    "busy-ring",
+                    Animation::new(Duration::from_millis(1400))
+                        .repeat()
+                        .with_easing(ease_out_quint()),
+                    |ring, t| {
+                        let d = BUTTON + (RING - BUTTON) * t;
+                        let inset = px((BUTTON - d) / 2.);
+                        ring.size(px(d))
+                            .top(inset)
+                            .left(inset)
+                            .opacity(0.7 * (1. - t))
+                    },
+                ),
+        )
+    }
+}
+
 /// Sends the message, or, while the agent is working, stops it (or queues
-/// the message once one is written). A ring ripples out of the button for as
-/// long as it's busy.
+/// the message once one is written). A [`BusyRing`] ripples out of the button
+/// for as long as it's busy.
 #[derive(IntoElement)]
 pub struct SendButton {
     id: ElementId,
     busy: bool,
     queue: bool,
+    ring: Option<AnyView>,
     on_send: Option<Handler>,
     on_stop: Option<Handler>,
 }
@@ -37,6 +71,7 @@ impl SendButton {
             id: id.into(),
             busy,
             queue: false,
+            ring: None,
             on_send: None,
             on_stop: None,
         }
@@ -45,6 +80,12 @@ impl SendButton {
     /// While busy, offer to queue the message instead of stopping.
     pub fn queue(mut self, queue: bool) -> Self {
         self.queue = queue;
+        self
+    }
+
+    /// The ring shown while busy.
+    pub fn ring(mut self, ring: impl Into<AnyView>) -> Self {
+        self.ring = Some(ring.into());
         self
     }
 
@@ -125,27 +166,13 @@ impl RenderOnce for SendButton {
             .flex()
             .items_center()
             .justify_center()
-            .when(self.busy, |this| {
+            .when_some(self.ring.filter(|_| self.busy), |this, ring| {
                 this.child(
                     div()
                         .absolute()
-                        .rounded(radius + px(2.))
-                        .border_2()
-                        .border_color(brand.accent)
-                        .with_animation(
-                            (self.id, "ring"),
-                            Animation::new(Duration::from_millis(1400))
-                                .repeat()
-                                .with_easing(ease_out_quint()),
-                            |ring, t| {
-                                let d = BUTTON + (RING - BUTTON) * t;
-                                let inset = px((BUTTON - d) / 2.);
-                                ring.size(px(d))
-                                    .top(inset)
-                                    .left(inset)
-                                    .opacity(0.7 * (1. - t))
-                            },
-                        ),
+                        .top_0()
+                        .left_0()
+                        .child(ring.cached(StyleRefinement::default().size(px(BUTTON)))),
                 )
             })
             .child(button)
@@ -154,12 +181,12 @@ impl RenderOnce for SendButton {
 
 #[cfg(test)]
 mod tests {
-    use super::{SendButton, design};
+    use super::{BusyRing, SendButton, design};
     use gpui_kit::component::{button::ButtonVariants as _, h_flex};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Context, IntoElement, Modifiers, ParentElement as _, Render, Styled as _,
-        TestAppContext, Window, px, size,
+        AppContext as _, Context, Entity, IntoElement, Modifiers, ParentElement as _, Render,
+        Styled as _, TestAppContext, Window, px, size,
     };
     use std::cell::Cell;
     use std::rc::Rc;
@@ -167,6 +194,7 @@ mod tests {
     struct Toolbar {
         busy: bool,
         queue: bool,
+        ring: Option<Entity<BusyRing>>,
         sends: Rc<Cell<usize>>,
         stops: Rc<Cell<usize>>,
     }
@@ -175,12 +203,17 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let sends = self.sends.clone();
             let stops = self.stops.clone();
+            let button = SendButton::new("send", self.busy);
+            let button = match self.ring.clone() {
+                Some(ring) => button.ring(ring),
+                None => button,
+            };
             h_flex()
                 .p_4()
                 .gap_1()
                 .child(design::button("picker").ghost().label("Model"))
                 .child(
-                    SendButton::new("send", self.busy)
+                    button
                         .queue(self.queue)
                         .on_send(move |_, _, _| sends.set(sends.get() + 1))
                         .on_stop(move |_, _, _| stops.set(stops.get() + 1)),
@@ -201,6 +234,7 @@ mod tests {
             let view = cx.new(|_| Toolbar {
                 busy: false,
                 queue: false,
+                ring: None,
                 sends: sends.clone(),
                 stops: stops.clone(),
             });
@@ -232,5 +266,49 @@ mod tests {
         }
         assert_eq!(sends.get(), 2, "Send and Queue dispatch the send handler");
         assert_eq!(stops.get(), 1, "Stop dispatches only the interrupt handler");
+    }
+
+    #[gpui_kit::test]
+    fn busy_ring_animates_without_notifying_its_parent(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+        });
+        let mut toolbar = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let ring = cx.new(|_| BusyRing);
+            let view = cx.new(|_| Toolbar {
+                busy: true,
+                queue: false,
+                ring: Some(ring),
+                sends: Rc::new(Cell::new(0)),
+                stops: Rc::new(Cell::new(0)),
+            });
+            toolbar = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let toolbar = toolbar.unwrap();
+        let ring = cx.update(|_, cx| toolbar.read(cx).ring.clone().unwrap());
+        let counts = Rc::new((Cell::new(0), Cell::new(0)));
+        let _subscriptions = cx.update(|_, cx| {
+            let (toolbar_counts, ring_counts) = (counts.clone(), counts.clone());
+            [
+                cx.observe(&toolbar, move |_, _| {
+                    toolbar_counts.0.set(toolbar_counts.0.get() + 1)
+                }),
+                cx.observe(&ring, move |_, _| {
+                    ring_counts.1.set(ring_counts.1.get() + 1)
+                }),
+            ]
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+        for _ in 0..10 {
+            cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            });
+        }
+        assert!(counts.1.get() >= 9, "the ring animates every frame");
+        assert_eq!(counts.0.get(), 0, "its parent isn't notified");
     }
 }

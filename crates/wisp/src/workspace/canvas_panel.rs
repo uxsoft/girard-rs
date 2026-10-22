@@ -627,7 +627,8 @@ impl Workspace {
         }
     }
 
-    /// What the active tab shows.
+    /// What the active tab shows. Tools are cached views: the workspace
+    /// redraws far more often than they change.
     fn canvas_body(
         &mut self,
         tab: &CanvasTab,
@@ -641,7 +642,7 @@ impl Workspace {
                     .entry(tab.id.clone())
                     .or_insert_with(|| cx.new(|cx| MarkdownViewer::new(path.clone(), cx)))
                     .clone();
-                viewer.into_any_element()
+                viewer.cached(tool_style()).into_any_element()
             }
             // Diff tabs saved before they had a checkout show the current one.
             (CanvasTool::Diff, path) => match path.clone().or_else(|| self.canvas_cwd(cx)) {
@@ -650,12 +651,14 @@ impl Workspace {
                     .entry(tab.id.clone())
                     .or_insert_with(|| cx.new(|cx| DiffViewer::new(dir, cx)))
                     .clone()
+                    .cached(tool_style())
                     .into_any_element(),
                 None => canvas::placeholder(CanvasTool::Diff, cx),
             },
             (CanvasTool::Files, path) => match path.clone().or_else(|| self.canvas_cwd(cx)) {
                 Some(dir) => self
                     .file_explorer(&tab.id, dir, window, cx)
+                    .cached(tool_style())
                     .into_any_element(),
                 None => canvas::placeholder(CanvasTool::Files, cx),
             },
@@ -668,7 +671,10 @@ impl Workspace {
             },
             (CanvasTool::Terminal, cwd) => self
                 .terminal_view(&tab.id, cwd.as_deref(), cx)
+                .cached(tool_style())
                 .into_any_element(),
+            // Not cached: the page under the window follows the view's
+            // bounds, which it reports as it paints.
             (CanvasTool::Browser, _) => match self.canvas_scope(cx) {
                 Some(scope) => self
                     .browser_view(&tab.id, &scope, window, cx)
@@ -860,6 +866,11 @@ impl Workspace {
                 .into_any_element(),
         )
     }
+}
+
+/// The cache bounds of a canvas tool: the whole body.
+fn tool_style() -> StyleRefinement {
+    StyleRefinement::default().size_full()
 }
 
 #[cfg(test)]

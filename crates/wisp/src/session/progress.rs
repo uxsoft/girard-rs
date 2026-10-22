@@ -132,10 +132,14 @@ impl Session {
         self.busy = true;
         self.progress.get_or_insert_with(TurnProgress::new);
         if self._clock.is_none() {
-            // Redraw once a second so the elapsed time moves.
+            // Redraw so the elapsed time moves, and while the transcript
+            // shows, often enough to turn its spinners.
             self._clock = Some(cx.spawn(async move |this, cx| {
                 loop {
-                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    let step = this
+                        .read_with(cx, |s, _| s.clock_step())
+                        .unwrap_or(Duration::from_secs(1));
+                    cx.background_executor().timer(step).await;
                     let ticking = this
                         .update(cx, |s, cx| {
                             if s.busy {
@@ -149,6 +153,15 @@ impl Session {
                     }
                 }
             }));
+        }
+    }
+
+    /// How long the busy clock waits between redraws.
+    fn clock_step(&self) -> Duration {
+        if self.last_render.elapsed() < Duration::from_millis(500) {
+            crate::design::SPINNER_STEP
+        } else {
+            Duration::from_secs(1)
         }
     }
 
