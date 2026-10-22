@@ -250,11 +250,11 @@ impl Workspace {
         }
         ctx.agent_context =
             crate::skills::with_context(ctx.agent_context, &crate::skills::context(cx));
-        if r.ticket.is_some() && r.harness_session_id.is_none() && !r.items.is_empty() {
+        if r.ticket.is_some() && r.harness_session_id.is_none() && r.items.item_count() > 0 {
             ctx.agent_context = Some(format!(
                 "{}\nPrevious conversation (historical context):\n{}",
                 ctx.agent_context.unwrap_or_default(),
-                previous_conversation(&r.items, None)
+                previous_conversation(&*r.items.peek(), None)
             ));
         } else if r.assistant_id.is_some() && r.harness_session_id.is_none() && r.started() {
             // A new harness conversation (after a harness switch, or when the
@@ -262,7 +262,7 @@ impl Workspace {
             ctx.agent_context = Some(format!(
                 "{}\nPrevious conversation (historical context):\n{}",
                 ctx.agent_context.unwrap_or_default(),
-                previous_conversation(&r.items, Some(ASSISTANT_HANDOFF_CHARS))
+                previous_conversation(&*r.items.peek(), Some(ASSISTANT_HANDOFF_CHARS))
             ));
         }
         Ok(ctx)

@@ -137,7 +137,7 @@ impl Session {
             self._clock = Some(cx.spawn(async move |this, cx| {
                 loop {
                     let step = this
-                        .read_with(cx, |s, _| s.clock_step())
+                        .read_with(cx, |s, cx| s.clock_step(cx.background_executor().now()))
                         .unwrap_or(Duration::from_secs(1));
                     cx.background_executor().timer(step).await;
                     let ticking = this
@@ -157,8 +157,8 @@ impl Session {
     }
 
     /// How long the busy clock waits between redraws.
-    fn clock_step(&self) -> Duration {
-        if self.last_render.elapsed() < Duration::from_millis(500) {
+    fn clock_step(&self, now: Instant) -> Duration {
+        if now.saturating_duration_since(self.last_render) < Duration::from_millis(500) {
             crate::design::SPINNER_STEP
         } else {
             Duration::from_secs(1)

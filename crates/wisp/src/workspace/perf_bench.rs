@@ -664,3 +664,38 @@ fn perf_bench_save_cost() {
     .map_or(0, |m| m.len());
     report_one(scenario, "file_mb", "MB", size as f64 / (1 << 20) as f64);
 }
+
+/// The Kanban board of a project whose ticket conversations aren't open.
+#[::core::prelude::v1::test]
+#[ignore = "perf bench; run via scripts/perf-compare.sh"]
+fn perf_bench_board() {
+    let scenario = "board";
+    let _data = Data::new();
+    let (mut bench, _) = Bench::open();
+    bench.settle();
+    let workspace = bench.workspace.clone();
+    bench.cx.update(|cx| {
+        workspace.update(cx, |w, cx| {
+            w.settings.active_board = Some(w.projects[0].id.clone());
+            w.active = None;
+            cx.notify();
+        })
+    });
+    bench.settle();
+    perf::take_counts();
+    let mut times = Vec::new();
+    for _ in 0..60 {
+        bench
+            .cx
+            .update(|cx| workspace.update(cx, |_, cx| cx.notify()));
+        times.push(ms(bench.frame()));
+    }
+    let counts = perf::take_counts();
+    report(scenario, "frame_ms", "ms", times);
+    report_one(
+        scenario,
+        "board_renders_per_frame",
+        "count",
+        counts.get(Counter::BoardRender) as f64 / 60.,
+    );
+}

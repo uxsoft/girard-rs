@@ -265,8 +265,13 @@ pub struct Session {
     pub todos: Option<Arc<[Todo]>>,
     /// The model the running process said it uses.
     init_model: Option<String>,
-    /// When the transcript was last drawn: its spinners turn while it shows.
+    /// When the transcript was last drawn, by the executor's clock: its
+    /// spinners turn while it shows, and it is let go after a while hidden.
     pub(crate) last_render: std::time::Instant,
+    /// Reads a large transcript back off the UI thread.
+    loading: Option<Task<()>>,
+    /// The items' revision last saved.
+    saved_rev: std::cell::Cell<u64>,
     /// Events are being handled together: see [`Self::handle_events`].
     defer_changes: bool,
     /// A change waits for the events being handled together.
@@ -284,16 +289,22 @@ impl EventEmitter<SessionEvent> for Session {}
 
 impl Session {
     pub fn new(record: SessionRecord, cx: &mut Context<Self>) -> Self {
-        let count = record.items.len();
-        let tool_index = record
-            .items
-            .iter()
-            .enumerate()
-            .filter_map(|(i, it)| match it {
-                ChatItem::Tool { id, .. } => Some((id.clone(), i)),
-                _ => None,
-            })
-            .collect();
+        // A transcript not loaded has no rows until it is read back.
+        let loaded = record.items.is_loaded();
+        let count = if loaded { record.items.len() } else { 0 };
+        let tool_index = if loaded {
+            record
+                .items
+                .iter()
+                .enumerate()
+                .filter_map(|(i, it)| match it {
+                    ChatItem::Tool { id, .. } => Some((id.clone(), i)),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            HashMap::new()
+        };
         let todos = record.items.todos().map(Arc::from);
         let scroller = cx.new(|cx| MessageScrollerState::new(count, cx));
         // Scroll/jump state also invalidates the cached transcript view.
@@ -350,7 +361,9 @@ impl Session {
             workflow_running: false,
             todos,
             init_model: None,
-            last_render: std::time::Instant::now(),
+            last_render: cx.background_executor().now(),
+            loading: None,
+            saved_rev: Default::default(),
             final_plan_checked: Default::default(),
             defer_changes: false,
             change_deferred: false,
@@ -438,6 +451,7 @@ impl Session {
         usage: BTreeMap<String, crate::token_usage::TicketSessionUsage>,
         cx: &mut Context<Self>,
     ) {
+        self.ensure_transcript(cx);
         self.stop(cx);
         self.record.ticket = Some(TicketPhase::Done);
         self.record.workflow_blocked = true;
@@ -464,6 +478,7 @@ impl Session {
         usage: &BTreeMap<String, crate::token_usage::TicketSessionUsage>,
         cx: &mut Context<Self>,
     ) {
+        self.ensure_transcript(cx);
         let Some(ix) = self
             .record
             .items
@@ -545,6 +560,9 @@ impl Session {
     }
 
     fn current_plan_item(&self) -> Option<usize> {
+        if !self.transcript_loaded() {
+            return None;
+        }
         let plan = crate::plan_text::parse(self.record.final_plan.as_deref()?, false).display;
         let recent = self
             .record
@@ -801,6 +819,7 @@ impl Session {
             return;
         }
         crate::perf::count(crate::perf::Counter::SessionSave);
+        self.saved_rev.set(self.record.items.rev());
         let _span = crate::perf::span("session_save_clone");
         // Written on the session writer thread; a long transcript takes too
         // long to serialize here.
@@ -875,6 +894,7 @@ mod agent_tests;
 mod decisions;
 mod events;
 mod lifecycle;
+mod loading;
 mod progress;
 pub(crate) use progress::tool_parts;
 pub use progress::{Activity, TurnIndicator};

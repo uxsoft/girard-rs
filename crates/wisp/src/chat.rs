@@ -41,10 +41,33 @@ pub fn transcript(session: &Entity<Session>) -> Div {
 impl Render for Session {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::perf::count(crate::perf::Counter::SessionRender);
-        self.last_render = std::time::Instant::now();
         #[cfg(test)]
         if tests::TRACKED.get() == Some(cx.entity_id()) {
             tests::RENDERS.with(|count| count.set(count.get() + 1));
+        }
+        // Read back if it was let go; large ones show this meanwhile.
+        self.request_transcript(cx);
+        if !self.transcript_loaded() {
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("Loading conversation…")
+                .into_any_element();
+        }
+        if self.record.items.is_failed() {
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .text_color(cx.theme().danger)
+                .child("This conversation couldn't be read. Its file is left as it was.")
+                .into_any_element();
         }
         if self.record.items.is_empty() {
             return v_flex()
