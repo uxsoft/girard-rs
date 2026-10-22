@@ -265,6 +265,8 @@ pub struct Session {
     pub todos: Option<Vec<Todo>>,
     /// The model the running process said it uses.
     init_model: Option<String>,
+    /// When the transcript was last drawn: its spinners turn while it shows.
+    pub(crate) last_render: std::time::Instant,
     /// Token use is being counted; `true` inside when it must be counted
     /// again once that finishes.
     usage_refresh: Option<bool>,
@@ -340,6 +342,7 @@ impl Session {
             workflow_running: false,
             todos,
             init_model: None,
+            last_render: std::time::Instant::now(),
             usage_refresh: None,
         };
         session.plan_ui = session.plan_ui_state();

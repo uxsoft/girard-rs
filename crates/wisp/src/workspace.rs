@@ -202,6 +202,8 @@ pub struct Workspace {
     pending_mcp: HashMap<String, peer_mcp::PendingMcp>,
     /// The placeholder last given to the composer.
     composer_placeholder: String,
+    /// The send button's ring while the agent works, a view of its own.
+    busy_ring: Entity<crate::send_button::BusyRing>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -408,6 +410,7 @@ impl Workspace {
             automation_retries: HashMap::new(),
             pending_mcp: HashMap::new(),
             composer_placeholder: COMPOSER_HINT.into(),
+            busy_ring: cx.new(|_| crate::send_button::BusyRing),
             _subscriptions: subs,
         };
         crate::perf::mark("workspace_new");
