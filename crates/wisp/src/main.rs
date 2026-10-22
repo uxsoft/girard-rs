@@ -40,6 +40,7 @@ mod plan_text;
 mod provider_hub;
 mod question_card;
 mod review_card;
+mod rich_copy;
 mod runtime;
 mod search_tool;
 mod send_button;
