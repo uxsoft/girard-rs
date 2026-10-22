@@ -273,7 +273,20 @@ impl Workspace {
             })
             .child(self.canvas_toggle(cx));
 
+        let verbatim = {
+            let session = session.clone();
+            move |cx: &App| session.read(cx).verbatim_text_views()
+        };
         let transcript = div()
+            // Ahead of the focused text view, which would copy plain text.
+            .capture_action({
+                let verbatim = verbatim.clone();
+                move |_: &gpui_kit::base::input::Copy, window, cx| {
+                    if crate::rich_copy::copy_selection(&verbatim(cx), window, cx) {
+                        cx.stop_propagation();
+                    }
+                }
+            })
             .relative()
             .flex_1()
             .min_h_0()
@@ -441,6 +454,13 @@ impl Workspace {
             .flex_1()
             .min_w_0()
             .h_full()
+            // A transcript selection copied with the focus elsewhere, after
+            // inputs have copied theirs.
+            .on_action(move |_: &gpui_kit::base::input::Copy, window, cx| {
+                if !crate::rich_copy::copy_selection(&verbatim(cx), window, cx) {
+                    cx.propagate();
+                }
+            })
             .child(header)
             .child(transcript)
             .child(if session.read(cx).read_only() {

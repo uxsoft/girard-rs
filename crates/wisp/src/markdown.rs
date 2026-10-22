@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use base64::Engine as _;
-use gpui_kit::base::{MarkdownExtensions, TextView, TextViewState};
+use gpui_kit::base::{MarkdownExtensions, SelectionFormat, TextView, TextViewState};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::*;
 
@@ -47,6 +47,8 @@ fn rich_view(view: TextView, cwd: &Path, extensions: MarkdownExtensions) -> Text
     let links = cwd.to_path_buf();
     view.markdown_extensions(extensions)
         .selectable(true)
+        // Copied as Markdown, with HTML beside it (see `crate::rich_copy`).
+        .selection_format(SelectionFormat::Source)
         .image_source(move |url| image_source(url, &images))
         .code_block_actions(|block, _, _| {
             Clipboard::new("copy")
