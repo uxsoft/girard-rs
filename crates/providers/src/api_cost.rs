@@ -120,15 +120,22 @@ pub async fn prices() -> Result<Arc<Prices>> {
         return Ok(prices);
     }
     let cache = CACHE_DIR.get().map(|d| d.join("api-prices.json"));
-    let cached = cache.as_ref().and_then(|path| {
-        let age = std::fs::metadata(path)
-            .ok()?
-            .modified()
-            .ok()?
-            .elapsed()
-            .ok()?;
-        Some((age, std::fs::read(path).ok()?))
-    });
+    // A few MB: read and parsed off the runtime's few workers.
+    let cached = match cache.clone() {
+        Some(path) => tokio::task::spawn_blocking(move || {
+            let age = std::fs::metadata(&path)
+                .ok()?
+                .modified()
+                .ok()?
+                .elapsed()
+                .ok()?;
+            Some((age, std::fs::read(&path).ok()?))
+        })
+        .await
+        .ok()
+        .flatten(),
+        None => None,
+    };
     let bytes = match cached {
         Some((age, bytes)) if age < PRICES_MAX_AGE => bytes,
         stale => match fetch_prices().await {
@@ -147,7 +154,11 @@ pub async fn prices() -> Result<Arc<Prices>> {
             },
         },
     };
-    let prices = Arc::new(Prices::parse(&bytes)?);
+    let prices = Arc::new(
+        tokio::task::spawn_blocking(move || Prices::parse(&bytes))
+            .await
+            .context("Parsing the price list")??,
+    );
     *MEMORY.lock().unwrap_or_else(PoisonError::into_inner) =
         Some((SystemTime::now(), prices.clone()));
     Ok(prices)
@@ -336,12 +347,12 @@ fn claude_code_conversations_tally_in(config_dir: &Path, ids: &[&str]) -> Option
                 continue;
             }
             found = true;
-            claude_file(&main, None, &mut seen, &mut tally);
+            claude_scanned(&main, &mut seen, &mut tally);
             let subagents = std::fs::read_dir(dir.join(id).join("subagents"));
             for entry in subagents.into_iter().flatten().flatten() {
                 let path = entry.path();
                 if path.extension().is_some_and(|e| e == "jsonl") {
-                    claude_file(&path, None, &mut seen, &mut tally);
+                    claude_scanned(&path, &mut seen, &mut tally);
                 }
             }
         }
@@ -361,41 +372,168 @@ fn claude_file(
     tally: &mut Tally,
 ) {
     for v in lines(path) {
-        if v["type"] != "assistant"
-            || since.is_some_and(|since| timestamp(&v).is_none_or(|t| t < since))
+        if since.is_some_and(|since| timestamp(&v).is_none_or(|t| t < since)) {
+            continue;
+        }
+        if let Some((id, model, tokens)) = claude_entry(&v)
+            && seen.insert(id)
         {
-            continue;
+            tally.add(&model, tokens);
         }
-        let m = &v["message"];
-        let (Some(model), Some(u)) = (m["model"].as_str(), m["usage"].as_object()) else {
-            continue;
-        };
-        if model.starts_with('<') {
-            continue;
-        }
-        let id = format!(
-            "{}:{}",
-            m["id"].as_str().unwrap_or_default(),
-            v["requestId"].as_str().unwrap_or_default()
-        );
-        if !seen.insert(id) {
-            continue;
-        }
-        let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or_default();
-        let write_1h = m["usage"]["cache_creation"]["ephemeral_1h_input_tokens"]
-            .as_u64()
-            .unwrap_or_default();
-        tally.add(
-            model,
-            TokenCount {
-                input: n("input_tokens"),
-                output: n("output_tokens"),
-                cache_read: n("cache_read_input_tokens"),
-                cache_write: n("cache_creation_input_tokens").saturating_sub(write_1h),
-                cache_write_1h: write_1h,
-            },
-        );
     }
+}
+
+/// An assistant message of a Claude Code transcript: its id (messages are
+/// logged once per content block), model and tokens.
+fn claude_entry(v: &Value) -> Option<(String, String, TokenCount)> {
+    if v["type"] != "assistant" {
+        return None;
+    }
+    let m = &v["message"];
+    let (Some(model), Some(u)) = (m["model"].as_str(), m["usage"].as_object()) else {
+        return None;
+    };
+    if model.starts_with('<') {
+        return None;
+    }
+    let id = format!(
+        "{}:{}",
+        m["id"].as_str().unwrap_or_default(),
+        v["requestId"].as_str().unwrap_or_default()
+    );
+    let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or_default();
+    let write_1h = m["usage"]["cache_creation"]["ephemeral_1h_input_tokens"]
+        .as_u64()
+        .unwrap_or_default();
+    Some((
+        id,
+        model.to_string(),
+        TokenCount {
+            input: n("input_tokens"),
+            output: n("output_tokens"),
+            cache_read: n("cache_read_input_tokens"),
+            cache_write: n("cache_creation_input_tokens").saturating_sub(write_1h),
+            cache_write_1h: write_1h,
+        },
+    ))
+}
+
+// MARK: Logs read so far
+
+/// A log read up to `offset`, kept so the next count of a growing
+/// conversation reads only what was added.
+struct Scan {
+    inode: u64,
+    offset: u64,
+    kind: ScanKind,
+}
+
+enum ScanKind {
+    /// The assistant messages read.
+    Claude(Vec<(String, String, TokenCount)>),
+    Codex(CodexState),
+}
+
+static SCANS: Mutex<Option<HashMap<PathBuf, Scan>>> = Mutex::new(None);
+/// Logs remembered at most; past this they are forgotten, and read again.
+const MAX_SCANS: usize = 512;
+
+fn file_id(meta: &std::fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    return std::os::unix::fs::MetadataExt::ino(meta);
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        0
+    }
+}
+
+/// Reads what `path` gained since `scan` last read it, starting over (with
+/// `fresh`) if the file was replaced or cut. Whole lines containing `needle`
+/// are returned and remembered as read; a last line not ended yet is
+/// returned apart, for counting without remembering it.
+fn appended(
+    path: &Path,
+    scan: &mut Scan,
+    fresh: impl FnOnce() -> ScanKind,
+    needles: &[&str],
+) -> (Vec<Value>, Option<Value>) {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return Default::default();
+    };
+    let Ok(meta) = file.metadata() else {
+        return Default::default();
+    };
+    let id = file_id(&meta);
+    if id != scan.inode || meta.len() < scan.offset {
+        *scan = Scan {
+            inode: id,
+            offset: 0,
+            kind: fresh(),
+        };
+    }
+    let mut bytes = Vec::new();
+    if file.seek(SeekFrom::Start(scan.offset)).is_err() || file.read_to_end(&mut bytes).is_err() {
+        return Default::default();
+    }
+    let parse = |line: &[u8]| -> Option<Value> {
+        let line = std::str::from_utf8(line).ok()?;
+        // Most lines count nothing; skip them before parsing.
+        if !needles.iter().any(|needle| line.contains(needle)) {
+            return None;
+        }
+        serde_json::from_str(line).ok()
+    };
+    let complete = bytes
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .map_or(0, |ix| ix + 1);
+    let lines = bytes[..complete]
+        .split(|b| *b == b'\n')
+        .filter_map(parse)
+        .collect();
+    let tail = parse(&bytes[complete..]);
+    scan.offset += complete as u64;
+    (lines, tail)
+}
+
+/// Runs `f` on the remembered scan of `path`, made with `fresh` if none.
+fn with_scan<R>(path: &Path, fresh: fn() -> ScanKind, f: impl FnOnce(&mut Scan) -> R) -> R {
+    let mut scans = SCANS.lock().unwrap_or_else(PoisonError::into_inner);
+    let scans = scans.get_or_insert_with(HashMap::new);
+    if scans.len() >= MAX_SCANS && !scans.contains_key(path) {
+        scans.clear();
+    }
+    let scan = scans.entry(path.to_path_buf()).or_insert_with(|| Scan {
+        inode: 0,
+        offset: 0,
+        kind: fresh(),
+    });
+    f(scan)
+}
+
+/// [`claude_file`] of the whole transcript, reading only what it gained
+/// since it was last counted.
+fn claude_scanned(path: &Path, seen: &mut HashSet<String>, tally: &mut Tally) {
+    let fresh = || ScanKind::Claude(Vec::new());
+    with_scan(path, fresh, |scan| {
+        if !matches!(scan.kind, ScanKind::Claude(_)) {
+            scan.offset = 0;
+            scan.kind = fresh();
+        }
+        let (lines, tail) = appended(path, scan, fresh, &["\"usage\""]);
+        let ScanKind::Claude(entries) = &mut scan.kind else {
+            return;
+        };
+        entries.extend(lines.iter().filter_map(claude_entry));
+        let tail = tail.as_ref().and_then(claude_entry);
+        for (id, model, tokens) in entries.iter().chain(tail.as_ref()) {
+            if seen.insert(id.clone()) {
+                tally.add(model, *tokens);
+            }
+        }
+    })
 }
 
 /// Codex's token use since `since`, from its session logs: the growth of
@@ -430,7 +568,7 @@ fn codex_threads_tally_in(codex_home: &Path, ids: &[&str]) -> Option<Tally> {
             return None;
         }
         for file in files {
-            codex_file(&file, None, &mut tally);
+            codex_scanned(&file, &mut tally);
         }
     }
     Some(tally)
@@ -454,20 +592,46 @@ fn logs_named(dir: &Path, suffix: &str, out: &mut Vec<PathBuf>) {
 /// Adds the token use Codex log `path` records since `since` (all of it for
 /// `None`).
 fn codex_file(path: &Path, since: Option<DateTime<Utc>>, tally: &mut Tally) {
-    let mut model = String::from("unknown");
-    let mut last = TokenCount::default();
+    let mut state = CodexState::default();
     for v in lines(path) {
+        state.step(&v, since);
+    }
+    tally.merge(&state.tally);
+}
+
+/// A Codex log read so far: its running total grows, under the model of
+/// the turn it's in.
+#[derive(Clone)]
+struct CodexState {
+    model: String,
+    last: TokenCount,
+    tally: Tally,
+}
+
+impl Default for CodexState {
+    fn default() -> Self {
+        Self {
+            model: "unknown".into(),
+            last: TokenCount::default(),
+            tally: Tally::default(),
+        }
+    }
+}
+
+impl CodexState {
+    /// Reads log line `v`, counting growth logged since `since`.
+    fn step(&mut self, v: &Value, since: Option<DateTime<Utc>>) {
         let p = &v["payload"];
         match v["type"].as_str() {
             Some("turn_context") => {
                 if let Some(m) = p["model"].as_str() {
-                    model = m.to_string();
+                    self.model = m.to_string();
                 }
             }
             Some("event_msg") if p["type"] == "token_count" => {
                 let t = &p["info"]["total_token_usage"];
                 if t.is_null() {
-                    continue;
+                    return;
                 }
                 let n = |k: &str| t[k].as_u64().unwrap_or_default();
                 // OpenAI counts cached input within input.
@@ -478,6 +642,7 @@ fn codex_file(path: &Path, since: Option<DateTime<Utc>>, tally: &mut Tally) {
                     cache_write: n("cache_write_input_tokens"),
                     cache_write_1h: 0,
                 };
+                let last = self.last;
                 let delta = TokenCount {
                     input: total.input.saturating_sub(last.input),
                     output: total.output.saturating_sub(last.output),
@@ -485,15 +650,42 @@ fn codex_file(path: &Path, since: Option<DateTime<Utc>>, tally: &mut Tally) {
                     cache_write: total.cache_write.saturating_sub(last.cache_write),
                     cache_write_1h: 0,
                 };
-                last = total;
-                let counted = since.is_none_or(|since| timestamp(&v).is_some_and(|t| t >= since));
+                self.last = total;
+                let counted = since.is_none_or(|since| timestamp(v).is_some_and(|t| t >= since));
                 if counted && delta.total() > 0 {
-                    tally.add(&model, delta);
+                    self.tally.add(&self.model, delta);
                 }
             }
             _ => {}
         }
     }
+}
+
+/// [`codex_file`] of the whole log, reading only what it gained since it
+/// was last counted.
+fn codex_scanned(path: &Path, tally: &mut Tally) {
+    let fresh = || ScanKind::Codex(CodexState::default());
+    with_scan(path, fresh, |scan| {
+        if !matches!(scan.kind, ScanKind::Codex(_)) {
+            scan.offset = 0;
+            scan.kind = fresh();
+        }
+        let (lines, tail) = appended(path, scan, fresh, &["token_count", "turn_context"]);
+        let ScanKind::Codex(state) = &mut scan.kind else {
+            return;
+        };
+        for v in &lines {
+            state.step(v, None);
+        }
+        match tail {
+            Some(v) => {
+                let mut state = state.clone();
+                state.step(&v, None);
+                tally.merge(&state.tally);
+            }
+            None => tally.merge(&state.tally),
+        }
+    })
 }
 
 /// `source` priced, or `None` when nothing was used or prices are unavailable.
@@ -659,5 +851,146 @@ mod tests {
         let json = serde_json::to_value(&tally).unwrap();
         assert_eq!(json["m"]["output"], 2);
         assert_eq!(serde_json::from_value::<Tally>(json).unwrap(), tally);
+    }
+
+    /// Counts of whole files, as before logs were read incrementally.
+    fn claude_whole(path: &Path) -> Tally {
+        let mut tally = Tally::default();
+        claude_file(path, None, &mut HashSet::new(), &mut tally);
+        tally
+    }
+
+    fn codex_whole(path: &Path) -> Tally {
+        let mut tally = Tally::default();
+        codex_file(path, None, &mut tally);
+        tally
+    }
+
+    fn claude_line(n: u64) -> String {
+        serde_json::json!({"type": "assistant", "requestId": format!("r{n}"),
+            "message": {"id": format!("m{}", n / 2), "model": "claude-opus-5-5",
+                "usage": {"input_tokens": n, "output_tokens": 2, "cache_read_input_tokens": 3,
+                    "cache_creation_input_tokens": 4,
+                    "cache_creation": {"ephemeral_1h_input_tokens": 1}}}})
+        .to_string()
+    }
+
+    fn codex_line(n: u64) -> String {
+        if n.is_multiple_of(4) {
+            serde_json::json!({"type": "turn_context", "payload": {"model": format!("gpt-{}", n / 4)}})
+        } else {
+            serde_json::json!({"type": "event_msg", "payload": {"type": "token_count",
+                "info": {"total_token_usage": {"input_tokens": n * 10, "cached_input_tokens": n,
+                    "output_tokens": n * 2}}}})
+        }
+        .to_string()
+    }
+
+    #[test]
+    fn logs_read_incrementally_count_as_read_whole() {
+        use std::io::Write as _;
+        let dir = tempfile::tempdir().unwrap();
+        for (name, line, whole, scanned) in [
+            (
+                "claude.jsonl",
+                claude_line as fn(u64) -> String,
+                claude_whole as fn(&Path) -> Tally,
+                (|p: &Path| {
+                    let mut t = Tally::default();
+                    claude_scanned(p, &mut HashSet::new(), &mut t);
+                    t
+                }) as fn(&Path) -> Tally,
+            ),
+            ("codex.jsonl", codex_line, codex_whole, |p: &Path| {
+                let mut t = Tally::default();
+                codex_scanned(p, &mut t);
+                t
+            }),
+        ] {
+            let path = dir.path().join(name);
+            let mut file = std::fs::File::create(&path).unwrap();
+            let mut n = 0;
+            for round in 0..6 {
+                for _ in 0..5 {
+                    n += 1;
+                    writeln!(file, "{}", line(n)).unwrap();
+                    writeln!(file, "{{\"type\": \"user\"}}").unwrap();
+                }
+                if round == 3 {
+                    // A line still being written counts once it's whole.
+                    n += 1;
+                    let partial = line(n);
+                    write!(file, "{}", &partial[..partial.len() / 2]).unwrap();
+                    assert_eq!(scanned(&path), whole(&path), "{name}: half a line");
+                    writeln!(file, "{}", &partial[partial.len() / 2..]).unwrap();
+                }
+                assert_eq!(scanned(&path), whole(&path), "{name}: round {round}");
+            }
+            assert!(whole(&path).tokens().total() > 0);
+            // Cut short, or replaced by another file: read again from the start.
+            let bytes = std::fs::read(&path).unwrap();
+            std::fs::write(&path, &bytes[..bytes.len() / 3]).unwrap();
+            assert_eq!(scanned(&path), whole(&path), "{name}: cut");
+            let other = dir.path().join("other");
+            std::fs::write(&other, line(1000) + "\n").unwrap();
+            std::fs::rename(&other, &path).unwrap();
+            assert_eq!(scanned(&path), whole(&path), "{name}: replaced");
+        }
+    }
+
+    /// Token counting over a long Claude Code transcript, once and again
+    /// after the conversation grew; see scripts/perf-compare.sh.
+    #[test]
+    #[ignore = "perf bench; run via scripts/perf-compare.sh"]
+    fn perf_bench_token_tally() {
+        use std::io::Write as _;
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("projects").join("-repo");
+        std::fs::create_dir_all(&project).unwrap();
+        let filler = "x".repeat(1500);
+        let mut line = 0u64;
+        let mut write = |file: &mut std::fs::File, n: usize| {
+            for _ in 0..n {
+                line += 1;
+                let entry = if line.is_multiple_of(3) {
+                    serde_json::json!({"type": "assistant", "requestId": format!("req_{line}"),
+                        "timestamp": "2026-10-01T10:00:00Z",
+                        "message": {"id": format!("msg_{line}"), "model": "claude-opus-5-5",
+                            "content": [{"type": "text", "text": filler}],
+                            "usage": {"input_tokens": 10, "output_tokens": 20,
+                                "cache_read_input_tokens": 30, "cache_creation_input_tokens": 5}}})
+                } else {
+                    serde_json::json!({"type": "user", "timestamp": "2026-10-01T10:00:00Z",
+                        "message": {"role": "user", "content": [{"type": "tool_result", "content": filler}]}})
+                };
+                writeln!(file, "{entry}").unwrap();
+            }
+        };
+        let mut first = Vec::new();
+        let mut again = Vec::new();
+        // A conversation of its own per round, so the first scan is one.
+        for round in 0..5 {
+            let id = format!("conv{round}");
+            let mut file = std::fs::File::create(project.join(format!("{id}.jsonl"))).unwrap();
+            write(&mut file, 12_000);
+            let start = std::time::Instant::now();
+            let tally = claude_code_conversations_tally_in(dir.path(), &[&id]).unwrap();
+            first.push(start.elapsed().as_secs_f64() * 1000.);
+            write(&mut file, 10);
+            let start = std::time::Instant::now();
+            let grown = claude_code_conversations_tally_in(dir.path(), &[&id]).unwrap();
+            again.push(start.elapsed().as_secs_f64() * 1000.);
+            assert!(grown.tokens().total() > tally.tokens().total());
+        }
+        for (metric, samples) in [("first_scan", &mut first), ("rescan", &mut again)] {
+            samples.sort_by(f64::total_cmp);
+            eprintln!(
+                "PERF scenario=token_tally metric={metric} unit=ms median={:.3} p95={:.3} min={:.3} n={}",
+                samples[samples.len() / 2],
+                samples[samples.len() - 1],
+                samples[0],
+                samples.len()
+            );
+        }
     }
 }

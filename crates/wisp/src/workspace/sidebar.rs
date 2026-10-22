@@ -75,6 +75,8 @@ impl SidebarView {
 
 impl Render for SidebarView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::perf::count(crate::perf::Counter::SidebarRender);
+        let _span = crate::perf::span("render_sidebar");
         let Some(workspace) = self.workspace.upgrade() else {
             return Empty.into_any_element();
         };

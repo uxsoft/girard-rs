@@ -38,7 +38,7 @@ pub(super) fn render(
         }
     };
     let status: AnyElement = match (has_result, is_error) {
-        (false, _) if busy => Spinner::new().xsmall().into_any_element(),
+        (false, _) if busy => crate::design::stepped_spinner(theme.foreground).into_any_element(),
         (false, _) => Icon::new(IconName::Minus)
             .xsmall()
             .text_color(theme.muted_foreground)

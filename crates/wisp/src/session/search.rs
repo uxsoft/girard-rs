@@ -138,6 +138,105 @@ fn fold(c: char, case_sensitive: bool, out: &mut Vec<char>) {
     }
 }
 
+/// Whether Markdown `source` may render text matching `query`, checked
+/// before rendering it: both without the markup characters and whitespace
+/// rendering drops or changes, common entities decoded. Never wrong about a
+/// reply that matches, so replies that can't skip their text view.
+pub(crate) fn markdown_may_match(source: &str, query: &str, case_sensitive: bool) -> bool {
+    /// Drops link destinations, `](…)`, which render as nothing.
+    fn without_destinations(text: &str) -> std::borrow::Cow<'_, str> {
+        if !text.contains("](") {
+            return text.into();
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(at) = rest.find("](") {
+            out.push_str(&rest[..at + 1]);
+            rest = &rest[at + 2..];
+            match rest.find(')') {
+                Some(end) => rest = &rest[end + 1..],
+                None => break,
+            }
+        }
+        out.push_str(rest);
+        out.into()
+    }
+    /// Drops what lines start with that renders as nothing: quote and
+    /// list markers, fences, table rules.
+    fn without_line_markup(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut in_code = false;
+        for line in text.lines() {
+            let mut line = line.trim_start();
+            if line.starts_with("```") || line.starts_with("~~~") {
+                in_code = !in_code;
+                continue;
+            }
+            // Code shows as written.
+            if in_code {
+                out.push_str(line);
+                out.push('\n');
+                continue;
+            }
+            if line.contains('-') && line.chars().all(|c| "|-: ".contains(c)) {
+                continue;
+            }
+            loop {
+                let before = line;
+                line = line.trim_start_matches('>').trim_start();
+                for bullet in ["- ", "* ", "+ "] {
+                    line = line.strip_prefix(bullet).unwrap_or(line).trim_start();
+                }
+                let digits = line.chars().take_while(char::is_ascii_digit).count();
+                if digits > 0
+                    && let Some(rest) = line[digits..]
+                        .strip_prefix('.')
+                        .or_else(|| line[digits..].strip_prefix(')'))
+                    && rest.starts_with(char::is_whitespace)
+                {
+                    line = rest.trim_start();
+                }
+                if line == before {
+                    break;
+                }
+            }
+            out.push_str(line);
+            out.push('\n');
+        }
+        out
+    }
+    fn squash(text: &str, case_sensitive: bool) -> String {
+        let decoded;
+        let text = if text.contains('&') {
+            decoded = text
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&nbsp;", " ")
+                .replace("&amp;", "&");
+            decoded.as_str()
+        } else {
+            text
+        };
+        let mut chars = Vec::with_capacity(text.len());
+        for c in text.chars() {
+            if !c.is_whitespace() && c != '\u{a0}' && !"*_`~\\#<>|[]".contains(c) {
+                fold(c, case_sensitive, &mut chars);
+            }
+        }
+        chars.into_iter().collect()
+    }
+    let needle = squash(query, case_sensitive);
+    // Only markup and spaces: nothing to tell by.
+    needle.is_empty()
+        || squash(
+            &without_line_markup(&without_destinations(source)),
+            case_sensitive,
+        )
+        .contains(&needle)
+}
+
 /// The byte ranges of `text` matching `query`, in order and not overlapping.
 pub(crate) fn find_matches(text: &str, query: &str, case_sensitive: bool) -> Vec<Range<usize>> {
     let mut needle = Vec::new();
@@ -344,6 +443,7 @@ impl Session {
 
     /// Searches the transcript for `query`, selecting the newest match.
     pub fn set_search(&mut self, query: &str, case_sensitive: bool, cx: &mut Context<Self>) {
+        self.ensure_transcript(cx);
         let auto_expanded = match self.search.take() {
             Some(search) => {
                 self.clear_highlights(search.found.keys(), cx);
@@ -451,11 +551,13 @@ impl Session {
                     continue;
                 };
                 // Verbatim text shows as written, so text without a match
-                // needs no view; Markdown is only known once rendered.
+                // needs no view; Markdown is only known once rendered, but
+                // its source tells which can't match.
                 let may_match = !query.is_empty()
-                    && text.plain.as_ref().is_none_or(|plain| {
-                        !find_matches(plain, &query, case_sensitive).is_empty()
-                    });
+                    && match &text.plain {
+                        Some(plain) => !find_matches(plain, &query, case_sensitive).is_empty(),
+                        None => markdown_may_match(&text.markdown, &query, case_sensitive),
+                    };
                 parts.push((key, Some((text.markdown, may_match))));
             }
         }
@@ -651,7 +753,7 @@ mod tests {
         cx.update(gpui_kit::init);
         let project = ProjectRecord::new("Test".into(), "/tmp".into());
         let mut record = SessionRecord::new(&project, AgentSetup::default());
-        record.items = vec![
+        record.items = crate::transcript::Transcript::from(vec![
             ChatItem::User {
                 text: "find foo please".into(),
                 presentation: None,
@@ -673,7 +775,7 @@ mod tests {
                 text: "**bold** foo".into(),
                 presentation: None,
             },
-        ];
+        ]);
         cx.new(|cx| Session::new(record, cx))
     }
 
@@ -729,5 +831,49 @@ mod tests {
             session.read_with(cx, |s, _| s.search_status()).unwrap().1,
             6
         );
+    }
+
+    /// Whatever a reply renders, a search for any part of it passes the
+    /// check on its source.
+    #[gpui_kit::test]
+    fn markdown_sources_admit_every_rendered_match(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let sources = [
+            "**bold** text and `code` _em_",
+            "A [link](https://example.com/x) here, and <https://auto.link>",
+            "1. one\n2. two\n   - nested *item*",
+            "| a | b |\n|---|---|\n| c_d | e |",
+            "> quoted *em* text\n> more",
+            "Use &lt;div&gt; &amp; tags &quot;x&quot;",
+            "line one\nline two  \nhard break",
+            "# Heading\n\npara_with_underscores and snake_case",
+            "```rust\nfn main() {\n    let x = 1;\n}\n```",
+            "~~strike~~ text \\*not em\\*",
+            "Inline `a*b` and **x**y**z**",
+            "Config:\n\n```yaml\n- name: x\n  1. not a list\n| a |\n```\nafter",
+        ];
+        for source in sources {
+            let view = cx.new(|cx| TextViewState::markdown(source, cx));
+            cx.run_until_parked();
+            let rendered = view.read_with(cx, |v, _| v.rendered_text().as_str().to_string());
+            let chars: Vec<char> = rendered.chars().collect();
+            for start in 0..chars.len() {
+                for len in 1..=8.min(chars.len() - start) {
+                    let query: String = chars[start..start + len].iter().collect();
+                    if query.trim().is_empty() {
+                        continue;
+                    }
+                    for case_sensitive in [false, true] {
+                        assert!(
+                            markdown_may_match(source, &query, case_sensitive),
+                            "{query:?} renders from {source:?} as {rendered:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(!markdown_may_match("**bold** text", "missing", false));
+        assert!(markdown_may_match("**fn** main()", "fn main(", false));
+        assert!(!markdown_may_match("Foo", "foo", true));
     }
 }

@@ -34,3 +34,13 @@ fn task_summaries() {
     assert_eq!(tool_summary("TaskGet", &json!({"taskId": 2})), "#2");
     assert_eq!(tool_summary("TaskList", &json!({})), "list todos");
 }
+
+#[test]
+fn other_tools_summarize_a_prefix_of_their_input() {
+    assert_eq!(tool_summary("mcp__x__y", &json!({"a": 1})), r#"{"a":1}"#);
+    assert_eq!(tool_summary("mcp__x__y", &json!({})), "");
+    let long = json!({"text": "x".repeat(10_000)});
+    let summary = tool_summary("mcp__x__y", &long);
+    assert!(summary.len() < 400, "{}", summary.len());
+    assert!(summary.starts_with(r#"{"text":"xxx"#) && summary.ends_with('…'));
+}

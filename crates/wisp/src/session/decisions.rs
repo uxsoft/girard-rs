@@ -220,8 +220,9 @@ impl Session {
         else {
             return;
         };
-        if let ChatItem::Assistant { text, presentation } = &mut self.record.items[ix]
-            && text.trim_end().ends_with("<wisp_merge_ready/>")
+        if matches!(self.record.items.get(ix), Some(ChatItem::Assistant { text, .. })
+            if text.trim_end().ends_with("<wisp_merge_ready/>"))
+            && let Some(ChatItem::Assistant { presentation, .. }) = self.record.items.get_mut(ix)
         {
             *presentation = Some(ChatPresentation::MergeReady);
             self.touch(ix);

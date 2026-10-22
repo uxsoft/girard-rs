@@ -138,7 +138,7 @@ pub struct SessionSummary {
     merge_ready: bool,
     has_process: bool,
     search_status: Option<(Option<usize>, usize)>,
-    todos: Option<Vec<Todo>>,
+    todos: Option<Arc<[Todo]>>,
     usage: Option<crate::token_usage::UsageTotal>,
 }
 
@@ -262,9 +262,24 @@ pub struct Session {
     pub workflow_running: bool,
     /// The agent's task list, re-read from the transcript when tool calls or
     /// their results arrive rather than on every streamed token.
-    pub todos: Option<Vec<Todo>>,
+    pub todos: Option<Arc<[Todo]>>,
     /// The model the running process said it uses.
     init_model: Option<String>,
+    /// When the transcript was last drawn, by the executor's clock: its
+    /// spinners turn while it shows, and it is let go after a while hidden.
+    pub(crate) last_render: std::time::Instant,
+    /// Reads a large transcript back off the UI thread.
+    loading: Option<Task<()>>,
+    /// The items' revision last saved.
+    saved_rev: std::cell::Cell<u64>,
+    /// Events are being handled together: see [`Self::handle_events`].
+    defer_changes: bool,
+    /// A change waits for the events being handled together.
+    change_deferred: bool,
+    /// Counts the event streams the session has had.
+    events_generation: u64,
+    /// The hash of the final plan last checked, and whether it was whole.
+    final_plan_checked: std::cell::Cell<Option<(u64, bool)>>,
     /// Token use is being counted; `true` inside when it must be counted
     /// again once that finishes.
     usage_refresh: Option<bool>,
@@ -274,17 +289,23 @@ impl EventEmitter<SessionEvent> for Session {}
 
 impl Session {
     pub fn new(record: SessionRecord, cx: &mut Context<Self>) -> Self {
-        let count = record.items.len();
-        let tool_index = record
-            .items
-            .iter()
-            .enumerate()
-            .filter_map(|(i, it)| match it {
-                ChatItem::Tool { id, .. } => Some((id.clone(), i)),
-                _ => None,
-            })
-            .collect();
-        let todos = crate::todos::todos(&record.items);
+        // A transcript not loaded has no rows until it is read back.
+        let loaded = record.items.is_loaded();
+        let count = if loaded { record.items.len() } else { 0 };
+        let tool_index = if loaded {
+            record
+                .items
+                .iter()
+                .enumerate()
+                .filter_map(|(i, it)| match it {
+                    ChatItem::Tool { id, .. } => Some((id.clone(), i)),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            HashMap::new()
+        };
+        let todos = record.items.todos().map(Arc::from);
         let scroller = cx.new(|cx| MessageScrollerState::new(count, cx));
         // Scroll/jump state also invalidates the cached transcript view.
         let scroller_subscription = cx.observe(&scroller, |_, _, cx| cx.notify());
@@ -340,6 +361,13 @@ impl Session {
             workflow_running: false,
             todos,
             init_model: None,
+            last_render: cx.background_executor().now(),
+            loading: None,
+            saved_rev: Default::default(),
+            final_plan_checked: Default::default(),
+            defer_changes: false,
+            change_deferred: false,
+            events_generation: 0,
             usage_refresh: None,
         };
         session.plan_ui = session.plan_ui_state();
@@ -358,6 +386,7 @@ impl Session {
     /// workspace redraws only when this changes, not on every streamed token,
     /// clock tick or scroll of the transcript.
     pub fn summary(&self) -> SessionSummary {
+        crate::perf::count(crate::perf::Counter::SessionSummary);
         let r = &self.record;
         SessionSummary {
             status: self.status(),
@@ -422,6 +451,7 @@ impl Session {
         usage: BTreeMap<String, crate::token_usage::TicketSessionUsage>,
         cx: &mut Context<Self>,
     ) {
+        self.ensure_transcript(cx);
         self.stop(cx);
         self.record.ticket = Some(TicketPhase::Done);
         self.record.workflow_blocked = true;
@@ -448,6 +478,7 @@ impl Session {
         usage: &BTreeMap<String, crate::token_usage::TicketSessionUsage>,
         cx: &mut Context<Self>,
     ) {
+        self.ensure_transcript(cx);
         let Some(ix) = self
             .record
             .items
@@ -456,7 +487,7 @@ impl Session {
         else {
             return;
         };
-        if let ChatItem::TicketSummary { usage: saved, .. } = &mut self.record.items[ix] {
+        if let Some(ChatItem::TicketSummary { usage: saved, .. }) = self.record.items.get_mut(ix) {
             if saved == usage {
                 return;
             }
@@ -480,67 +511,40 @@ impl Session {
             && self.queue_ready
             && !self.workflow_running
             && self.queue.is_empty()
-            && matches!(self.record.items.iter().rev().find(|item| matches!(item,
-                ChatItem::Assistant { .. } | ChatItem::User { .. } | ChatItem::ImplementationRequest { .. })),
-                Some(ChatItem::Assistant { text, .. }) if text.trim_end().ends_with("<wisp_merge_ready/>"))
+            && self.record.items.flags().merge_ready_reply
     }
 
     pub fn plan_ready(&self) -> bool {
+        let flags = self.record.items.flags();
         !self.read_only()
             && !self.workflow_running
-            && self.record.final_plan.as_ref().is_some_and(|p| {
-                let parsed = crate::plan_text::parse(p, false);
-                !parsed.incomplete && !parsed.display.trim().is_empty()
-            })
+            && self.final_plan_complete()
             && self.queue.is_empty()
-            && !self.record.items.iter().any(|i| {
-                matches!(
-                    i,
-                    ChatItem::Question {
-                        decision: Decision::Pending,
-                        ..
-                    } | ChatItem::Permission {
-                        decision: Decision::Pending,
-                        ..
-                    } | ChatItem::McpRequest {
-                        decision: Decision::Pending,
-                        ..
-                    }
-                )
-            })
-            && !self
-                .record
-                .items
-                .iter()
-                .rev()
-                .take_while(|i| {
-                    !matches!(
-                        i,
-                        ChatItem::User { .. } | ChatItem::ImplementationRequest { .. }
-                    )
-                })
-                .any(|i| {
-                    matches!(
-                        i,
-                        ChatItem::Question {
-                            decision: Decision::Pending | Decision::Cancelled,
-                            ..
-                        } | ChatItem::Permission {
-                            decision: Decision::Pending,
-                            ..
-                        }
-                    )
-                })
-            && (!self.busy
-                || self.record.items.iter().any(|i| {
-                    matches!(
-                        i,
-                        ChatItem::Plan {
-                            decision: Decision::Pending,
-                            ..
-                        }
-                    )
-                }))
+            && !(flags.pending_question || flags.pending_permission || flags.pending_mcp)
+            && !flags.last_turn_question_open
+            && !flags.last_turn_permission_pending
+            && (!self.busy || flags.pending_plan)
+    }
+
+    /// Whether the final plan is whole, remembered by the plan's hash: the
+    /// workspace asks on every update of the session.
+    fn final_plan_complete(&self) -> bool {
+        use std::hash::{Hash as _, Hasher as _};
+        let Some(plan) = &self.record.final_plan else {
+            return false;
+        };
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        plan.hash(&mut hasher);
+        let hash = hasher.finish();
+        if let Some((seen, complete)) = self.final_plan_checked.get()
+            && seen == hash
+        {
+            return complete;
+        }
+        let parsed = crate::plan_text::parse(plan, false);
+        let complete = !parsed.incomplete && !parsed.display.trim().is_empty();
+        self.final_plan_checked.set(Some((hash, complete)));
+        complete
     }
 
     pub fn is_busy(&self) -> bool {
@@ -556,6 +560,9 @@ impl Session {
     }
 
     fn current_plan_item(&self) -> Option<usize> {
+        if !self.transcript_loaded() {
+            return None;
+        }
         let plan = crate::plan_text::parse(self.record.final_plan.as_deref()?, false).display;
         let recent = self
             .record
@@ -653,39 +660,12 @@ impl Session {
     /// A pending question or permission request, which the board shows as
     /// waiting for input.
     pub fn has_pending_action(&self) -> bool {
-        self.record.items.iter().rev().any(|item| {
-            matches!(
-                item,
-                ChatItem::Question {
-                    decision: Decision::Pending,
-                    ..
-                } | ChatItem::Permission {
-                    decision: Decision::Pending,
-                    ..
-                }
-            )
-        })
+        let flags = self.record.items.flags();
+        flags.pending_question || flags.pending_permission
     }
 
     fn has_pending(&self) -> bool {
-        self.record.items.iter().rev().any(|it| {
-            matches!(
-                it,
-                ChatItem::Permission {
-                    decision: Decision::Pending,
-                    ..
-                } | ChatItem::Plan {
-                    decision: Decision::Pending,
-                    ..
-                } | ChatItem::Question {
-                    decision: Decision::Pending,
-                    ..
-                } | ChatItem::McpRequest {
-                    decision: Decision::Pending,
-                    ..
-                }
-            )
-        })
+        self.record.items.flags().pending()
     }
 
     // MARK: Commands
@@ -706,16 +686,8 @@ impl Session {
     // MARK: Helpers
 
     fn cancel_pending(&mut self) {
-        for (ix, item) in self.record.items.iter_mut().enumerate() {
-            if let ChatItem::Permission { decision, .. }
-            | ChatItem::Plan { decision, .. }
-            | ChatItem::Question { decision, .. }
-            | ChatItem::McpRequest { decision, .. } = item
-                && *decision == Decision::Pending
-            {
-                *decision = Decision::Cancelled;
-                self.touched = Some(self.touched.map_or(ix, |t| t.min(ix)));
-            }
+        if let Some(ix) = self.record.items.cancel_pending() {
+            self.touch(ix);
         }
     }
 
@@ -748,7 +720,7 @@ impl Session {
     }
 
     fn refresh_todos(&mut self) {
-        self.todos = crate::todos::todos(&self.record.items);
+        self.todos = self.record.items.todos().map(Arc::from);
     }
 
     fn touch(&mut self, ix: usize) {
@@ -763,6 +735,8 @@ impl Session {
 
     /// Syncs the virtual list with the transcript and re-renders.
     fn changed(&mut self, cx: &mut Context<Self>) {
+        crate::perf::count(crate::perf::Counter::SessionChanged);
+        self.change_deferred = false;
         self.clock_turn();
         let plan_ui = self.plan_ui_state();
         if plan_ui != self.plan_ui {
@@ -844,6 +818,9 @@ impl Session {
         if self.deletion_detached {
             return;
         }
+        crate::perf::count(crate::perf::Counter::SessionSave);
+        self.saved_rev.set(self.record.items.rev());
+        let _span = crate::perf::span("session_save_clone");
         // Written on the session writer thread; a long transcript takes too
         // long to serialize here.
         store::save_session_in_background(self.record.clone());
@@ -890,13 +867,44 @@ pub fn tool_summary(name: &str, input: &Value) -> String {
         _ => None,
     };
     summary.unwrap_or_else(|| {
-        let s = input.to_string();
+        let s = json_prefix(input, 240);
         if s == "{}" || s == "null" {
             String::new()
         } else {
             s
         }
     })
+}
+
+/// `value` as compact JSON, cut after about `max` bytes: summaries show a
+/// line of it, and MCP tools' inputs can be long.
+fn json_prefix(value: &Value, max: usize) -> String {
+    struct Limited(Vec<u8>, usize);
+    impl std::io::Write for Limited {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let room = self.1.saturating_sub(self.0.len());
+            self.0.extend_from_slice(&buf[..buf.len().min(room)]);
+            if buf.len() > room {
+                return Err(std::io::ErrorKind::WriteZero.into());
+            }
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut out = Limited(Vec::new(), max);
+    let whole = serde_json::to_writer(&mut out, value).is_ok();
+    // The cut may split a character.
+    let valid = match std::str::from_utf8(&out.0) {
+        Ok(text) => text,
+        Err(err) => std::str::from_utf8(&out.0[..err.valid_up_to()]).unwrap_or_default(),
+    };
+    let mut text = valid.to_string();
+    if !whole {
+        text.push('…');
+    }
+    text
 }
 
 /// The `taskId` a `TaskUpdate` or `TaskGet` names, sent as a number or text.
@@ -917,6 +925,7 @@ mod agent_tests;
 mod decisions;
 mod events;
 mod lifecycle;
+mod loading;
 mod progress;
 pub(crate) use progress::tool_parts;
 pub use progress::{Activity, TurnIndicator};

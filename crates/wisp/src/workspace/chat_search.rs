@@ -51,8 +51,13 @@ pub(crate) fn register_find_actions(
 pub(super) struct ChatSearch {
     pub(super) input: Entity<InputState>,
     case_sensitive: bool,
+    /// Searches once typing pauses.
+    pending: Option<Task<()>>,
     _subscription: Subscription,
 }
+
+/// How long typing must pause before the conversation is searched.
+const SEARCH_DELAY: std::time::Duration = std::time::Duration::from_millis(150);
 
 impl Workspace {
     /// Opens the search box over the conversation, or selects its query.
@@ -67,12 +72,13 @@ impl Workspace {
                     cx.new(|cx| InputState::new(window, cx).placeholder("Find in conversation"));
                 let subscription = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
                     if let InputEvent::Change = event {
-                        this.run_chat_search(cx)
+                        this.schedule_chat_search(cx)
                     }
                 });
                 self.chat_search = Some(ChatSearch {
                     input: input.clone(),
                     case_sensitive: false,
+                    pending: None,
                     _subscription: subscription,
                 });
                 // The transcript makes room for the box while it's open.
@@ -104,8 +110,35 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Searches once typing pauses for [`SEARCH_DELAY`].
+    fn schedule_chat_search(&mut self, cx: &mut Context<Self>) {
+        let Some(search) = &mut self.chat_search else {
+            return;
+        };
+        search.pending = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SEARCH_DELAY).await;
+            this.update(cx, |this, cx| this.run_chat_search(cx)).ok();
+        }));
+    }
+
+    /// Runs a search still waiting for typing to pause, before moving
+    /// between its matches.
+    fn flush_chat_search(&mut self, cx: &mut Context<Self>) {
+        if self
+            .chat_search
+            .as_mut()
+            .is_some_and(|search| search.pending.take().is_some())
+        {
+            self.run_chat_search(cx);
+        }
+    }
+
     /// Searches the active conversation for the box's query.
     pub(super) fn run_chat_search(&mut self, cx: &mut Context<Self>) {
+        let _span = crate::perf::span("run_chat_search");
+        if let Some(search) = &mut self.chat_search {
+            search.pending = None;
+        }
         let (Some(search), Some(session)) = (&self.chat_search, &self.active) else {
             return;
         };
@@ -119,6 +152,7 @@ impl Workspace {
         if self.chat_search.is_none() {
             return;
         }
+        self.flush_chat_search(cx);
         if let Some(session) = &self.active {
             session.update(cx, |s, cx| s.search_step(delta, cx));
         }

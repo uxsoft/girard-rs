@@ -7,6 +7,7 @@ impl Session {
     /// Starts the harness if it isn't running. Starting is local (no model
     /// request) and reports the session's slash commands.
     pub fn ensure_started(&mut self, spawn: &SpawnContext, cx: &mut Context<Self>) -> Result<()> {
+        self.ensure_transcript(cx);
         anyhow::ensure!(
             !self.read_only(),
             "This session is locked by its ticket workflow"
@@ -77,12 +78,14 @@ impl Session {
 
     /// Adds an informational line to the transcript.
     pub fn info(&mut self, text: String, cx: &mut Context<Self>) {
+        self.ensure_transcript(cx);
         self.notice(NoticeKind::Info, text);
         self.changed(cx);
         self.save();
     }
 
     pub(super) fn start(&mut self, spawn: &SpawnContext, cx: &mut Context<Self>) -> Result<()> {
+        self.ensure_transcript(cx);
         if !self.record.cwd.is_dir() {
             anyhow::bail!("folder {} does not exist", self.record.cwd.display());
         }
@@ -118,7 +121,7 @@ impl Session {
             .map(|(key, server)| (key, server.name.clone()))
             .collect();
         let process_effort = (req.effort.clone(), req.default_effort.clone());
-        let (process, mut events) = {
+        let (process, events) = {
             let _guard = runtime::rt().enter();
             spawn.harness.spawn(req)?
         };
@@ -132,14 +135,60 @@ impl Session {
         self.mcp_reported.clear();
         self.mcp_oauth = mcp_oauth;
         self.stderr_tail.clear();
-        self._events = Some(cx.spawn(async move |this, cx| {
+        self.events_generation += 1;
+        self._events = Some(Self::spawn_event_loop(events, cx));
+        Ok(())
+    }
+
+    /// Hands the harness's events to [`Self::handle_events`]: each that
+    /// arrives, with the others already waiting behind it.
+    pub(super) fn spawn_event_loop(
+        mut events: agent_core::EventStream,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        /// Bounds the time one batch holds the UI thread.
+        const MAX_BATCH: usize = 256;
+        cx.spawn(async move |this, cx| {
             while let Some(event) = events.next().await {
-                if this.update(cx, |s, cx| s.handle_event(event, cx)).is_err() {
+                let mut batch = vec![event];
+                while batch.len() < MAX_BATCH
+                    && let Ok(event) = events.try_recv()
+                {
+                    batch.push(event);
+                }
+                for _ in &batch {
+                    crate::perf::count(crate::perf::Counter::HarnessEvents);
+                }
+                crate::perf::count(crate::perf::Counter::EventBatches);
+                let handled = this.update(cx, |s, cx| {
+                    let _span = crate::perf::span("handle_events");
+                    s.handle_events(batch, cx)
+                });
+                if handled.is_err() {
                     break;
                 }
             }
-        }));
-        Ok(())
+        })
+    }
+
+    /// Feeds `events` to the session as a harness process would.
+    #[cfg(test)]
+    pub(crate) fn bench_attach_events(
+        &mut self,
+        events: agent_core::EventStream,
+        cx: &mut Context<Self>,
+    ) {
+        self.events_generation += 1;
+        self._events = Some(Self::spawn_event_loop(events, cx));
+    }
+
+    /// Starts a turn without a harness, for benches.
+    #[cfg(test)]
+    pub(crate) fn bench_begin_turn(&mut self, cx: &mut Context<Self>) {
+        self.ensure_transcript(cx);
+        self.start_busy(cx);
+        self.turn_start = Some(self.record.items.len());
+        self.changed(cx);
     }
 
     pub fn interrupt(&mut self) {

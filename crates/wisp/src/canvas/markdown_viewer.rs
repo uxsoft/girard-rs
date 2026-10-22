@@ -121,6 +121,7 @@ impl MarkdownViewer {
 
 impl Render for MarkdownViewer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::perf::count(crate::perf::Counter::CanvasRender);
         self.drawn = Some(Instant::now());
         let theme = cx.theme();
         let note = |text: String| {

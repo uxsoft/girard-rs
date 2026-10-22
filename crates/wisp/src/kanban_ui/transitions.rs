@@ -182,13 +182,7 @@ impl Workspace {
             }
         };
         if ticket.stage == Stage::Planning {
-            let text = if session
-                .read(cx)
-                .record
-                .items
-                .iter()
-                .any(|i| matches!(i, store::ChatItem::User { .. }))
-            {
+            let text = if session.read(cx).record.items.flags().has_user {
                 "Continue planning. Resolve remaining questions and produce the complete final plan.".into()
             } else {
                 ticket.prompt.clone()
