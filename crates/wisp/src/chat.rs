@@ -524,11 +524,15 @@ pub fn render_item(
                 Some(ChatItem::Assistant { text, .. }) => text.clone(),
                 _ => String::new(),
             };
-            let body = part_view(session, ix, TextPart::Body, cx);
+            // Prepared once for the row: the view and whether it has text.
+            let markdown = session.update(cx, |s, _| s.part_markdown(ix, TextPart::Body));
             // A reply that only proposed the plan a plan card shows is empty.
-            let has_text = session
-                .update(cx, |s, _| s.part_markdown(ix, TextPart::Body))
+            let has_text = markdown
+                .as_ref()
                 .is_some_and(|markdown| !markdown.trim().is_empty());
+            let body = markdown.map(|markdown| {
+                session.update(cx, |s, cx| s.text_view((ix, TextPart::Body), &markdown, cx))
+            });
             let action = ticket_plan_action(session, ix, cx);
             if !has_text && action.is_none() {
                 return div().into_any_element();

@@ -73,6 +73,9 @@ pub struct ProviderHub {
     tasks: HashMap<String, Task<()>>,
     usage: HashMap<String, UsageEntry>,
     usage_tasks: HashMap<String, Task<()>>,
+    /// [`Self::models_for`] by harness, until providers change: pickers ask
+    /// on every redraw of the workspace.
+    models: std::cell::RefCell<HashMap<HarnessKind, Arc<[ModelChoice]>>>,
     _gateway_task: Task<()>,
 }
 
@@ -113,6 +116,7 @@ impl ProviderHub {
             tasks: HashMap::new(),
             usage: HashMap::new(),
             usage_tasks: HashMap::new(),
+            models: Default::default(),
             _gateway_task: gateway_task,
         };
         this.refresh_all(cx);
@@ -130,6 +134,7 @@ impl ProviderHub {
             tasks: HashMap::new(),
             usage: HashMap::new(),
             usage_tasks: HashMap::new(),
+            models: Default::default(),
             _gateway_task: Task::ready(()),
         }
     }
@@ -140,6 +145,7 @@ impl ProviderHub {
         self.usage_tasks.clear();
         let id = provider_id.to_string();
         self.gateway_error = None;
+        self.models.get_mut().clear();
         self.status.insert(
             id.clone(),
             ProviderStatus::Connected(Arc::new(Connection {
@@ -176,6 +182,7 @@ impl ProviderHub {
             &["low", "high"],
             Some("low"),
         ));
+        self.models.get_mut().clear();
         self.status.insert(
             providers::CHATGPT_ID.into(),
             ProviderStatus::Connected(Arc::new(Connection {
@@ -248,6 +255,7 @@ impl ProviderHub {
         if matches!(status, ProviderStatus::SignedOut | ProviderStatus::Error(_)) {
             self.usage.remove(id);
         }
+        self.models.get_mut().clear();
         self.status.insert(id.to_string(), status);
         cx.notify();
     }
@@ -491,6 +499,7 @@ impl ProviderHub {
         self.registry.remove_provider(id)?;
         self.tasks.remove(id);
         self.status.remove(id);
+        self.models.get_mut().clear();
         if let Some(gateway) = &self.gateway {
             gateway.remove_upstream(id);
         }
@@ -500,7 +509,15 @@ impl ProviderHub {
     }
 
     /// The models `harness` can use, by provider, in provider order.
-    pub fn models_for(&self, harness: HarnessKind) -> Vec<ModelChoice> {
+    pub fn models_for(&self, harness: HarnessKind) -> Arc<[ModelChoice]> {
+        self.models
+            .borrow_mut()
+            .entry(harness)
+            .or_insert_with(|| self.list_models_for(harness).into())
+            .clone()
+    }
+
+    fn list_models_for(&self, harness: HarnessKind) -> Vec<ModelChoice> {
         let mut out = Vec::new();
         for p in self.providers() {
             let Some(route) = agent_core::route(harness, p.kind()) else {
