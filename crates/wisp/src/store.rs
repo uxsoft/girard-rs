@@ -910,9 +910,34 @@ impl<'de> Deserialize<'de> for TallyItem {
 }
 
 pub fn load_sessions() -> Vec<SessionRecord> {
+    load_sessions_measured().0
+}
+
+/// What [`load_sessions_measured`] read.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LoadStats {
+    pub sessions: usize,
+    /// Bytes of session files read.
+    pub bytes: u64,
+    /// Transcripts parsed in full.
+    pub full_parses: usize,
+}
+
+impl std::fmt::Display for LoadStats {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "sessions={} bytes={} full_parses={}",
+            self.sessions, self.bytes, self.full_parses
+        )
+    }
+}
+
+pub fn load_sessions_measured() -> (Vec<SessionRecord>, LoadStats) {
+    let _span = crate::perf::span("load_sessions");
     flush_session_saves();
     let Ok(entries) = std::fs::read_dir(sessions_dir()) else {
-        return Vec::new();
+        return Default::default();
     };
     let paths: Vec<PathBuf> = entries
         .flatten()
@@ -942,7 +967,16 @@ pub fn load_sessions() -> Vec<SessionRecord> {
             .collect()
     });
     out.sort_by_key(|r| std::cmp::Reverse(r.updated_at));
-    out
+    let stats = LoadStats {
+        sessions: out.len(),
+        bytes: paths
+            .iter()
+            .filter_map(|p| std::fs::metadata(p).ok())
+            .map(|m| m.len())
+            .sum(),
+        full_parses: out.len(),
+    };
+    (out, stats)
 }
 
 fn load_session_file(path: &Path) -> Option<SessionRecord> {

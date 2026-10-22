@@ -106,6 +106,7 @@ impl Workspace {
 
     /// Searches the active conversation for the box's query.
     pub(super) fn run_chat_search(&mut self, cx: &mut Context<Self>) {
+        let _span = crate::perf::span("run_chat_search");
         let (Some(search), Some(session)) = (&self.chat_search, &self.active) else {
             return;
         };

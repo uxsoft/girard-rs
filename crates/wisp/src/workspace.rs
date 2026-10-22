@@ -279,7 +279,10 @@ impl Workspace {
         Self::start_issue_sync(cx);
         // Whatever the workspace notifies for may change the board's cards
         // and the deletion checks.
-        subs.push(cx.observe_self(|this, _| this.revision += 1));
+        subs.push(cx.observe_self(|this, _| {
+            crate::perf::count(crate::perf::Counter::WorkspaceNotify);
+            this.revision += 1
+        }));
 
         let initialization::Restored {
             settings,
@@ -288,10 +291,13 @@ impl Workspace {
             tickets,
             workflow_error,
         } = initialization::restore();
+        let sessions_new = crate::perf::span("sessions_new");
         let sessions: Vec<Entity<Session>> = records
             .into_iter()
             .map(|r| cx.new(|cx| Session::new(r, cx)))
             .collect();
+        drop(sessions_new);
+        crate::perf::mark("sessions_new");
         for s in &sessions {
             subs.extend(Self::watch_session(s, window, cx));
         }
@@ -349,7 +355,7 @@ impl Workspace {
                 (project.id.clone(), order)
             })
             .collect();
-        Self {
+        let this = Self {
             hub,
             mcp,
             assistants,
@@ -403,7 +409,9 @@ impl Workspace {
             pending_mcp: HashMap::new(),
             composer_placeholder: COMPOSER_HINT.into(),
             _subscriptions: subs,
-        }
+        };
+        crate::perf::mark("workspace_new");
+        this
     }
 
     fn watch_session(
@@ -610,6 +618,9 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::perf::count(crate::perf::Counter::WorkspaceRender);
+        static FIRST_RENDER: std::sync::Once = std::sync::Once::new();
+        FIRST_RENDER.call_once(|| crate::perf::mark("first_render"));
         self.sync_composer_draft(window, cx);
         self.sync_composer_placeholder(window, cx);
         // Only what the workspace notifies for changes these; redraws for
@@ -753,6 +764,8 @@ mod composer;
 mod flags;
 mod launch_dev;
 mod main_view;
+#[cfg(all(test, target_os = "linux"))]
+mod perf_bench;
 mod projects;
 mod resize_band;
 mod selection;

@@ -40,6 +40,7 @@ pub fn transcript(session: &Entity<Session>) -> Div {
 // conversation changes.
 impl Render for Session {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::perf::count(crate::perf::Counter::SessionRender);
         #[cfg(test)]
         if tests::TRACKED.get() == Some(cx.entity_id()) {
             tests::RENDERS.with(|count| count.set(count.get() + 1));

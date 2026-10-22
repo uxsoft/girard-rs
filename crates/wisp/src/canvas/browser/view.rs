@@ -530,6 +530,7 @@ impl BrowserView {
 
 impl Render for BrowserView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::perf::count(crate::perf::Counter::CanvasRender);
         let entity = cx.entity();
         // The page itself draws nothing here: Chromium's output shows
         // through the window's background (gpui_web::HoleBackground).

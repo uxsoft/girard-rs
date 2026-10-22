@@ -35,6 +35,7 @@ mod model_picker;
 mod movable_dialog;
 mod notifications;
 mod palette;
+mod perf;
 mod pinned_models;
 mod plan_text;
 mod provider_hub;
@@ -285,6 +286,7 @@ fn register_navigation_actions(
 }
 
 fn main() {
+    let t0 = std::time::Instant::now();
     // Chromium's renderer, GPU and utility processes run this executable
     // too. In Wisp's own process this takes fds 3 and 4 for the canvas
     // browser's DevTools pipe, before anything else opens files.
@@ -297,10 +299,13 @@ fn main() {
                 .unwrap_or_else(|_| "info,wisp=debug".into()),
         )
         .init();
+    perf::init(t0);
+    perf::mark("tracing_ready");
     // Before any other thread exists: these may replace the process and
     // change its environment.
     app_bundle::ensure();
     shell_env::load_login_env();
+    perf::mark("login_env");
     crash::install();
     // Start the IO runtime before any window exists.
     runtime::rt();
@@ -311,6 +316,7 @@ fn main() {
         .with_assets(assets::Assets)
         .with_http_client(std::sync::Arc::new(http::ReqwestHttpClient::new()))
         .run(|cx: &mut App| {
+            perf::mark("run_cb");
             gpui_kit::init(cx);
             design::init(cx);
             wisp_tools::init(cx);
@@ -320,6 +326,7 @@ fn main() {
             notifications::init(cx);
             code_review::init(cx);
             pinned_models::init(cx);
+            perf::mark("gpui_init");
 
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.bind_keys([
@@ -398,10 +405,25 @@ fn main() {
                 window_background: gpui_web::window_background(),
                 ..Default::default()
             };
+            perf::mark("window_open");
             match gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| workspace::Workspace::new(window, cx))
             }) {
                 Ok((window, workspace)) => {
+                    if perf::enabled() {
+                        // The second frame starts once the first is shown.
+                        window
+                            .update(cx, |_, window, _| {
+                                window.on_next_frame(|window, _| {
+                                    perf::mark("first_frame_begin");
+                                    window.on_next_frame(|_, _| {
+                                        perf::mark("first_frame_presented");
+                                        perf::report_startup();
+                                    });
+                                });
+                            })
+                            .ok();
+                    }
                     // gpui-component's root paints the theme background over
                     // the whole window; the workspace's HoleBackground paints
                     // it instead, around the pages.
