@@ -230,6 +230,9 @@ pub(super) struct SyncPresentation {
 /// Why a project's repository settings can't change now.
 const SETTINGS_BLOCKED: &str = "Finish the active merge before changing repository settings.";
 
+/// Why a ticket can't be deleted while its worktree is set up.
+const SETUP_RUNNING: &str = "Stop the worktree setup before deleting the ticket";
+
 /// Why a ticket another computer started can't be worked on here.
 pub(super) const REMOTE_TICKET: &str = "Started on another computer";
 
@@ -315,6 +318,7 @@ impl Workspace {
         let session_blocked = session.is_some_and(|s| s.record.workflow_blocked);
         let signals = ActivitySignals {
             operation: self.workflow.ticket_operations.contains(&ticket.id)
+                || self.setup_running(&ticket.id)
                 || session.is_some_and(|s| s.workflow_running),
             error: self.workflow.workflow_error.is_some()
                 || ticket.error.is_some()
@@ -368,6 +372,9 @@ impl Workspace {
                 .cloned()
                 .or_else(|| session.and_then(|s| s.error()).map(str::to_owned))
                 .unwrap_or_else(|| "Session failed; see the conversation for details".into()),
+            TicketActivity::Working if self.setup_running(&ticket.id) => {
+                "Running the worktree setup".into()
+            }
             TicketActivity::Working => "Work is in progress".into(),
             TicketActivity::Done => "Ticket is complete".into(),
         };
@@ -421,8 +428,11 @@ impl Workspace {
         {
             let session = sessions.get(ticket.session_id.as_str()).copied();
             let working = self.workflow.ticket_operations.contains(&ticket.id);
+            let setting_up = self.setup_running(&ticket.id);
             let state = if ticket.deletion_pending {
                 "Deletion pending"
+            } else if setting_up {
+                "Setting up worktree…"
             } else if kanban::waiting_for_checks(ticket)
                 && (working || self.workflow.checks.waiting(&ticket.id))
             {
@@ -489,7 +499,18 @@ impl Workspace {
             let retry_blocked = (ticket.stage == Stage::Merge)
                 .then(|| retry_merge_block_reason(working, session, merge_blocked))
                 .flatten();
-            if retry {
+            if setting_up {
+                actions.push((CardAction::StopSetup, false));
+            } else if worktree_setup::setup_stalled(ticket) && ticket.stage != Stage::Todo {
+                actions.push((CardAction::RetrySetup, working));
+                if ticket
+                    .worktree_setup
+                    .as_ref()
+                    .is_some_and(|s| s.status == store::SetupStatus::Failed)
+                {
+                    actions.push((CardAction::ContinueWithoutSetup, working));
+                }
+            } else if retry {
                 actions.push(if ticket.stage == Stage::Merge {
                     (CardAction::RetryMerge, retry_blocked.is_some())
                 } else {
@@ -552,7 +573,14 @@ impl Workspace {
             if ticket.deletion_pending {
                 actions.clear();
             }
-            let delete_blocked = self.render_ticket_delete_reason(ticket).map(str::to_owned);
+            if !working && worktree_setup::teardown_failed(ticket) {
+                actions.push((CardAction::RemoveWithoutTeardown, false));
+            }
+            let delete_blocked = if setting_up {
+                Some(SETUP_RUNNING.to_owned())
+            } else {
+                self.render_ticket_delete_reason(ticket).map(str::to_owned)
+            };
             actions.insert(
                 0,
                 (
@@ -594,7 +622,7 @@ impl Workspace {
                             .filter(|r| r.status == ReviewStatus::Failed)
                             .and_then(|r| r.error.clone())
                     }),
-                    working: working || ticket.deletion_pending || deleting,
+                    working: working || setting_up || ticket.deletion_pending || deleting,
                     remote: false,
                     delete_blocked,
                     move_blocked,
@@ -666,6 +694,8 @@ mod tests;
 mod transitions;
 #[path = "kanban_ui/usage.rs"]
 pub(super) mod usage;
+#[path = "kanban_ui/worktree_setup.rs"]
+pub(super) mod worktree_setup;
 
 #[derive(Default)]
 pub(super) struct WorkflowState {
@@ -687,4 +717,6 @@ pub(super) struct WorkflowState {
     /// The remote default branch by project, once looked up; `None` while
     /// looking or when unknown.
     pub(super) default_branches: HashMap<String, Option<String>>,
+    /// Worktree setups running, by ticket.
+    pub(super) setup_runs: HashMap<String, worktree_setup::SetupRun>,
 }

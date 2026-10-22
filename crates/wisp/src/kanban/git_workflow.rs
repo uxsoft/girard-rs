@@ -78,9 +78,33 @@ pub fn prepare(project: &ProjectRecord, ticket: &mut Ticket) -> Result<()> {
             )?;
         }
     }
-    ticket.prepared = true;
     ticket.error = None;
+    // The agent waits for the worktree's setup, which the workspace runs.
+    if !ticket
+        .worktree_setup
+        .as_ref()
+        .is_some_and(SetupState::settled)
+        && hooks::setup_configured(project, &ticket.worktree)
+    {
+        ticket.worktree_setup.get_or_insert(SetupState {
+            status: store::SetupStatus::Running,
+            error: None,
+        });
+        return ticket.save();
+    }
+    ticket.prepared = true;
     ticket.save()
+}
+
+/// Whether `ticket`'s worktree is ready but its setup still has to run, or
+/// to run again.
+pub fn setup_due(ticket: &Ticket) -> bool {
+    !ticket.prepared
+        && ticket.worktree.join(".git").exists()
+        && ticket
+            .worktree_setup
+            .as_ref()
+            .is_some_and(|setup| !setup.settled())
 }
 pub fn orchestrator_ready(project: &ProjectRecord, branch: &str) -> Result<()> {
     ensure!(
@@ -512,6 +536,7 @@ fn update_orchestrator(project: &ProjectRecord, ticket: &mut Ticket, branch: &st
 
 fn cleanup(project: &ProjectRecord, ticket: &mut Ticket, path: &Path) -> Result<()> {
     if path.exists() {
+        hooks::run_teardown(project, ticket)?;
         // Integration is already published and present in the Orchestrator checkout. Discard all
         // remaining ticket files, including ignored build artifacts.
         git(

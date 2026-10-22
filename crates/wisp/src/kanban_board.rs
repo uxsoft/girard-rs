@@ -15,6 +15,11 @@ pub(super) enum CardAction {
     ResumeImplementation,
     OpenReview,
     RetryReview,
+    RetrySetup,
+    ContinueWithoutSetup,
+    StopSetup,
+    /// Remove the worktree without its failed teardown.
+    RemoveWithoutTeardown,
 }
 
 impl CardAction {
@@ -29,6 +34,10 @@ impl CardAction {
             Self::ResumeImplementation => "Resume implementation".into(),
             Self::OpenReview => "Open review".into(),
             Self::RetryReview => "Retry review".into(),
+            Self::RetrySetup => "Retry setup".into(),
+            Self::ContinueWithoutSetup => "Continue anyway".into(),
+            Self::StopSetup => "Stop setup".into(),
+            Self::RemoveWithoutTeardown => "Remove anyway".into(),
         }
     }
 }
@@ -269,6 +278,19 @@ fn card_surface(
         if let CardAction::OpenReview = action {
             button = button.tooltip("Open the reviewer's conversation");
         }
+        match action {
+            CardAction::RetrySetup => {
+                button = button.tooltip("Copy the files and run the worktree setup again")
+            }
+            CardAction::ContinueWithoutSetup => {
+                button = button.tooltip("Start the agent without a finished worktree setup")
+            }
+            CardAction::StopSetup => button = button.tooltip("Stop the worktree setup script"),
+            CardAction::RemoveWithoutTeardown => {
+                button = button.tooltip("Remove the worktree without running its teardown")
+            }
+            _ => {}
+        }
         if let CardAction::RetryMerge = action {
             button = button.tooltip(
                 card.retry_blocked
@@ -284,7 +306,12 @@ fn card_surface(
                         // Stage moves stay on the board; other actions open the chat.
                         if matches!(
                             action,
-                            CardAction::Move(_) | CardAction::Prepare | CardAction::RetryReview
+                            CardAction::Move(_)
+                                | CardAction::Prepare
+                                | CardAction::RetryReview
+                                | CardAction::RetrySetup
+                                | CardAction::StopSetup
+                                | CardAction::RemoveWithoutTeardown
                         ) {
                             workspace.workflow.background_tickets.insert(id.clone());
                         } else {
@@ -306,6 +333,16 @@ fn card_surface(
                             }
                             CardAction::OpenReview => workspace.open_ticket_review(&id, window, cx),
                             CardAction::RetryReview => workspace.start_review(&id, window, cx),
+                            CardAction::RetrySetup => {
+                                workspace.start_worktree_setup(&id, window, cx)
+                            }
+                            CardAction::ContinueWithoutSetup => {
+                                workspace.continue_without_setup(&id, window, cx)
+                            }
+                            CardAction::StopSetup => workspace.stop_worktree_setup(&id, cx),
+                            CardAction::RemoveWithoutTeardown => {
+                                workspace.remove_without_teardown(&id, window, cx)
+                            }
                         }
                     })
                     .ok();
@@ -1051,6 +1088,20 @@ impl Render for Board {
                     .child(format!("{} · Kanban", self.model.name)),
             )
             .child(self.render_settings(window, cx))
+            .child({
+                let (workspace, project) = (self.workspace.clone(), self.model.project.clone());
+                crate::design::compact_button("board-worktree-setup")
+                    .small()
+                    .ghost()
+                    .icon(Lucide::Wrench)
+                    .accessibility_label("Worktree setup")
+                    .tooltip("Worktree setup")
+                    .on_click(move |_, window, cx| {
+                        workspace
+                            .update(cx, |w, cx| w.open_worktree_setup(&project, window, cx))
+                            .ok();
+                    })
+            })
             .child(self.render_sync(cx))
             .child({
                 let workspace = self.workspace.clone();

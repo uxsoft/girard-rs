@@ -504,6 +504,9 @@ impl Workspace {
                     }
                     SessionEvent::OpenReview => this.open_review(session, window, cx),
                     SessionEvent::UsageChanged => this.session_usage_changed(session, cx),
+                    SessionEvent::WorktreeSetup(action) => {
+                        this.setup_action(session, *action, window, cx)
+                    }
                     SessionEvent::SendQueued => match this.spawn_context(session, cx) {
                         Ok(ctx) => {
                             this.mark_assistant_busy(session, true, cx);

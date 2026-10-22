@@ -155,6 +155,30 @@ pub enum ChatItem {
         started_at: DateTime<Utc>,
         finished_at: DateTime<Utc>,
     },
+    /// A ticket worktree's setup: the files it copied and its script's
+    /// output, as it runs.
+    WorktreeSetup {
+        status: SetupStatus,
+        /// What runs: the script, or the repository file it is in.
+        command: String,
+        /// The output's tail.
+        output: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit: Option<i32>,
+        started_at: DateTime<Utc>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        finished_at: Option<DateTime<Utc>>,
+    },
+}
+
+/// Where a ticket worktree's setup is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SetupStatus {
+    Running,
+    Failed,
+    Done,
+    /// The user went on without it after it failed.
+    Skipped,
 }
 
 /// A turn's wall-clock time by what it was spent on.
@@ -325,6 +349,34 @@ pub struct ProjectRecord {
     /// Tickets merge through GitHub pull requests instead of a direct push.
     #[serde(default)]
     pub pull_requests: bool,
+    /// How ticket worktrees are set up and torn down.
+    #[serde(default, skip_serializing_if = "WorktreeConfig::is_empty")]
+    pub worktree: WorktreeConfig,
+}
+
+/// A project's worktree hooks.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeConfig {
+    /// Patterns of ignored files to copy from the main checkout into a new
+    /// worktree, matched like `.gitignore` lines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copy: Vec<String>,
+    /// The script run in a new worktree, after the copies.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub setup: String,
+    /// The script run in a worktree before it is removed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub teardown: String,
+    /// Run the repository's `.wisp/setup.sh` and `.wisp/teardown.sh` when
+    /// the matching script above is empty.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub repo_scripts: bool,
+}
+
+impl WorktreeConfig {
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
 }
 
 fn default_remote() -> String {
@@ -344,6 +396,7 @@ impl ProjectRecord {
             collapsed: false,
             sync_issues: false,
             pull_requests: false,
+            worktree: WorktreeConfig::default(),
         }
     }
 }
@@ -957,6 +1010,46 @@ pub fn save_projects(projects: &[ProjectRecord]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn worktree_setup_items_and_hooks_round_trip() {
+        let item = ChatItem::WorktreeSetup {
+            status: SetupStatus::Failed,
+            command: "npm install".into(),
+            output: "boom\n".into(),
+            exit: Some(2),
+            started_at: Utc::now(),
+            finished_at: Some(Utc::now()),
+        };
+        let json = serde_json::to_value(&item).unwrap();
+        assert!(matches!(
+            serde_json::from_value(json).unwrap(),
+            ChatItem::WorktreeSetup {
+                status: SetupStatus::Failed,
+                exit: Some(2),
+                ..
+            }
+        ));
+        // Projects without hooks keep their files as they were.
+        let mut project = ProjectRecord::new("P".into(), "/p".into());
+        let json = serde_json::to_value(&project).unwrap();
+        assert!(json.get("worktree").is_none());
+        assert!(
+            serde_json::from_value::<ProjectRecord>(json)
+                .unwrap()
+                .worktree
+                .is_empty()
+        );
+        project.worktree.copy = vec![".env*".into()];
+        project.worktree.repo_scripts = true;
+        let json = serde_json::to_value(&project).unwrap();
+        assert_eq!(
+            serde_json::from_value::<ProjectRecord>(json)
+                .unwrap()
+                .worktree,
+            project.worktree
+        );
+    }
+
     #[test]
     fn resolves_app_directory() {
         let home = PathBuf::from("/user-home");

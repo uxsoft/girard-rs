@@ -58,6 +58,7 @@ mod usage_panel;
 mod wakeups;
 mod wisp_tools;
 mod workspace;
+mod worktree_setup_dialog;
 
 use gpui_kit::component::input;
 use gpui_kit::*;

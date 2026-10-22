@@ -190,7 +190,7 @@ impl Workspace {
         }
         let session = if let Some(session) = self.ticket_session(&ticket, cx) {
             Some(session)
-        } else if ticket.prepared && ticket.stage != Stage::Todo {
+        } else if (ticket.prepared || kanban::setup_due(&ticket)) && ticket.stage != Stage::Todo {
             let Some(project) = self.project(&ticket.project_id) else {
                 return;
             };
@@ -263,26 +263,15 @@ impl Workspace {
                     Err(error) => window.push_notification(error, cx),
                 }
             }
+        } else if kanban::setup_due(&ticket) {
+            if session.is_some() {
+                self.start_worktree_setup(&ticket.id, window, cx);
+            }
         } else if ticket.stage == Stage::Planning
             && !ticket.initial_sent
             && let Some(session) = session
         {
-            match self.spawn_context(&session, cx) {
-                Ok(ctx) => {
-                    // Persist intent first; explicit resume avoids duplicating a request after a crash.
-                    let Some(t) = self.ticket_mut(&ticket.id) else {
-                        return;
-                    };
-                    t.initial_sent = true;
-                    if let Err(error) = t.save() {
-                        window.push_notification(format!("Cannot save send intent: {error:#}"), cx);
-                        return;
-                    }
-                    session.update(cx, |s, cx| s.send(ticket.prompt.clone(), &ctx, cx));
-                    self.activate_workflow_session(session, window, cx);
-                }
-                Err(error) => window.push_notification(error, cx),
-            }
+            self.send_initial_prompt(&ticket.id, ticket.prompt.clone(), session, window, cx);
         }
         cx.notify();
     }
