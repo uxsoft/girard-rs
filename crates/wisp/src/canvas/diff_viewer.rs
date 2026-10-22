@@ -61,6 +61,8 @@ pub struct DiffViewer {
     /// The last load, `None` until the first one finishes.
     changes: Option<Changes>,
     /// The drawn form of the last [`Changes::Files`], once highlighted.
+    /// Digits of the largest line number in `prepared`, for the gutter.
+    gutter_digits: usize,
     prepared: Option<Arc<Prepared>>,
     /// Which highlight theme `prepared` was made with; another one (a light
     /// or dark switch) prepares it again.
@@ -108,6 +110,7 @@ impl DiffViewer {
             dir,
             changes: None,
             prepared: None,
+            gutter_digits: 1,
             styled_with: None,
             generation: 0,
             collapsed: HashSet::new(),
@@ -207,6 +210,17 @@ impl DiffViewer {
                 self.collapsed.insert(path.clone());
             }
         }
+        // Rows ask on every draw; the files only change here.
+        self.gutter_digits = prepared
+            .files
+            .iter()
+            .flat_map(|f| f.diff.hunks.iter().flat_map(|h| h.lines.iter()))
+            .flat_map(|l| [l.old, l.new])
+            .flatten()
+            .max()
+            .unwrap_or(1)
+            .to_string()
+            .len();
         self.prepared = Some(Arc::new(prepared));
         self.rebuild_rows();
     }
@@ -292,16 +306,7 @@ impl DiffViewer {
         };
         let theme = cx.theme().clone();
         // Wide enough for the largest line number of either side.
-        let digits = prepared
-            .files
-            .iter()
-            .flat_map(|f| f.diff.hunks.iter().flat_map(|h| h.lines.iter()))
-            .flat_map(|l| [l.old, l.new])
-            .flatten()
-            .max()
-            .unwrap_or(1)
-            .to_string()
-            .len();
+        let digits = self.gutter_digits;
         let gutter = px(digits as f32 * f32::from(theme.mono_font_size) * 0.62 + 12.);
         rows[range]
             .iter()
@@ -463,6 +468,7 @@ impl DiffViewer {
 
 impl Render for DiffViewer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::perf::count(crate::perf::Counter::CanvasRender);
         self.drawn = Some(Instant::now());
         // A light or dark switch changes the highlight colors.
         if self

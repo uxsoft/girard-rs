@@ -7,6 +7,7 @@ impl Session {
         spawn: &SpawnContext,
         cx: &mut Context<Self>,
     ) {
+        self.ensure_transcript(cx);
         self.send_message(message.into(), spawn, cx);
     }
 
@@ -16,6 +17,7 @@ impl Session {
         spawn: &SpawnContext,
         cx: &mut Context<Self>,
     ) {
+        self.ensure_transcript(cx);
         self.send_message(
             QueuedMessage {
                 text,
@@ -33,6 +35,7 @@ impl Session {
         spawn: &SpawnContext,
         cx: &mut Context<Self>,
     ) {
+        self.ensure_transcript(cx);
         if self.read_only() {
             return;
         }
@@ -65,6 +68,7 @@ impl Session {
 
     /// Sends the next queued message.
     pub fn send_queued(&mut self, spawn: &SpawnContext, cx: &mut Context<Self>) {
+        self.ensure_transcript(cx);
         if !self.busy && !self.workflow_running && !self.queue.is_empty() {
             let text = self.queue.remove(0);
             self.dispatch(text, spawn, cx);
@@ -74,6 +78,7 @@ impl Session {
     /// Sends queued message `ix` now: into the running turn when the harness
     /// can take it, otherwise by interrupting the turn and sending it next.
     pub fn steer(&mut self, ix: usize, spawn: &SpawnContext, cx: &mut Context<Self>) {
+        self.ensure_transcript(cx);
         if self.read_only() {
             return;
         }
@@ -107,6 +112,7 @@ impl Session {
         spawn: Option<&SpawnContext>,
         cx: &mut Context<Self>,
     ) -> Result<Delivery, String> {
+        self.ensure_transcript(cx);
         if self.read_only() {
             return Err("The session is locked.".into());
         }
@@ -202,6 +208,7 @@ impl Session {
         spawn: &SpawnContext,
         cx: &mut Context<Self>,
     ) {
+        self.ensure_transcript(cx);
         self.dispatch_message(text, false, spawn, cx);
     }
 

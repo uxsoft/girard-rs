@@ -519,6 +519,7 @@ impl TerminalView {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::perf::count(crate::perf::Counter::CanvasRender);
         self.palette = theme_palette(cx);
         let root = div()
             .id("terminal")

@@ -166,8 +166,36 @@ fn gallery_image(url: &str, alt: &str, cwd: &Path) -> GalleryImage {
     }
 }
 
-/// Decodes a `data:image/png;base64,…` URL.
+/// Decodes a `data:image/png;base64,…` URL. Images ask on every draw, so
+/// the last few decoded are kept.
 fn data_url_image(url: &str) -> Option<Arc<Image>> {
+    use std::hash::{Hash as _, Hasher as _};
+    static DECODED: std::sync::Mutex<Vec<(u64, Arc<Image>)>> = std::sync::Mutex::new(Vec::new());
+    const KEPT: usize = 32;
+    if !url.starts_with("data:") {
+        return None;
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    url.hash(&mut hasher);
+    let key = hasher.finish();
+    let mut decoded = DECODED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(ix) = decoded.iter().position(|(k, _)| *k == key) {
+        let entry = decoded.remove(ix);
+        let image = entry.1.clone();
+        decoded.push(entry);
+        return Some(image);
+    }
+    let image = decode_data_url(url)?;
+    if decoded.len() >= KEPT {
+        decoded.remove(0);
+    }
+    decoded.push((key, image.clone()));
+    Some(image)
+}
+
+fn decode_data_url(url: &str) -> Option<Arc<Image>> {
     let (meta, data) = url.strip_prefix("data:")?.split_once(',')?;
     let mime = meta.strip_suffix(";base64")?;
     let format = ImageFormat::from_mime_type(mime)?;

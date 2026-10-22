@@ -67,17 +67,16 @@ pub fn alert(previous: Status, current: Status) -> Option<Alert> {
 }
 
 /// The notification's title and body for `alert` on a session named `name`.
-pub fn message(
-    alert: Alert,
-    name: &str,
-    items: &[ChatItem],
-    error: Option<&str>,
-) -> (String, String) {
+pub fn message<'a, I>(alert: Alert, name: &str, items: I, error: Option<&str>) -> (String, String)
+where
+    I: IntoIterator<Item = &'a ChatItem>,
+    I::IntoIter: DoubleEndedIterator,
+{
     match alert {
         Alert::Finished => (
             format!("{name} finished"),
             items
-                .iter()
+                .into_iter()
                 .rev()
                 .find_map(|item| match item {
                     ChatItem::Assistant { text, .. } => first_line(text),
@@ -93,8 +92,10 @@ pub fn message(
     }
 }
 
-fn pending_request(items: &[ChatItem]) -> String {
-    let request = items.iter().rev().find_map(|item| match item {
+fn pending_request<'a>(
+    items: impl IntoIterator<Item = &'a ChatItem, IntoIter: DoubleEndedIterator>,
+) -> String {
+    let request = items.into_iter().rev().find_map(|item| match item {
         ChatItem::Permission {
             tool_name,
             decision: Decision::Pending,

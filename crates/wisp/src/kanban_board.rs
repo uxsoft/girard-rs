@@ -1055,6 +1055,8 @@ fn popover_footer(
 
 impl Render for Board {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::perf::count(crate::perf::Counter::BoardRender);
+        let _span = crate::perf::span("render_board");
         if let Some(drag) = &self.drag {
             self.target = self.target_at(drag, window.mouse_position());
             let cursor = if self

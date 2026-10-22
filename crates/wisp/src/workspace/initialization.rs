@@ -8,9 +8,11 @@ pub(super) struct Restored {
     pub workflow_error: Option<String>,
 }
 pub(super) fn restore() -> Restored {
+    let _span = crate::perf::span("restore");
     let mut settings = store::load_settings();
     let mut projects = store::load_projects();
-    let mut records = store::load_sessions();
+    let (mut records, load_stats) =
+        store::load_sessions_measured(store::Load::Only(settings.active_session.as_deref()));
     let migrated = assistants::migrate_legacy(&mut settings, &mut records);
     for &ix in &migrated.sessions {
         if let Err(err) = store::save_session(&records[ix]) {
@@ -69,7 +71,10 @@ pub(super) fn restore() -> Restored {
             tracing::warn!("{err:#}");
         }
     }
-    let (mut tickets, mut workflow_error) = match crate::kanban::load() {
+    let kanban_load = crate::perf::span("kanban_load");
+    let loaded_tickets = crate::kanban::load();
+    drop(kanban_load);
+    let (mut tickets, mut workflow_error) = match loaded_tickets {
         Ok(tickets) => (tickets, None),
         Err(error) => (
             Vec::new(),
@@ -133,6 +138,9 @@ pub(super) fn restore() -> Restored {
             }
         }
     }
+    crate::perf::mark_with("restore_done", || {
+        format!("{load_stats} tickets={}", tickets.len())
+    });
     Restored {
         settings,
         projects,

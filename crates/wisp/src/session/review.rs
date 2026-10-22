@@ -12,6 +12,7 @@ impl Session {
         findings: Vec<ReviewItem>,
         cx: &mut Context<Self>,
     ) {
+        self.ensure_transcript(cx);
         let decision = if findings.is_empty() {
             Decision::Denied
         } else {
@@ -34,6 +35,7 @@ impl Session {
         edit: impl FnOnce(&mut Vec<ReviewItem>),
         cx: &mut Context<Self>,
     ) -> bool {
+        self.ensure_transcript(cx);
         let Some(ChatItem::ReviewFindings {
             findings,
             decision: Decision::Pending,
@@ -52,6 +54,7 @@ impl Session {
     /// Asks the workspace to send the checked findings of checklist `ix`,
     /// or to dismiss them.
     pub fn decide_review(&mut self, ix: usize, send: bool, cx: &mut Context<Self>) {
+        self.ensure_transcript(cx);
         if matches!(
             self.record.items.get(ix),
             Some(ChatItem::ReviewFindings {
@@ -65,6 +68,7 @@ impl Session {
 
     /// Records that checklist `ix` was sent (`Allowed`) or dismissed (`Denied`).
     pub fn settle_review(&mut self, ix: usize, decision: Decision, cx: &mut Context<Self>) {
+        self.ensure_transcript(cx);
         if let Some(ChatItem::ReviewFindings { decision: d, .. }) = self.record.items.get_mut(ix) {
             *d = decision;
             self.touch(ix);

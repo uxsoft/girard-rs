@@ -229,6 +229,7 @@ impl Workspace {
         else {
             return;
         };
+        session.update(cx, |s, cx| s.ensure_transcript(cx));
         let s = session.read(cx);
         if s.is_busy() || s.status() == Status::NeedsInput || !s.queue.is_empty() {
             return;
@@ -342,7 +343,11 @@ impl Workspace {
         else {
             return;
         };
-        let Some((reviewer, items)) = session.read(cx).checked_findings(item) else {
+        let checked = session.update(cx, |s, cx| {
+            s.ensure_transcript(cx);
+            s.checked_findings(item)
+        });
+        let Some((reviewer, items)) = checked else {
             return;
         };
         let send = send && !items.is_empty();
@@ -409,7 +414,10 @@ impl Workspace {
             return;
         }
         if let Some(session) = self.ticket_session(&ticket, cx)
-            && let Some(ix) = session.read(cx).pending_review()
+            && let Some(ix) = session.update(cx, |s, cx| {
+                s.ensure_transcript(cx);
+                s.pending_review()
+            })
         {
             session.update(cx, |s, cx| s.settle_review(ix, Decision::Denied, cx));
         }

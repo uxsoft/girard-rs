@@ -417,6 +417,7 @@ impl Workspace {
                                     )
                                     .child(
                                         SendButton::new("send", busy)
+                                            .ring(self.busy_ring.clone())
                                             .queue(busy && has_draft)
                                             .on_send(cx.listener(|this, _, window, cx| {
                                                 this.send(window, cx)

@@ -31,11 +31,11 @@ fn merge_message_ui_preview() {
             let project = ProjectRecord::new("Preview".into(), temp.path().into());
             let mut record = SessionRecord::new(&project, AgentSetup::default());
             record.ticket = Some(crate::session::TicketPhase::Done);
-            record.items = vec![
+            record.items = crate::transcript::Transcript::from(vec![
                 ChatItem::User { text: "Please merge this ticket.".into(), presentation: None, attachments: Vec::new() },
                 ChatItem::User { text: format!("Merge this ticket using this chat. The target is branch main on remote origin.\n\n{}", crate::kanban::MERGE_INSTRUCTIONS), presentation: Some(ChatPresentation::MergeInstructions), attachments: Vec::new() },
                 ChatItem::Assistant { text: "Committed the changes and merged **main** into the worktree.\n\n- Conflicts resolved.\n- Relevant checks passed.\n- Worktree is clean.\n\n<wisp_merge_ready/>".into(), presentation: Some(ChatPresentation::MergeReady) },
-            ];
+            ]);
             let mut session = None;
             let handle = cx
                 .open_window(size(px(width), px(900.)), |window, cx| {
