@@ -27,7 +27,7 @@ mise run bundle       # macOS: target/release/Wisp.app
 1. Open **Settings** (gear in the sidebar footer, **⌘,** or *Wisp → Settings…*) and, on the **Providers** tab, sign in to one or more subscriptions, connect to AWS Bedrock, or add an endpoint.
 2. Click **+** next to Projects and pick or clone a repository. Each project has **Kanban** and **Orchestrator**.
 3. Open **Kanban**, click **New ticket**, and enter a title, prompt, harness, model, and execution mode. Click **Edit** on a To Do ticket to update it.
-4. Move the ticket to **Planning** to create its branch, worktree, and planning session. Answer the agent’s questions and review its final plan.
+4. Move the ticket to **Planning** to create its branch, worktree, and planning session. If the project has a [worktree setup](#worktree-setup), it runs first and the agent starts when it finishes. Answer the agent’s questions and review its final plan.
 5. Move it to **In Progress** to approve the plan and start implementation. Discuss follow-ups in the same session.
 6. Optionally, move it to **Code Review** to have a second agent review the changes, then pick which findings the ticket's agent should fix (see [Code review](#code-review)).
 7. Move it to **Merge** to commit the work, merge into the configured target, push, and fast-forward the Orchestrator. Successful tickets move to **Done** after their worktree is removed. With **Merge through pull requests** on, the ticket instead gets a GitHub pull request when it moves to In Progress, and Merging squash-merges it once its checks pass (see [Pull requests](#pull-requests)).
@@ -41,6 +41,22 @@ Planning requires an installed harness and connected model. Wisp forces plan mod
 The **branch button** in the board's header shows the merge target and opens the repository settings, where you select the remote and target branch and apply them with **Save**. The default is `origin` and its recorded default branch; configure the target explicitly if it cannot be detected. The Orchestrator must be idle, clean, and on the target branch when merging. Wisp creates a merge commit in the ticket worktree, pushes without force, then pulls with `--ff-only` in the Orchestrator. Conflicts open the ticket agent for resolution. Failed operations retain their progress and show **Retry merge**. After the merge is pushed and the Orchestrator is updated, cleanup deletes the ticket worktree and all remaining files, including ignored artifacts, untracked files, and uncommitted edits. Ticket branches and integration commit references are retained.
 
 The **sync button** next to it turns **Sync tickets with GitHub issues** on or off (applied with **Save**); a green dot marks a healthy sync and a red one a failed sync, and its popover shows the status and a **Sync now** button. Sync shares the board between your computers through the remote's GitHub issues, using your `gh` sign-in. Each ticket becomes an issue labelled `wisp`, and its stage is a label: `wisp:todo`, `wisp:planning`, `wisp:in-progress`, `wisp:code-review` or `wisp:merge`. Done closes the issue as completed; deleting a ticket closes it as not planned. Adding the `wisp` label to any issue brings it onto the board, and closing a To Do ticket's issue takes it off. To Do tickets can be edited on either side and started on any computer. The computer that starts a ticket runs it: its session, worktree and branch stay there, and other computers show the card read-only, marked *Started on another computer*, until its issue closes. Wisp syncs every minute while the board is open, every five minutes otherwise, and right after changes on the board. While GitHub can't be reached, the board keeps working, the sync button's dot turns red and its popover shows the error.
+
+### Worktree setup
+
+A fresh ticket worktree has only the repository's committed files: no `.env`, no `node_modules`, no fetched dependencies. The **wrench button** in the board's header opens the project's **Worktree setup**:
+
+- **Files to copy from the main checkout**: one pattern per line, matched like `.gitignore` lines against the main checkout's ignored files and folders, as `git status --ignored` lists them. A pattern without a `/` matches at any depth (`.env*`), a leading `/` anchors it to the repository root (`/config/local.json`), and a trailing `/` matches folders only (`node_modules/`). Lines starting with `#` are comments.
+- **Setup script**: runs in the new worktree after the copies, for example `npm install` or `cargo fetch`.
+- **Teardown script**: runs in the worktree before Wisp removes it, when the ticket is done or deleted.
+
+Scripts run with `sh -e` (Git for Windows' `sh` on Windows) in the worktree, so they stop at the first failing command. They get `WISP_MAIN_PATH` (the main checkout), `WISP_WORKTREE_PATH`, `WISP_BRANCH`, `WISP_BASE_COMMIT`, `WISP_TARGET_BRANCH`, `WISP_TICKET_ID`, `WISP_TICKET_TITLE`, `WISP_PROJECT_ID`, `WISP_PROJECT_NAME` and `WISP_HOOK` (`setup` or `teardown`). For example: `cp "$WISP_MAIN_PATH/.env" . && npm install`.
+
+Turn on **Use the repository's .wisp/setup.sh and .wisp/teardown.sh** to run those files from the ticket's checkout whenever the matching script field is empty, which shares the setup through the repository. It is off by default, because it runs committed code on every new ticket; turn it on only for repositories you trust.
+
+While setup runs, the ticket's conversation shows its output as it comes and the card shows *Setting up worktree…*; the agent waits. **Stop** ends it. If it fails, the error shows on the card and in the conversation with **Retry setup**, which copies the files and runs the script again, and **Continue anyway**, which starts the agent with a note that setup didn't finish. Setup still running when Wisp quits counts as failed.
+
+A failing teardown keeps the worktree: the ticket stays in Merging (or pending deletion) with the error and its last output lines. **Retry merge** or **Retry deletion** runs it again, and **Remove anyway** removes the worktree without it. A teardown running longer than ten minutes fails.
 
 ### Pull requests
 

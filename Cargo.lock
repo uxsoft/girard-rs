@@ -11375,6 +11375,7 @@ dependencies = [
  "dirs 6.0.0",
  "futures",
  "gateway",
+ "globset",
  "gpui-component",
  "gpui-kit",
  "gpui-pre-wgpu",

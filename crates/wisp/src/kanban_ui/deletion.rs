@@ -98,6 +98,9 @@ impl Workspace {
         if ticket.remote {
             return Some("Started on another computer; close its issue on GitHub to remove it");
         }
+        if self.setup_running(&ticket.id) {
+            return Some(super::SETUP_RUNNING);
+        }
         let session = self.ticket_session(ticket, cx);
         deletion_reason(
             self.workflow.workflow_error.is_some(),

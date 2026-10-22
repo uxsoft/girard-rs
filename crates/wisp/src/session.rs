@@ -98,6 +98,8 @@ pub enum SessionEvent {
     OpenReview,
     /// The session's token total changed.
     UsageChanged,
+    /// The user asked for something from a worktree setup card.
+    WorktreeSetup(SetupAction),
 }
 
 /// Where a ticket's session is in the ticket's workflow: what the session
@@ -923,5 +925,7 @@ mod recovery;
 mod review;
 mod search;
 pub(crate) use search::{TextPart, part_text};
+mod worktree_setup;
+pub use worktree_setup::{SetupAction, interrupt_worktree_setup};
 #[cfg(test)]
 mod tests;

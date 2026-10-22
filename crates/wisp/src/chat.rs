@@ -352,6 +352,27 @@ pub fn render_item(
     };
 
     match item {
+        ChatItem::WorktreeSetup {
+            status,
+            command,
+            output,
+            exit,
+            started_at,
+            finished_at,
+        } => worktree_setup::render(
+            session,
+            ix,
+            worktree_setup::SetupRow {
+                status,
+                command,
+                output,
+                exit,
+                started_at,
+                finished_at,
+            },
+            expanded,
+            cx,
+        ),
         ChatItem::TicketSummary {
             usage,
             started_at,
@@ -992,6 +1013,7 @@ pub use gallery::open_image;
 mod plan;
 mod ticket_summary;
 mod tool;
+mod worktree_setup;
 use tool::ToolRow;
 
 mod merge;

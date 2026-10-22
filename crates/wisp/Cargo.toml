@@ -20,6 +20,8 @@ anyhow.workspace = true
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
+# The ignored files a project copies into new ticket worktrees.
+globset = "0.4"
 imagesize = "0.13"
 # The Markdown parser gpui-kit uses, to find a conversation's images.
 markdown = "1.0.0"

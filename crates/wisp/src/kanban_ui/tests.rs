@@ -1043,3 +1043,142 @@ fn review_card_preview() {
             .unwrap();
     }
 }
+
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan"]
+fn worktree_setup_holds_the_agent_until_it_finishes() {
+    use crate::session::SetupAction;
+    use crate::store::{ChatItem, SetupStatus};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let checkout = temp.path().join("checkout");
+    std::fs::create_dir_all(&checkout).unwrap();
+    let git = |args: &[&str]| crate::git::git(&checkout, args).unwrap();
+    git(&["init", "--initial-branch=main"]);
+    git(&["config", "user.name", "Wisp test"]);
+    git(&["config", "user.email", "test@example.invalid"]);
+    std::fs::write(checkout.join("file.txt"), "x\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "initial"]);
+    let mut project = ProjectRecord::new("Wisp".into(), checkout.clone());
+    project.worktree.setup =
+        "echo hello\nif [ \"$WISP_TICKET_TITLE\" = fail ]; then echo boom; exit 2; fi".into();
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let setup = AgentSetup {
+        effort: None,
+        harness: HarnessKind::Codex,
+        provider: "chatgpt".into(),
+        model: Some("gpt-5.4".into()),
+        mode: "auto".into(),
+    };
+    let mut ids = Vec::new();
+    for title in ["pass", "fail"] {
+        let mut ticket = Ticket::new(&project, title.into(), "Plan it".into(), setup.clone());
+        ticket.stage = Stage::Planning;
+        ticket.worktree_setup = Some(crate::kanban::SetupState {
+            status: SetupStatus::Running,
+            error: None,
+        });
+        git(&[
+            "worktree",
+            "add",
+            "-b",
+            &ticket.branch,
+            ticket.worktree.to_str().unwrap(),
+        ]);
+        let mut record = SessionRecord::new(&project, setup.clone());
+        record.id = ticket.session_id.clone();
+        record.cwd = ticket.worktree.clone();
+        store::save_session(&record).unwrap();
+        ticket.save().unwrap();
+        ids.push(ticket.id.clone());
+    }
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(crate::assets::Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::design::init(cx);
+    });
+    let mut workspace = None;
+    let handle = cx
+        .open_window(size(px(1100.), px(700.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let workspace = workspace.unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            for id in &ids {
+                let ticket = w.workflow.tickets.iter().find(|t| &t.id == id).unwrap();
+                assert!(crate::kanban::setup_due(ticket));
+                w.start_worktree_setup(id, window, cx);
+                assert!(w.setup_running(id));
+            }
+        })
+    })
+    .unwrap();
+    // The scripts run on threads of their own.
+    for _ in 0..500 {
+        cx.advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        let running = cx.update(|cx| ids.iter().any(|id| workspace.read(cx).setup_running(id)));
+        if !running {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            let ticket = |w: &Workspace, id: &str| {
+                w.workflow
+                    .tickets
+                    .iter()
+                    .find(|t| t.id == id)
+                    .unwrap()
+                    .clone()
+            };
+            let card = |w: &Workspace, id: &str, cx: &mut Context<Workspace>| {
+                let session = w.ticket_session(&ticket(w, id), cx).unwrap();
+                let s = session.read(cx);
+                let blocked = s.record.workflow_blocked;
+                match s.record.items[s.last_setup_item().unwrap()].clone() {
+                    ChatItem::WorktreeSetup { status, output, .. } => (status, output, blocked),
+                    _ => unreachable!(),
+                }
+            };
+            let passed = ticket(w, &ids[0]);
+            assert!(passed.prepared && passed.error.is_none());
+            assert_eq!(passed.worktree_setup.unwrap().status, SetupStatus::Done);
+            let (status, output, blocked) = card(w, &ids[0], cx);
+            assert_eq!(status, SetupStatus::Done);
+            assert!(output.contains("hello") && !blocked);
+
+            let failed = ticket(w, &ids[1]);
+            assert!(!failed.prepared);
+            assert!(failed.error.as_deref().unwrap().contains("exit 2"));
+            assert!(worktree_setup::setup_stalled(&failed));
+            let (status, output, blocked) = card(w, &ids[1], cx);
+            assert_eq!(status, SetupStatus::Failed);
+            assert!(output.contains("boom") && blocked);
+
+            let session = w.ticket_session(&failed, cx).unwrap();
+            w.setup_action(&session, SetupAction::Continue, window, cx);
+            let continued = ticket(w, &ids[1]);
+            assert!(continued.prepared && continued.error.is_none());
+            assert_eq!(
+                continued.worktree_setup.unwrap().status,
+                SetupStatus::Skipped
+            );
+            let (status, _, blocked) = card(w, &ids[1], cx);
+            assert_eq!(status, SetupStatus::Skipped);
+            assert!(!blocked);
+        })
+    })
+    .unwrap();
+}
