@@ -526,6 +526,10 @@ impl Workspace {
                     _ => {}
                 }
             }
+            // A finished ticket keeps its reviewer's conversation to read.
+            if ticket.stage == Stage::Done && reviewer.is_some() {
+                actions.push((CardAction::OpenReview, false));
+            }
             if !working
                 && ticket.prepared
                 && let Some(session) = session

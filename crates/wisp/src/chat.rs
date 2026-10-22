@@ -352,6 +352,11 @@ pub fn render_item(
     };
 
     match item {
+        ChatItem::TicketSummary {
+            usage,
+            started_at,
+            finished_at,
+        } => ticket_summary::render(&sid, ix, &usage, started_at, finished_at, cx),
         ChatItem::User {
             text,
             presentation: Some(ChatPresentation::MergeInstructions),
@@ -955,13 +960,14 @@ fn turn_status_row(sid: &str, indicator: &TurnIndicator, cx: &App) -> AnyElement
         .into_any_element()
 }
 
-/// `12s`, `1m 05s`, `1h 02m`.
+/// `12s`, `1m 05s`, `1h 02m`, `2d 03h`.
 pub fn format_elapsed(elapsed: std::time::Duration) -> String {
     let secs = elapsed.as_secs();
     match secs {
         0..60 => format!("{secs}s"),
         60..3600 => format!("{}m {:02}s", secs / 60, secs % 60),
-        _ => format!("{}h {:02}m", secs / 3600, secs % 3600 / 60),
+        3600..86400 => format!("{}h {:02}m", secs / 3600, secs % 3600 / 60),
+        _ => format!("{}d {:02}h", secs / 86400, secs % 86400 / 3600),
     }
 }
 
@@ -984,6 +990,7 @@ mod merge_preview;
 mod gallery;
 pub use gallery::open_image;
 mod plan;
+mod ticket_summary;
 mod tool;
 use tool::ToolRow;
 

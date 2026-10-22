@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     chat::human_tokens,
-    store::{ChatItem, SessionRecord},
+    store::{ChatItem, SessionRecord, TurnTiming},
 };
 
 /// A session's token use, saved with it and copied onto its ticket.
@@ -32,6 +32,9 @@ pub struct UsageTotal {
     /// harness's own logs.
     #[serde(default)]
     pub from_turn_records: bool,
+    /// Where the turns' time went.
+    #[serde(default)]
+    pub time: TimeTotal,
 }
 
 impl UsageTotal {
@@ -40,6 +43,7 @@ impl UsageTotal {
         self.turns += other.turns;
         self.unreported_turns += other.unreported_turns;
         self.from_turn_records |= other.from_turn_records;
+        self.time.add(&other.time);
     }
 
     pub fn is_empty(&self) -> bool {
@@ -62,6 +66,49 @@ impl UsageTotal {
     }
 }
 
+/// Turns' wall-clock time, from Wisp's turn footers.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeTotal {
+    /// The model thinking and writing.
+    #[serde(default)]
+    pub llm_ms: u64,
+    /// Tools running.
+    #[serde(default)]
+    pub tool_ms: u64,
+    /// Waiting for the user to answer a permission, question or plan.
+    #[serde(default)]
+    pub waiting_ms: u64,
+    /// Turns from before Wisp split their time, waiting included.
+    #[serde(default)]
+    pub unsplit_ms: u64,
+}
+
+impl TimeTotal {
+    pub fn add(&mut self, other: &TimeTotal) {
+        self.llm_ms += other.llm_ms;
+        self.tool_ms += other.tool_ms;
+        self.waiting_ms += other.waiting_ms;
+        self.unsplit_ms += other.unsplit_ms;
+    }
+
+    /// The agent's working time: the model and tools, and turns whose
+    /// time wasn't split.
+    pub fn agent_ms(&self) -> u64 {
+        self.llm_ms + self.tool_ms + self.unsplit_ms
+    }
+
+    fn turn(&mut self, duration_ms: u64, timing: Option<&TurnTiming>) {
+        match timing {
+            Some(t) => {
+                self.llm_ms += t.llm_ms;
+                self.tool_ms += t.tool_ms;
+                self.waiting_ms += t.waiting_ms;
+            }
+            None => self.unsplit_ms += duration_ms,
+        }
+    }
+}
+
 /// What a session was to its ticket.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UsageRole {
@@ -70,7 +117,7 @@ pub enum UsageRole {
 }
 
 impl UsageRole {
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Implementation => "Implementation",
             Self::Review => "Code review",
@@ -99,6 +146,7 @@ pub struct UsageInput {
     conversations: Vec<(HarnessKind, String)>,
     /// `None` for a turn that reported no counts.
     turns: Vec<Option<Turn>>,
+    time: TimeTotal,
 }
 
 impl UsageInput {
@@ -108,6 +156,17 @@ impl UsageInput {
             && let Some(id) = &record.harness_session_id
         {
             conversations.push((record.setup.harness, id.clone()));
+        }
+        let mut time = TimeTotal::default();
+        for item in &record.items {
+            if let ChatItem::Result {
+                duration_ms,
+                timing,
+                ..
+            } = item
+            {
+                time.turn(*duration_ms, timing.as_ref());
+            }
         }
         let turns = record
             .items
@@ -150,6 +209,7 @@ impl UsageInput {
         Self {
             conversations,
             turns,
+            time,
         }
     }
 }
@@ -168,7 +228,10 @@ fn tally_with(
     input: &UsageInput,
     logs: impl Fn(HarnessKind, &[&str]) -> Option<Tally>,
 ) -> UsageTotal {
-    let mut total = UsageTotal::default();
+    let mut total = UsageTotal {
+        time: input.time.clone(),
+        ..Default::default()
+    };
     for harness in HarnessKind::ALL {
         // Unreported turns can't be told apart by harness; the session's
         // own harness is the best guess.
@@ -311,6 +374,25 @@ pub fn ticket_summary(
 
 /// `4.2M tokens · ~$3.18 est.`, and what qualifies it.
 fn headline(total: &UsageTotal, prices: Option<&Prices>) -> (String, Vec<String>) {
+    let (cost, notes) = cost(total, prices);
+    (format!("{} · {cost}", tokens_text(total)), notes)
+}
+
+/// `4.2M tokens`, `≥` when some turns reported nothing.
+pub fn tokens_text(total: &UsageTotal) -> String {
+    format!(
+        "{}{} tokens",
+        if total.unreported_turns > 0 {
+            "≥"
+        } else {
+            ""
+        },
+        human_tokens(total.models.tokens().total())
+    )
+}
+
+/// `~$3.18 est.` at public API prices, and what qualifies it.
+pub fn cost(total: &UsageTotal, prices: Option<&Prices>) -> (String, Vec<String>) {
     let mut notes = Vec::new();
     let partial = total.unreported_turns > 0;
     if partial {
@@ -320,11 +402,6 @@ fn headline(total: &UsageTotal, prices: Option<&Prices>) -> (String, Vec<String>
             if n == 1 { "" } else { "s" }
         ));
     }
-    let tokens = format!(
-        "{}{} tokens",
-        if partial { "≥" } else { "" },
-        human_tokens(total.models.tokens().total())
-    );
     let cost = match prices {
         None => {
             notes.push("API prices couldn't be loaded, so the cost is unknown.".into());
@@ -362,7 +439,7 @@ fn headline(total: &UsageTotal, prices: Option<&Prices>) -> (String, Vec<String>
             }
         }
     };
-    (format!("{tokens} · {cost}"), notes)
+    (cost, notes)
 }
 
 fn breakdown(t: TokenCount) -> String {
@@ -412,6 +489,7 @@ mod tests {
             at: None,
             model: model.map(Into::into),
             harness,
+            timing: None,
         }
     }
 
@@ -435,6 +513,46 @@ mod tests {
             output,
             ..Default::default()
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn turn_time_adds_up_split_and_unsplit() {
+        let mut timed = footer(10, 1, 0, None);
+        if let ChatItem::Result {
+            duration_ms,
+            timing,
+            ..
+        } = &mut timed
+        {
+            *duration_ms = 9_000;
+            *timing = Some(TurnTiming {
+                llm_ms: 4_000,
+                tool_ms: 3_000,
+                waiting_ms: 2_000,
+            });
+        }
+        let mut old = footer(10, 1, 0, None);
+        if let ChatItem::Result { duration_ms, .. } = &mut old {
+            *duration_ms = 5_000;
+        }
+        let r = record(HarnessKind::CopilotCli, vec![old, timed]);
+        let total = tally_with(&UsageInput::of(&r), |_, _| None);
+        let expected = TimeTotal {
+            llm_ms: 4_000,
+            tool_ms: 3_000,
+            waiting_ms: 2_000,
+            unsplit_ms: 5_000,
+        };
+        assert_eq!(total.time, expected);
+        assert_eq!(total.time.agent_ms(), 12_000);
+        let mut twice = total.clone();
+        twice.add(&total);
+        assert_eq!(twice.time.unsplit_ms, 10_000);
+        // Totals saved before time was counted still load.
+        let mut json = serde_json::to_value(&total).unwrap();
+        json.as_object_mut().unwrap().remove("time");
+        let loaded: UsageTotal = serde_json::from_value(json).unwrap();
+        assert_eq!(loaded.time, TimeTotal::default());
     }
 
     #[::core::prelude::v1::test]
@@ -523,7 +641,7 @@ mod tests {
             models: t,
             turns,
             unreported_turns: unreported,
-            from_turn_records: false,
+            ..Default::default()
         }
     }
 
