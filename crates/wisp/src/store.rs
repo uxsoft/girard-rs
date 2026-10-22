@@ -475,10 +475,20 @@ impl Drop for TestDataDir {
 }
 
 pub fn data_dir() -> PathBuf {
+    // Tests never touch the user's data: one without its own directory (or
+    // a thread it starts) shares a throwaway one for the test process.
     #[cfg(test)]
-    if let Some(path) = TEST_DATA_DIR.with(|current| current.borrow().clone()) {
-        return path;
+    {
+        if let Some(path) = TEST_DATA_DIR.with(|current| current.borrow().clone()) {
+            return path;
+        }
+        std::env::var_os("WISP_DATA_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::temp_dir().join(format!("wisp-test-data-{}", std::process::id()))
+            })
     }
+    #[cfg(not(test))]
     resolve_data_dir(std::env::var_os("WISP_DATA_DIR"), dirs::home_dir())
 }
 
@@ -965,6 +975,17 @@ mod tests {
                 custom
             );
         }
+    }
+
+    #[test]
+    fn tests_without_a_data_directory_never_use_the_users() {
+        if std::env::var_os("WISP_DATA_DIR").is_some() {
+            return;
+        }
+        let user = dirs::home_dir().unwrap().join(".wisp");
+        assert!(!data_dir().starts_with(&user));
+        let from_thread = std::thread::spawn(data_dir).join().unwrap();
+        assert!(!from_thread.starts_with(&user));
     }
 
     #[test]
