@@ -144,6 +144,12 @@ impl Render for MarkdownViewer {
                     .flex_1()
                     .min_h_0()
                     .text_sm()
+                    // Ahead of the text view, which would copy plain text.
+                    .capture_action(|_: &gpui_kit::base::input::Copy, window, cx| {
+                        if crate::rich_copy::copy_selection(&[], window, cx) {
+                            cx.stop_propagation();
+                        }
+                    })
                     .child(
                         crate::markdown::markdown(
                             SharedString::from(format!(

@@ -188,6 +188,65 @@ fn card_and_notice_text_is_selectable(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui_kit::test]
+fn copied_selection_has_markdown_and_html(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    cx.update(gpui_kit::init);
+    let project = ProjectRecord::new("Test".into(), "/tmp".into());
+    let mut record = SessionRecord::new(&project, AgentSetup::default());
+    record.items.push(ChatItem::User {
+        text: "x * y\nz".into(),
+        presentation: None,
+        attachments: Vec::new(),
+    });
+    record.items.push(ChatItem::Assistant {
+        text: "Some **bold** text.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nThe end.".into(),
+        presentation: None,
+    });
+    let session = cx.update(|cx| cx.new(|cx| Session::new(record, cx)));
+    let window = cx.add_window({
+        let session = session.clone();
+        |window, cx| {
+            let view = cx.new(|_| TranscriptFixture { session });
+            gpui_kit::base::Root::new(view, window, cx)
+        }
+    });
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    cx.run_until_parked();
+    let (plain, html) = cx.update(|window, cx| {
+        window.render_frame(cx);
+        let width = f32::from(window.viewport_size().width);
+        let left = 16. + ((width - 32. - design::CONTENT_WIDTH) / 2.).max(0.);
+        // From the end of the reply's last line back up past the user's message.
+        drag(
+            window,
+            cx,
+            point(px(left + 60.), px(240.)),
+            point(px(left), px(0.)),
+        );
+        let verbatim = session.read(cx).verbatim_text_views();
+        crate::rich_copy::selection_flavors(&verbatim, window, cx).expect("a selection")
+    });
+    for wanted in [
+        "x * y\nz",
+        "**bold**",
+        "| a | b |\n|---|---|\n| 1 | 2 |",
+        "The end",
+    ] {
+        assert!(plain.contains(wanted), "{wanted:?} not in {plain:?}");
+    }
+    for wanted in [
+        // Literal, with its line break, and a paragraph of its own.
+        "<p>x * y<br />\nz</p>",
+        "<strong>bold</strong>",
+        "<table",
+        ">1</td>",
+        "The end",
+    ] {
+        assert!(html.contains(wanted), "{wanted:?} not in {html:?}");
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires Vulkan; writes isolated screenshots under target/plan-ui-test"]
