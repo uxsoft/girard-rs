@@ -1321,3 +1321,106 @@ fn browser_instructions_follow_the_browser_tools() {
     let off = BTreeSet::from([BROWSER_GROUP.to_string()]);
     assert!(!browser_tools_on(&off));
 }
+
+#[tokio::test]
+async fn agents_narrow_a_sessions_tools() {
+    let tx = echo();
+    let allowed = BTreeSet::from(["list_sessions".to_string(), "tickets".to_string()]);
+    let list = handle_session_rpc(
+        call(1, "tools/list", json!({})),
+        "s1",
+        Scope::Project,
+        &tx,
+        &none(),
+        Some(&allowed),
+    )
+    .await
+    .unwrap();
+    // A group id in the list allows the group's tools.
+    assert_eq!(
+        tool_names(&list),
+        [
+            "list_sessions",
+            "list_tickets",
+            "create_ticket",
+            "edit_ticket"
+        ]
+    );
+    // Settings still apply on top of the agent.
+    let list = handle_session_rpc(
+        call(2, "tools/list", json!({})),
+        "s1",
+        Scope::Project,
+        &tx,
+        &disabling(&["list_tickets"]),
+        Some(&allowed),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        tool_names(&list),
+        ["list_sessions", "create_ticket", "edit_ticket"]
+    );
+    let refused = handle_session_rpc(
+        call(3, "tools/call", json!({ "name": "send_message" })),
+        "s1",
+        Scope::Project,
+        &tx,
+        &none(),
+        Some(&allowed),
+    )
+    .await
+    .unwrap();
+    assert_eq!(refused["result"]["isError"], true);
+    assert_eq!(
+        refused["result"]["content"][0]["text"],
+        "This session's agent doesn't allow this tool."
+    );
+    let allowed_call = handle_session_rpc(
+        call(4, "tools/call", json!({ "name": "list_sessions" })),
+        "s1",
+        Scope::Project,
+        &tx,
+        &none(),
+        Some(&allowed),
+    )
+    .await
+    .unwrap();
+    assert!(allowed_call["result"]["isError"].is_null());
+
+    assert!(agent_allows(None, BROWSER_GROUP));
+    assert!(!agent_allows(Some(&allowed), BROWSER_GROUP));
+    let browser = BTreeSet::from([BROWSER_GROUP.to_string()]);
+    assert!(agent_allows(Some(&browser), BROWSER_GROUP));
+}
+
+#[tokio::test]
+async fn the_server_applies_each_sessions_agent() {
+    let server = LocalServer::start(echo(), none()).unwrap();
+    let list = |session: &'static str| {
+        let McpTransport::Http { url, headers } =
+            server.mcp_server(session, Scope::Project).transport
+        else {
+            panic!()
+        };
+        async move {
+            let (name, value) = &headers[0];
+            reqwest::Client::new()
+                .post(&url)
+                .header(name, value)
+                .json(&call(1, "tools/list", json!({})))
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap()
+        }
+    };
+    let everything = tool_names(&list("free").await).len();
+    server.set_session_tools("agent", Some(BTreeSet::from(["list_sessions".to_string()])));
+    assert_eq!(tool_names(&list("agent").await), ["list_sessions"]);
+    assert_eq!(tool_names(&list("free").await).len(), everything);
+    server.set_session_tools("agent", None);
+    assert_eq!(tool_names(&list("agent").await).len(), everything);
+}

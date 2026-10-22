@@ -470,7 +470,7 @@ use files::read_snapshot_in;
 pub use files::safe_file;
 pub use files::validate_edit;
 mod icons;
-use icons::cache_icon;
+pub(crate) use icons::cache_icon;
 pub use icons::render_icon;
 
 /// A cached PNG preview of an SVG icon; errors if the SVG is invalid.

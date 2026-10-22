@@ -194,13 +194,21 @@ impl Workspace {
             let Some(project) = self.project(&ticket.project_id) else {
                 return;
             };
-            let mut record = SessionRecord::new(project, ticket.setup.clone());
+            let mut setup = ticket.setup.clone();
+            // The agent's latest harness, model and effort.
+            if let Some(id) = setup.agent.clone()
+                && let Some(hub) = crate::agents::try_hub(cx)
+                && let Some(config) = hub.read(cx).config(&id)
+            {
+                crate::agents::apply(&id, config, &mut setup, false).ok();
+            }
+            let mut record = SessionRecord::new(project, setup);
             record.id = ticket.session_id.clone();
             record.title = ticket.title.clone();
             record.cwd = ticket.worktree.clone();
             record.ticket = ticket.stage.phase();
             if ticket.stage == Stage::Planning {
-                record.setup.mode = harnesses::get(ticket.setup.harness)
+                record.setup.mode = harnesses::get(record.setup.harness)
                     .plan_mode()
                     .unwrap_or_else(|| "plan".into());
             }

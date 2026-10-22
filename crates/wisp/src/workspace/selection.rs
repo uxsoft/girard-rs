@@ -62,6 +62,7 @@ impl Workspace {
             ),
         };
         AgentSetup {
+            agent: None,
             effort: None,
             harness,
             provider,
@@ -230,6 +231,130 @@ impl Workspace {
             }
             session.update(cx, |s, cx| s.set_effort(effort, cx));
             self.sync_ticket_effort(&session, cx);
+        }
+    }
+
+    // MARK: Agents
+
+    /// Picks agent `id` (or none) for the active session.
+    pub(super) fn apply_agent(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        if let Some(session) = self.active.clone() {
+            self.set_session_agent(&session, id, cx);
+        }
+    }
+
+    /// Whether `session` can have an agent: assistants have their own
+    /// configuration, and reviewers get no tools.
+    pub(super) fn takes_agent(session: &Session) -> bool {
+        session.record.assistant_id.is_none()
+            && session.record.review_of.is_none()
+            && !session.read_only()
+    }
+
+    /// Gives `session` agent `id`'s harness (before the session starts),
+    /// model and effort, and its limits. A started session can't take an
+    /// agent of another harness.
+    pub(super) fn set_session_agent(
+        &mut self,
+        session: &Entity<Session>,
+        id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if !Self::takes_agent(session.read(cx)) {
+            return;
+        }
+        if let Some(id) = &id
+            && !self.apply_agent_config(session, id, cx)
+        {
+            return;
+        }
+        session.update(cx, |s, cx| s.set_agent(id, cx));
+        self.sync_ticket_setup(session, cx);
+        cx.notify();
+    }
+
+    /// Puts agent `id`'s harness, model and effort into `session`; false
+    /// when the agent is missing or runs another harness than the started
+    /// session.
+    fn apply_agent_config(
+        &mut self,
+        session: &Entity<Session>,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(config) =
+            crate::agents::try_hub(cx).and_then(|hub| hub.read(cx).config(id).cloned())
+        else {
+            return false;
+        };
+        let r = &session.read(cx).record;
+        let mut setup = r.setup.clone();
+        if crate::agents::apply(id, &config, &mut setup, r.started()).is_err() {
+            return false;
+        }
+        if setup.harness != r.setup.harness {
+            let mode = self.mode_for(setup.harness);
+            session.update(cx, |s, cx| s.set_harness(setup.harness, mode, cx));
+        }
+        session.update(cx, |s, cx| {
+            s.set_model(setup.provider, config.model.clone(), cx);
+            s.set_effort(setup.effort, cx);
+        });
+        self.revalidate_effort_of(session, cx);
+        true
+    }
+
+    /// Follows changes to agents: sessions using one get its new harness
+    /// (before they start), model and effort, and running harnesses restart
+    /// after their turn for its new limits.
+    pub(super) fn sync_agents(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        for session in self.sessions.clone() {
+            let s = session.read(cx);
+            let Some(id) = s.record.setup.agent.clone() else {
+                continue;
+            };
+            if !ids.contains(&id) || !Self::takes_agent(s) {
+                continue;
+            }
+            self.apply_agent_config(&session, &id, cx);
+            session.update(cx, |s, cx| {
+                if s.has_process() {
+                    s.configuration_changed(cx);
+                }
+            });
+            self.sync_ticket_setup(&session, cx);
+        }
+        cx.notify();
+    }
+
+    /// Keeps a ticket's setup in step with its session's agent.
+    fn sync_ticket_setup(&mut self, session: &Entity<Session>, cx: &App) {
+        let r = &session.read(cx).record;
+        let synced = |s: &AgentSetup| {
+            (
+                s.agent.clone(),
+                s.provider.clone(),
+                s.model.clone(),
+                s.effort.clone(),
+            )
+        };
+        if let Some(ticket) = self
+            .workflow
+            .tickets
+            .iter_mut()
+            .find(|t| t.session_id == r.id)
+            && (ticket.setup.agent.is_some() || r.setup.agent.is_some())
+            && synced(&ticket.setup) != synced(&r.setup)
+        {
+            (
+                ticket.setup.agent,
+                ticket.setup.provider,
+                ticket.setup.model,
+                ticket.setup.effort,
+            ) = synced(&r.setup);
+            if let Err(e) = ticket.save() {
+                tracing::warn!("Could not save ticket agent: {e:#}");
+            }
         }
     }
 

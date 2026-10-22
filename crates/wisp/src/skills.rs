@@ -247,11 +247,21 @@ pub fn hub(cx: &mut App) -> Entity<SkillHub> {
     cx.global::<GlobalSkills>().0.clone()
 }
 
-/// The context block for new sessions, from the shared hub.
-pub fn context(cx: &App) -> String {
+/// The context block for a new session, from the shared hub, limited to
+/// the skills in `allowed` (`None` allows every skill).
+pub fn context_for(cx: &App, allowed: Option<&BTreeSet<String>>) -> String {
     cx.try_global::<GlobalSkills>()
-        .map(|hub| context_block(hub.0.read(cx).skills()))
+        .map(|hub| context_block(&allowed_skills(hub.0.read(cx).skills(), allowed)))
         .unwrap_or_default()
+}
+
+/// The `skills` that `allowed` lets through (`None` lets all through).
+fn allowed_skills(skills: &[Skill], allowed: Option<&BTreeSet<String>>) -> Vec<Skill> {
+    skills
+        .iter()
+        .filter(|s| allowed.is_none_or(|a| a.contains(&s.name)))
+        .cloned()
+        .collect()
 }
 
 /// Runs `change` and refreshes the hub, whatever the outcome.
@@ -264,8 +274,8 @@ pub fn change<T>(cx: &mut App, change: impl FnOnce() -> Result<T>) -> Result<T> 
 #[cfg(test)]
 mod tests {
     use super::{
-        context_block, delete, disabled, load, parse, render, save, set_enabled, store,
-        validate_name, with_context,
+        BTreeSet, allowed_skills, context_block, delete, disabled, load, parse, render, save,
+        set_enabled, store, validate_name, with_context,
     };
 
     #[test]
@@ -321,5 +331,27 @@ mod tests {
         delete("beta").unwrap();
         assert_eq!(load().len(), 1);
         assert!(!disabled().contains("beta"));
+    }
+
+    #[test]
+    fn agents_see_only_allowed_skills() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _dir = store::TestDataDir::new(tmp.path().into());
+        save("alpha", "First", "Do A").unwrap();
+        save("beta", "Second", "Do B").unwrap();
+        save("gamma", "Third", "Do C").unwrap();
+        set_enabled("gamma", false).unwrap();
+        let skills = load();
+        let allowed = BTreeSet::from(["beta".to_string(), "gamma".to_string()]);
+        let block = context_block(&allowed_skills(&skills, Some(&allowed)));
+        assert!(block.contains("- beta: Second ("));
+        assert!(!block.contains("alpha"));
+        // A skill switched off in settings stays off for every agent.
+        assert!(!block.contains("gamma"));
+        assert_eq!(allowed_skills(&skills, None).len(), 3);
+        assert_eq!(
+            context_block(&allowed_skills(&skills, Some(&BTreeSet::new()))),
+            ""
+        );
     }
 }
