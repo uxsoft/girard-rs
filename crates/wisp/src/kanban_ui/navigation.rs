@@ -235,6 +235,51 @@ impl Workspace {
         true
     }
 
+    /// Opens the form for `project_id`'s worktree setup and teardown.
+    pub(in crate::workspace) fn open_worktree_setup(
+        &mut self,
+        project_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.project(project_id).cloned() else {
+            return;
+        };
+        let view = cx.new(|cx| {
+            crate::worktree_setup_dialog::WorktreeSetupDialog::new(
+                project.worktree.clone(),
+                &project.path,
+                window,
+                cx,
+            )
+        });
+        let project_id = project.id.clone();
+        self._subscriptions.push(cx.subscribe_in(
+            &view,
+            window,
+            move |this, _, saved: &crate::worktree_setup_dialog::Saved, window, cx| {
+                this.save_worktree_settings(&project_id, saved.0.clone(), cx);
+                window.close_dialog(cx);
+            },
+        ));
+        crate::worktree_setup_dialog::WorktreeSetupDialog::open(view, window, cx);
+    }
+
+    /// Sets `project_id`'s worktree hooks; setups already running keep theirs.
+    pub(in crate::workspace) fn save_worktree_settings(
+        &mut self,
+        project_id: &str,
+        config: store::WorktreeConfig,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.projects.iter_mut().find(|p| p.id == project_id) else {
+            return;
+        };
+        project.worktree = config;
+        self.save_projects();
+        cx.notify();
+    }
+
     /// The merge target `project` shows on its board: the configured one, else
     /// the remote default branch, looked up once in the background.
     pub(in crate::workspace) fn branch_label(
