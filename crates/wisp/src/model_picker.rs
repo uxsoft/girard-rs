@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Side, Sizable as _,
+    ActiveTheme as _, Disableable as _, Icon, Side, Sizable as _,
     button::ButtonVariants as _,
     h_flex,
     menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
@@ -33,6 +33,7 @@ pub struct ModelPicker {
     selected: Option<(String, String)>,
     placeholder: SharedString,
     ghost: bool,
+    disabled: bool,
     max_w: Option<Pixels>,
     tooltip: Option<SharedString>,
     on_select: Option<OnSelect>,
@@ -51,6 +52,7 @@ impl ModelPicker {
             selected: model.map(|model| (provider.to_string(), model.to_string())),
             placeholder: "Model".into(),
             ghost: false,
+            disabled: false,
             max_w: None,
             tooltip: None,
             on_select: None,
@@ -60,6 +62,11 @@ impl ModelPicker {
     /// The composer's borderless style, instead of a secondary button.
     pub fn ghost(mut self) -> Self {
         self.ghost = true;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 
@@ -93,6 +100,7 @@ impl RenderOnce for ModelPicker {
             selected,
             placeholder,
             ghost,
+            disabled,
             max_w,
             tooltip,
             on_select,
@@ -114,6 +122,7 @@ impl RenderOnce for ModelPicker {
             .when_some(icon, |b, icon| b.icon(icon))
             .label(label)
             .dropdown_caret(true)
+            .disabled(disabled)
             .when_some(tooltip, |b, tooltip| b.tooltip(tooltip))
             .dropdown_menu(move |menu, window, cx| {
                 let builder = Menu {

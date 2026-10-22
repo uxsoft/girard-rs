@@ -291,6 +291,8 @@ mod ticket_setup {
         #[serde(default)]
         effort: Option<String>,
         execution_mode: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
     }
 
     pub fn serialize<S: Serializer>(setup: &AgentSetup, s: S) -> Result<S::Ok, S::Error> {
@@ -300,6 +302,7 @@ mod ticket_setup {
             model: setup.model.clone(),
             effort: setup.effort.clone(),
             execution_mode: setup.mode.clone(),
+            agent: setup.agent.clone(),
         }
         .serialize(s)
     }
@@ -307,6 +310,7 @@ mod ticket_setup {
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<AgentSetup, D::Error> {
         let stored = Stored::deserialize(d)?;
         Ok(AgentSetup {
+            agent: stored.agent,
             harness: stored.harness,
             provider: stored.provider,
             model: stored.model,

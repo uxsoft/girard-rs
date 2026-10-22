@@ -291,6 +291,7 @@ fn write_record(record: &SessionRecord, items: Vec<Value>) -> u64 {
 pub fn generate(dir: &Path, spec: &Spec) -> Fixture {
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     let setup = AgentSetup {
+        agent: None,
         effort: None,
         harness: agent_core::HarnessKind::ClaudeCode,
         provider: "claude".into(),

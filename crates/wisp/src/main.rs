@@ -1,6 +1,9 @@
 // Release builds on Windows are GUI apps: no console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent_picker;
+mod agent_settings;
+mod agents;
 mod app_bundle;
 mod assets;
 mod assistant_settings;
@@ -331,6 +334,7 @@ fn main() {
             wisp_tools::init(cx);
             search_tool::init(cx);
             skills::init(cx);
+            agents::init(cx);
             canvas::terminal::font::init(cx);
             notifications::init(cx);
             code_review::init(cx);

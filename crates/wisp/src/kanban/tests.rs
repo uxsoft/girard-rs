@@ -39,6 +39,7 @@ fn ticket_flags_default_off_and_round_trip() {
 fn tickets_keep_their_setup_fields_on_disk() {
     let project = ProjectRecord::new("Project".into(), "/project".into());
     let setup = AgentSetup {
+        agent: None,
         harness: agent_core::HarnessKind::Codex,
         provider: "chatgpt".into(),
         model: Some("gpt-5".into()),

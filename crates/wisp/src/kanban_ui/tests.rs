@@ -36,6 +36,7 @@ fn kanban_ui_preview() {
             title.into(),
             "Explore the current behavior and prepare a plan for this change.".into(),
             AgentSetup {
+                agent: None,
                 effort: None,
                 harness: HarnessKind::Codex,
                 provider: "chatgpt".into(),
@@ -850,6 +851,7 @@ fn code_review_moves_and_findings() {
     let project = ProjectRecord::new("Wisp".into(), temp.path().into());
     store::save_projects(std::slice::from_ref(&project)).unwrap();
     let setup = AgentSetup {
+        agent: None,
         effort: None,
         harness: HarnessKind::Codex,
         provider: "chatgpt".into(),
@@ -1065,6 +1067,7 @@ fn worktree_setup_holds_the_agent_until_it_finishes() {
         "echo hello\nif [ \"$WISP_TICKET_TITLE\" = fail ]; then echo boom; exit 2; fi".into();
     store::save_projects(std::slice::from_ref(&project)).unwrap();
     let setup = AgentSetup {
+        agent: None,
         effort: None,
         harness: HarnessKind::Codex,
         provider: "chatgpt".into(),

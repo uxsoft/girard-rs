@@ -30,7 +30,7 @@ pub fn render_icon(bytes: &[u8]) -> Result<Vec<u8>> {
     pixmap.encode_png().context("Encoding SVG preview")
 }
 
-pub(super) fn cache_icon(bytes: &[u8], cache: &Path) -> Result<PathBuf> {
+pub(crate) fn cache_icon(bytes: &[u8], cache: &Path) -> Result<PathBuf> {
     let mut hash = DefaultHasher::new();
     bytes.hash(&mut hash);
     let path = cache.join(format!("{:016x}.png", hash.finish()));

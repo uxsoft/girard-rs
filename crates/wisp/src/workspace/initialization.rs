@@ -32,6 +32,7 @@ pub(super) fn restore() -> Restored {
             let mut recovered = SessionRecord::new(
                 &project,
                 AgentSetup {
+                    agent: None,
                     effort: None,
                     harness: settings.last_harness.unwrap_or_default(),
                     provider: settings
@@ -82,6 +83,7 @@ pub(super) fn restore() -> Restored {
         ),
     };
     let defaults = AgentSetup {
+        agent: None,
         effort: None,
         harness: settings.last_harness.unwrap_or_default(),
         provider: settings
@@ -212,6 +214,7 @@ fn restore_automation_sessions(
         let mut recovered = SessionRecord::new(
             &folder,
             AgentSetup {
+                agent: None,
                 effort: None,
                 harness,
                 provider: settings

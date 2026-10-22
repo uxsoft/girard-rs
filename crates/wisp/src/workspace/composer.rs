@@ -158,6 +158,24 @@ impl Workspace {
                 _ => format!("Pick a model {} can use.", r.setup.harness.label()),
             });
         }
+        // The agent preset limiting the session's tools, MCP servers and skills.
+        let agent = match r
+            .setup
+            .agent
+            .as_deref()
+            .filter(|_| r.assistant_id.is_none())
+        {
+            Some(id) => {
+                let config = crate::agents::try_hub(cx)
+                    .and_then(|hub| hub.read(cx).config(id).cloned())
+                    .ok_or_else(|| crate::agents::missing(id))?;
+                if config.harness != r.setup.harness {
+                    return Err(crate::agents::harness_mismatch(&config, r.setup.harness));
+                }
+                Some(config)
+            }
+            None => None,
+        };
         let mut ctx = self.hub.read(cx).spawn_context(
             r.setup.harness,
             &r.setup.provider,
@@ -194,8 +212,25 @@ impl Workspace {
             ctx.mcp_servers.extend(own);
             ctx.mcp_skipped.extend(skipped);
             ctx.agent_context = Some(snapshot.context.clone());
+        } else if let Some(agent) = &agent {
+            let excluded = match &agent.mcp_servers {
+                Some(allowed) => self
+                    .mcp
+                    .read(cx)
+                    .servers()
+                    .iter()
+                    .filter(|s| !allowed.contains(&s.id))
+                    .map(|s| s.id.clone())
+                    .collect(),
+                None => Vec::new(),
+            };
+            (ctx.mcp_servers, ctx.mcp_skipped) = self.mcp.read(cx).resolved_excluding(&excluded);
         } else {
             (ctx.mcp_servers, ctx.mcp_skipped) = self.mcp.read(cx).resolved();
+        }
+        let agent_tools = agent.as_ref().and_then(|a| a.wisp_tools.as_ref());
+        if let Some(peers) = &self.peers {
+            peers.set_session_tools(&r.id, agent_tools.cloned());
         }
         // A reviewer only reads the ticket's worktree; it gets no Wisp tools.
         let scope = if r.review_of.is_some() {
@@ -208,7 +243,7 @@ impl Workspace {
                 .map(|_| crate::local_server::Scope::Project)
         };
         if let Some(scope) = scope
-            && crate::wisp_tools::any_enabled(scope, cx)
+            && crate::wisp_tools::any_enabled_for(scope, agent_tools, cx)
             && let Some(peers) = &self.peers
         {
             ctx.mcp_servers.push(peers.mcp_server(&r.id, scope));
@@ -216,6 +251,7 @@ impl Workspace {
         // Chrome DevTools in the canvas browser of the session's scope.
         if scope.is_some()
             && crate::wisp_tools::enabled(crate::local_server::BROWSER_GROUP, cx)
+            && crate::local_server::agent_allows(agent_tools, crate::local_server::BROWSER_GROUP)
             && let Some(peers) = &self.peers
             && let Some(npx) = crate::canvas::browser::npx()
         {
@@ -248,8 +284,10 @@ impl Workspace {
         } else if r.review_of.is_some() {
             ctx.agent_context = Some(crate::kanban::review::REVIEW_INSTRUCTIONS.into());
         }
-        ctx.agent_context =
-            crate::skills::with_context(ctx.agent_context, &crate::skills::context(cx));
+        ctx.agent_context = crate::skills::with_context(
+            ctx.agent_context,
+            &crate::skills::context_for(cx, agent.as_ref().and_then(|a| a.skills.as_ref())),
+        );
         if r.ticket.is_some() && r.harness_session_id.is_none() && r.items.item_count() > 0 {
             ctx.agent_context = Some(format!(
                 "{}\nPrevious conversation (historical context):\n{}",

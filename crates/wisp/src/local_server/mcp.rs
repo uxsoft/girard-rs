@@ -1,6 +1,6 @@
 //! The MCP endpoint sessions reach Wisp's tools through.
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use axum::{
     body::Bytes,
@@ -12,8 +12,8 @@ use futures::channel::oneshot;
 use serde_json::{Value, json};
 
 use super::{
-    AppState, DisabledTools, PROTOCOL_VERSIONS, SERVER_NAME, Scope, TOOL_GROUPS, ToolCall,
-    ToolRequest, ToolSender, browser_tools_on, enabled_now,
+    AppState, BROWSER_GROUP, DisabledTools, PROTOCOL_VERSIONS, SERVER_NAME, Scope, TOOL_GROUPS,
+    ToolCall, ToolRequest, ToolSender, agent_allows, browser_tools_on, enabled_now,
     tools::{Tool, instructions, tool},
 };
 
@@ -64,17 +64,31 @@ async fn mcp(
                 .into_response();
         }
     };
+    let allowed = state
+        .session_tools
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&session_id)
+        .cloned();
+    let handle = |message| {
+        handle_session_rpc(
+            message,
+            &session_id,
+            scope,
+            &state.tx,
+            &state.disabled,
+            allowed.as_ref(),
+        )
+    };
     let reply = match message {
         Value::Array(batch) => {
             let mut replies = Vec::new();
             for message in batch {
-                replies.extend(
-                    handle_rpc(message, &session_id, scope, &state.tx, &state.disabled).await,
-                );
+                replies.extend(handle(message).await);
             }
             (!replies.is_empty()).then_some(Value::Array(replies))
         }
-        message => handle_rpc(message, &session_id, scope, &state.tx, &state.disabled).await,
+        message => handle(message).await,
     };
     match reply {
         Some(reply) => axum::Json(reply).into_response(),
@@ -82,8 +96,8 @@ async fn mcp(
     }
 }
 
-/// Answers one JSON-RPC message from session `caller` through the tools of
-/// `scope`; `None` for notifications and responses, which get no reply.
+/// [`handle_session_rpc`] for a session without an agent.
+#[cfg(test)]
 pub async fn handle_rpc(
     message: Value,
     caller: &str,
@@ -91,6 +105,26 @@ pub async fn handle_rpc(
     tx: &ToolSender,
     disabled: &DisabledTools,
 ) -> Option<Value> {
+    handle_session_rpc(message, caller, scope, tx, disabled, None).await
+}
+
+/// Answers one JSON-RPC message from session `caller` through the tools of
+/// `scope` that settings turn on and its agent's `allowed` list lets
+/// through; `None` for notifications and responses, which get no reply.
+pub async fn handle_session_rpc(
+    message: Value,
+    caller: &str,
+    scope: Scope,
+    tx: &ToolSender,
+    disabled: &DisabledTools,
+    allowed: Option<&BTreeSet<String>>,
+) -> Option<Value> {
+    let enabled = || -> Vec<&'static str> {
+        enabled_now(disabled, scope)
+            .into_iter()
+            .filter(|tool| agent_allows(allowed, tool))
+            .collect()
+    };
     let id = message.get("id").cloned()?;
     let method = message.get("method").and_then(Value::as_str)?;
     let params = message.get("params").cloned().unwrap_or(Value::Null);
@@ -107,15 +141,16 @@ pub async fn handle_rpc(
                     "capabilities": { "tools": {} },
                     "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
                     "instructions": instructions(
-                        &enabled_now(disabled, scope),
-                        browser_tools_on(&disabled.read().unwrap_or_else(|e| e.into_inner())),
+                        &enabled(),
+                        browser_tools_on(&disabled.read().unwrap_or_else(|e| e.into_inner()))
+                            && agent_allows(allowed, BROWSER_GROUP),
                     ),
                 }),
             )
         }
         "ping" => result(id, json!({})),
         "tools/list" => {
-            let tools: Vec<Value> = enabled_now(disabled, scope)
+            let tools: Vec<Value> = enabled()
                 .into_iter()
                 .filter_map(tool)
                 .map(Tool::definition)
@@ -130,6 +165,8 @@ pub async fn handle_rpc(
                 (Some(group), Some(tool)) if group.scopes.contains(&scope) => {
                     if !enabled_now(disabled, scope).contains(&name) {
                         Err("This tool is turned off in Wisp settings.".into())
+                    } else if !agent_allows(allowed, name) {
+                        Err("This session's agent doesn't allow this tool.".into())
                     } else {
                         match (tool.parse)(&args) {
                             Ok(call) => request(caller, scope, call, tx).await,

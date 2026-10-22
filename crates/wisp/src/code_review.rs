@@ -31,6 +31,7 @@ impl Reviewer {
     pub fn setup(&self) -> AgentSetup {
         let harness = crate::harnesses::get(self.harness);
         AgentSetup {
+            agent: None,
             harness: self.harness,
             provider: self.provider.clone(),
             model: Some(self.model.clone()),
@@ -76,6 +77,7 @@ mod tests {
             effort: None,
         };
         let mut setup = AgentSetup {
+            agent: None,
             harness: HarnessKind::Codex,
             provider: "chatgpt".into(),
             model: Some("gpt-5".into()),

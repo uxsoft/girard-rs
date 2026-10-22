@@ -144,6 +144,22 @@ A **provider** is where models come from; a **harness** is the agent CLI that do
 - **Settings → Harnesses** shows which CLIs are installed and which providers each one can use. Its **Code review** section picks the harness, model and effort that review tickets in the Code Review stage.
 - **Settings → MCP servers** lists the MCP servers every harness gets: a local command (stdio) with environment variables, or a remote URL (streamable HTTP) with headers. Each can be switched off; changes apply to new sessions. Wisp checks each enabled server by starting it briefly (or connecting to its URL) and listing its tools, and shows on its card whether it is connected, failed, needs sign-in, or isn't started. A remote server can sign in with OAuth instead of headers (such as Atlassian's `https://mcp.atlassian.com/v1/mcp` for Jira and Confluence): **Sign in** on its card opens your browser, see [MCP OAuth sign-in](#mcp-oauth-sign-in). **Settings → General** picks the appearance (system, light or dark), whether to show [desktop notifications](#features), and the canvas terminal's font: an autocomplete list of the installed monospace fonts, and a size from 8 to 32 px.
 - **Settings → Skills** lists the global skills, kept as `skills/<name>/SKILL.md` in Wisp's data directory. Every new session (project chats, tickets and assistants) gets an index of the enabled skills in its context and reads a skill's file when it fits the task. Skills can be added, edited, switched off and deleted there. With **Global Skills** on (Settings → Wisp tools), agents list skills with `list_skills` and create or update them with `save_skill`; an assistant skill becomes global with **Make global** in the assistant's Skills tab, or by asking the assistant to save it with `save_skill`.
+- **Settings → Agents** keeps agent presets: a name, an icon, a harness, model and effort, and the Wisp tools, MCP servers and skills the agent may use. Each is a folder `agents/<folder>/` in Wisp's data directory (`~/.wisp/agents` by default) holding `config.json` and an optional `icon.svg` or `icon.png`, chosen with **Choose image…** (SVGs are rendered without scripts or external resources; PNGs are limited to 1 MiB and 4096 px). The folder is named after the agent when it is created and keeps that name through renames, so sessions stay linked. Pick an agent with the picker before the harness in the composer, or in the ticket form. It sets the harness, model and effort, which stay locked while the agent is picked (the mode stays free), and its icon replaces the harness logo on the session's sidebar row. Changing an agent applies its new model and effort to the sessions using it; a running agent restarts after its turn and resumes with the new limits. A started session can only switch to an agent of the same harness, or to none. If its agent is deleted or moves to another harness, the session won't send until you pick another agent or none. Assistants and code reviewers don't use agents.
+
+  ```json
+  {
+    "name": "Code Reviewer",
+    "harness": "codex",
+    "provider": "chatgpt",
+    "model": "gpt-5",
+    "effort": "high",
+    "wisp_tools": ["list_sessions", "send_message", "browser"],
+    "mcp_servers": ["github"],
+    "skills": []
+  }
+  ```
+
+  A list that is left out (**All** in the form) allows everything, including tools, servers and skills added later; an empty list allows nothing. `wisp_tools` takes tool names, group ids for whole groups, and `browser` for the browser tools. Agents only narrow what settings allow: a tool, server or skill switched off globally stays off.
 - The composer lists only harnesses that are installed and have a connected provider, and only models from those providers. The last harness and model used become the defaults for new sessions. The harness is fixed once a session has messages; the model can still change.
 - Attach pictures and files to a message by pasting them, dropping them on the composer, or clicking **+** next to the pickers. Pictures are sent for the model to see (converted to PNG and scaled to at most 2000 px when needed, and kept under `images/` in the app data directory). Other files and folders are listed by path at the end of the prompt, for the agent to read with its own tools.
 
