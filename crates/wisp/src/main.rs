@@ -143,8 +143,16 @@ pub(crate) const FOCUS_COMPOSER_KEY: &str = "secondary-j";
 /// Wayland and X11 desktops find the app's icon.
 const APP_ID: &str = "dev.uxsoft.Wisp";
 
-/// The window icon; only X11 takes one from the app.
+/// The window icon; only X11 takes one from the app, so it is decoded only
+/// there.
 fn window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    let x11 = gpui_kit::guess_compositor() == "X11";
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    let x11 = false;
+    if !x11 {
+        return None;
+    }
     let png = include_bytes!("../resources/icon-256.png");
     image::load_from_memory_with_format(png, image::ImageFormat::Png)
         .inspect_err(|err| tracing::warn!("window icon: {err}"))

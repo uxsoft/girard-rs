@@ -283,6 +283,7 @@ fn startup(scenario: &str, warm: bool) {
     }
     let (mut open, mut restore, mut sessions_new, mut settled, mut live, mut rss) =
         Default::default();
+    let mut tickets = Vec::new();
     let samples = |v: &mut Vec<f64>, x: f64| v.push(x);
     for _ in 0..5 {
         perf::take_spans();
@@ -297,6 +298,7 @@ fn startup(scenario: &str, warm: bool) {
         let spans = perf::take_spans();
         samples(&mut open, ms(opened));
         samples(&mut restore, span_ms(&spans, "restore"));
+        samples(&mut tickets, span_ms(&spans, "kanban_load"));
         samples(&mut sessions_new, span_ms(&spans, "sessions_new"));
         samples(&mut settled, ms(ready));
         samples(&mut live, live_mb());
@@ -314,6 +316,7 @@ fn startup(scenario: &str, warm: bool) {
     }
     report(scenario, "open_window_ms", "ms", open);
     report(scenario, "restore_ms", "ms", restore);
+    report(scenario, "kanban_load_ms", "ms", tickets);
     report(scenario, "sessions_new_ms", "ms", sessions_new);
     report(scenario, "ready_ms", "ms", settled);
     report(scenario, "live_mb_after_startup", "MB", live);
