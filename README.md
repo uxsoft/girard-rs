@@ -249,6 +249,7 @@ Through the gateway, Claude Code is configured with a private `--settings` file 
 | `GPUI_WEB_RENDER_NODE` | The GPU (`/dev/dri/renderD…`) Chromium renders on in Linux; `none` lets Chromium pick. By default it uses the compositor's GPU, or another Mesa GPU when that one is NVIDIA's. |
 | `WISP_NPX_PATH` | The `npx` that runs the agents' browser tools. |
 | `RUST_LOG` | Log filter, e.g. `wisp=debug,providers=debug,gateway=debug`. |
+| `WISP_PERF=1` | Logs a startup timeline, per-second render and work counts, timed spans and memory use under `wisp::perf` (see [docs/performance.md](docs/performance.md)). |
 
 When stdin isn't a terminal (started from the Dock, Finder or an app launcher), Wisp first runs `$SHELL -l -i` once and takes its environment, with a 5-second limit. Started from a terminal, it keeps the terminal's environment.
 
@@ -261,6 +262,7 @@ mise run check            # clippy
 mise run test             # unit tests
 mise run fake-upstream    # offline fake Anthropic API on :8765
 mise run dev              # app wired to the fake upstream (no sign-in needed)
+mise run perf <base-ref>  # headless benches on <base-ref> and this tree, compared in target/perf/compare.md
 cargo run -p claude_harness --example smoke -- --fake http://127.0.0.1:8765   # headless harness test
 cargo run -p claude_harness --example smoke -- --model claude-sonnet-4.5       # same, live via Copilot
 ```

@@ -33,7 +33,7 @@ bench() { # label dir
         {
             cargo test -p wisp --profile "$profile" perf_bench_ -- --ignored --nocapture --test-threads=1
             cargo test -p providers --profile "$profile" perf_bench_ -- --ignored --nocapture --test-threads=1
-        } 2>&1 | tee "$out/$label.log" | grep '^PERF ' >"$out/$label.txt"
+        } 2>&1 | tee "$out/$label.log" | grep -o 'PERF .*' >"$out/$label.txt"
     )
     echo "== $label: $(wc -l <"$out/$label.txt") metrics in $out/$label.txt" >&2
 }
