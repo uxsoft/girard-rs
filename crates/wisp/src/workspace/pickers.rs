@@ -1,5 +1,5 @@
 use super::*;
-use crate::{harness_picker::HarnessPicker, model_picker::ModelPicker};
+use crate::{agent_picker::AgentPicker, harness_picker::HarnessPicker, model_picker::ModelPicker};
 
 impl Workspace {
     /// Ghost buttons picking the active session's harness, model and mode.
@@ -14,6 +14,31 @@ impl Workspace {
         // their conversation starts.
         let locked = started && record.assistant_id.is_none();
         let mode = record.setup.mode.clone();
+        // While an agent is picked, it sets the harness, model and effort.
+        let agent_hub = crate::agents::try_hub(cx);
+        let agent_lock: Option<SharedString> = record.setup.agent.as_deref().map(|id| {
+            let name = agent_hub
+                .as_ref()
+                .and_then(|hub| hub.read(cx).config(id).map(|c| c.name.clone()))
+                .unwrap_or_else(|| id.to_string());
+            format!("Set by agent “{name}”").into()
+        });
+        let agent_button = agent_hub
+            .filter(|_| Self::takes_agent(session.read(cx)))
+            .map(|hub| {
+                let this = cx.entity().downgrade();
+                AgentPicker::new("agent-picker", record.setup.agent.clone(), hub.read(cx))
+                    .ghost()
+                    .harness_locked(started.then_some(harness))
+                    .tooltip(if started {
+                        "Agent preset · changing it restarts the agent after the current turn"
+                    } else {
+                        "Agent preset"
+                    })
+                    .on_select(move |id, _, cx| {
+                        this.update(cx, |this, cx| this.apply_agent(id, cx)).ok();
+                    })
+            });
         let hub = self.hub.read(cx);
         let models = hub.models_for(harness);
         let modes = harnesses::get(harness).modes();
@@ -26,13 +51,15 @@ impl Workspace {
 
         let harness_button = HarnessPicker::new("harness-picker", Some(harness), hub)
             .ghost()
-            .disabled(locked)
-            .tooltip(if locked {
-                "The agent can't change once the session started"
+            .disabled(locked || agent_lock.is_some())
+            .tooltip(if let Some(lock) = agent_lock.clone() {
+                lock
+            } else if locked {
+                "The harness can't change once the session started".into()
             } else if started {
-                "Agent · switching starts a new conversation (after the current turn)"
+                "Harness · switching starts a new conversation (after the current turn)".into()
             } else {
-                "Agent"
+                "Harness".into()
             })
             .on_select({
                 let this = this.clone();
@@ -50,7 +77,8 @@ impl Workspace {
         )
         .ghost()
         .max_w(px(200.))
-        .tooltip("Model")
+        .disabled(agent_lock.is_some())
+        .tooltip(agent_lock.clone().unwrap_or("Model".into()))
         .on_select({
             let this = this.clone();
             move |c, _, cx| {
@@ -87,10 +115,14 @@ impl Workspace {
                 menu
             });
 
-        let mut pickers = vec![
+        let mut pickers: Vec<AnyElement> = agent_button
+            .into_iter()
+            .map(IntoElement::into_any_element)
+            .collect();
+        pickers.extend([
             harness_button.into_any_element(),
             model_button.into_any_element(),
-        ];
+        ]);
         if let Some(caps) = hub
             .effort_capabilities(
                 harness,
@@ -112,10 +144,13 @@ impl Workspace {
                     .small()
                     .label(format!("Effort: {label}"))
                     .dropdown_caret(true)
-                    .tooltip(if busy {
-                        "Applies to next turn"
+                    .disabled(agent_lock.is_some())
+                    .tooltip(if let Some(lock) = agent_lock.clone() {
+                        lock
+                    } else if busy {
+                        "Applies to next turn".into()
                     } else {
-                        "Model effort"
+                        "Model effort".into()
                     })
                     .dropdown_menu(move |mut menu, _, _| {
                         let weak_default = weak.clone();

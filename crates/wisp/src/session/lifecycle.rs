@@ -52,6 +52,21 @@ impl Session {
         cx.notify();
     }
 
+    /// Selects the agent preset limiting the session's tools, MCP servers
+    /// and skills. A running harness restarts after its turn to pick up the
+    /// new limits, resuming the conversation.
+    pub fn set_agent(&mut self, agent: Option<String>, cx: &mut Context<Self>) {
+        if self.read_only() || self.record.setup.agent == agent {
+            return;
+        }
+        self.record.setup.agent = agent;
+        if self.process.is_some() {
+            self.configuration_changed(cx);
+        }
+        self.save();
+        cx.notify();
+    }
+
     pub fn revalidate_effort(
         &mut self,
         caps: Option<&agent_core::EffortCapabilities>,

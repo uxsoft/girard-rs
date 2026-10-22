@@ -1,10 +1,11 @@
 use crate::{
-    harness_picker::HarnessPicker, harnesses, kanban::Ticket, model_picker::ModelPicker,
-    movable_dialog::MovableDialogExt as _, provider_hub::ProviderHub, store::AgentSetup,
+    agent_picker::AgentPicker, harness_picker::HarnessPicker, harnesses, kanban::Ticket,
+    model_picker::ModelPicker, movable_dialog::MovableDialogExt as _, provider_hub::ProviderHub,
+    store::AgentSetup,
 };
 use agent_core::HarnessKind;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, StyledExt as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _,
     button::{ButtonVariant, ButtonVariants as _},
     h_flex,
     input::{Input, InputState, Textarea, TextareaState},
@@ -29,12 +30,19 @@ pub struct Saved(pub Ticket);
 impl EventEmitter<Saved> for TicketDialog {}
 impl TicketDialog {
     pub fn new(
-        ticket: Ticket,
+        mut ticket: Ticket,
         editing: bool,
         hub: Entity<ProviderHub>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // The agent's latest harness, model and effort.
+        if let Some(id) = ticket.setup.agent.clone()
+            && let Some(agents) = crate::agents::try_hub(cx)
+            && let Some(config) = agents.read(cx).config(&id)
+        {
+            crate::agents::apply(&id, config, &mut ticket.setup, false).ok();
+        }
         let title = cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value(ticket.title.clone())
@@ -94,6 +102,23 @@ impl TicketDialog {
         {
             self.ticket.setup.effort = None;
             self.effort_notice = true;
+        }
+        cx.notify();
+    }
+
+    /// Picks agent `id` (or none): it sets the harness, model and effort.
+    fn select_agent(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        match id {
+            Some(id) => {
+                let config =
+                    crate::agents::try_hub(cx).and_then(|hub| hub.read(cx).config(&id).cloned());
+                if let Some(config) = config {
+                    crate::agents::apply(&id, &config, &mut self.ticket.setup, false).ok();
+                    self.effort_notice = false;
+                    self.normalize_effort(cx);
+                }
+            }
+            None => self.ticket.setup.agent = None,
         }
         cx.notify();
     }
@@ -193,6 +218,26 @@ impl Render for TicketDialog {
             .find(|m| m.id == self.ticket.setup.mode)
             .map(|m| m.label.clone())
             .unwrap_or_else(|| self.ticket.setup.mode.clone());
+        let agent_lock: Option<SharedString> = self.ticket.setup.agent.as_deref().map(|id| {
+            let name = crate::agents::try_hub(cx)
+                .and_then(|hub| hub.read(cx).config(id).map(|c| c.name.clone()))
+                .unwrap_or_else(|| id.to_string());
+            format!("Set by agent “{name}”").into()
+        });
+        let agent_picker = crate::agents::try_hub(cx).map(|agents| {
+            AgentPicker::new(
+                "ticket-agent",
+                self.ticket.setup.agent.clone(),
+                agents.read(cx),
+            )
+            .tooltip("Agent preset")
+            .on_select({
+                let weak = weak.clone();
+                move |id, _, cx| {
+                    weak.update(cx, |this, cx| this.select_agent(id, cx)).ok();
+                }
+            })
+        });
         let model_picker = ModelPicker::new(
             "ticket-model",
             models,
@@ -200,6 +245,8 @@ impl Render for TicketDialog {
             self.ticket.setup.model.as_deref(),
         )
         .placeholder("Choose model")
+        .disabled(agent_lock.is_some())
+        .when_some(agent_lock.clone(), |p, lock| p.tooltip(lock))
         .on_select({
             let weak = weak.clone();
             move |choice, _, cx| {
@@ -213,6 +260,8 @@ impl Render for TicketDialog {
             }
         });
         let harness_picker = HarnessPicker::new("ticket-harness", Some(harness), self.hub.read(cx))
+            .disabled(agent_lock.is_some())
+            .when_some(agent_lock.clone(), |p, lock| p.tooltip(lock))
             .on_select({
                 let weak = weak.clone();
                 move |kind, _, cx| {
@@ -241,7 +290,12 @@ impl Render for TicketDialog {
                     .small()
                     .label(format!("Effort: {label}"))
                     .dropdown_caret(true)
-                    .tooltip("Model effort for planning and execution")
+                    .disabled(agent_lock.is_some())
+                    .tooltip(
+                        agent_lock
+                            .clone()
+                            .unwrap_or("Model effort for planning and execution".into()),
+                    )
                     .dropdown_menu(move |mut menu, _, _| {
                         let weak_default = weak.clone();
                         menu = menu.item(
@@ -290,6 +344,7 @@ impl Render for TicketDialog {
             // The prompt spans the dialog, so it widens as the dialog is resized.
             .child(v_flex().gap_1().child(field_label("Prompt")).child(Textarea::new(&self.prompt).w_full()))
             .child(h_flex().gap_2().flex_wrap()
+                .children(agent_picker)
                 .child(harness_picker)
                 .child(model_picker)
                 .children(effort)
@@ -387,6 +442,57 @@ mod tests {
             title.update(cx, |input, cx| {
                 input.set_value(text.to_string(), window, cx)
             });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn agents_set_the_ticket_setup(cx: &mut TestAppContext) {
+        use crate::agents;
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().into());
+        let config = agents::AgentConfig {
+            name: "Reviewer".into(),
+            harness: HarnessKind::ClaudeCode,
+            provider: "claude".into(),
+            model: "opus".into(),
+            effort: Some("high".into()),
+            wisp_tools: None,
+            mcp_servers: None,
+            skills: None,
+        };
+        let id = agents::create(config, None).unwrap();
+        cx.update(agents::init);
+        // A ticket saved with older agent settings opens with the agent's
+        // latest ones, and that isn't a change of the user's.
+        let stale = store::AgentSetup {
+            agent: Some(id.clone()),
+            model: Some("old-model".into()),
+            ..defaults()
+        };
+        let (view, cx) = open(cx, stale);
+        cx.update(|window, cx| {
+            let setup = &view.read(cx).ticket.setup;
+            assert_eq!(setup.harness, HarnessKind::ClaudeCode);
+            assert_eq!(setup.model.as_deref(), Some("opus"));
+            assert_eq!(setup.effort.as_deref(), Some("high"));
+            assert!(!view.read(cx).has_unsaved_changes(cx));
+            window.render_frame(cx);
+            assert_eq!(window.find("ticket-agent").label(), Some("Reviewer"));
+        });
+        cx.update(|_, cx| view.update(cx, |this, cx| this.select_agent(None, cx)));
+        cx.update(|_, cx| {
+            let setup = &view.read(cx).ticket.setup;
+            assert_eq!(setup.agent, None);
+            // The pickers unlock with the agent's choices still in place.
+            assert_eq!(setup.model.as_deref(), Some("opus"));
+            assert!(view.read(cx).has_unsaved_changes(cx));
+        });
+        cx.update(|_, cx| view.update(cx, |this, cx| this.select_agent(Some(id.clone()), cx)));
+        cx.update(|_, cx| {
+            assert_eq!(
+                view.read(cx).ticket.setup.agent.as_deref(),
+                Some(id.as_str())
+            );
         });
     }
 

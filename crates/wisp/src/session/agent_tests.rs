@@ -336,6 +336,7 @@ fn merge_messages_preserve_payloads_and_tag_only_successful_new_responses(cx: &m
         let mut record = SessionRecord::new(
             &project,
             AgentSetup {
+                agent: None,
                 effort: None,
                 harness: kind,
                 provider: "test".into(),
@@ -436,6 +437,7 @@ fn kanban_plan_gate_and_read_only_sessions(cx: &mut TestAppContext) {
         let mut record = SessionRecord::new(
             &project,
             AgentSetup {
+                agent: None,
                 effort: None,
                 harness: kind,
                 provider: "test".into(),
@@ -583,6 +585,7 @@ fn persistent_assistant_context_resume_and_clear_work_for_every_harness(cx: &mut
         let mut record = SessionRecord::new(
             &project,
             AgentSetup {
+                agent: None,
                 effort: None,
                 harness: kind,
                 provider: "test".into(),
