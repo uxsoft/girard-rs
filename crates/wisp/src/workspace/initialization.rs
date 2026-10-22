@@ -107,6 +107,7 @@ pub(super) fn restore() -> Restored {
         kept
     });
     interrupt_reviews(&mut tickets);
+    crate::workspace::kanban_ui::worktree_setup::interrupt_setups(&mut tickets, &mut records);
     for record in &mut records {
         if record.project_orchestrator {
             record.workflow_blocked = false;

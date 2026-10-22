@@ -907,3 +907,190 @@ fn pull_request_state_loads_from_older_files() {
             .contains(&format!("git push origin HEAD:{}", ticket.branch))
     );
 }
+
+mod worktree_hooks {
+    use super::*;
+    use hooks::{CopyMatcher, Hook, OutputTail, Script};
+    use std::sync::atomic::AtomicBool;
+
+    /// Ignores `.env*` and `node_modules/` in `r`'s main checkout and puts
+    /// such files there.
+    fn ignored_files(r: &Repo) {
+        let checkout = &r.project.path;
+        let exclude = text(checkout, &["rev-parse", "--git-path", "info/exclude"]).unwrap();
+        std::fs::write(checkout.join(exclude), ".env*\nnode_modules/\nbuild/\n").unwrap();
+        std::fs::write(checkout.join(".env.local"), "SECRET=1\n").unwrap();
+        std::fs::create_dir_all(checkout.join("node_modules/pkg")).unwrap();
+        std::fs::write(checkout.join("node_modules/pkg/index.js"), "x").unwrap();
+        std::fs::create_dir_all(checkout.join("build")).unwrap();
+        std::fs::write(checkout.join("build/out"), "y").unwrap();
+    }
+
+    #[test]
+    fn copy_patterns_match_like_gitignore() {
+        let m = CopyMatcher::new(&[".env*", "/config/local.json", "node_modules/"]).unwrap();
+        assert!(m.matches(".env") && m.matches(".env.local") && m.matches("app/.env"));
+        assert!(m.matches("config/local.json") && !m.matches("app/config/local.json"));
+        assert!(m.matches("node_modules/") && !m.matches("node_modules"));
+        assert!(!m.matches("src/main.rs") && !m.matches("env"));
+        assert!(CopyMatcher::new(&["a[b"]).is_err());
+    }
+
+    #[test]
+    fn output_drops_escapes_and_redrawn_lines() {
+        assert_eq!(
+            hooks::strip_escapes("\x1b[1;32mok\x1b[0m done"),
+            ("ok done".into(), 0)
+        );
+        assert_eq!(hooks::strip_escapes("a\x1b]0;title\x07b"), ("ab".into(), 0));
+        assert_eq!(hooks::strip_escapes("a\x1b[3"), ("a".into(), 3));
+        let mut tail = OutputTail::default();
+        tail.push("start\n10%\r");
+        tail.push("50%\r100%\r");
+        tail.push("\nend\r\n");
+        assert_eq!(tail.text, "start\n100%\nend\n");
+        let mut tail = OutputTail::default();
+        tail.push(&"line\n".repeat(hooks::MAX_OUTPUT / 4));
+        assert!(tail.text.len() <= hooks::MAX_OUTPUT && tail.text.starts_with("line\n"));
+    }
+
+    #[test]
+    fn repository_scripts_run_only_when_opted_in() {
+        let mut r = Repo::new();
+        let checkout = r.project.path.clone();
+        std::fs::create_dir_all(checkout.join(".wisp")).unwrap();
+        std::fs::write(checkout.join(".wisp/setup.sh"), "true\n").unwrap();
+        assert_eq!(hooks::resolve(&r.project, &checkout, Hook::Setup), None);
+        assert!(!hooks::setup_configured(&r.project, &checkout));
+        r.project.worktree.repo_scripts = true;
+        assert_eq!(
+            hooks::resolve(&r.project, &checkout, Hook::Setup),
+            Some(Script::File(checkout.join(".wisp/setup.sh")))
+        );
+        assert_eq!(hooks::resolve(&r.project, &checkout, Hook::Teardown), None);
+        r.project.worktree.setup = "make".into();
+        assert_eq!(
+            hooks::resolve(&r.project, &checkout, Hook::Setup),
+            Some(Script::Inline("make".into()))
+        );
+    }
+
+    #[test]
+    fn prepare_waits_for_a_configured_setup() {
+        let mut r = Repo::new();
+        let mut plain = r.ticket();
+        prepare(&r.project, &mut plain).unwrap();
+        assert!(plain.prepared && plain.worktree_setup.is_none());
+        r.project.worktree.copy = vec![".env*".into()];
+        let mut t = r.ticket();
+        prepare(&r.project, &mut t).unwrap();
+        assert!(!t.prepared && setup_due(&t));
+        assert_eq!(
+            t.worktree_setup.as_ref().map(|s| s.status),
+            Some(store::SetupStatus::Running)
+        );
+        // A setup the user skipped no longer holds it back.
+        t.worktree_setup.as_mut().unwrap().status = store::SetupStatus::Skipped;
+        prepare(&r.project, &mut t).unwrap();
+        assert!(t.prepared && !setup_due(&t));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_copies_ignored_files_then_runs_its_script() {
+        let mut r = Repo::new();
+        ignored_files(&r);
+        r.project.worktree.copy = vec!["# secrets".into(), ".env*".into(), "node_modules/".into()];
+        r.project.worktree.setup =
+            "echo \"main=$WISP_MAIN_PATH\" > setup.out\necho \"branch=$WISP_BRANCH\" >> setup.out\necho done".into();
+        let mut t = r.ticket();
+        prepare(&r.project, &mut t).unwrap();
+        let mut output = String::new();
+        let end = hooks::run_setup(
+            &r.project,
+            &t,
+            &mut |c| output.push_str(c),
+            &AtomicBool::new(false),
+        );
+        assert_eq!(
+            end,
+            hooks::SetupEnd {
+                exit: Some(0),
+                error: None
+            }
+        );
+        assert_eq!(
+            std::fs::read_to_string(t.worktree.join(".env.local")).unwrap(),
+            "SECRET=1\n"
+        );
+        assert!(t.worktree.join("node_modules/pkg/index.js").is_file());
+        assert!(!t.worktree.join("build").exists());
+        let written = std::fs::read_to_string(t.worktree.join("setup.out")).unwrap();
+        assert!(written.contains(&format!("main={}", r.project.path.display())));
+        assert!(written.contains(&format!("branch={}", t.branch)));
+        assert!(output.contains("Copied .env.local") && output.contains("done"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_reports_failures_and_stops() {
+        let mut r = Repo::new();
+        r.project.worktree.setup = "echo before\nfalse\necho after".into();
+        let mut t = r.ticket();
+        prepare(&r.project, &mut t).unwrap();
+        let mut output = String::new();
+        let end = hooks::run_setup(
+            &r.project,
+            &t,
+            &mut |c| output.push_str(c),
+            &AtomicBool::new(false),
+        );
+        assert_eq!(end.exit, Some(1));
+        assert!(end.error.unwrap().starts_with(hooks::SETUP_FAILED));
+        // `sh -e` stops at the first failing line.
+        assert!(output.contains("before") && !output.contains("after"));
+        r.project.worktree.setup = "sleep 30".into();
+        let started = std::time::Instant::now();
+        let end = hooks::run_setup(&r.project, &t, &mut |_| {}, &AtomicBool::new(true));
+        assert_eq!(end.error.as_deref(), Some("Worktree setup failed: stopped"));
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_teardown_keeps_the_worktree_until_skipped() {
+        let mut r = Repo::new();
+        let mut t = r.ticket();
+        prepare(&r.project, &mut t).unwrap();
+        r.project.worktree.teardown = "echo cleaning\nexit 3".into();
+        mark_for_deletion(&mut t);
+        let error = format!("{:#}", delete_ticket(&r.project, &t).unwrap_err());
+        assert!(error.starts_with(hooks::TEARDOWN_FAILED), "{error}");
+        assert!(error.contains("exit 3") && error.contains("cleaning"));
+        assert!(t.worktree.exists());
+        t.skip_teardown = true;
+        delete_ticket(&r.project, &t).unwrap();
+        assert!(!t.worktree.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn merge_cleanup_runs_the_teardown_first() {
+        let mut r = Repo::new();
+        let mut t = r.ticket();
+        prepare(&r.project, &mut t).unwrap();
+        t.stage = Stage::Merge;
+        let marker = r._temp.path().join("torn-down");
+        r.project.worktree.teardown = "exit 1".into();
+        assert!(merge(&r.project, &mut t).is_err());
+        assert_eq!(t.step, MergeStep::Cleanup);
+        assert!(t.worktree.exists());
+        r.project.worktree.teardown = format!("pwd > '{}'", marker.display());
+        merge(&r.project, &mut t).unwrap();
+        assert_eq!(t.step, MergeStep::Complete);
+        assert!(!t.worktree.exists());
+        // It ran in the worktree, which was removed after it.
+        let ran_in = std::fs::read_to_string(&marker).unwrap();
+        assert!(ran_in.trim().ends_with(&t.id), "{ran_in}");
+    }
+}

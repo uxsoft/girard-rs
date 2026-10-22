@@ -201,6 +201,27 @@ pub struct Ticket {
     /// sessions are gone.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub usage: BTreeMap<String, TicketSessionUsage>,
+    /// Its worktree's setup, once one was due; `prepared` waits for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_setup: Option<SetupState>,
+    /// The user chose to remove the worktree without its teardown.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_teardown: bool,
+}
+/// A ticket worktree's setup run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupState {
+    pub status: store::SetupStatus,
+    pub error: Option<String>,
+}
+impl SetupState {
+    /// Setup no longer holds the ticket back.
+    pub fn settled(&self) -> bool {
+        matches!(
+            self.status,
+            store::SetupStatus::Done | store::SetupStatus::Skipped
+        )
+    }
 }
 /// A ticket's code review, run by a separate reviewer session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -340,6 +361,8 @@ impl Ticket {
             flagged: false,
             review: None,
             usage: BTreeMap::new(),
+            worktree_setup: None,
+            skip_teardown: false,
         }
     }
     pub fn save(&self) -> Result<()> {
@@ -382,6 +405,7 @@ mod deletion;
 pub mod review;
 pub use deletion::{delete_ticket, issue_to_close};
 mod git_workflow;
+pub mod hooks;
 pub mod issues;
 pub mod pulls;
 pub mod sync;
@@ -390,6 +414,7 @@ pub use git_workflow::merge;
 pub use git_workflow::merge_base;
 pub use git_workflow::open_pull_request;
 pub use git_workflow::prepare;
+pub use git_workflow::setup_due;
 pub use git_workflow::start_commit;
 pub use git_workflow::target;
 use git_workflow::text;
