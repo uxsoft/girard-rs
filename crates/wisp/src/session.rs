@@ -867,13 +867,44 @@ pub fn tool_summary(name: &str, input: &Value) -> String {
         _ => None,
     };
     summary.unwrap_or_else(|| {
-        let s = input.to_string();
+        let s = json_prefix(input, 240);
         if s == "{}" || s == "null" {
             String::new()
         } else {
             s
         }
     })
+}
+
+/// `value` as compact JSON, cut after about `max` bytes: summaries show a
+/// line of it, and MCP tools' inputs can be long.
+fn json_prefix(value: &Value, max: usize) -> String {
+    struct Limited(Vec<u8>, usize);
+    impl std::io::Write for Limited {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let room = self.1.saturating_sub(self.0.len());
+            self.0.extend_from_slice(&buf[..buf.len().min(room)]);
+            if buf.len() > room {
+                return Err(std::io::ErrorKind::WriteZero.into());
+            }
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut out = Limited(Vec::new(), max);
+    let whole = serde_json::to_writer(&mut out, value).is_ok();
+    // The cut may split a character.
+    let valid = match std::str::from_utf8(&out.0) {
+        Ok(text) => text,
+        Err(err) => std::str::from_utf8(&out.0[..err.valid_up_to()]).unwrap_or_default(),
+    };
+    let mut text = valid.to_string();
+    if !whole {
+        text.push('…');
+    }
+    text
 }
 
 /// The `taskId` a `TaskUpdate` or `TaskGet` names, sent as a number or text.

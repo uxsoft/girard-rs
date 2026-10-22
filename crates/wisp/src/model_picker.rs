@@ -28,7 +28,7 @@ type OnSelect = Rc<dyn Fn(&ModelChoice, &mut Window, &mut App)>;
 #[derive(IntoElement)]
 pub struct ModelPicker {
     id: ElementId,
-    choices: Vec<ModelChoice>,
+    choices: std::sync::Arc<[ModelChoice]>,
     /// Provider id and model id.
     selected: Option<(String, String)>,
     placeholder: SharedString,
@@ -41,13 +41,13 @@ pub struct ModelPicker {
 impl ModelPicker {
     pub fn new(
         id: impl Into<ElementId>,
-        choices: Vec<ModelChoice>,
+        choices: impl Into<std::sync::Arc<[ModelChoice]>>,
         provider: &str,
         model: Option<&str>,
     ) -> Self {
         Self {
             id: id.into(),
-            choices,
+            choices: choices.into(),
             selected: model.map(|model| (provider.to_string(), model.to_string())),
             placeholder: "Model".into(),
             ghost: false,
