@@ -62,7 +62,7 @@ pub(crate) fn seed_preview(data: &Path) -> Result<()> {
     session.title = config.name;
     session.project_id = None;
     session.assistant_id = Some("preview-assistant".into());
-    session.items = vec![
+    session.items = crate::transcript::Transcript::from(vec![
         store::ChatItem::User {
             presentation: None,
             text: "Remember that I prefer Rust and concise answers.".into(),
@@ -72,7 +72,7 @@ pub(crate) fn seed_preview(data: &Path) -> Result<()> {
             presentation: None,
             text: "I’ll keep those preferences in my repository memory.".into(),
         },
-    ];
+    ]);
     store::save_session(&session)?;
     save_registry(&[AssistantRecord {
         id: "preview-assistant".into(),

@@ -138,7 +138,7 @@ pub struct SessionSummary {
     merge_ready: bool,
     has_process: bool,
     search_status: Option<(Option<usize>, usize)>,
-    todos: Option<Vec<Todo>>,
+    todos: Option<Arc<[Todo]>>,
     usage: Option<crate::token_usage::UsageTotal>,
 }
 
@@ -262,11 +262,13 @@ pub struct Session {
     pub workflow_running: bool,
     /// The agent's task list, re-read from the transcript when tool calls or
     /// their results arrive rather than on every streamed token.
-    pub todos: Option<Vec<Todo>>,
+    pub todos: Option<Arc<[Todo]>>,
     /// The model the running process said it uses.
     init_model: Option<String>,
     /// When the transcript was last drawn: its spinners turn while it shows.
     pub(crate) last_render: std::time::Instant,
+    /// The hash of the final plan last checked, and whether it was whole.
+    final_plan_checked: std::cell::Cell<Option<(u64, bool)>>,
     /// Token use is being counted; `true` inside when it must be counted
     /// again once that finishes.
     usage_refresh: Option<bool>,
@@ -286,7 +288,7 @@ impl Session {
                 _ => None,
             })
             .collect();
-        let todos = crate::todos::todos(&record.items);
+        let todos = record.items.todos().map(Arc::from);
         let scroller = cx.new(|cx| MessageScrollerState::new(count, cx));
         // Scroll/jump state also invalidates the cached transcript view.
         let scroller_subscription = cx.observe(&scroller, |_, _, cx| cx.notify());
@@ -343,6 +345,7 @@ impl Session {
             todos,
             init_model: None,
             last_render: std::time::Instant::now(),
+            final_plan_checked: Default::default(),
             usage_refresh: None,
         };
         session.plan_ui = session.plan_ui_state();
@@ -460,7 +463,7 @@ impl Session {
         else {
             return;
         };
-        if let ChatItem::TicketSummary { usage: saved, .. } = &mut self.record.items[ix] {
+        if let Some(ChatItem::TicketSummary { usage: saved, .. }) = self.record.items.get_mut(ix) {
             if saved == usage {
                 return;
             }
@@ -484,67 +487,40 @@ impl Session {
             && self.queue_ready
             && !self.workflow_running
             && self.queue.is_empty()
-            && matches!(self.record.items.iter().rev().find(|item| matches!(item,
-                ChatItem::Assistant { .. } | ChatItem::User { .. } | ChatItem::ImplementationRequest { .. })),
-                Some(ChatItem::Assistant { text, .. }) if text.trim_end().ends_with("<wisp_merge_ready/>"))
+            && self.record.items.flags().merge_ready_reply
     }
 
     pub fn plan_ready(&self) -> bool {
+        let flags = self.record.items.flags();
         !self.read_only()
             && !self.workflow_running
-            && self.record.final_plan.as_ref().is_some_and(|p| {
-                let parsed = crate::plan_text::parse(p, false);
-                !parsed.incomplete && !parsed.display.trim().is_empty()
-            })
+            && self.final_plan_complete()
             && self.queue.is_empty()
-            && !self.record.items.iter().any(|i| {
-                matches!(
-                    i,
-                    ChatItem::Question {
-                        decision: Decision::Pending,
-                        ..
-                    } | ChatItem::Permission {
-                        decision: Decision::Pending,
-                        ..
-                    } | ChatItem::McpRequest {
-                        decision: Decision::Pending,
-                        ..
-                    }
-                )
-            })
-            && !self
-                .record
-                .items
-                .iter()
-                .rev()
-                .take_while(|i| {
-                    !matches!(
-                        i,
-                        ChatItem::User { .. } | ChatItem::ImplementationRequest { .. }
-                    )
-                })
-                .any(|i| {
-                    matches!(
-                        i,
-                        ChatItem::Question {
-                            decision: Decision::Pending | Decision::Cancelled,
-                            ..
-                        } | ChatItem::Permission {
-                            decision: Decision::Pending,
-                            ..
-                        }
-                    )
-                })
-            && (!self.busy
-                || self.record.items.iter().any(|i| {
-                    matches!(
-                        i,
-                        ChatItem::Plan {
-                            decision: Decision::Pending,
-                            ..
-                        }
-                    )
-                }))
+            && !(flags.pending_question || flags.pending_permission || flags.pending_mcp)
+            && !flags.last_turn_question_open
+            && !flags.last_turn_permission_pending
+            && (!self.busy || flags.pending_plan)
+    }
+
+    /// Whether the final plan is whole, remembered by the plan's hash: the
+    /// workspace asks on every update of the session.
+    fn final_plan_complete(&self) -> bool {
+        use std::hash::{Hash as _, Hasher as _};
+        let Some(plan) = &self.record.final_plan else {
+            return false;
+        };
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        plan.hash(&mut hasher);
+        let hash = hasher.finish();
+        if let Some((seen, complete)) = self.final_plan_checked.get()
+            && seen == hash
+        {
+            return complete;
+        }
+        let parsed = crate::plan_text::parse(plan, false);
+        let complete = !parsed.incomplete && !parsed.display.trim().is_empty();
+        self.final_plan_checked.set(Some((hash, complete)));
+        complete
     }
 
     pub fn is_busy(&self) -> bool {
@@ -657,39 +633,12 @@ impl Session {
     /// A pending question or permission request, which the board shows as
     /// waiting for input.
     pub fn has_pending_action(&self) -> bool {
-        self.record.items.iter().rev().any(|item| {
-            matches!(
-                item,
-                ChatItem::Question {
-                    decision: Decision::Pending,
-                    ..
-                } | ChatItem::Permission {
-                    decision: Decision::Pending,
-                    ..
-                }
-            )
-        })
+        let flags = self.record.items.flags();
+        flags.pending_question || flags.pending_permission
     }
 
     fn has_pending(&self) -> bool {
-        self.record.items.iter().rev().any(|it| {
-            matches!(
-                it,
-                ChatItem::Permission {
-                    decision: Decision::Pending,
-                    ..
-                } | ChatItem::Plan {
-                    decision: Decision::Pending,
-                    ..
-                } | ChatItem::Question {
-                    decision: Decision::Pending,
-                    ..
-                } | ChatItem::McpRequest {
-                    decision: Decision::Pending,
-                    ..
-                }
-            )
-        })
+        self.record.items.flags().pending()
     }
 
     // MARK: Commands
@@ -710,16 +659,8 @@ impl Session {
     // MARK: Helpers
 
     fn cancel_pending(&mut self) {
-        for (ix, item) in self.record.items.iter_mut().enumerate() {
-            if let ChatItem::Permission { decision, .. }
-            | ChatItem::Plan { decision, .. }
-            | ChatItem::Question { decision, .. }
-            | ChatItem::McpRequest { decision, .. } = item
-                && *decision == Decision::Pending
-            {
-                *decision = Decision::Cancelled;
-                self.touched = Some(self.touched.map_or(ix, |t| t.min(ix)));
-            }
+        if let Some(ix) = self.record.items.cancel_pending() {
+            self.touch(ix);
         }
     }
 
@@ -752,7 +693,7 @@ impl Session {
     }
 
     fn refresh_todos(&mut self) {
-        self.todos = crate::todos::todos(&self.record.items);
+        self.todos = self.record.items.todos().map(Arc::from);
     }
 
     fn touch(&mut self, ix: usize) {

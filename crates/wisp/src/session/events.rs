@@ -237,10 +237,13 @@ in again; the session restarts to load it."
             match block {
                 ContentBlock::Text(text) if !nested => {
                     if let Some(ix) = self.streaming_text.take() {
-                        self.record.items[ix] = ChatItem::Assistant {
-                            text,
-                            presentation: None,
-                        };
+                        self.record.items.set(
+                            ix,
+                            ChatItem::Assistant {
+                                text,
+                                presentation: None,
+                            },
+                        );
                         self.touch(ix);
                     } else if !text.trim().is_empty() {
                         self.count_streamed(text.chars().count());
@@ -252,7 +255,7 @@ in again; the session restarts to load it."
                 }
                 ContentBlock::Thinking(text) if !nested => {
                     if let Some(ix) = self.streaming_thinking.take() {
-                        self.record.items[ix] = ChatItem::Thinking { text };
+                        self.record.items.set(ix, ChatItem::Thinking { text });
                         self.touch(ix);
                     } else if !text.trim().is_empty() {
                         self.count_streamed(text.chars().count());
@@ -398,33 +401,34 @@ in again; the session restarts to load it."
 
     /// Marks the pending request `request_id` as cancelled.
     pub(crate) fn permission_cancelled(&mut self, request_id: String, cx: &mut Context<Self>) {
-        for (ix, item) in self.record.items.iter_mut().enumerate() {
-            if let ChatItem::Permission {
-                request_id: id,
-                decision,
-                ..
-            }
-            | ChatItem::Plan {
-                request_id: id,
-                decision,
-                ..
-            }
-            | ChatItem::Question {
-                request_id: id,
-                decision,
-                ..
-            }
-            | ChatItem::McpRequest {
-                request_id: id,
-                decision,
-                ..
-            } = item
-                && *id == request_id
-                && *decision == Decision::Pending
+        let rows: Vec<usize> = self
+            .record
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                matches!(
+                    item,
+                    ChatItem::Permission { request_id: id, decision: Decision::Pending, .. }
+                        | ChatItem::Plan { request_id: id, decision: Decision::Pending, .. }
+                        | ChatItem::Question { request_id: id, decision: Decision::Pending, .. }
+                        | ChatItem::McpRequest { request_id: id, decision: Decision::Pending, .. }
+                        if *id == request_id
+                )
+            })
+            .map(|(ix, _)| ix)
+            .collect();
+        for ix in rows {
+            if let Some(
+                ChatItem::Permission { decision, .. }
+                | ChatItem::Plan { decision, .. }
+                | ChatItem::Question { decision, .. }
+                | ChatItem::McpRequest { decision, .. },
+            ) = self.record.items.get_mut(ix)
             {
                 *decision = Decision::Cancelled;
-                self.touched = Some(self.touched.map_or(ix, |t| t.min(ix)));
             }
+            self.touch(ix);
         }
         self.changed(cx);
     }

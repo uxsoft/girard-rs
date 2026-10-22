@@ -268,8 +268,9 @@ pub struct SessionRecord {
     pub usage: Option<crate::token_usage::UsageTotal>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// Last: a header-only save writes the items after everything else.
     #[serde(default)]
-    pub items: Vec<ChatItem>,
+    pub items: crate::transcript::Transcript,
 }
 
 fn default_provider() -> String {
@@ -322,7 +323,7 @@ impl SessionRecord {
             usage: None,
             created_at: now,
             updated_at: now,
-            items: Vec::new(),
+            items: Default::default(),
         }
     }
 }
@@ -439,11 +440,7 @@ impl SessionRecord {
     /// Whether the conversation has started (only assistants can change
     /// harness then).
     pub fn started(&self) -> bool {
-        self.harness_session_id.is_some()
-            || self
-                .items
-                .iter()
-                .any(|i| matches!(i, ChatItem::User { .. }))
+        self.harness_session_id.is_some() || self.items.flags().has_user
     }
 }
 
@@ -984,19 +981,7 @@ fn load_session_file(path: &Path) -> Option<SessionRecord> {
     match serde_json::from_slice::<SessionRecord>(&bytes) {
         Ok(mut r) => {
             // Requests that were pending when the app quit can no longer be answered.
-            for item in &mut r.items {
-                match item {
-                    ChatItem::Permission { decision, .. }
-                    | ChatItem::Plan { decision, .. }
-                    | ChatItem::Question { decision, .. }
-                    | ChatItem::McpRequest { decision, .. }
-                        if *decision == Decision::Pending =>
-                    {
-                        *decision = Decision::Cancelled
-                    }
-                    _ => {}
-                }
-            }
+            r.items.cancel_pending();
             Some(r)
         }
         Err(err) => {
@@ -1517,7 +1502,7 @@ mod tests {
         copilot.setup.provider = providers::COPILOT_ID.into();
         copilot.setup.harness = HarnessKind::CopilotCli;
         copilot.setup.model = Some("gpt-x".into());
-        copilot.items = vec![
+        copilot.items = crate::transcript::Transcript::from(vec![
             ChatItem::Assistant {
                 text: "hi".into(),
                 presentation: None,
@@ -1538,7 +1523,7 @@ mod tests {
                 harness: Some(HarnessKind::CopilotCli),
                 timing: None,
             },
-        ];
+        ]);
         let mut other = copilot.clone();
         other.id = uuid::Uuid::new_v4().to_string();
         other.setup.harness = HarnessKind::ClaudeCode;
@@ -1574,7 +1559,7 @@ mod tests {
             },
         );
         record.usage = Some(usage);
-        record.items = vec![ChatItem::Result {
+        record.items = crate::transcript::Transcript::from(vec![ChatItem::Result {
             is_error: false,
             duration_ms: 1,
             num_turns: 1,
@@ -1585,7 +1570,7 @@ mod tests {
             model: Some("gpt-x".into()),
             harness: Some(HarnessKind::Codex),
             timing: None,
-        }];
+        }]);
         let loaded: SessionRecord =
             serde_json::from_value(serde_json::to_value(&record).unwrap()).unwrap();
         assert_eq!(loaded.usage, record.usage);

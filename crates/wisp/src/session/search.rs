@@ -651,7 +651,7 @@ mod tests {
         cx.update(gpui_kit::init);
         let project = ProjectRecord::new("Test".into(), "/tmp".into());
         let mut record = SessionRecord::new(&project, AgentSetup::default());
-        record.items = vec![
+        record.items = crate::transcript::Transcript::from(vec![
             ChatItem::User {
                 text: "find foo please".into(),
                 presentation: None,
@@ -673,7 +673,7 @@ mod tests {
                 text: "**bold** foo".into(),
                 presentation: None,
             },
-        ];
+        ]);
         cx.new(|cx| Session::new(record, cx))
     }
 

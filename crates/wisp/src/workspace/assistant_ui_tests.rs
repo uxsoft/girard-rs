@@ -1912,7 +1912,7 @@ fn find_ui_preview() {
         });
         let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
         record.title = "Search".into();
-        record.items = vec![
+        record.items = crate::transcript::Transcript::from(vec![
             ChatItem::User {
                 text: "Why does the parser drop the last token?".into(),
                 presentation: None,
@@ -1937,7 +1937,7 @@ fn find_ui_preview() {
                     .into(),
                 presentation: None,
             },
-        ];
+        ]);
         let mut parts = None;
         let handle = cx
             .open_window(size(px(1000.), px(760.)), |window, cx| {
@@ -2355,7 +2355,7 @@ fn todos_ui_preview() {
             })
             .collect();
         let mut orchestrator = records[0].clone();
-        orchestrator.items = vec![
+        orchestrator.items = crate::transcript::Transcript::from(vec![
             ChatItem::User {
                 text: "Fix the parser and add a test.".into(),
                 presentation: None,
@@ -2377,7 +2377,7 @@ fn todos_ui_preview() {
                 is_error: false,
                 nested: false,
             },
-        ];
+        ]);
         let mut parts = None;
         let handle = cx
             .open_window(size(px(1000.), px(760.)), |window, cx| {

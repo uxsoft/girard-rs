@@ -393,12 +393,9 @@ pub(super) fn status_name(status: Status) -> &'static str {
 
 /// The session's latest request, shortened, without a message header.
 pub(super) fn last_request(r: &store::SessionRecord) -> Option<String> {
-    r.items.iter().rev().find_map(|i| match i {
-        ChatItem::User { text, .. } | ChatItem::ImplementationRequest { text } => {
-            Some(local_server::excerpt(local_server::message_body(text), 300))
-        }
-        _ => None,
-    })
+    r.items
+        .last_request()
+        .map(|text| local_server::excerpt(local_server::message_body(text), 300))
 }
 
 fn delivery_name(delivery: Delivery) -> &'static str {
@@ -414,7 +411,7 @@ fn session_plan(r: &store::SessionRecord) -> Option<String> {
     if let Some(plan) = &r.final_plan {
         return Some(crate::plan_text::parse(plan, false).display);
     }
-    match r.items.get(r.approved_plan_item?)? {
+    match r.items.approved_plan(r.approved_plan_item?)? {
         ChatItem::Plan { input, .. } => input
             .get("plan")
             .and_then(Value::as_str)
