@@ -2,13 +2,14 @@
 //! user’s ~/.wisp directory, unless overridden by WISP_DATA_DIR).
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
 };
 
 use agent_core::{HarnessKind, ImageData, SlashCommand};
 
 use crate::session::TicketPhase;
+use crate::token_usage::TicketSessionUsage;
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -125,6 +126,10 @@ pub enum ChatItem {
         model: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         harness: Option<HarnessKind>,
+        /// How the turn's time split between the model, tools and waiting
+        /// for the user (missing in older transcripts).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timing: Option<TurnTiming>,
     },
     Notice {
         kind: NoticeKind,
@@ -141,6 +146,29 @@ pub enum ChatItem {
         findings: Vec<ReviewItem>,
         decision: Decision,
     },
+    /// What a finished ticket cost and how long it took, the last item of
+    /// its conversation.
+    TicketSummary {
+        /// The ticket's token use and time by session.
+        usage: BTreeMap<String, TicketSessionUsage>,
+        /// When the ticket's session was created, as planning began.
+        started_at: DateTime<Utc>,
+        finished_at: DateTime<Utc>,
+    },
+}
+
+/// A turn's wall-clock time by what it was spent on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnTiming {
+    /// The model thinking and writing, no tool running.
+    #[serde(default)]
+    pub llm_ms: u64,
+    /// Tools running, subagents' model time excluded.
+    #[serde(default)]
+    pub tool_ms: u64,
+    /// A permission, question or plan waiting for the user.
+    #[serde(default)]
+    pub waiting_ms: u64,
 }
 
 /// One finding of a code review, as the user edits it.
@@ -1335,6 +1363,7 @@ mod tests {
             at,
             model: None,
             harness: None,
+            timing: None,
         };
         let mut copilot = session("/project", None);
         copilot.setup.provider = providers::COPILOT_ID.into();
@@ -1359,6 +1388,7 @@ mod tests {
                 at: Some(Utc::now()),
                 model: Some("gpt-y".into()),
                 harness: Some(HarnessKind::CopilotCli),
+                timing: None,
             },
         ];
         let mut other = copilot.clone();
@@ -1406,6 +1436,7 @@ mod tests {
             at: None,
             model: Some("gpt-x".into()),
             harness: Some(HarnessKind::Codex),
+            timing: None,
         }];
         let loaded: SessionRecord =
             serde_json::from_value(serde_json::to_value(&record).unwrap()).unwrap();

@@ -184,7 +184,7 @@ impl Workspace {
             if merging && ticket.error.is_none() {
                 self.announce_merge(&ticket, window, cx);
             }
-            self.discard_done_session(&ticket, cx);
+            self.finish_done_session(&ticket, cx);
             cx.notify();
             return;
         }
@@ -287,32 +287,28 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(in crate::workspace) fn discard_done_session(
+    /// Closes a finished ticket's conversations, keeping them read-only so
+    /// what the ticket cost and how long it took stay in view.
+    pub(in crate::workspace) fn finish_done_session(
         &mut self,
         ticket: &Ticket,
         cx: &mut Context<Self>,
     ) {
         self.final_ticket_usage(&ticket.session_id, cx);
         if let Some(session) = self.ticket_session(ticket, cx) {
-            session.update(cx, |s, cx| s.detach_for_deletion(cx));
-            let active = self.active.as_ref() == Some(&session);
-            self.sessions.retain(|s| s != &session);
+            let usage = self
+                .workflow
+                .tickets
+                .iter()
+                .find(|t| t.id == ticket.id)
+                .map_or_else(|| ticket.usage.clone(), |t| t.usage.clone());
+            session.update(cx, |s, cx| s.finish_ticket(usage, cx));
             self.forget_wakeups(&ticket.session_id, cx);
             self.forget_draft(&ticket.session_id);
-            if active {
-                self.open_board(&ticket.project_id, cx);
-            }
         }
-        self.discard_review_session(ticket, cx);
+        self.close_review_session(ticket, cx);
         self.workflow.merge_assisting.remove(&ticket.id);
         self.workflow.background_tickets.remove(&ticket.id);
-        if self.settings.active_session.as_deref() == Some(&ticket.session_id) {
-            self.settings.active_session = None;
-            self.save_settings();
-        }
-        if let Err(error) = store::delete_session(&ticket.session_id) {
-            tracing::warn!("Cannot delete finished ticket session: {error:#}");
-        }
     }
 }
 

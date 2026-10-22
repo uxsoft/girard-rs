@@ -263,6 +263,9 @@ in again; the session restarts to load it."
                     if !nested {
                         self.count_streamed(input.to_string().len());
                     }
+                    if self.progress.is_some() && !progress::runs_subagent(&name) {
+                        self.open_tools.insert(id.clone());
+                    }
                     let ix = self.push(ChatItem::Tool {
                         id: id.clone(),
                         name,
@@ -283,6 +286,7 @@ in again; the session restarts to load it."
 
     fn tool_results(&mut self, results: Vec<agent_core::ToolResult>, cx: &mut Context<Self>) {
         for r in results {
+            self.open_tools.remove(&r.tool_use_id);
             if let Some(&ix) = self.tool_index.get(&r.tool_use_id)
                 && let Some(ChatItem::Tool {
                     result, is_error, ..
@@ -452,6 +456,7 @@ in again; the session restarts to load it."
             self.capture_merge_ready();
         }
         self.turn_start = None;
+        let timing = self.finish_turn_clock();
         self.end_busy();
         self._stop_timer = None;
         // A stopped or failed turn keeps the queue for the user to
@@ -493,6 +498,7 @@ in again; the session restarts to load it."
                     .clone()
                     .or_else(|| self.record.setup.model.clone()),
                 harness: Some(self.process_harness),
+                timing,
             });
         }
         self.recover(&info, error_notice);
