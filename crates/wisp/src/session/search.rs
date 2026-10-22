@@ -322,6 +322,26 @@ impl Session {
         state
     }
 
+    /// The text views showing text exactly as written (see [`PartText`]),
+    /// in transcript order: everything but replies, which render Markdown.
+    pub(crate) fn verbatim_text_views(&self) -> Vec<Entity<TextViewState>> {
+        let mut views = self
+            .text_views
+            .iter()
+            .filter(|((row, _), _)| {
+                !matches!(
+                    self.record.items.get(*row),
+                    Some(ChatItem::Assistant { .. })
+                )
+            })
+            .collect::<Vec<_>>();
+        views.sort_by_key(|(key, _)| **key);
+        views
+            .into_iter()
+            .map(|(_, view)| view.state.clone())
+            .collect()
+    }
+
     /// Searches the transcript for `query`, selecting the newest match.
     pub fn set_search(&mut self, query: &str, case_sensitive: bool, cx: &mut Context<Self>) {
         let auto_expanded = match self.search.take() {
