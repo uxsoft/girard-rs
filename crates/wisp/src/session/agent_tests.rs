@@ -1720,3 +1720,122 @@ fn started_project_sessions_keep_their_harness(cx: &mut TestAppContext) {
         assert_eq!(observed.lock().unwrap().kills, 0);
     });
 }
+
+#[gpui_kit::test]
+fn turns_record_their_time_split_and_skip_subagent_launchers(cx: &mut TestAppContext) {
+    use agent_core::ContentBlock;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let spawn = SpawnContext {
+        effort: None,
+        harness: Arc::new(FakeHarness(HarnessKind::ClaudeCode, observed)),
+        binding: Binding::Native,
+        env: vec![],
+        mcp_servers: vec![],
+        mcp_skipped: vec![],
+        agent_context: None,
+    };
+    let session =
+        cx.new(|cx| Session::new(SessionRecord::new(&project, AgentSetup::default()), cx));
+    session.update(cx, |s, cx| {
+        let tool = |id: &str, name: &str| ContentBlock::ToolUse {
+            id: id.into(),
+            name: name.into(),
+            input: serde_json::json!({}),
+        };
+        let done = |id: &str| Event::ToolResults {
+            parent_tool_use_id: None,
+            results: vec![agent_core::ToolResult {
+                tool_use_id: id.into(),
+                content: "ok".into(),
+                images: vec![],
+                is_error: false,
+            }],
+        };
+        s.send("Go", &spawn, cx);
+        s.handle_event(
+            Event::Assistant {
+                message_id: None,
+                parent_tool_use_id: None,
+                content: vec![tool("task", "Task")],
+            },
+            cx,
+        );
+        // The subagent's model time is the model's, not a tool's.
+        assert!(s.open_tools.is_empty());
+        s.handle_event(
+            Event::Assistant {
+                message_id: None,
+                parent_tool_use_id: Some("task".into()),
+                content: vec![tool("bash", "Bash")],
+            },
+            cx,
+        );
+        assert_eq!(
+            s.open_tools,
+            std::collections::HashSet::from(["bash".to_string()])
+        );
+        s.handle_event(done("bash"), cx);
+        s.handle_event(done("task"), cx);
+        assert!(s.open_tools.is_empty());
+        s.handle_event(result(false), cx);
+        assert!(matches!(
+            s.record.items.last(),
+            Some(ChatItem::Result {
+                timing: Some(_),
+                ..
+            })
+        ));
+    });
+}
+
+#[gpui_kit::test]
+fn finished_tickets_end_with_one_summary_that_follows_usage(cx: &mut TestAppContext) {
+    use crate::token_usage::{TicketSessionUsage, UsageRole, UsageTotal};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let session =
+        cx.new(|cx| Session::new(SessionRecord::new(&project, AgentSetup::default()), cx));
+    let usage = |turns| {
+        std::collections::BTreeMap::from([(
+            "main".to_string(),
+            TicketSessionUsage {
+                role: UsageRole::Implementation,
+                usage: UsageTotal {
+                    turns,
+                    ..Default::default()
+                },
+            },
+        )])
+    };
+    session.update(cx, |s, cx| {
+        s.finish_ticket(usage(1), cx);
+        s.finish_ticket(usage(1), cx);
+        assert!(s.read_only());
+        let summaries = || {
+            s.record
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    ChatItem::TicketSummary { usage, .. } => Some(usage["main"].usage.turns),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(summaries(), vec![1]);
+    });
+    session.update(cx, |s, cx| {
+        s.update_ticket_summary(&usage(4), cx);
+        let loaded = store::load_sessions()
+            .into_iter()
+            .find(|r| r.id == s.record.id)
+            .unwrap();
+        assert!(matches!(
+            loaded.items.last(),
+            Some(ChatItem::TicketSummary { usage, .. }) if usage["main"].usage.turns == 4
+        ));
+    });
+}

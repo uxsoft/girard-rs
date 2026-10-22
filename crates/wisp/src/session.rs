@@ -2,7 +2,7 @@
 //! child process (Claude Code, Codex or Copilot CLI).
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     sync::Arc,
 };
 
@@ -21,7 +21,10 @@ use crate::{
     harnesses,
     mcp::McpSkip,
     runtime,
-    store::{self, ChatItem, ChatPresentation, Decision, NoticeAction, NoticeKind, SessionRecord},
+    store::{
+        self, ChatItem, ChatPresentation, Decision, NoticeAction, NoticeKind, SessionRecord,
+        TurnTiming,
+    },
     todos::Todo,
 };
 
@@ -227,6 +230,9 @@ pub struct Session {
     streaming_text: Option<usize>,
     streaming_thinking: Option<usize>,
     tool_index: HashMap<String, usize>,
+    /// Tool calls of the running turn still waiting for their result,
+    /// subagent launchers excluded, for the turn clock.
+    open_tools: HashSet<String>,
     stderr_tail: VecDeque<String>,
     /// Indices of expanded transcript disclosures.
     pub expanded: HashSet<usize>,
@@ -314,6 +320,7 @@ impl Session {
             streaming_text: None,
             streaming_thinking: None,
             tool_index,
+            open_tools: HashSet::new(),
             stderr_tail: VecDeque::new(),
             expanded: HashSet::new(),
             scroller,
@@ -404,6 +411,58 @@ impl Session {
 
     pub fn error(&self) -> Option<&str> {
         self.last_error.as_deref()
+    }
+
+    /// Closes a finished ticket's conversation: stops its harness, keeps
+    /// the transcript read-only and ends it with the ticket's summary, once.
+    pub fn finish_ticket(
+        &mut self,
+        usage: BTreeMap<String, crate::token_usage::TicketSessionUsage>,
+        cx: &mut Context<Self>,
+    ) {
+        self.stop(cx);
+        self.record.ticket = Some(TicketPhase::Done);
+        self.record.workflow_blocked = true;
+        if !self
+            .record
+            .items
+            .iter()
+            .any(|item| matches!(item, ChatItem::TicketSummary { .. }))
+        {
+            let started_at = self.record.created_at;
+            self.push(ChatItem::TicketSummary {
+                usage,
+                started_at,
+                finished_at: Utc::now(),
+            });
+        }
+        self.save();
+        self.changed(cx);
+    }
+
+    /// Puts the ticket's latest token use and time on its summary.
+    pub fn update_ticket_summary(
+        &mut self,
+        usage: &BTreeMap<String, crate::token_usage::TicketSessionUsage>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ix) = self
+            .record
+            .items
+            .iter()
+            .rposition(|item| matches!(item, ChatItem::TicketSummary { .. }))
+        else {
+            return;
+        };
+        if let ChatItem::TicketSummary { usage: saved, .. } = &mut self.record.items[ix] {
+            if saved == usage {
+                return;
+            }
+            saved.clone_from(usage);
+        }
+        self.touch(ix);
+        self.save();
+        self.changed(cx);
     }
 
     pub fn read_only(&self) -> bool {
@@ -702,6 +761,7 @@ impl Session {
 
     /// Syncs the virtual list with the transcript and re-renders.
     fn changed(&mut self, cx: &mut Context<Self>) {
+        self.clock_turn();
         let plan_ui = self.plan_ui_state();
         if plan_ui != self.plan_ui {
             if let Some((ix, _, _)) = self.plan_ui {

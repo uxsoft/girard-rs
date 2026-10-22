@@ -97,28 +97,10 @@ pub(super) fn restore() -> Restored {
     if workflow_error.is_none() {
         crate::workspace::kanban_ui::usage::carry_usage(&mut tickets, &records);
     }
-    // Finished tickets keep only their card; drop chats left by older versions.
+    // A reviewer lives as long as its ticket's review, and stays with a
+    // finished ticket.
     records.retain(|r| {
-        let done = tickets
-            .iter()
-            .any(|t| t.session_id == r.id && t.stage == crate::kanban::Stage::Done);
-        if done && let Err(e) = store::delete_session(&r.id) {
-            tracing::warn!("Cannot delete finished ticket session: {e:#}");
-        }
-        !done
-    });
-    // A reviewer lives as long as its ticket's review.
-    records.retain(|r| {
-        let Some(ticket) = &r.review_of else {
-            return true;
-        };
-        let kept = tickets.iter().any(|t| {
-            &t.id == ticket
-                && t.stage != crate::kanban::Stage::Done
-                && t.review
-                    .as_ref()
-                    .is_some_and(|review| review.session_id == r.id)
-        });
+        let kept = reviewer_kept(r, &tickets);
         if !kept && let Err(e) = store::delete_session(&r.id) {
             tracing::warn!("Cannot delete orphaned reviewer session: {e:#}");
         }
@@ -157,6 +139,20 @@ pub(super) fn restore() -> Restored {
         tickets,
         workflow_error,
     }
+}
+
+/// Whether `record` stays at startup: any session but a reviewer, and a
+/// reviewer while its ticket's review, running or finished, is still its.
+fn reviewer_kept(record: &SessionRecord, tickets: &[crate::kanban::Ticket]) -> bool {
+    let Some(ticket) = &record.review_of else {
+        return true;
+    };
+    tickets.iter().any(|t| {
+        &t.id == ticket
+            && t.review
+                .as_ref()
+                .is_some_and(|review| review.session_id == record.id)
+    })
 }
 
 /// A review still running when Wisp closed lost its reviewer's process; it
@@ -230,5 +226,31 @@ fn restore_automation_sessions(
             tracing::warn!("Cannot recover automation chat: {e:#}");
         }
         records.push(recovered);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kanban::{Review, Stage, Ticket};
+    use crate::store::{AgentSetup, ProjectRecord};
+
+    #[::core::prelude::v1::test]
+    fn finished_tickets_keep_their_reviewer() {
+        let project = ProjectRecord::new("P".into(), "/tmp/p".into());
+        let mut ticket = Ticket::new(&project, "T".into(), "".into(), AgentSetup::default());
+        ticket.stage = Stage::Done;
+        let mut reviewer = SessionRecord::new(&project, AgentSetup::default());
+        reviewer.review_of = Some(ticket.id.clone());
+        let mut replaced = reviewer.clone();
+        replaced.id = "replaced".into();
+        ticket.review = Some(Review::running(reviewer.id.clone()));
+        let tickets = vec![ticket];
+
+        assert!(reviewer_kept(&reviewer, &tickets));
+        assert!(!reviewer_kept(&replaced, &tickets));
+        assert!(!reviewer_kept(&reviewer, &[]));
+        let plain = SessionRecord::new(&project, AgentSetup::default());
+        assert!(reviewer_kept(&plain, &[]));
     }
 }

@@ -454,8 +454,9 @@ impl Workspace {
         }
     }
 
-    /// Drops the reviewer's session along with a finished or deleted ticket's.
-    pub(in crate::workspace) fn discard_review_session(
+    /// Stops a finished ticket's reviewer, keeping its conversation
+    /// read-only.
+    pub(in crate::workspace) fn close_review_session(
         &mut self,
         ticket: &Ticket,
         cx: &mut Context<Self>,
@@ -465,21 +466,14 @@ impl Workspace {
         };
         self.final_ticket_usage(&review.session_id, cx);
         if let Some(session) = self.session_by_id(&review.session_id, cx) {
-            session.update(cx, |s, cx| s.detach_for_deletion(cx));
-            let active = self.active.as_ref() == Some(&session);
-            self.sessions.retain(|s| s != &session);
+            session.update(cx, |s, cx| {
+                s.stop(cx);
+                s.record.review_done = true;
+                s.save();
+                cx.notify();
+            });
             self.forget_wakeups(&review.session_id, cx);
             self.forget_draft(&review.session_id);
-            if active {
-                self.open_board(&ticket.project_id, cx);
-            }
-        }
-        if self.settings.active_session.as_deref() == Some(&review.session_id) {
-            self.settings.active_session = None;
-            self.save_settings();
-        }
-        if let Err(error) = store::delete_session(&review.session_id) {
-            tracing::warn!("Cannot delete reviewer session: {error:#}");
         }
     }
 }
