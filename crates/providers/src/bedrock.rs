@@ -4,8 +4,8 @@
 //! could be pointed at: every request is signed with AWS credentials and
 //! answered in AWS's own stream framing. So the whole provider is served
 //! through Wisp's gateway, which hands requests to [`BedrockUpstream::send`]
-//! — in Anthropic form for Claude Code, and translated from Chat Completions
-//! for Codex and Copilot CLI.
+//! in Anthropic form — as Claude Code sends them, and translated by the
+//! gateway for Codex and Copilot CLI.
 
 use std::sync::Arc;
 
@@ -17,8 +17,7 @@ use anyhow::Result;
 use bytes::Bytes;
 use futures::{StreamExt as _, future::BoxFuture, stream::Stream};
 use gateway::{
-    CHAT_PATH, MESSAGES_PATH, Upstream, UpstreamCredentials, UpstreamError, UpstreamModel,
-    UpstreamReply, translate,
+    MESSAGES_PATH, Upstream, UpstreamCredentials, UpstreamError, UpstreamModel, UpstreamReply,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -88,8 +87,8 @@ fn anthropic_sse(
     })
 }
 
-/// [`Upstream`] backed by one AWS profile: it answers both the Anthropic and
-/// the Chat Completions path itself rather than being proxied to.
+/// [`Upstream`] backed by one AWS profile: it answers the Anthropic path
+/// itself rather than being proxied to.
 pub struct BedrockUpstream {
     session: Arc<bedrock::Session>,
     models: Vec<UpstreamModel>,
@@ -99,14 +98,14 @@ impl BedrockUpstream {
     pub fn new(session: Arc<bedrock::Session>, models: &[bedrock::Model]) -> Self {
         Self {
             session,
-            // Both paths are served here; `/responses` is not, so Codex's
-            // requests are translated to Chat Completions before they arrive.
+            // Only Messages is served here; the gateway translates requests
+            // in the other formats before they arrive.
             models: models
                 .iter()
                 .map(|m| UpstreamModel {
                     vendor: "anthropic".into(),
                     name: m.name.clone(),
-                    ..UpstreamModel::new(&m.id, &[MESSAGES_PATH, CHAT_PATH])
+                    ..UpstreamModel::new(&m.id, &[MESSAGES_PATH])
                 })
                 .collect(),
         }
@@ -131,32 +130,6 @@ impl BedrockUpstream {
                 .map_err(upstream_error)?;
             message["model"] = Value::String(model);
             Ok(UpstreamReply::Json(message))
-        }
-    }
-
-    /// A Chat Completions request from Codex or Copilot CLI, translated both
-    /// ways around the same call.
-    async fn chat(&self, req: Value, streaming: bool) -> Result<UpstreamReply> {
-        let model = req["model"].as_str().unwrap_or_default().to_string();
-        let body = bedrock::bedrock_body(&translate::request_from_openai(&req));
-        if streaming {
-            let events = self
-                .session
-                .invoke_stream(&model, &body)
-                .await
-                .map_err(upstream_error)?;
-            Ok(UpstreamReply::Sse(
-                translate::stream_anthropic_to_openai(events, model).boxed(),
-            ))
-        } else {
-            let message = self
-                .session
-                .invoke(&model, &body)
-                .await
-                .map_err(upstream_error)?;
-            Ok(UpstreamReply::Json(translate::response_to_openai(
-                &message, &model,
-            )))
         }
     }
 }
@@ -193,7 +166,7 @@ impl Upstream for BedrockUpstream {
     /// doesn't serve it — so an unlisted model is sent as it is rather than
     /// to an HTTP endpoint this upstream doesn't have.
     fn serves_unlisted(&self, path: &str) -> bool {
-        path == MESSAGES_PATH || path == CHAT_PATH
+        path == MESSAGES_PATH
     }
 
     fn send(
@@ -202,12 +175,9 @@ impl Upstream for BedrockUpstream {
         body: &Value,
         streaming: bool,
     ) -> Option<BoxFuture<'_, Result<UpstreamReply>>> {
-        let body = body.clone();
-        match path {
-            MESSAGES_PATH => Some(Box::pin(self.messages(body, streaming))),
-            CHAT_PATH => Some(Box::pin(self.chat(body, streaming))),
-            _ => None,
-        }
+        (path == MESSAGES_PATH).then(|| {
+            Box::pin(self.messages(body.clone(), streaming)) as BoxFuture<'_, Result<UpstreamReply>>
+        })
     }
 }
 
@@ -306,13 +276,13 @@ fn display_name(name: &str) -> String {
 }
 
 /// Bedrock reports no effort levels or wire formats, so models say only what
-/// is known: they are served on both paths [`BedrockUpstream`] answers.
+/// is known: they are served on the path [`BedrockUpstream`] answers.
 fn model_infos(models: &[bedrock::Model]) -> Vec<ModelInfo> {
     let mut infos: Vec<ModelInfo> = models
         .iter()
         .map(|m| {
             let mut info = ModelInfo::new(&m.id, display_name(&m.name));
-            info.wires = vec![WireApi::Messages, WireApi::ChatCompletions];
+            info.wires = vec![WireApi::Messages];
             info
         })
         .collect();
@@ -360,16 +330,10 @@ mod tests {
     }
 
     #[test]
-    fn serves_both_wire_formats_and_maps_aliases() {
+    fn serves_messages_and_maps_aliases() {
         let upstream =
             BedrockUpstream::new(Arc::new(bedrock::Session::new("p", "us-east-1")), &models());
-        assert!(
-            upstream.models[0]
-                .endpoints
-                .iter()
-                .any(|e| e == MESSAGES_PATH)
-        );
-        assert!(upstream.models[0].endpoints.iter().any(|e| e == CHAT_PATH));
+        assert_eq!(upstream.models[0].endpoints, [MESSAGES_PATH]);
         assert_eq!(
             upstream.map_model("claude-sonnet-4-5-20250929", &upstream.models),
             Some("us.anthropic.claude-sonnet-4-5".into())
@@ -380,8 +344,14 @@ mod tests {
             Some("us.anthropic.claude-sonnet-5-5".into())
         );
         assert!(upstream.send("/v1/responses", &json!({}), true).is_none());
+        assert!(
+            upstream
+                .send(gateway::CHAT_PATH, &json!({}), true)
+                .is_none()
+        );
         assert!(upstream.serves_unlisted(MESSAGES_PATH));
         assert!(!upstream.serves_unlisted(gateway::RESPONSES_PATH));
+        assert!(!upstream.serves_unlisted(gateway::CHAT_PATH));
     }
 
     #[test]
