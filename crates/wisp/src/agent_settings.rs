@@ -329,6 +329,7 @@ impl AgentSettings {
             wisp_tools: form.wisp_tools.clone(),
             mcp_servers: form.mcp_servers.clone(),
             skills: form.skills.clone(),
+            container: None,
         };
         let (editing, icon) = (form.editing.clone(), form.icon.clone());
         let result = agents::change(cx, || match &editing {

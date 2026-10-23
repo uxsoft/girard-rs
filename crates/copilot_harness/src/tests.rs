@@ -9,6 +9,7 @@ fn launch_effort_is_explicit_and_default_overrides_resumed_effort() {
         runtime_dir: "/tmp".into(),
         env: vec![],
         mcp_servers: vec![],
+        container: None,
         effort: Some("high".into()),
         default_effort: Some("low".into()),
     };

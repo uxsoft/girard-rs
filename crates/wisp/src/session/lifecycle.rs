@@ -121,6 +121,7 @@ impl Session {
             runtime_dir: store::runtime_dir(),
             env: spawn.env.clone(),
             mcp_servers: spawn.mcp_servers.clone(),
+            container: None,
         };
         for skip in &spawn.mcp_skipped {
             match &skip.sign_in {
