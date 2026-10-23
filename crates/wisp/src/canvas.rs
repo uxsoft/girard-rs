@@ -1,13 +1,15 @@
 //! The canvas: tool tabs in the collapsible right-hand panel, kept per
 //! project. Diff tabs show a checkout's uncommitted changes, Files tabs browse
-//! its folder, Markdown tabs show a file, To-dos tabs show the open session's
-//! task list, Browser tabs show web pages and Terminal tabs run a shell.
+//! its folder, Markdown tabs show a document or picture, Editor tabs edit a
+//! text file, To-dos tabs show the open session's task list, Browser tabs
+//! show web pages and Terminal tabs run a shell.
 
 use std::path::{Path, PathBuf};
 
 pub mod browser;
 pub mod diff;
 pub mod diff_viewer;
+pub mod file_editor;
 pub mod file_explorer;
 pub mod files;
 pub mod markdown_viewer;
@@ -28,6 +30,9 @@ pub enum CanvasTool {
     Todos,
     Browser,
     Terminal,
+    /// A text file being edited. Not offered as a new tab: it opens from
+    /// Files.
+    Editor,
 }
 
 impl CanvasTool {
@@ -48,6 +53,7 @@ impl CanvasTool {
             Self::Todos => "To-dos",
             Self::Browser => "Browser",
             Self::Terminal => "Terminal",
+            Self::Editor => "Editor",
         }
     }
 
@@ -59,6 +65,7 @@ impl CanvasTool {
             Self::Todos => Lucide::ListChecks,
             Self::Browser => Lucide::Globe,
             Self::Terminal => Lucide::SquareTerminal,
+            Self::Editor => Lucide::FileCode,
         })
     }
 }
@@ -166,6 +173,17 @@ impl CanvasTabs {
         true
     }
 
+    /// Points Markdown tabs saved before code files had an editor at one.
+    pub fn route_files(&mut self) {
+        for tab in &mut self.tabs {
+            if tab.tool == CanvasTool::Markdown
+                && let Some(path) = &tab.path
+            {
+                tab.tool = tool_for_file(path);
+            }
+        }
+    }
+
     /// Appends a terminal tab starting in `cwd` and activates it.
     pub fn add_terminal(&mut self, cwd: PathBuf) -> String {
         self.add_at(CanvasTool::Terminal, cwd)
@@ -217,6 +235,16 @@ impl CanvasTabs {
     }
 }
 
+/// The tool a file opens in: documents and pictures in Markdown, other
+/// files in the editor.
+pub fn tool_for_file(path: &Path) -> CanvasTool {
+    if markdown_viewer::renders(path) {
+        CanvasTool::Markdown
+    } else {
+        CanvasTool::Editor
+    }
+}
+
 /// Writes the tabs that outlive the app.
 fn serialize_persisted<S: serde::Serializer>(
     tabs: &[CanvasTab],
@@ -236,6 +264,7 @@ pub fn placeholder(tool: CanvasTool, cx: &App) -> AnyElement {
         CanvasTool::Files => "Open a session or board to see its files",
         CanvasTool::Browser => "Open a session or board to browse",
         CanvasTool::Terminal => "Open a session or board to start a shell",
+        CanvasTool::Editor => "Open a file from Files to edit it",
     };
     v_flex()
         .flex_1()

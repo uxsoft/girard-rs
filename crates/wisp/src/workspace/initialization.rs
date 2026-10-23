@@ -10,6 +10,9 @@ pub(super) struct Restored {
 pub(super) fn restore() -> Restored {
     let _span = crate::perf::span("restore");
     let mut settings = store::load_settings();
+    for tabs in settings.canvas_tabs.values_mut() {
+        tabs.route_files();
+    }
     let mut projects = store::load_projects();
     let (mut records, load_stats) =
         store::load_sessions_measured(store::Load::Only(settings.active_session.as_deref()));
