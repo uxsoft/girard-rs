@@ -178,3 +178,36 @@ pub(super) fn serves(
         _ => upstream.serves_unlisted(path),
     }
 }
+
+/// The wire format to ask the upstream in: the client's own when the upstream
+/// serves the model on it, so nothing is lost in translation; otherwise the
+/// richest one it does serve — Messages for a Claude model, whose thinking
+/// and prompt caching only it carries, Responses for the rest.
+pub(super) fn upstream_wire(
+    upstream: &dyn Upstream,
+    client: WireApi,
+    model: &str,
+    models: &[UpstreamModel],
+) -> WireApi {
+    let served = |wire: WireApi| serves(upstream, model, models, codec(wire).path());
+    if served(client) {
+        return client;
+    }
+    let order = if claude_family(model).is_some() {
+        [
+            WireApi::Messages,
+            WireApi::Responses,
+            WireApi::ChatCompletions,
+        ]
+    } else {
+        [
+            WireApi::Responses,
+            WireApi::ChatCompletions,
+            WireApi::Messages,
+        ]
+    };
+    order
+        .into_iter()
+        .find(|wire| served(*wire))
+        .unwrap_or(WireApi::ChatCompletions)
+}
