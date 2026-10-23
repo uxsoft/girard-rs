@@ -318,20 +318,22 @@ harness's own web search doesn't work there.",
         id: "skills",
         name: "Global Skills",
         description: "Let agents and assistants list the global skills and create or update \
-them. Deleting skills stays with you.",
+them and their supporting files. Deleting skills stays with you.",
         scopes: &[Scope::Project, Scope::Assistants],
         tools: &[
             Tool {
                 name: "list_skills",
-                description: "List Wisp's global skills, available in every conversation: their name, \
-    description, whether they are on, and the path of their SKILL.md file.",
+                description: "List Wisp's global skills: their name, description, whether they are on, \
+    the path of their SKILL.md file and their supporting files.",
                 schema: no_arguments,
                 parse: |_| Ok(ToolCall::ListSkills),
             },
             Tool {
                 name: "save_skill",
-                description: "Create or update a global Wisp skill, available in every conversation. Saving \
-    an existing name replaces that skill. Use it to make one of your own skills global.",
+                description: "Create or update a global Wisp skill: its SKILL.md and supporting files \
+    in the skill's folder, such as scripts, templates or reference documents. A skill you create is \
+    allowed for you until the user turns it off. For an existing skill, leave out `description` or \
+    `body` to keep them, and pass only the `files` to change.",
                 schema: || {
                     json!({
                         "type": "object",
@@ -342,14 +344,19 @@ them. Deleting skills stays with you.",
                             },
                             "description": {
                                 "type": "string",
-                                "description": "One line saying what the skill does and when to use it.",
+                                "description": "One line saying what the skill does and when to use it. Required for a new skill.",
                             },
                             "body": {
                                 "type": "string",
-                                "description": "The skill's Markdown instructions, without front matter.",
+                                "description": "The skill's Markdown instructions, without front matter. Required for a new skill.",
+                            },
+                            "files": {
+                                "type": "object",
+                                "description": "Supporting text files by path relative to the skill's folder, like `scripts/check.sh`. A null value removes that file.",
+                                "additionalProperties": { "type": ["string", "null"] },
                             },
                         },
-                        "required": ["name", "description", "body"],
+                        "required": ["name"],
                     })
                 },
                 parse: parse_save_skill,
@@ -361,15 +368,14 @@ them. Deleting skills stays with you.",
             if !list && !save {
                 return None;
             }
-            let mut text =
-                String::from("Wisp keeps global skills that every conversation can use.");
+            let mut text = String::from("Wisp keeps global skills, shared across conversations.");
             if list {
                 text.push_str(" Use list_skills to see them.");
             }
             if save {
                 text.push_str(
-                    " Use save_skill to create or update one; to make one of your own skills \
-global, pass its description and instructions to save_skill.",
+                    " Use save_skill to create or update one, including supporting files in its \
+folder; a skill you create is yours to use.",
                 );
             }
             Some(text)
@@ -636,14 +642,30 @@ fn parse_save_skill(args: &Value) -> Result<ToolCall, String> {
     let name =
         text_arg(args, "name", crate::skills::MAX_NAME_CHARS)?.ok_or("`name` is required.")?;
     crate::skills::validate_name(&name).map_err(|e| e.to_string())?;
-    let description = text_arg(args, "description", crate::skills::MAX_DESCRIPTION_CHARS)?
-        .ok_or("`description` is required.")?;
-    let body =
-        text_arg(args, "body", crate::skills::MAX_FILE_BYTES)?.ok_or("`body` is required.")?;
+    let description = text_arg(args, "description", crate::skills::MAX_DESCRIPTION_CHARS)?;
+    let body = text_arg(args, "body", crate::skills::MAX_FILE_BYTES)?;
+    let files: std::collections::BTreeMap<String, Option<String>> = match args.get("files") {
+        None | Some(Value::Null) => Default::default(),
+        Some(Value::Object(files)) => files
+            .iter()
+            .map(|(path, text)| match text {
+                Value::String(text) => Ok((path.clone(), Some(text.clone()))),
+                Value::Null => Ok((path.clone(), None)),
+                _ => Err(format!(
+                    "`files.{path}` must be text, or null to remove it."
+                )),
+            })
+            .collect::<Result<_, String>>()?,
+        Some(_) => return Err("`files` must map paths to text.".into()),
+    };
+    if description.is_none() && body.is_none() && files.is_empty() {
+        return Err("Give `description` and `body`, `files`, or both.".into());
+    }
     Ok(ToolCall::SaveSkill {
         name,
         description,
         body,
+        files,
     })
 }
 

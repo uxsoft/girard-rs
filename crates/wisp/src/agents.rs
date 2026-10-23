@@ -328,6 +328,24 @@ pub fn update(id: &str, mut config: AgentConfig, icon: IconChange) -> Result<()>
     write_icon(&folder, &icon)
 }
 
+/// Lets agent `id` use skill `name`, when its list of skills is narrowed;
+/// true when the list changed.
+pub fn allow_skill(id: &str, name: &str) -> Result<bool> {
+    let path = folder(id)?.join(CONFIG);
+    let mut config: AgentConfig = serde_json::from_slice(
+        &std::fs::read(&path).with_context(|| format!("Reading agent {id}"))?,
+    )
+    .with_context(|| format!("Reading agent {id}"))?;
+    let Some(skills) = &mut config.skills else {
+        return Ok(false);
+    };
+    if !skills.insert(name.to_string()) {
+        return Ok(false);
+    }
+    store::write_json(&path, &config)?;
+    Ok(true)
+}
+
 pub fn delete(id: &str) -> Result<()> {
     let folder = folder(id)?;
     if !folder.exists() {

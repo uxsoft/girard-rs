@@ -88,6 +88,11 @@ impl SettingsDialog {
     }
 
     #[cfg(test)]
+    pub(crate) fn preview_skills(&mut self) {
+        self.tab = 3;
+    }
+
+    #[cfg(test)]
     pub(crate) fn preview_agents(&mut self) {
         self.tab = 5;
     }
@@ -136,7 +141,7 @@ impl SettingsDialog {
             hub,
             agents,
             mcp: cx.new(|cx| McpSettings::new(mcp, cx)),
-            skills: cx.new(crate::skill_settings::SkillSettings::new),
+            skills: cx.new(|cx| crate::skill_settings::SkillSettings::new(window, cx)),
             tab,
             form: None,
             bedrock: None,

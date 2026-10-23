@@ -40,7 +40,8 @@ fn echo() -> ToolSender {
                     name,
                     description,
                     body,
-                } => json!({ "name": name, "description": description, "body": body }),
+                    files,
+                } => json!({ "name": name, "description": description, "body": body, "files": files }),
                 ToolCall::ScheduleWakeup {
                     at,
                     in_minutes,
@@ -832,11 +833,19 @@ async fn forwards_and_checks_skill_calls() {
     );
     let bad = rpc(json!({ "name": "../x", "description": "d", "body": "b" })).await;
     assert_eq!(bad["result"]["isError"], true);
-    let missing = rpc(json!({ "name": "notes", "description": "d" })).await;
+    let missing = rpc(json!({ "name": "notes" })).await;
     assert_eq!(
         missing["result"]["content"][0]["text"],
-        "`body` is required."
+        "Give `description` and `body`, `files`, or both."
     );
+    let files = rpc(json!({ "name": "notes", "files": { "a.sh": "echo", "old.md": null } })).await;
+    let text = files["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("\"a.sh\": \"echo\"") && text.contains("\"old.md\": null"),
+        "{text}"
+    );
+    let bad_files = rpc(json!({ "name": "notes", "files": { "a.sh": 1 } })).await;
+    assert_eq!(bad_files["result"]["isError"], true);
     let off = handle_rpc(
         call(4, "tools/list", json!({})),
         "me",

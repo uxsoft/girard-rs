@@ -35,13 +35,23 @@ pub(crate) fn seed_preview(data: &Path) -> Result<()> {
         provider: None,
         model: None,
         mode: None,
+        skills: Some(["research".to_string()].into()),
     };
+    crate::skills::save(
+        "research",
+        "Check primary sources and dates",
+        "Record useful findings in memory.",
+    )?;
+    crate::skills::save(
+        "release-notes",
+        "Write release notes from merged work",
+        "Do it.",
+    )?;
     initialize_files(&checkout, &config)?;
     store::write_atomic(
         &checkout.join("assistant.json"),
         &serde_json::to_vec_pretty(&config)?,
     )?;
-    store::write_atomic(&checkout.join("skills/research/SKILL.md"), b"---\nname: research\ndescription: Check primary sources and dates\n---\nRecord useful findings in memory.\n")?;
     store::write_atomic(
         &checkout.join("memory/index.md"),
         b"# Memory index\n\nKeep preferences in preferences.md.\n",

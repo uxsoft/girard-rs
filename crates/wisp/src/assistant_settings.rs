@@ -1,4 +1,5 @@
 //! Assistant configuration editor; files are the source of truth.
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
@@ -107,8 +108,8 @@ pub struct AssistantSettings {
     error: Option<String>,
     saving: bool,
     show_source: bool,
-    /// "Make global" was pressed for a skill whose name is already global.
-    confirm_promote: bool,
+    /// The skills list just picked, shown until the repository has it.
+    skills_draft: Option<Option<BTreeSet<String>>>,
     mcp: Entity<McpSettings>,
     _subscriptions: Vec<Subscription>,
 }
@@ -177,7 +178,9 @@ impl AssistantSettings {
         let mcp_hub = assistant.mcp.clone();
         let mcp = cx.new(|cx| McpSettings::new(mcp_hub.clone(), cx));
         let global_checks = global_mcp.read(cx).checks().clone();
+        let skills = crate::skills::hub(cx);
         let mut subscriptions = vec![
+            cx.observe(&skills, |_, _, cx| cx.notify()),
             cx.observe(&hub, |this, _, cx| {
                 this.watch_icon_turn(cx);
                 cx.notify()
@@ -193,8 +196,7 @@ impl AssistantSettings {
         }
         let mut this = Self {
             name: cx.new(|cx| InputState::new(window, cx).default_value(name)),
-            filename: cx
-                .new(|cx| InputState::new(window, cx).placeholder("skills/my-skill/SKILL.md")),
+            filename: cx.new(|cx| InputState::new(window, cx).placeholder("memory/notes.md")),
             icon_prompt: cx.new(|cx| {
                 InputState::new(window, cx).placeholder("Describe your assistant’s icon")
             }),
@@ -210,7 +212,7 @@ impl AssistantSettings {
             error: None,
             saving: false,
             show_source: false,
-            confirm_promote: false,
+            skills_draft: None,
             hub,
             global_mcp,
             wakeups,
@@ -466,7 +468,6 @@ impl AssistantSettings {
         });
         match result {
             Ok(text) => {
-                self.confirm_promote = false;
                 self.file = file;
                 self.original = text.clone();
                 if self.file == "assistant.json"
@@ -502,7 +503,7 @@ impl AssistantSettings {
     }
 
     fn change_tab(&mut self, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.has_edits(cx) && matches!(self.tab, 0 | 1 | 2 | 4) {
+        if self.has_edits(cx) && matches!(self.tab, 0 | 1 | 4) {
             self.error = Some("Save your changes or reload the file before switching tabs.".into());
             cx.notify();
             return;
@@ -512,12 +513,6 @@ impl AssistantSettings {
         match tab {
             0 => self.load("assistant.json".into(), window, cx),
             1 => self.load("instructions.md".into(), window, cx),
-            2 => {
-                self.filename.update(cx, |f, cx| {
-                    f.set_value("skills/my-skill/SKILL.md", window, cx)
-                });
-                self.load("skills/README.md".into(), window, cx);
-            }
             4 => {
                 self.filename
                     .update(cx, |f, cx| f.set_value("memory/notes.md", window, cx));
@@ -566,62 +561,125 @@ impl AssistantSettings {
         cx.notify();
     }
 
-    /// The global skill name of the open file, if it is a saved assistant skill.
-    fn promotable_skill(&self, cx: &App) -> Option<String> {
-        let name = self
-            .file
-            .strip_prefix("skills/")?
-            .strip_suffix("/SKILL.md")?;
-        let saved = self
-            .hub
-            .read(cx)
-            .entry_for(&self.id)
-            .is_some_and(|e| e.record.path.join(&self.file).is_file());
-        (saved && !name.contains('/')).then(|| name.to_string())
+    /// The global skills the assistant may use, as picked or as saved.
+    fn skills_list(&self, cx: &App) -> Option<Option<BTreeSet<String>>> {
+        if let Some(draft) = &self.skills_draft {
+            return Some(draft.clone());
+        }
+        let snapshot = self.hub.read(cx).entry_for(&self.id)?.snapshot.as_ref()?;
+        Some(snapshot.config.skills.clone())
     }
 
-    /// Copies the open skill, as saved, to the global skills.
-    fn promote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(name) = self.promotable_skill(cx) else {
+    /// Saves `skills` as the global skills the assistant may use.
+    fn set_skills(
+        &mut self,
+        skills: Option<BTreeSet<String>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(assistant) = self.hub.read(cx).entry_for(&self.id) else {
             return;
         };
-        if self.has_edits(cx) {
-            self.error = Some("Save your changes before making the skill global.".into());
-            cx.notify();
-            return;
-        }
-        let exists = crate::skills::hub(cx)
+        let original = std::fs::read_to_string(assistant.record.path.join("assistant.json"))
+            .unwrap_or_default();
+        let text = serde_json::from_str::<AssistantConfig>(&original).and_then(|mut config| {
+            config.skills = skills.clone();
+            serde_json::to_string_pretty(&config)
+        });
+        let text = match text {
+            Ok(text) => text + "\n",
+            Err(e) => {
+                self.error = Some(format!("Invalid assistant.json: {e}"));
+                cx.notify();
+                return;
+            }
+        };
+        self.saving = true;
+        self.error = None;
+        self.skills_draft = Some(skills);
+        let task = self.hub.update(cx, |h, cx| {
+            h.save_file(&self.id, "assistant.json".into(), text, Some(original), cx)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update_in(cx, |this, window, cx| {
+                this.saving = false;
+                this.skills_draft = None;
+                match result {
+                    // The open assistant.json is stale now, unless it was edited.
+                    Ok(()) if this.file == "assistant.json" && !this.has_edits(cx) => {
+                        this.load("assistant.json".into(), window, cx)
+                    }
+                    Ok(()) => {}
+                    Err(e) => this.error = Some(format!("{e:#}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn render_skills(
+        &self,
+        busy: bool,
+        theme: &gpui_kit::component::Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let list = self.skills_list(cx).unwrap_or(Some(BTreeSet::new()));
+        let items = crate::skills::hub(cx)
             .read(cx)
             .skills()
             .iter()
-            .any(|s| s.name == name);
-        if exists && !self.confirm_promote {
-            self.confirm_promote = true;
-            self.error = Some(format!(
-                "A global skill named {name} exists. Press Replace global skill to overwrite it."
-            ));
-            cx.notify();
-            return;
-        }
-        self.confirm_promote = false;
-        let (_, description, body) = crate::skills::parse(&self.original);
-        let result = crate::skills::change(cx, || {
-            crate::skills::validate_name(&name)?;
-            let description = description
-                .filter(|d| !d.trim().is_empty())
-                .ok_or_else(|| {
-                    anyhow::anyhow!("Add a description to the skill's front matter first.")
-                })?;
-            crate::skills::save(&name, &description, &body)
-        });
-        self.error = result
-            .err()
-            .map(|e| format!("Couldn't make the skill global: {e:#}"));
-        if self.error.is_none() {
-            use gpui_kit::component::WindowExt as _;
-            window.push_notification(format!("{name} is now a global skill."), cx);
-        }
-        cx.notify();
+            .map(|s| crate::allow_list::Item {
+                ids: vec![s.name.clone()],
+                label: s.name.clone(),
+                detail: Some(s.description.clone()),
+                note: (!s.enabled).then_some("Off in Skills"),
+                indented: false,
+            })
+            .collect();
+        v_flex()
+            .gap_2()
+            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                "Pick the global skills this assistant may use; they are listed in its context. \
+Skills live in Settings → Skills. A skill the assistant creates is added here until you untick it.",
+            ))
+            .child(crate::allow_list::render(
+                crate::allow_list::AllowList {
+                    id: "assistant",
+                    key: "skills",
+                    title: "Skills",
+                    all_label: "All skills",
+                    list: &list,
+                    empty: "No global skills yet. Add them in Settings → Skills.",
+                    disabled: busy,
+                },
+                items,
+                theme,
+                cx,
+                |this: &mut Self, all, window, cx| {
+                    // Turning "All" off starts from every skill there is, to narrow down.
+                    let skills =
+                        (!all).then(|| crate::skills::load().into_iter().map(|s| s.name).collect());
+                    this.set_skills(skills, window, cx);
+                },
+                |this: &mut Self, ids, on, window, cx| {
+                    let Some(Some(mut skills)) = this.skills_list(cx) else {
+                        return;
+                    };
+                    for id in ids {
+                        if on {
+                            skills.insert(id);
+                        } else {
+                            skills.remove(&id);
+                        }
+                    }
+                    this.set_skills(Some(skills), window, cx);
+                },
+            ))
+            .into_any_element()
     }
 
     fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -941,9 +999,12 @@ it was closed then.",
                     .child(div().text_xs().text_color(theme.muted_foreground).child("Harness and model apply after the current turn. Switching harness starts a new harness conversation that gets the recent chat as context; the full transcript and repository memory are kept."))
                     .child(self.icon_section(busy, cx));
             }
-            if self.tab == 2 || self.tab == 4 {
-                let prefix = if self.tab == 2 { "skills/" } else { "memory/" };
-                content = content.child(div().text_xs().text_color(theme.muted_foreground).child(if self.tab == 2 { "Create skills/<name>/SKILL.md with name and description in YAML front matter. Assistants discover and read these skills through repository context." } else { "Keep durable knowledge in Markdown files. memory/index.md is included in each turn’s repository context." }));
+            if self.tab == 2 {
+                content = content.child(self.render_skills(busy, &theme, cx));
+            }
+            if self.tab == 4 {
+                let prefix = "memory/";
+                content = content.child(div().text_xs().text_color(theme.muted_foreground).child("Keep durable knowledge in Markdown files. memory/index.md is included in each turn’s repository context."));
                 for file in files.into_iter().filter(|f| f.starts_with(prefix)) {
                     let name = file.clone();
                     content = content.child(
@@ -971,7 +1032,7 @@ it was closed then.",
                                 .disabled(busy)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     let file = this.filename.read(cx).value().trim().to_string();
-                                    let prefix = if this.tab == 2 { "skills/" } else { "memory/" };
+                                    let prefix = "memory/";
                                     if file.starts_with(prefix) && file.ends_with(".md") {
                                         this.load(file, window, cx);
                                     } else {
@@ -983,7 +1044,7 @@ it was closed then.",
                         ),
                 );
             }
-            if self.tab != 0 || self.show_source {
+            if self.tab != 2 && (self.tab != 0 || self.show_source) {
                 content = content
                     .child(div().text_xs().font_semibold().child(self.file.clone()))
                     .child(Textarea::new(&self.editor).disabled(editing_busy));
@@ -1009,22 +1070,8 @@ it was closed then.",
                         cx.listener(|this, _, window, cx| this.load(this.file.clone(), window, cx)),
                     ),
             )
-            .when(self.promotable_skill(cx).is_some(), |d| {
-                d.child(
-                    crate::design::button("promote-skill")
-                        .label(if self.confirm_promote {
-                            "Replace global skill"
-                        } else {
-                            "Make global"
-                        })
-                        .small()
-                        .secondary()
-                        .disabled(busy)
-                        .on_click(cx.listener(|this, _, window, cx| this.promote(window, cx))),
-                )
-            })
             .when(
-                (self.file.starts_with("skills/") || self.file.starts_with("memory/"))
+                self.file.starts_with("memory/")
                     && self
                         .hub
                         .read(cx)
@@ -1072,9 +1119,7 @@ it was closed then.",
                     .pr_1()
                     .child(content),
             )
-            .when(matches!(self.tab, 0 | 1 | 2 | 4), |d| {
-                d.child(editor_actions)
-            })
+            .when(matches!(self.tab, 0 | 1 | 4), |d| d.child(editor_actions))
             .into_any_element()
     }
 }

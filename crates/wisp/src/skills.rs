@@ -1,15 +1,20 @@
-//! Global skills: `skills/<name>/SKILL.md` in Wisp's data directory, offered
-//! to every session as an index in its context. Which ones are switched off
-//! is kept in `skills.json`, so skills added later start on.
+//! Global skills: `skills/<name>/SKILL.md` in Wisp's data directory, with
+//! any supporting files next to it, offered to sessions as an index in their
+//! context. Which ones are switched off, and the Git remote the folder syncs
+//! with, are kept in `skills.json`, so skills added later start on.
 
-use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
 use crate::store;
+
+mod sync;
 
 const DIR: &str = "skills";
 const FILE: &str = "skills.json";
@@ -19,6 +24,15 @@ pub const MAX_NAME_CHARS: usize = 64;
 pub const MAX_DESCRIPTION_CHARS: usize = 1024;
 /// Largest SKILL.md, in bytes.
 pub const MAX_FILE_BYTES: usize = 64 * 1024;
+/// Largest supporting file, in bytes.
+pub const MAX_SUPPORT_FILE_BYTES: usize = 1024 * 1024;
+/// Most bytes of supporting files one save writes.
+pub const MAX_SAVE_BYTES: usize = 4 * 1024 * 1024;
+/// Most supporting files listed for a skill.
+const MAX_SUPPORT_FILES: usize = 200;
+/// Deepest folder of supporting files, counted from the skill's folder.
+const MAX_SUPPORT_DEPTH: usize = 8;
+const SKILL_FILE: &str = "SKILL.md";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Skill {
@@ -27,12 +41,17 @@ pub struct Skill {
     pub body: String,
     pub enabled: bool,
     pub path: PathBuf,
+    /// Supporting files, relative to the skill's folder.
+    pub files: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Saved {
     #[serde(default)]
     disabled: BTreeSet<String>,
+    /// The Git remote the skills folder syncs with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remote: Option<String>,
 }
 
 /// Whether `name` can name a skill folder: lowercase letters, digits and dashes.
@@ -98,15 +117,100 @@ pub fn dir() -> PathBuf {
     store::data_dir().join(DIR)
 }
 
+fn saved() -> Saved {
+    store::read_json::<Saved>(&store::data_dir().join(FILE)).unwrap_or_default()
+}
+
+fn write_saved(saved: &Saved) -> Result<()> {
+    store::write_json(&store::data_dir().join(FILE), saved)
+}
+
 fn disabled() -> BTreeSet<String> {
-    store::read_json::<Saved>(&store::data_dir().join(FILE))
-        .unwrap_or_default()
-        .disabled
+    saved().disabled
+}
+
+/// The Git remote the skills folder syncs with, if any.
+pub fn remote() -> Option<String> {
+    saved().remote
+}
+
+pub(crate) fn set_remote(remote: Option<String>) -> Result<()> {
+    let mut saved = saved();
+    saved.remote = remote;
+    write_saved(&saved)
 }
 
 fn skill_file(name: &str) -> Result<PathBuf> {
     validate_name(name)?;
-    crate::assistants::safe_file(&dir(), &format!("{name}/SKILL.md"))
+    crate::assistants::safe_file(&dir(), &format!("{name}/{SKILL_FILE}"))
+}
+
+/// Whether there is a skill named `name`.
+pub fn exists(name: &str) -> bool {
+    skill_file(name).is_ok_and(|path| path.is_file())
+}
+
+/// Skill `name` as on disk, if there is one.
+pub fn get(name: &str) -> Option<Skill> {
+    read_skill(name, &disabled())
+}
+
+fn read_skill(name: &str, disabled: &BTreeSet<String>) -> Option<Skill> {
+    let path = skill_file(name).ok()?;
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() as usize > MAX_FILE_BYTES {
+        return None;
+    }
+    let text = std::fs::read_to_string(&path).ok()?;
+    let (_, description, body) = parse(&text);
+    let mut files = Vec::new();
+    if let Some(folder) = path.parent() {
+        collect_files(folder, Path::new(""), 1, &mut files);
+    }
+    if files.len() >= MAX_SUPPORT_FILES {
+        tracing::warn!("Skill {name} lists only its first {MAX_SUPPORT_FILES} supporting files");
+    }
+    files.sort();
+    Some(Skill {
+        enabled: !disabled.contains(name),
+        description: description.unwrap_or_default(),
+        name: name.to_string(),
+        body,
+        path,
+        files,
+    })
+}
+
+/// Adds the files under `folder/relative` to `out`, skipping symlinks and
+/// hidden entries, within [`MAX_SUPPORT_DEPTH`] and [`MAX_SUPPORT_FILES`].
+fn collect_files(folder: &Path, relative: &Path, depth: usize, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(folder.join(relative)) else {
+        return;
+    };
+    let mut entries: Vec<_> = entries.filter_map(|e| e.ok()).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        if out.len() >= MAX_SUPPORT_FILES {
+            return;
+        }
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = relative.join(&name);
+        if kind.is_dir() {
+            if depth < MAX_SUPPORT_DEPTH {
+                collect_files(folder, &path, depth + 1, out);
+            } else {
+                tracing::warn!("Skipping deeply nested skill folder {}", path.display());
+            }
+        } else if kind.is_file() && !(depth == 1 && name == SKILL_FILE) {
+            out.push(path.to_string_lossy().replace('\\', "/"));
+        }
+    }
 }
 
 /// Every global skill, by name.
@@ -118,23 +222,7 @@ pub fn load() -> Vec<Skill> {
     let mut skills: Vec<Skill> = entries
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let path = skill_file(&name).ok()?;
-            let meta = std::fs::symlink_metadata(&path).ok()?;
-            if !meta.is_file() || meta.len() as usize > MAX_FILE_BYTES {
-                return None;
-            }
-            let text = std::fs::read_to_string(&path).ok()?;
-            let (_, description, body) = parse(&text);
-            Some(Skill {
-                enabled: !disabled.contains(&name),
-                description: description.unwrap_or_default(),
-                name,
-                body,
-                path,
-            })
-        })
+        .filter_map(|e| read_skill(&e.file_name().to_string_lossy(), &disabled))
         .collect();
     skills.sort_by(|a, b| a.name.cmp(&b.name));
     skills
@@ -160,6 +248,102 @@ pub fn save(name: &str, description: &str, body: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Writes (`Some`) or removes (`None`) supporting files of skill `name`,
+/// by path relative to its folder; returns how many were written and removed.
+pub fn save_files(name: &str, files: &BTreeMap<String, Option<String>>) -> Result<(usize, usize)> {
+    let skill = skill_file(name)?;
+    ensure!(skill.is_file(), "There is no skill named {name}.");
+    let folder = skill.parent().context("Skill folder")?.to_path_buf();
+    let mut total = 0;
+    let mut targets = Vec::new();
+    for (relative, text) in files {
+        let relative = relative.trim().replace('\\', "/");
+        ensure!(
+            !relative.eq_ignore_ascii_case(SKILL_FILE),
+            "Write SKILL.md through the skill's description and instructions."
+        );
+        ensure!(
+            !relative.split('/').any(|part| part.starts_with('.')),
+            "Supporting file paths can't have hidden parts: {relative}"
+        );
+        ensure!(
+            Path::new(&relative).components().count() <= MAX_SUPPORT_DEPTH,
+            "{relative} is nested too deeply."
+        );
+        let path = crate::assistants::safe_file(&folder, &relative)?;
+        if let Some(text) = text {
+            ensure!(
+                text.len() <= MAX_SUPPORT_FILE_BYTES,
+                "{relative} is over {} KiB.",
+                MAX_SUPPORT_FILE_BYTES / 1024
+            );
+            total += text.len();
+        }
+        targets.push((path, text));
+    }
+    ensure!(
+        total <= MAX_SAVE_BYTES,
+        "Supporting files are limited to {} MiB per save.",
+        MAX_SAVE_BYTES / 1024 / 1024
+    );
+    let (mut written, mut removed) = (0, 0);
+    for (path, text) in targets {
+        match text {
+            Some(text) => {
+                store::write_atomic(&path, text.as_bytes())?;
+                written += 1;
+            }
+            None if path.is_file() => {
+                std::fs::remove_file(&path)
+                    .with_context(|| format!("Removing {}", path.display()))?;
+                removed += 1;
+                // Folders the removal emptied go too, up to the skill's own.
+                let mut parent = path.parent();
+                while let Some(dir) = parent.filter(|d| *d != folder) {
+                    if std::fs::remove_dir(dir).is_err() {
+                        break;
+                    }
+                    parent = dir.parent();
+                }
+            }
+            None => {}
+        }
+    }
+    Ok((written, removed))
+}
+
+/// Renames skill `old` to `new` with its supporting files, then saves its
+/// description and instructions; `new` keeps `old`'s on/off state.
+pub fn rename(old: &str, new: &str, description: &str, body: &str) -> Result<PathBuf> {
+    let from = skill_file(old)?;
+    let to = skill_file(new)?;
+    ensure!(from.is_file(), "There is no skill named {old}.");
+    ensure!(!to.exists(), "A skill named {new} already exists.");
+    let (from, to) = (
+        from.parent().context("Skill folder")?.to_path_buf(),
+        to.parent().context("Skill folder")?.to_path_buf(),
+    );
+    ensure!(
+        !to.exists(),
+        "A folder named {new} already exists in the skills folder."
+    );
+    std::fs::rename(&from, &to).with_context(|| format!("Renaming skill {old}"))?;
+    match save(new, description, body) {
+        Ok(path) => {
+            let mut saved = saved();
+            if saved.disabled.remove(old) {
+                saved.disabled.insert(new.to_string());
+                write_saved(&saved)?;
+            }
+            Ok(path)
+        }
+        Err(error) => {
+            let _ = std::fs::rename(&to, &from);
+            Err(error)
+        }
+    }
+}
+
 pub fn delete(name: &str) -> Result<()> {
     let path = skill_file(name)?;
     let folder = path.parent().context("Skill folder")?;
@@ -171,15 +355,13 @@ pub fn delete(name: &str) -> Result<()> {
 }
 
 pub fn set_enabled(name: &str, on: bool) -> Result<()> {
-    let mut saved = Saved {
-        disabled: disabled(),
-    };
+    let mut saved = saved();
     if on {
         saved.disabled.remove(name);
     } else {
         saved.disabled.insert(name.to_string());
     }
-    store::write_json(&store::data_dir().join(FILE), &saved)
+    write_saved(&saved)
 }
 
 /// The index of `skills` that are on, for a session's context; empty when none are.
@@ -193,8 +375,9 @@ pub fn context_block(skills: &[Skill]) -> String {
         return String::new();
     }
     format!(
-        "[Wisp global skills]\nThese skills are available in every conversation. When one fits the \
-         task, read its SKILL.md file before using it.\n{}\n[End Wisp global skills]\n",
+        "[Wisp global skills]\nThese skills are available in this conversation. When one fits the \
+         task, read its SKILL.md file before using it. A skill's folder may hold supporting files \
+         its SKILL.md refers to.\n{}\n[End Wisp global skills]\n",
         lines.join("\n")
     )
 }
@@ -211,15 +394,71 @@ pub fn with_context(context: Option<String>, block: &str) -> Option<String> {
     })
 }
 
-/// The skills as last read from disk, shared by settings, sessions and tools.
+/// The skills as last read from disk, shared by settings, sessions and
+/// tools, and the state of syncing them with a Git remote.
 pub struct SkillHub {
     skills: Vec<Skill>,
+    remote: Option<String>,
+    status: String,
+    syncing: bool,
+    /// The branch to rebase, while local skills conflict with the remote's.
+    conflict: Option<String>,
+    worker: Arc<Mutex<sync::Worker>>,
+    /// When a change asked for a sync; it runs once changes settle.
+    requested: Option<Instant>,
+    /// Fetch and sync on the next tick: Sync now, or the app just started.
+    forced: bool,
+    last_check: Option<Instant>,
+    last_fetch: Option<Instant>,
+    monitor: Option<Task<()>>,
 }
+
+/// Local skills conflict with the remote's; a chat should rebase `branch`.
+/// `requested` when the user asked from Settings, not a sync on its own.
+pub enum SkillSyncEvent {
+    Conflict { branch: String, requested: bool },
+}
+
+impl EventEmitter<SkillSyncEvent> for SkillHub {}
+
+/// How often the monitor looks at the skills folder.
+const TICK: Duration = Duration::from_secs(5);
+/// How long changes settle before they are synced.
+const SETTLE: Duration = Duration::from_secs(5);
+/// How often the folder is checked for edits made outside Wisp.
+const CHECK: Duration = Duration::from_secs(60);
+/// How often the remote is fetched.
+const FETCH: Duration = Duration::from_secs(300);
 
 struct GlobalSkills(Entity<SkillHub>);
 impl Global for GlobalSkills {}
 
 impl SkillHub {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let remote = remote();
+        let mut hub = Self {
+            skills: load(),
+            status: if remote.is_some() {
+                "Fetching…".into()
+            } else {
+                String::new()
+            },
+            remote,
+            syncing: false,
+            conflict: None,
+            worker: Arc::default(),
+            requested: None,
+            forced: true,
+            last_check: None,
+            last_fetch: None,
+            monitor: None,
+        };
+        if hub.remote.is_some() {
+            hub.start_monitor(cx);
+        }
+        hub
+    }
+
     pub fn skills(&self) -> &[Skill] {
         &self.skills
     }
@@ -231,10 +470,224 @@ impl SkillHub {
             cx.notify();
         }
     }
+
+    /// The Git remote the skills sync with.
+    pub fn remote(&self) -> Option<&str> {
+        self.remote.as_deref()
+    }
+
+    /// How the last sync went; empty without a remote.
+    pub fn status(&self) -> &str {
+        &self.status
+    }
+
+    pub fn syncing(&self) -> bool {
+        self.syncing
+    }
+
+    /// The branch to rebase, while local skills conflict with the remote's.
+    pub fn conflict(&self) -> Option<&str> {
+        self.conflict.as_deref()
+    }
+
+    fn start_monitor(&mut self, cx: &mut Context<Self>) {
+        self.monitor = Some(cx.spawn(async move |this, cx| {
+            loop {
+                if this.update(cx, |this, cx| this.tick(cx)).is_err() {
+                    break;
+                }
+                cx.background_executor().timer(TICK).await;
+            }
+        }));
+    }
+
+    /// Syncs once changes settle, if there is a remote.
+    pub fn request_sync(&mut self) {
+        if self.remote.is_some() {
+            self.requested = Some(Instant::now());
+        }
+    }
+
+    /// Asks a chat to resolve the current conflict.
+    pub fn resolve_in_chat(&mut self, cx: &mut Context<Self>) {
+        if let Some(branch) = self.conflict.clone() {
+            cx.emit(SkillSyncEvent::Conflict {
+                branch,
+                requested: true,
+            });
+        }
+    }
+
+    /// Fetches and syncs now, keeping a conflict already put to a chat.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.forced = true;
+        self.tick(cx);
+    }
+
+    /// Fetches and syncs now; a conflict is put to a chat again.
+    pub fn sync_now(&mut self, cx: &mut Context<Self>) {
+        self.forced = true;
+        if let Ok(mut worker) = self.worker.try_lock() {
+            sync::reset_prompt(&mut worker);
+        }
+        self.tick(cx);
+    }
+
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        if self.remote.is_none() || self.syncing {
+            return;
+        }
+        let due = |at: Option<Instant>, every: Duration| at.is_none_or(|at| at.elapsed() >= every);
+        let (fetch, force) = if self.forced || due(self.last_fetch, FETCH) {
+            (true, true)
+        } else if self.requested.is_some_and(|at| at.elapsed() >= SETTLE)
+            || due(self.last_check, CHECK)
+        {
+            (false, false)
+        } else {
+            return;
+        };
+        let now = Instant::now();
+        self.forced = false;
+        self.requested = None;
+        self.last_check = Some(now);
+        if fetch {
+            self.last_fetch = Some(now);
+        }
+        self.syncing = true;
+        if force {
+            cx.notify();
+        }
+        let worker = self.worker.clone();
+        // Resolved here: tests keep their data directory per thread.
+        let folder = dir();
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut worker = worker.lock().unwrap_or_else(|e| e.into_inner());
+                    sync::run(&folder, &mut worker, fetch, force)
+                })
+                .await;
+            this.update(cx, |this, cx| this.finish(outcome, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn finish(&mut self, outcome: sync::Outcome, cx: &mut Context<Self>) {
+        self.syncing = false;
+        let changed = self.status != outcome.status || self.conflict != outcome.conflict;
+        self.status = outcome.status;
+        self.conflict = outcome.conflict;
+        if outcome.prompt
+            && let Some(branch) = self.conflict.clone()
+        {
+            cx.emit(SkillSyncEvent::Conflict {
+                branch,
+                requested: false,
+            });
+        }
+        self.reload(cx);
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// Starts syncing the skills folder with `url`.
+    pub fn connect(&mut self, url: String, cx: &mut Context<Self>) -> Task<Result<()>> {
+        if self.syncing {
+            return Task::ready(Err(anyhow::anyhow!("Wait for the running sync to finish.")));
+        }
+        self.syncing = true;
+        self.status = "Connecting…".into();
+        cx.notify();
+        let worker = self.worker.clone();
+        let url = url.trim().to_string();
+        let folder = dir();
+        cx.spawn(async move |this, cx| {
+            let attempt = url.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let _worker = worker.lock().unwrap_or_else(|e| e.into_inner());
+                    sync::connect(&folder, &attempt)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.syncing = false;
+                // Conflicting skills still leave the folder connected, for a chat to rebase.
+                let connected = match &result {
+                    Ok(()) => true,
+                    Err(error) => error
+                        .downcast_ref::<crate::git_sync::SyncConflict>()
+                        .is_some(),
+                };
+                if !connected {
+                    this.status = if this.remote.is_some() {
+                        "Couldn't switch remotes; still syncing with the previous one.".into()
+                    } else {
+                        String::new()
+                    };
+                    if let Err(error) = sync::restore_remote(&dir(), this.remote.as_deref()) {
+                        tracing::warn!("Cannot restore the skills remote: {error:#}");
+                    }
+                    cx.notify();
+                    return result;
+                }
+                set_remote(Some(url.clone()))?;
+                this.remote = Some(url);
+                this.forced = true;
+                this.last_fetch = None;
+                this.conflict = None;
+                this.status = "Synced".into();
+                if this.monitor.is_none() {
+                    this.start_monitor(cx);
+                } else {
+                    this.tick(cx);
+                }
+                this.reload(cx);
+                cx.notify();
+                Ok(())
+            })?
+        })
+    }
+
+    /// Stops syncing, keeping the folder's history.
+    pub fn disconnect(&mut self, cx: &mut Context<Self>) -> Result<()> {
+        anyhow::ensure!(!self.syncing, "Wait for the running sync to finish.");
+        sync::disconnect(&dir())?;
+        set_remote(None)?;
+        self.remote = None;
+        self.monitor = None;
+        self.status.clear();
+        self.conflict = None;
+        cx.notify();
+        Ok(())
+    }
+
+    /// Pushes unsynced skills before the app exits, waiting at most `deadline`.
+    pub fn sync_on_quit(&self, deadline: Duration) {
+        if self.remote.is_none() {
+            return;
+        }
+        let worker = self.worker.clone();
+        let folder = dir();
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut worker = worker.lock().unwrap_or_else(|e| e.into_inner());
+            if let Err(error) = sync::before_quit(&folder, &mut worker) {
+                tracing::warn!("Cannot sync skills on quit: {error:#}");
+            }
+            let _ = done.send(());
+        });
+        if finished.recv_timeout(deadline).is_err() {
+            tracing::warn!("Skills sync on quit timed out");
+        }
+    }
 }
 
 pub fn init(cx: &mut App) {
-    let hub = cx.new(|_| SkillHub { skills: load() });
+    let hub = cx.new(SkillHub::new);
     cx.set_global(GlobalSkills(hub));
 }
 
@@ -264,18 +717,23 @@ fn allowed_skills(skills: &[Skill], allowed: Option<&BTreeSet<String>>) -> Vec<S
         .collect()
 }
 
-/// Runs `change` and refreshes the hub, whatever the outcome.
+/// Runs `change` and refreshes the hub, whatever the outcome; the change
+/// syncs once changes settle.
 pub fn change<T>(cx: &mut App, change: impl FnOnce() -> Result<T>) -> Result<T> {
     let result = change();
-    hub(cx).update(cx, |hub, cx| hub.reload(cx));
+    hub(cx).update(cx, |hub, cx| {
+        hub.reload(cx);
+        hub.request_sync();
+    });
     result
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        BTreeSet, allowed_skills, context_block, delete, disabled, load, parse, render, save,
-        set_enabled, store, validate_name, with_context,
+        BTreeMap, BTreeSet, allowed_skills, context_block, delete, dir, disabled, exists, get,
+        load, parse, rename, render, save, save_files, set_enabled, store, validate_name,
+        with_context,
     };
 
     #[test]
@@ -353,5 +811,71 @@ mod tests {
             context_block(&allowed_skills(&skills, Some(&BTreeSet::new()))),
             ""
         );
+    }
+
+    #[test]
+    fn supporting_files_are_written_listed_and_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _dir = store::TestDataDir::new(tmp.path().into());
+        save("alpha", "First", "Do A").unwrap();
+        let files = BTreeMap::from([
+            ("scripts/run.sh".to_string(), Some("echo a".to_string())),
+            ("reference.md".to_string(), Some("Ref".to_string())),
+        ]);
+        assert_eq!(save_files("alpha", &files).unwrap(), (2, 0));
+        // Hidden entries, like a Git folder, aren't supporting files.
+        std::fs::write(dir().join("alpha/.notes"), "x").unwrap();
+        let skill = get("alpha").unwrap();
+        assert_eq!(skill.files, ["reference.md", "scripts/run.sh"]);
+        let remove = BTreeMap::from([
+            ("scripts/run.sh".to_string(), None),
+            ("missing.md".to_string(), None),
+        ]);
+        assert_eq!(save_files("alpha", &remove).unwrap(), (0, 1));
+        assert!(!dir().join("alpha/scripts").exists());
+        assert_eq!(get("alpha").unwrap().files, ["reference.md"]);
+        for bad in ["SKILL.md", "../beta/x.md", ".hidden/x", "/abs.md", ""] {
+            let files = BTreeMap::from([(bad.to_string(), Some("x".to_string()))]);
+            assert!(save_files("alpha", &files).is_err(), "{bad}");
+        }
+        let big = BTreeMap::from([(
+            "big.txt".to_string(),
+            Some("x".repeat(super::MAX_SUPPORT_FILE_BYTES + 1)),
+        )]);
+        assert!(save_files("alpha", &big).is_err());
+        assert!(save_files("missing", &BTreeMap::new()).is_err());
+    }
+
+    #[test]
+    fn git_folder_is_not_a_skill() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _dir = store::TestDataDir::new(tmp.path().into());
+        save("alpha", "First", "Do A").unwrap();
+        std::fs::create_dir_all(dir().join(".git")).unwrap();
+        std::fs::write(dir().join(".git/SKILL.md"), "---\ndescription: x\n---\n").unwrap();
+        let names: Vec<_> = load().into_iter().map(|s| s.name).collect();
+        assert_eq!(names, ["alpha"]);
+    }
+
+    #[test]
+    fn renaming_moves_supporting_files_and_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _dir = store::TestDataDir::new(tmp.path().into());
+        save("alpha", "First", "Do A").unwrap();
+        save("taken", "Other", "Do T").unwrap();
+        let files = BTreeMap::from([("ref.md".to_string(), Some("Ref".to_string()))]);
+        save_files("alpha", &files).unwrap();
+        set_enabled("alpha", false).unwrap();
+        assert!(rename("alpha", "taken", "First", "Do A").is_err());
+        rename("alpha", "beta", "Renamed", "Do B").unwrap();
+        assert!(!exists("alpha"));
+        let beta = get("beta").unwrap();
+        assert_eq!(beta.files, ["ref.md"]);
+        assert_eq!(beta.description, "Renamed");
+        assert!(!beta.enabled);
+        assert!(!disabled().contains("alpha"));
+        // A failed save puts the folder back.
+        assert!(rename("beta", "gamma", " ", "x").is_err());
+        assert!(exists("beta") && !exists("gamma"));
     }
 }

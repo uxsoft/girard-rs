@@ -138,11 +138,14 @@ pub enum ToolCall {
         path: String,
     },
     ListSkills,
-    /// Creates or replaces a global skill.
+    /// Creates or updates a global skill. `description` and `body` may be
+    /// left out for an existing skill, to keep them; `files` writes (`Some`)
+    /// or removes (`None`) supporting files.
     SaveSkill {
         name: String,
-        description: String,
-        body: String,
+        description: Option<String>,
+        body: Option<String>,
+        files: std::collections::BTreeMap<String, Option<String>>,
     },
     /// Due at `at` or in `in_minutes`; exactly one is set.
     ScheduleWakeup {
