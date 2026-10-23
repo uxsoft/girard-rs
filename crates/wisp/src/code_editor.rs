@@ -115,7 +115,6 @@ pub struct Options {
     pub language: Option<String>,
     pub soft_wrap: bool,
     pub placeholder: Option<SharedString>,
-    pub read_only: bool,
     pub height: EditorHeight,
 }
 
@@ -149,11 +148,6 @@ impl Options {
         self.placeholder = Some(placeholder.into());
         self
     }
-
-    pub fn read_only(mut self) -> Self {
-        self.read_only = true;
-        self
-    }
 }
 
 pub enum CodeEditorEvent {
@@ -168,7 +162,6 @@ pub struct CodeEditor {
     /// The text as last loaded or saved.
     original: String,
     height: EditorHeight,
-    read_only: bool,
     disabled: bool,
     _subscription: Subscription,
 }
@@ -207,7 +200,6 @@ impl CodeEditor {
             state,
             original: text,
             height: options.height,
-            read_only: options.read_only,
             disabled: false,
             _subscription: subscription,
         }
@@ -256,23 +248,12 @@ impl CodeEditor {
             .update(cx, |state, cx| state.set_highlighter(language, cx));
     }
 
-    pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
-        if self.read_only != read_only {
-            self.read_only = read_only;
-            cx.notify();
-        }
-    }
-
     /// Greys the editor out and refuses input, e.g. while its text saves.
     pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
         if self.disabled != disabled {
             self.disabled = disabled;
             cx.notify();
         }
-    }
-
-    pub fn focus(&self, window: &mut Window, cx: &mut App) {
-        window.focus(&self.state.focus_handle(cx), cx);
     }
 }
 
@@ -296,7 +277,6 @@ impl Render for CodeEditor {
             })
             .child(
                 Editor::new(&self.state)
-                    .readonly(self.read_only)
                     .disabled(self.disabled)
                     .h(relative(1.)),
             )

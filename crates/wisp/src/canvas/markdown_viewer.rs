@@ -8,7 +8,10 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, button::ButtonVariants as _, h_flex, v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+
+use super::file_editor::{FileEditor, FileEditorEvent};
 
 /// Largest file the viewer reads, in bytes.
 pub const MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
@@ -21,6 +24,17 @@ const SHOWN: Duration = Duration::from_secs(2);
 const MARKDOWN_EXTENSIONS: [&str; 6] = ["md", "markdown", "mdown", "mkd", "mkdn", "mdx"];
 /// Extensions shown as a picture.
 const IMAGE_EXTENSIONS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"];
+
+/// Whether the viewer renders `path`: a Markdown document or a picture.
+/// Other files open in the editor.
+pub fn renders(path: &Path) -> bool {
+    let extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    MARKDOWN_EXTENSIONS.contains(&extension.as_str()) || IMAGE_EXTENSIONS.contains(&extension.as_str())
+}
 
 #[derive(Clone, Debug, PartialEq)]
 enum Content {
@@ -37,6 +51,10 @@ pub struct MarkdownViewer {
     path: PathBuf,
     content: Content,
     stamp: Stamp,
+    /// The file's source in the editor, once "Edit source" was pressed.
+    source: Option<(Entity<FileEditor>, Subscription)>,
+    /// The source is on show rather than the rendered file.
+    editing: bool,
     /// When the viewer was last drawn; polling pauses while it isn't.
     drawn: Option<Instant>,
     _poll: Task<()>,
@@ -82,9 +100,55 @@ impl MarkdownViewer {
             path,
             content: Content::Loading,
             stamp: None,
+            source: None,
+            editing: false,
             drawn: None,
             _poll: poll,
         }
+    }
+
+    /// Whether the file has a text source to edit: not a raster picture.
+    fn editable(&self) -> bool {
+        let extension = self
+            .path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        MARKDOWN_EXTENSIONS.contains(&extension.as_str()) || extension == "svg"
+    }
+
+    pub fn is_dirty(&self, cx: &App) -> bool {
+        self.source
+            .as_ref()
+            .is_some_and(|(source, _)| source.read(cx).is_dirty(cx))
+    }
+
+    /// Asks before closing over unsaved source edits; emits
+    /// [`FileEditorEvent::Close`] once the tab may close.
+    pub fn request_close(&mut self, cx: &mut Context<Self>) {
+        match &self.source {
+            Some((source, _)) if source.read(cx).is_dirty(cx) => {
+                self.editing = true;
+                source.update(cx, |source, cx| source.request_close(cx));
+                cx.notify();
+            }
+            _ => cx.emit(FileEditorEvent::Close),
+        }
+    }
+
+    fn toggle_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing = !self.editing;
+        if self.editing && self.source.is_none() {
+            let path = self.path.clone();
+            let source = cx.new(|cx| FileEditor::new(path, window, cx));
+            let subscription = cx.subscribe(&source, |_, _, event: &FileEditorEvent, cx| {
+                let FileEditorEvent::Close = event;
+                cx.emit(FileEditorEvent::Close);
+            });
+            self.source = Some((source, subscription));
+        }
+        cx.notify();
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -107,6 +171,16 @@ impl MarkdownViewer {
                     .text_color(theme.muted_foreground)
                     .child(self.path.to_string_lossy().into_owned()),
             )
+            .when(self.editable(), |this| {
+                this.child(
+                    crate::design::button("markdown-edit-source")
+                        .icon(if self.editing { Lucide::Eye } else { Lucide::Pencil })
+                        .label(if self.editing { "Preview" } else { "Edit source" })
+                        .xsmall()
+                        .ghost()
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_source(window, cx))),
+                )
+            })
             .child(
                 crate::design::button("markdown-open-external")
                     .icon(Lucide::ExternalLink)
@@ -123,6 +197,17 @@ impl Render for MarkdownViewer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::perf::count(crate::perf::Counter::CanvasRender);
         self.drawn = Some(Instant::now());
+        if self.editing
+            && let Some((source, _)) = &self.source
+        {
+            // The editor brings its own toolbar; this one switches back.
+            return v_flex()
+                .flex_1()
+                .min_h_0()
+                .child(self.toolbar(cx))
+                .child(source.clone())
+                .into_any_element();
+        }
         let theme = cx.theme();
         let note = |text: String| {
             v_flex()
@@ -173,8 +258,11 @@ impl Render for MarkdownViewer {
             .min_h_0()
             .child(self.toolbar(cx))
             .child(body)
+            .into_any_element()
     }
 }
+
+impl EventEmitter<FileEditorEvent> for MarkdownViewer {}
 
 fn file_stamp(path: &Path) -> Stamp {
     let meta = std::fs::metadata(path).ok()?;
