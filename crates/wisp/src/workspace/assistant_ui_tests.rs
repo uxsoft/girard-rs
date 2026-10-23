@@ -791,7 +791,7 @@ fn skills_ui_preview() {
                 .unwrap();
         };
         shoot(&mut cx, "sidebar");
-        let hub = cx.update(|cx| skills::hub(cx));
+        let hub = cx.update(skills::hub);
         if appearance == "light" {
             let url = remote.to_string_lossy().into_owned();
             let task = cx.update(|cx| hub.update(cx, |h, cx| h.connect(url, cx)));
