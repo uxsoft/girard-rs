@@ -560,11 +560,16 @@ impl Workspace {
         );
         let automations = self.automation_rows(cx);
         self.sidebar_spinning |= automations.iter().any(|a| a.status == Status::Working);
-        if automations.is_empty() {
+        let skills_sync = self.skills_sync_session(cx);
+        if automations.is_empty() && skills_sync.is_none() {
             list = list.child(hint("Schedule an agent to run on its own"));
         }
         for row in automations {
             list = list.child(self.render_automation_row(row, &theme, cx));
+        }
+        if let Some(session) = skills_sync {
+            self.sidebar_spinning |= session.read(cx).status() == Status::Working;
+            list = list.child(self.render_skills_sync_row(session, &theme, cx));
         }
         list = list.child(
             section("Projects").child(
@@ -736,7 +741,8 @@ impl Workspace {
             );
         }
         let automations = self.automation_rows(cx);
-        if any_assistants && !automations.is_empty() {
+        let skills_sync = self.skills_sync_session(cx);
+        if any_assistants && (!automations.is_empty() || skills_sync.is_some()) {
             list = list.child(
                 div()
                     .w(px(design::CONTROL))
@@ -765,6 +771,22 @@ impl Workspace {
                         this.activate(session.clone(), window, cx);
                     }
                 })),
+            );
+        }
+        if let Some(session) = skills_sync {
+            let active = self.active.as_ref() == Some(&session);
+            let status = session.read(cx).status();
+            list = list.child(
+                tile("rail-skills-sync".into(), "Skills sync".into(), active)
+                    .child(
+                        Icon::new(Lucide::GitBranch)
+                            .size(px(18.))
+                            .text_color(theme.muted_foreground),
+                    )
+                    .children(badge(status))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.activate(session.clone(), window, cx)
+                    })),
             );
         }
         let mut projects: Vec<&ProjectRecord> = self.projects.iter().collect();
@@ -1111,6 +1133,94 @@ impl Workspace {
                     this.activate(session.clone(), window, cx);
                 }
             }))
+            .context_menu(menu)
+            .into_any_element()
+    }
+
+    /// The Skills sync chat's row, under Automations.
+    fn render_skills_sync_row(
+        &self,
+        session: Entity<Session>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active = self.active.as_ref() == Some(&session);
+        let status = session.read(cx).status();
+        let flagged = self.session_flagged(session.read(cx));
+        let flag = flagged.then(|| flags::flag_mark("flag-skills-sync".to_string(), cx));
+        let menu = {
+            let flag = self.session_flag_toggle(&session, cx);
+            let this = cx.entity().downgrade();
+            let session = session.clone();
+            move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
+                let (this, session) = (this.clone(), session.clone());
+                menu.item(flags::flag_menu_item(flag.0, flag.1.clone()))
+                    .separator()
+                    .item(
+                        PopupMenuItem::new("Delete chat")
+                            .icon(IconName::Delete)
+                            .on_click(move |_, window, cx| {
+                                this.update(cx, |this, cx| {
+                                    this.delete_session(session.clone(), window, cx)
+                                })
+                                .ok();
+                            }),
+                    )
+            }
+        };
+        h_flex()
+            .id("skills-sync")
+            .h(px(design::CONTROL))
+            .tooltip(|window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(
+                    "Resolves conflicts syncing the global skills",
+                )
+                .build(window, cx)
+            })
+            .gap_2()
+            .px_2()
+            .flex_shrink_0()
+            .rounded(theme.radius)
+            .cursor_pointer()
+            .when(active, |d| d.bg(theme.sidebar_accent))
+            .when(!active, |d| {
+                d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
+            })
+            .child(
+                div()
+                    .w(px(24.))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        Icon::new(Lucide::GitBranch)
+                            .size(px(design::ROW_ICON))
+                            .text_color(theme.muted_foreground),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_sm()
+                    .truncate()
+                    .child("Skills sync"),
+            )
+            .children(flag)
+            .child(
+                h_flex()
+                    .min_w(px(44.))
+                    .flex_shrink_0()
+                    .justify_end()
+                    .map(|d| match status {
+                        Status::NeedsInput => d.child(review_badge("Review".into(), cx)),
+                        Status::Idle => d,
+                        status => d.child(status_mark(status, cx)),
+                    }),
+            )
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.activate(session.clone(), window, cx)),
+            )
             .context_menu(menu)
             .into_any_element()
     }

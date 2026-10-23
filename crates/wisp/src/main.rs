@@ -4,6 +4,7 @@
 mod agent_picker;
 mod agent_settings;
 mod agents;
+mod allow_list;
 mod app_bundle;
 mod assets;
 mod assistant_settings;
@@ -20,6 +21,7 @@ mod context_panel;
 mod crash;
 mod design;
 mod git;
+mod git_sync;
 mod github;
 mod harness_picker;
 mod harnesses;

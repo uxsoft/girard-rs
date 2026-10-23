@@ -706,6 +706,134 @@ fn agents_ui_preview() {
 }
 
 #[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/skills-ui-test"]
+fn skills_ui_preview() {
+    use crate::{git::git, settings_dialog::SettingsDialog, skills, store};
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/skills-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    skills::save(
+        "release-notes",
+        "Write release notes from merged work",
+        "Do it",
+    )
+    .unwrap();
+    skills::save("triage", "Triage new issues", "Do it").unwrap();
+    let files = std::collections::BTreeMap::from([
+        (
+            "scripts/changelog.sh".to_string(),
+            Some("git log".to_string()),
+        ),
+        ("template.md".to_string(), Some("# Release".to_string())),
+    ]);
+    skills::save_files("release-notes", &files).unwrap();
+    skills::set_enabled("triage", false).unwrap();
+    // A local remote, and the skills folder as a repository with an identity.
+    let remote = temp.path().join("skills.git");
+    git(
+        temp.path(),
+        &[
+            "init",
+            "--bare",
+            "--initial-branch=main",
+            remote.to_str().unwrap(),
+        ],
+    )
+    .unwrap();
+    std::fs::create_dir_all(skills::dir()).unwrap();
+    git(&skills::dir(), &["init", "--initial-branch=main"]).unwrap();
+    git(&skills::dir(), &["config", "user.name", "Skills Preview"]).unwrap();
+    git(
+        &skills::dir(),
+        &["config", "user.email", "skills@example.invalid"],
+    )
+    .unwrap();
+    // The conflict chat, listed under Automations.
+    let folder = store::ProjectRecord::new("Skills sync".into(), skills::dir());
+    let mut chat = store::SessionRecord::new(&folder, store::AgentSetup::default());
+    chat.project_id = None;
+    chat.skills_sync = true;
+    chat.title = "Skills sync".into();
+    store::save_session(&chat).unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            crate::wisp_tools::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(900.), px(900.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        let shoot = |cx: &mut HeadlessAppContext, name: &str| {
+            for _ in 0..4 {
+                cx.advance_clock(Duration::from_millis(250));
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        };
+        shoot(&mut cx, "sidebar");
+        let hub = cx.update(|cx| skills::hub(cx));
+        if appearance == "light" {
+            let url = remote.to_string_lossy().into_owned();
+            let task = cx.update(|cx| hub.update(cx, |h, cx| h.connect(url, cx)));
+            let mut task = Some(task);
+            cx.update(|cx| {
+                let task = task.take().unwrap();
+                cx.spawn(async move |_| task.await.unwrap()).detach();
+            });
+        }
+        // Git runs on background threads; wait for the sync to settle.
+        for _ in 0..200 {
+            cx.advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+            if cx.update(|cx| hub.read(cx).remote().is_some() && !hub.read(cx).syncing()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(cx.update(|cx| hub.read(cx).status().to_string()), "Synced");
+        cx.update_window(handle.into(), |_, window, cx| {
+            let dialog = workspace.update(cx, |w, cx| {
+                cx.new(|cx| SettingsDialog::new(w.hub.clone(), w.mcp.clone(), window, cx))
+            });
+            dialog.update(cx, |s, _| s.preview_skills());
+            window.open_dialog(cx, move |d, _, _| {
+                d.title("Settings").w(px(720.)).child(dialog.clone())
+            });
+        })
+        .unwrap();
+        shoot(&mut cx, "skills");
+    }
+    // The connected folder pushed its skills, supporting files included.
+    let check = temp.path().join("check");
+    git(
+        temp.path(),
+        &["clone", remote.to_str().unwrap(), check.to_str().unwrap()],
+    )
+    .unwrap();
+    assert!(check.join("release-notes/scripts/changelog.sh").is_file());
+}
+
+#[test]
 #[ignore = "requires Vulkan; writes isolated screenshots under target/agents-ui-test"]
 fn agent_composer_preview() {
     use crate::{agents, session::Session, store};
