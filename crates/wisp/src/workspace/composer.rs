@@ -176,6 +176,9 @@ impl Workspace {
             }
             None => None,
         };
+        // The global skills the session may use: an assistant's own pick, or
+        // the agent preset's (`None` allows them all).
+        let mut allowed_skills = agent.as_ref().and_then(|a| a.skills.clone());
         let mut ctx = self.hub.read(cx).spawn_context(
             r.setup.harness,
             &r.setup.provider,
@@ -212,6 +215,7 @@ impl Workspace {
             ctx.mcp_servers.extend(own);
             ctx.mcp_skipped.extend(skipped);
             ctx.agent_context = Some(snapshot.context.clone());
+            allowed_skills = snapshot.config.skills.clone();
         } else if let Some(agent) = &agent {
             let excluded = match &agent.mcp_servers {
                 Some(allowed) => self
@@ -286,7 +290,7 @@ impl Workspace {
         }
         ctx.agent_context = crate::skills::with_context(
             ctx.agent_context,
-            &crate::skills::context_for(cx, agent.as_ref().and_then(|a| a.skills.as_ref())),
+            &crate::skills::context_for(cx, allowed_skills.as_ref()),
         );
         if r.ticket.is_some() && r.harness_session_id.is_none() && r.items.item_count() > 0 {
             ctx.agent_context = Some(format!(

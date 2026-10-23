@@ -8,7 +8,6 @@ use agent_core::HarnessKind;
 use gpui_kit::component::{
     ActiveTheme as _, IconName, Side, Sizable as _, Theme,
     button::ButtonVariants as _,
-    checkbox::Checkbox,
     h_flex,
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
@@ -21,6 +20,7 @@ use gpui_kit::*;
 use crate::{
     agent_picker::agent_icon,
     agents::{self, Agent, AgentConfig, AgentHub, Icon, IconChange},
+    allow_list::Item,
     harness_picker::HarnessPicker,
     harnesses,
     local_server::{Scope, TOOL_GROUPS},
@@ -36,17 +36,6 @@ enum Section {
     Tools,
     Mcp,
     Skills,
-}
-
-/// A row of an allow-list's checklist.
-struct Item {
-    /// What checking the row allows: a tool, a group's tools, a server or a skill.
-    ids: Vec<String>,
-    label: String,
-    detail: Option<String>,
-    /// Why it is off regardless of the agent.
-    note: Option<&'static str>,
-    indented: bool,
 }
 
 /// Adding or editing an agent.
@@ -553,93 +542,22 @@ impl AgentSettings {
             Section::Mcp => "mcp",
             Section::Skills => "skills",
         };
-        let all = list.is_none();
-        let header = h_flex()
-            .gap_3()
-            .justify_between()
-            .child(div().text_sm().font_medium().child(title))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(all_label),
-                    )
-                    .child(
-                        crate::design::switch(SharedString::from(format!("agent-all-{key}")))
-                            .checked(all)
-                            .small()
-                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                                this.set_all(section, *checked, cx)
-                            })),
-                    ),
-            );
-        let body = list.as_ref().map(|list| {
-            if items.is_empty() {
-                return div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(empty)
-                    .into_any_element();
-            }
-            v_flex()
-                .gap_1p5()
-                .children(items.into_iter().enumerate().map(
-                    |(
-                        ix,
-                        Item {
-                            ids,
-                            label,
-                            detail,
-                            note,
-                            indented,
-                        },
-                    )| {
-                        let checked = ids.iter().all(|id| list.contains(id));
-                        let muted = note.is_some();
-                        h_flex()
-                            .gap_2()
-                            .when(indented, |d| d.pl_6())
-                            .child(
-                                Checkbox::new(SharedString::from(format!("agent-{key}-{ix}")))
-                                    .checked(checked)
-                                    .label(label)
-                                    .when(muted, |c| c.text_color(theme.muted_foreground))
-                                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                                        this.set_items(section, ids.clone(), *on, cx)
-                                    })),
-                            )
-                            .when_some(detail, |d, detail| {
-                                d.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(detail),
-                                )
-                            })
-                            .when_some(note, |d, note| {
-                                d.child(
-                                    div()
-                                        .text_xs()
-                                        .italic()
-                                        .text_color(theme.muted_foreground)
-                                        .child(note),
-                                )
-                            })
-                    },
-                ))
-                .into_any_element()
-        });
-        v_flex()
-            .gap_2()
-            .pt_2()
-            .border_t_1()
-            .border_color(theme.border)
-            .child(header)
-            .children(body)
-            .into_any_element()
+        crate::allow_list::render(
+            crate::allow_list::AllowList {
+                id: "agent",
+                key,
+                title,
+                all_label,
+                list,
+                empty,
+                disabled: false,
+            },
+            items,
+            theme,
+            cx,
+            move |this: &mut Self, all, _, cx| this.set_all(section, all, cx),
+            move |this: &mut Self, ids, on, _, cx| this.set_items(section, ids, on, cx),
+        )
     }
 
     fn render_form(&self, form: &AgentForm, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {

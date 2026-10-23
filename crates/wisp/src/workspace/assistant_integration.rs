@@ -176,6 +176,8 @@ impl Workspace {
             provider: Some(defaults.provider.clone()),
             model: defaults.model.clone(),
             mode: Some(defaults.mode.clone()),
+            // New assistants use the global skills the user picks for them.
+            skills: Some(Default::default()),
         };
         cx.spawn_in(window, async move |this, cx| {
             let folder = path.clone();

@@ -1,3 +1,4 @@
+use super::files::allow_skill;
 use super::{
     AssistantConfig, IDLE_SYNC, Snapshot, SyncConflict, Worker, dirty_fingerprint, git,
     has_unpushed, initialize_files, migrate_repository, read_snapshot_in, rebase_in_progress,
@@ -79,6 +80,7 @@ fn config() -> AssistantConfig {
         provider: None,
         model: None,
         mode: None,
+        skills: None,
     }
 }
 fn write(root: &Path, file: &str, text: &str) {
@@ -571,19 +573,52 @@ fn rejects_invalid_config_and_paths_and_falls_back_for_bad_svg() {
 }
 
 #[test]
-fn skill_and_memory_edits_change_runtime_revision() {
+fn memory_and_skill_list_edits_change_runtime_revision() {
     let r = Repos::new();
+    write(&r.checkout, "memory/index.md", "Read preferences.md first.");
+    let a = r.snapshot();
+    assert!(a.context.contains("Read preferences.md first."));
+    write(&r.checkout, "memory/index.md", "Check dates too.");
+    let b = r.snapshot();
+    assert_ne!(a.revision, b.revision);
+    // Picking global skills restarts the harness too.
+    assert!(allow_skill(&r.checkout, "research").is_ok_and(|changed| !changed));
+    let mut config = config();
+    config.skills = Some(Default::default());
+    write(
+        &r.checkout,
+        "assistant.json",
+        &serde_json::to_string_pretty(&config).unwrap(),
+    );
+    let c = r.snapshot();
+    assert_ne!(b.revision, c.revision);
+    assert!(allow_skill(&r.checkout, "research").unwrap());
+    assert!(!allow_skill(&r.checkout, "research").unwrap());
+    let d = r.snapshot();
+    assert_eq!(
+        d.config.skills,
+        Some(["research".to_string()].into_iter().collect())
+    );
+    assert_ne!(c.revision, d.revision);
+}
+
+#[test]
+fn repository_skills_are_no_longer_read() {
+    let r = Repos::new();
+    assert!(!r.checkout.join("skills").exists());
     write(
         &r.checkout,
         "skills/research/SKILL.md",
         "---\nname: research\ndescription: Research\n---\nCheck primary sources.",
     );
-    write(&r.checkout, "memory/index.md", "Read preferences.md first.");
     let a = r.snapshot();
-    assert!(a.context.contains("skills/research/SKILL.md"));
-    assert!(a.context.contains("Read preferences.md first."));
-    write(&r.checkout, "skills/research/SKILL.md", "Check dates too.");
-    assert_ne!(a.revision, r.snapshot().revision);
+    assert!(!a.context.contains("skills/research"));
+    assert!(!a.files.iter().any(|f| f.starts_with("skills/")));
+    assert!(validate_edit(&r.checkout, "skills/research/SKILL.md", "x").is_err());
+    // Assistants without a list, from before lists existed, may use every skill.
+    let legacy: AssistantConfig = serde_json::from_str(r#"{"name":"Old"}"#).unwrap();
+    assert_eq!(legacy.skills, None);
+    assert!(!serde_json::to_string(&legacy).unwrap().contains("skills"));
 }
 
 #[test]

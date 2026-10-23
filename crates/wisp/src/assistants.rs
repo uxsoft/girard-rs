@@ -19,7 +19,7 @@ use crate::{
     store,
 };
 
-const DEFAULT_INSTRUCTIONS: &str = "You are a persistent assistant. Maintain your identity, skills, and useful long-term memory in this repository.\n";
+const DEFAULT_INSTRUCTIONS: &str = "You are a persistent assistant. Maintain your identity and useful long-term memory in this repository.\n";
 const DEFAULT_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect x="8" y="12" width="48" height="40" rx="14" fill="#9a5800"/><path d="M24 30v4m16-4v4M25 42h14M32 6v6" stroke="#fff2db" stroke-width="4" stroke-linecap="round"/></svg>"##;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -33,6 +33,10 @@ pub struct AssistantConfig {
     pub model: Option<String>,
     #[serde(default)]
     pub mode: Option<String>,
+    /// The global skills the assistant may use. Left out, it may use all of
+    /// them, including ones added later; new assistants start with none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<std::collections::BTreeSet<String>>,
 }
 
 impl AssistantConfig {
@@ -345,9 +349,8 @@ impl AssistantHub {
                         validate_edit(&path, &relative, text)?;
                     } else {
                         ensure!(
-                            (relative.starts_with("skills/") || relative.starts_with("memory/"))
-                                && relative.ends_with(".md"),
-                            "Only skill and memory Markdown files can be deleted from the editor."
+                            relative.starts_with("memory/") && relative.ends_with(".md"),
+                            "Only memory Markdown files can be deleted from the editor."
                         );
                     }
                     let destination = safe_file(&path, &relative)?;
@@ -375,6 +378,36 @@ impl AssistantHub {
             })?;
             result
         })
+    }
+
+    /// Lets assistant `id` use global skill `name` when its list of skills is
+    /// narrowed. Unlike saves from the editor, this works during a turn: the
+    /// assistant just created the skill.
+    pub fn allow_skill(&mut self, id: &str, name: String, cx: &mut Context<Self>) {
+        let Some(entry) = self.entries.iter().find(|e| e.record.id == id) else {
+            return;
+        };
+        let path = entry.record.path.clone();
+        let worker = entry.worker.clone();
+        let id = id.to_string();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let _guard = worker.lock().unwrap_or_else(|e| e.into_inner());
+                    files::allow_skill(&path, &name)
+                })
+                .await;
+            match result {
+                Ok(true) => {
+                    this.update(cx, |this, cx| this.request_sync(&id, false, cx))
+                        .ok();
+                }
+                Ok(false) => {}
+                Err(error) => tracing::warn!("Cannot allow the new skill: {error:#}"),
+            }
+        })
+        .detach();
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
