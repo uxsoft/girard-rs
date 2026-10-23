@@ -431,8 +431,7 @@ fn drops_web_search_tools_copilot_rejects() {
 }
 
 /// An upstream that answers requests itself rather than being proxied to,
-/// as the Bedrock one does: it speaks Anthropic on the Messages path and
-/// translates on the Chat path.
+/// as the Bedrock one does: it speaks only Anthropic Messages.
 #[derive(Default)]
 struct SelfServingUpstream {
     seen: Arc<Mutex<Vec<(String, Value)>>>,
@@ -469,8 +468,8 @@ impl Upstream for SelfServingUpstream {
     fn models(&self) -> futures::future::BoxFuture<'_, Result<Vec<UpstreamModel>>> {
         Box::pin(async {
             Ok(vec![UpstreamModel::new(
-                "bedrock-model",
-                &[MESSAGES_PATH, CHAT_PATH],
+                "claude-sonnet-4-5",
+                &[MESSAGES_PATH],
             )])
         })
     }
@@ -485,26 +484,18 @@ impl Upstream for SelfServingUpstream {
             .lock()
             .unwrap()
             .push((path.to_string(), body.clone()));
-        let events =
-            futures::stream::iter(anthropic_events().into_iter().map(Ok::<_, std::io::Error>));
-        match path {
-            MESSAGES_PATH => Some(Box::pin(async move {
-                let sse = events.map(|e| {
-                    let e = e.unwrap();
-                    Bytes::from(format!(
-                        "event: {}\ndata: {e}\n\n",
-                        e["type"].as_str().unwrap()
-                    ))
-                });
-                Ok(crate::UpstreamReply::Sse(sse.boxed()))
-            })),
-            CHAT_PATH => Some(Box::pin(async move {
-                Ok(crate::UpstreamReply::Sse(
-                    translate::stream_anthropic_to_openai(events, "bedrock-model".into()).boxed(),
-                ))
-            })),
-            _ => None,
+        if path != MESSAGES_PATH {
+            return None;
         }
+        Some(Box::pin(async move {
+            let sse = futures::stream::iter(anthropic_events()).map(|e| {
+                Bytes::from(format!(
+                    "event: {}\ndata: {e}\n\n",
+                    e["type"].as_str().unwrap()
+                ))
+            });
+            Ok(crate::UpstreamReply::Sse(sse.boxed()))
+        }))
     }
 }
 
@@ -522,9 +513,9 @@ async fn stream_text(url: String, secret: &str, body: Value) -> String {
     response.text().await.unwrap()
 }
 
-/// The route every harness takes to an upstream that isn't an HTTP endpoint:
-/// Claude Code on Messages, Copilot CLI on Chat Completions, and Codex on
-/// Responses — which arrives as a Chat request and leaves as Responses events.
+/// The route every harness takes to an upstream that isn't an HTTP endpoint
+/// and speaks only Anthropic: Claude Code's requests pass through, Copilot
+/// CLI's and Codex's are translated to Messages and the answers back.
 #[tokio::test]
 async fn self_serving_upstreams_answer_all_three_harness_routes() {
     let gateway = start().await.unwrap();
@@ -532,7 +523,7 @@ async fn self_serving_upstreams_answer_all_three_harness_routes() {
     gateway.set_upstream("bedrock", upstream.clone());
     let anthropic = gateway.anthropic_base("bedrock");
     let openai = gateway.openai_base("bedrock");
-    let prompt = json!({"model": "bedrock-model", "max_tokens": 16, "stream": true,
+    let prompt = json!({"model": "claude-sonnet-4-5", "max_tokens": 16, "stream": true,
                         "messages": [{"role": "user", "content": "hi"}]});
 
     let claude_code = stream_text(
@@ -553,25 +544,27 @@ async fn self_serving_upstreams_answer_all_three_harness_routes() {
     .await;
     assert!(copilot_cli.contains("chat.completion.chunk"));
     assert!(copilot_cli.contains(r#""content":"ready""#));
+    assert!(copilot_cli.contains(r#""finish_reason":"tool_calls""#));
     assert!(copilot_cli.trim_end().ends_with("data: [DONE]"));
 
     let codex = stream_text(
         format!("{openai}/responses"),
         &gateway.secret,
-        json!({"model": "bedrock-model", "stream": true,
+        json!({"model": "claude-sonnet-4-5", "stream": true,
                "input": [{"type": "message", "role": "user", "content": "hi"}]}),
     )
     .await;
     assert!(codex.contains("response.output_text.delta"));
     assert!(codex.contains("ready"));
+    assert!(codex.contains(r#""type":"function_call""#));
     assert!(codex.contains("response.completed"));
 
-    // Codex's Responses request reached the upstream as a Chat one, so an
-    // Anthropic-only upstream never has to understand Responses.
+    // Every request reached the upstream as Anthropic Messages, in one hop.
     let seen = upstream.seen.lock().unwrap();
     let paths: Vec<&str> = seen.iter().map(|(p, _)| p.as_str()).collect();
-    assert_eq!(paths, [MESSAGES_PATH, CHAT_PATH, CHAT_PATH]);
-    assert!(seen[2].1["messages"][0]["content"].is_string());
+    assert_eq!(paths, [MESSAGES_PATH, MESSAGES_PATH, MESSAGES_PATH]);
+    assert_eq!(seen[2].1["messages"][0]["content"][0]["text"], "hi");
+    assert!(seen[2].1["max_tokens"].is_u64());
 }
 
 /// An upstream answering for itself that rejects every request with `status`,
@@ -657,4 +650,233 @@ async fn self_serving_upstream_errors_keep_their_status() {
             );
         }
     }
+}
+
+/// A loopback upstream serving one model on one wire format: it answers
+/// `reply` (or, to a streaming request, `events`) and rejects requests that
+/// carry the field `reject`, as upstreams do with fields a model lacks.
+/// Without `events` it answers whole even when asked to stream.
+struct WireFake {
+    base: String,
+    path: &'static str,
+    model: &'static str,
+    requests: Arc<Mutex<Vec<Value>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for WireFake {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Upstream for WireFake {
+    fn credentials(&self) -> futures::future::BoxFuture<'_, Result<UpstreamCredentials>> {
+        Box::pin(async {
+            Ok(UpstreamCredentials {
+                api_base: self.base.clone(),
+                headers: vec![],
+            })
+        })
+    }
+    fn models(&self) -> futures::future::BoxFuture<'_, Result<Vec<UpstreamModel>>> {
+        Box::pin(async { Ok(vec![UpstreamModel::new(self.model, &[self.path])]) })
+    }
+}
+
+impl WireFake {
+    async fn start(
+        path: &'static str,
+        model: &'static str,
+        reject: Option<&'static str>,
+        reply: Value,
+        events: Vec<Value>,
+    ) -> Arc<Self> {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let app = Router::new().route(
+            path,
+            post({
+                let requests = requests.clone();
+                move |Json(body): Json<Value>| {
+                    let requests = requests.clone();
+                    let reply = reply.clone();
+                    let events = events.clone();
+                    async move {
+                        requests.lock().unwrap().push(body.clone());
+                        if let Some(field) = reject.filter(|f| body.get(*f).is_some()) {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                Json(json!({"error": {
+                                    "message": format!("{field}: Extra inputs are not permitted")
+                                }})),
+                            )
+                                .into_response();
+                        }
+                        if body["stream"] != true || events.is_empty() {
+                            return Json(reply).into_response();
+                        }
+                        let sse: String = events
+                            .iter()
+                            .map(|e| match e["type"].as_str() {
+                                Some(kind) => format!("event: {kind}\ndata: {e}\n\n"),
+                                None => format!("data: {e}\n\n"),
+                            })
+                            .collect();
+                        ([(header::CONTENT_TYPE, "text/event-stream")], sse).into_response()
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        Arc::new(Self {
+            base,
+            path,
+            model,
+            requests,
+            task,
+        })
+    }
+}
+
+async fn post_json(url: String, secret: &str, body: Value) -> (StatusCode, String) {
+    let response = reqwest::Client::new()
+        .post(url)
+        .header("x-api-key", secret)
+        .header(header::AUTHORIZATION, format!("Bearer {secret}"))
+        .json(&body)
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await
+        .unwrap();
+    (response.status(), response.text().await.unwrap())
+}
+
+/// Claude Code reaches a model served only on Responses (as Copilot serves
+/// its Codex models): its request is translated, and so is the answer.
+#[tokio::test]
+async fn messages_clients_reach_responses_only_models() {
+    let events = vec![
+        json!({"type": "response.created", "response": {"id": "resp_1", "model": "gpt-5-codex"}}),
+        json!({"type": "response.output_item.added", "output_index": 0,
+               "item": {"type": "message", "role": "assistant", "content": []}}),
+        json!({"type": "response.output_text.delta", "output_index": 0, "delta": "on it"}),
+        json!({"type": "response.output_item.done", "output_index": 0,
+               "item": {"type": "message", "content": [{"type": "output_text", "text": "on it"}]}}),
+        json!({"type": "response.output_item.done", "output_index": 1,
+               "item": {"type": "function_call", "call_id": "c1", "name": "Bash", "arguments": "{\"c\":1}"}}),
+        json!({"type": "response.completed", "response": {"status": "completed",
+               "usage": {"input_tokens": 9, "output_tokens": 4}}}),
+    ];
+    let reply = json!({"id": "resp_1", "status": "completed", "output": [
+        {"type": "message", "content": [{"type": "output_text", "text": "whole"}]},
+    ]});
+    let upstream = WireFake::start(RESPONSES_PATH, "gpt-5-codex", None, reply, events).await;
+    let gateway = start().await.unwrap();
+    gateway.set_upstream("copilot", upstream.clone());
+    let url = format!("{}/v1/messages", gateway.anthropic_base("copilot"));
+    let prompt = json!({
+        "model": "gpt-5-codex", "max_tokens": 64, "stream": true,
+        "system": [{"type": "text", "text": "be brief"}],
+        "tools": [{"name": "Bash", "input_schema": {"type": "object"}}],
+        "messages": [{"role": "user", "content": "hi"}],
+    });
+
+    let (status, text) = post_json(url.clone(), &gateway.secret, prompt.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.starts_with("event: message_start"), "{text}");
+    assert!(text.contains(r#""text":"on it""#), "{text}");
+    assert!(text.contains(r#""name":"Bash""#), "{text}");
+    assert!(text.contains(r#""stop_reason":"tool_use""#), "{text}");
+    let sent = upstream.requests.lock().unwrap()[0].clone();
+    assert_eq!(sent["instructions"], "be brief");
+    assert_eq!(sent["input"][0]["content"][0]["text"], "hi");
+    assert_eq!(sent["tools"][0]["name"], "Bash");
+
+    let mut whole = prompt;
+    whole["stream"] = json!(false);
+    let (status, text) = post_json(url, &gateway.secret, whole).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let message: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(message["type"], "message");
+    assert_eq!(message["content"][0]["text"], "whole");
+}
+
+/// Codex reaches a model served only on Messages over HTTP (Claude on
+/// Copilot), and the answer comes back as a Responses object.
+#[tokio::test]
+async fn responses_clients_reach_messages_only_models() {
+    let reply = json!({"id": "msg_1", "type": "message", "role": "assistant",
+        "content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn",
+        "usage": {"input_tokens": 3, "output_tokens": 1}});
+    let upstream = WireFake::start(MESSAGES_PATH, "claude-sonnet-4.5", None, reply, vec![]).await;
+    let gateway = start().await.unwrap();
+    gateway.set_upstream("copilot", upstream.clone());
+    let (status, text) = post_json(
+        format!("{}/responses", gateway.openai_base("copilot")),
+        &gateway.secret,
+        json!({"model": "claude-sonnet-4.5", "instructions": "be brief",
+               "input": [{"type": "message", "role": "user", "content": "hi"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let response: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(response["object"], "response");
+    assert_eq!(response["model"], "claude-sonnet-4.5");
+    assert_eq!(response["output"][0]["content"][0]["text"], "ok");
+    let sent = upstream.requests.lock().unwrap()[0].clone();
+    assert_eq!(sent["system"][0]["text"], "be brief");
+    assert_eq!(sent["messages"][0]["content"][0]["text"], "hi");
+    assert!(sent["max_tokens"].is_u64());
+}
+
+/// A translated request is repaired like a passed-through one, and the
+/// repair is remembered for the model on that wire.
+#[tokio::test]
+async fn translated_requests_are_repaired() {
+    let reply = json!({"type": "message", "content": [{"type": "text", "text": "ok"}],
+                       "stop_reason": "end_turn"});
+    let model = "claude-3-5-sonnet-20241022";
+    let upstream = WireFake::start(MESSAGES_PATH, model, Some("temperature"), reply, vec![]).await;
+    let gateway = start().await.unwrap();
+    gateway.set_upstream("copilot", upstream.clone());
+    let url = format!("{}/chat/completions", gateway.openai_base("copilot"));
+    let prompt = json!({"model": model, "temperature": 0.5,
+                        "messages": [{"role": "user", "content": "hi"}]});
+    for _ in 0..2 {
+        let (status, text) = post_json(url.clone(), &gateway.secret, prompt.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let completion: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(completion["choices"][0]["message"]["content"], "ok");
+    }
+    let requests = upstream.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3, "rejected once, then repaired up front");
+    assert_eq!(requests[0]["temperature"], 0.5);
+    assert!(requests[1].get("temperature").is_none());
+    assert!(requests[2].get("temperature").is_none());
+}
+
+/// An upstream that answers a streaming request whole still streams to the
+/// client, in the client's format.
+#[tokio::test]
+async fn whole_answers_to_streaming_requests_are_streamed() {
+    let reply = json!({"type": "message", "content": [{"type": "text", "text": "ok"}],
+                       "stop_reason": "end_turn", "usage": {"input_tokens": 2, "output_tokens": 1}});
+    let upstream = WireFake::start(MESSAGES_PATH, "claude-sonnet-4.5", None, reply, vec![]).await;
+    let gateway = start().await.unwrap();
+    gateway.set_upstream("copilot", upstream.clone());
+    let text = stream_text(
+        format!("{}/chat/completions", gateway.openai_base("copilot")),
+        &gateway.secret,
+        json!({"model": "claude-sonnet-4.5", "stream": true,
+               "messages": [{"role": "user", "content": "hi"}]}),
+    )
+    .await;
+    assert!(text.contains(r#""content":"ok""#), "{text}");
+    assert!(text.contains(r#""finish_reason":"stop""#), "{text}");
+    assert!(text.trim_end().ends_with("data: [DONE]"), "{text}");
+    assert_eq!(upstream.requests.lock().unwrap()[0]["stream"], true);
 }

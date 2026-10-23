@@ -16,9 +16,12 @@ use futures::StreamExt;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
+use agent_core::WireApi;
+
+#[cfg(test)]
+use crate::{CHAT_PATH, MESSAGES_PATH, RESPONSES_PATH};
 use crate::{
-    CHAT_PATH, MESSAGES_PATH, RESPONSES_PATH, Upstream, UpstreamCredentials, UpstreamError,
-    UpstreamModel, UpstreamReply, responses, translate,
+    Upstream, UpstreamCredentials, UpstreamError, UpstreamModel, UpstreamReply, wire::codec,
 };
 
 /// A running gateway. Dropping it shuts the server down.
@@ -82,7 +85,8 @@ impl Drop for ProxyHandle {
 /// a provider is replaced, so late responses cannot affect its replacement.
 struct UpstreamRegistration {
     upstream: Arc<dyn Upstream>,
-    learned_fixes: Mutex<HashMap<String, Vec<String>>>,
+    /// Upstream errors a model's requests were repaired after, by wire.
+    learned_fixes: Mutex<HashMap<(WireApi, String), Vec<String>>>,
 }
 
 struct AppState {
@@ -162,106 +166,21 @@ fn anthropic_error(status: StatusCode, kind: &str, message: impl Into<String>) -
     api_error(Api::Anthropic, status, kind, message)
 }
 
+/// The error shape a client of `wire` expects.
+fn api_of(wire: WireApi) -> Api {
+    match wire {
+        WireApi::Messages => Api::Anthropic,
+        WireApi::Responses | WireApi::ChatCompletions => Api::OpenAi,
+    }
+}
+
 async fn messages(
     State(st): State<Shared>,
     Path(provider): Path<String>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let p = match prepare(&st, Api::Anthropic, &provider, &headers, &body).await {
-        Ok(p) => p,
-        Err(r) => return r,
-    };
-    let Prepared {
-        creds,
-        models,
-        mut req,
-        registration,
-        upstream,
-    } = p;
-    let upstream = upstream.as_ref();
-    let requested = req["model"].as_str().unwrap_or_default().to_string();
-    if let Some(mapped) = upstream.map_model(&requested, &models) {
-        tracing::debug!("mapping model {requested} -> {mapped}");
-        req["model"] = Value::String(mapped);
-    }
-    let model = req["model"].as_str().unwrap_or_default().to_string();
-    let initiator = initiator(&req);
-    let streaming = req["stream"].as_bool().unwrap_or(false);
-
-    if !serves(upstream, &model, &models, MESSAGES_PATH) {
-        return chat_completions_fallback(&st, upstream, &creds, req, initiator, streaming, &model)
-            .await;
-    }
-
-    sanitize_messages_request(&mut req);
-    // An upstream that speaks Anthropic but not HTTP+JSON (Bedrock) takes the
-    // request from here; it needs none of the repairs below.
-    if let Some(resp) = own_reply(upstream, MESSAGES_PATH, &req, streaming, Api::Anthropic).await {
-        return resp;
-    }
-
-    let mut up = upstream_request(&st, upstream, &creds, MESSAGES_PATH, initiator).header(
-        "anthropic-version",
-        headers
-            .get("anthropic-version")
-            .cloned()
-            .unwrap_or(HeaderValue::from_static("2023-06-01")),
-    );
-    if let Some(beta) = headers.get("anthropic-beta") {
-        up = up.header("anthropic-beta", beta.clone());
-    }
-    let explicit_effort = explicit_effort(&headers, &requested, &model);
-    let known = registration
-        .learned_fixes
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(&model)
-        .cloned();
-    for msg in known.iter().flatten() {
-        repair_with_effort(&mut req, msg, explicit_effort);
-    }
-    // Copilot's Messages endpoint rejects some fields Claude Code sends, and the
-    // set differs per model; repair the request from the error and retry.
-    for attempt in 0.. {
-        let Some(builder) = up.try_clone() else { break };
-        let resp = match builder.json(&req).send().await {
-            Ok(r) => r,
-            Err(e) => {
-                return anthropic_error(
-                    StatusCode::BAD_GATEWAY,
-                    "api_error",
-                    format!("upstream: {e}"),
-                );
-            }
-        };
-        if resp.status() != reqwest::StatusCode::BAD_REQUEST || attempt >= 4 {
-            return relay(resp, &model, Api::Anthropic).await;
-        }
-        let text = resp.text().await.unwrap_or_default();
-        let message = error_message(&text);
-        if !repair_with_effort(&mut req, &message, explicit_effort) {
-            tracing::warn!("upstream 400 for model {model}: {text}");
-            return match serde_json::from_str::<Value>(&text) {
-                Ok(v) if v["type"] == "error" => (StatusCode::BAD_REQUEST, Json(v)).into_response(),
-                _ => anthropic_error(StatusCode::BAD_REQUEST, "invalid_request_error", text),
-            };
-        }
-        tracing::info!("retrying {model} after upstream rejected request: {message}");
-        let mut learned = registration
-            .learned_fixes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let fixes = learned.entry(model.clone()).or_default();
-        if !fixes.contains(&message) {
-            fixes.push(message);
-        }
-    }
-    anthropic_error(
-        StatusCode::BAD_GATEWAY,
-        "api_error",
-        "upstream request could not be retried",
-    )
+    serve(st, WireApi::Messages, &provider, &headers, &body).await
 }
 
 async fn responses_route(
@@ -270,80 +189,7 @@ async fn responses_route(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let p = match prepare(&st, Api::OpenAi, &provider, &headers, &body).await {
-        Ok(p) => p,
-        Err(r) => return r,
-    };
-    let upstream = p.upstream.as_ref();
-    let model = p.req["model"].as_str().unwrap_or_default().to_string();
-    let initiator = responses_initiator(&p.req);
-    if serves(upstream, &model, &p.models, RESPONSES_PATH) {
-        return forward_openai(
-            &st,
-            upstream,
-            &p.creds,
-            RESPONSES_PATH,
-            headers
-                .get(agent_core::gateway_headers::EXPLICIT_EFFORT)
-                .is_some_and(|v| v == "true"),
-            p.req,
-            initiator,
-        )
-        .await;
-    }
-    let streaming = p.req["stream"].as_bool().unwrap_or(false);
-    let (body, ctx) = responses::request_to_chat(&p.req);
-    let chat_initiator = initiator;
-    // An Anthropic-only upstream (Bedrock) answers the Chat request itself,
-    // in Chat format, which the Responses translation below then consumes.
-    if let Some(reply) = upstream.send(CHAT_PATH, &body, streaming) {
-        return match reply.await {
-            Ok(UpstreamReply::Sse(events)) => sse_response(responses::stream_chat_to_responses(
-                events.map(Ok::<_, std::convert::Infallible>),
-                model,
-                ctx,
-            )),
-            Ok(UpstreamReply::Json(v)) => {
-                Json(responses::response_from_chat(&v, &model, &ctx)).into_response()
-            }
-            Err(e) => {
-                tracing::warn!("upstream failed on {CHAT_PATH}: {e:#}");
-                reply_error(Api::OpenAi, &e)
-            }
-        };
-    }
-    let resp = match upstream_request(&st, upstream, &p.creds, CHAT_PATH, chat_initiator)
-        .json(&body)
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(e) => {
-            return api_error(
-                Api::OpenAi,
-                StatusCode::BAD_GATEWAY,
-                "api_error",
-                format!("upstream: {e}"),
-            );
-        }
-    };
-    if !resp.status().is_success() {
-        return relay(resp, &model, Api::OpenAi).await;
-    }
-    if streaming {
-        let events = responses::stream_chat_to_responses(resp.bytes_stream(), model, ctx);
-        sse_response(events)
-    } else {
-        match resp.json::<Value>().await {
-            Ok(v) => Json(responses::response_from_chat(&v, &model, &ctx)).into_response(),
-            Err(e) => api_error(
-                Api::OpenAi,
-                StatusCode::BAD_GATEWAY,
-                "api_error",
-                e.to_string(),
-            ),
-        }
-    }
+    serve(st, WireApi::Responses, &provider, &headers, &body).await
 }
 
 async fn chat(
@@ -352,27 +198,64 @@ async fn chat(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let p = match prepare(&st, Api::OpenAi, &provider, &headers, &body).await {
+    serve(st, WireApi::ChatCompletions, &provider, &headers, &body).await
+}
+
+/// Answers a `client`-format request from `provider`: passed through when
+/// the upstream serves the model in that format, translated otherwise.
+async fn serve(
+    st: Shared,
+    client: WireApi,
+    provider: &str,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Response {
+    let api = api_of(client);
+    let Prepared {
+        registration,
+        upstream,
+        creds,
+        models,
+        mut req,
+    } = match prepare(&st, api, provider, headers, body).await {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let initiator = initiator(&p.req);
-    forward_openai(
-        &st,
-        p.upstream.as_ref(),
-        &p.creds,
-        CHAT_PATH,
-        headers
+    let requested = req["model"].as_str().unwrap_or_default().to_string();
+    if let Some(mapped) = upstream.map_model(&requested, &models) {
+        tracing::debug!("mapping model {requested} -> {mapped}");
+        req["model"] = Value::String(mapped);
+    }
+    let model = req["model"].as_str().unwrap_or_default().to_string();
+    let explicit_effort = match client {
+        WireApi::Messages => explicit_effort(headers, &requested, &model),
+        _ => headers
             .get(agent_core::gateway_headers::EXPLICIT_EFFORT)
             .is_some_and(|v| v == "true"),
-        p.req,
-        initiator,
-    )
-    .await
+    };
+    let wire = upstream_wire(upstream.as_ref(), client, &model, &models);
+    let target = Target {
+        st: &st,
+        registration: &registration,
+        upstream: upstream.as_ref(),
+        creds: &creds,
+        initiator: match client {
+            WireApi::Responses => responses_initiator(&req),
+            _ => initiator(&req),
+        },
+        explicit_effort,
+        model: &model,
+        api,
+    };
+    let streaming = req["stream"].as_bool().unwrap_or(false);
+    if wire == client {
+        passthrough(&target, wire, headers, req, streaming).await
+    } else {
+        tracing::debug!("translating {client:?} to {wire:?} for {model}");
+        translated(&target, client, wire, req, streaming).await
+    }
 }
 
-/// Passes an OpenAI-format request through, dropping parameters the upstream
-/// rejects and retrying.
 async fn count_tokens(
     State(st): State<Shared>,
     Path(_provider): Path<String>,
@@ -458,16 +341,11 @@ use prepare::initiator;
 use prepare::prepare;
 pub use prepare::resolve_claude_model;
 use prepare::responses_initiator;
-use prepare::serves;
+use prepare::upstream_wire;
 mod forward;
-use forward::chat_completions_fallback;
-use forward::error_message;
-use forward::forward_openai;
-use forward::own_reply;
-use forward::relay;
-use forward::reply_error;
-use forward::sse_response;
-use forward::upstream_request;
+use forward::Target;
+use forward::passthrough;
+use forward::translated;
 #[cfg(test)]
 use forward::{relay_content_type, stream_response};
 mod repair;

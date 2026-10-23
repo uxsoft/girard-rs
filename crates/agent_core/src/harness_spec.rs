@@ -15,7 +15,10 @@ pub struct HarnessSpec {
     /// The provider the CLI signs in to itself.
     pub native: ProviderKind,
     /// The wire format it speaks to Wisp's gateway; `None` when it can't
-    /// use the gateway.
+    /// use the gateway. This is all a harness needs to reach every provider
+    /// the gateway serves: the gateway translates between formats, so a new
+    /// harness (a user-configured CLI, say) only has to name the one it
+    /// speaks.
     pub gateway_wire: Option<WireApi>,
     /// The wire format it speaks to an OpenAI-compatible endpoint directly,
     /// without the gateway.
@@ -117,6 +120,8 @@ impl HarnessSpec {
 
 impl ProviderKind {
     /// The gateway can serve the provider's models (it has an HTTP API).
+    /// The subscriptions can't: their sign-in belongs to their own CLI, and
+    /// their vendors don't allow it to be used from other clients.
     pub fn serves_gateway(self) -> bool {
         matches!(self, Self::Copilot | Self::OpenAiCompatible | Self::Bedrock)
     }
