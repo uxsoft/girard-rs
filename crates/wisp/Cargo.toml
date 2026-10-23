@@ -77,6 +77,11 @@ gpui-component = { version = "0.7", features = [
     "tree-sitter-typescript",
     "tree-sitter-yaml",
 ] }
+# Dockerfile highlighting in the code editor; gpui-component has no
+# grammar for it. tree-sitter turns its grammar into a language, at the
+# version gpui-component uses.
+tree-sitter = "0.26"
+tree-sitter-containerfile = "0.9"
 dirs = "6"
 # Mermaid diagrams in Markdown, rendered to SVG without a browser.
 merman = { version = "0.8", default-features = false, features = ["all-diagrams", "svg", "layout-cytoscape"] }

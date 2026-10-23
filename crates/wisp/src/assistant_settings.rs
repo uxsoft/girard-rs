@@ -7,7 +7,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
     button::ButtonVariants as _,
     h_flex,
-    input::{Input, InputState, Textarea, TextareaState},
+    input::{Input, InputState},
     spinner::Spinner,
     tab::{Tab, TabBar},
     v_flex,
@@ -16,6 +16,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::{
+    code_editor::{self, CodeEditor, CodeEditorEvent},
     assistants::{self, AssistantConfig, AssistantHub},
     harness_picker::HarnessPicker,
     mcp::{McpHub, McpServerConfig},
@@ -102,7 +103,7 @@ pub struct AssistantSettings {
     icon_prompt: Entity<InputState>,
     icon_gen: IconGen,
     chosen_icon: Option<usize>,
-    editor: Entity<TextareaState>,
+    editor: Entity<CodeEditor>,
     file: String,
     original: String,
     error: Option<String>,
@@ -203,9 +204,12 @@ impl AssistantSettings {
             icon_gen: IconGen::Idle,
             chosen_icon: None,
             editor: cx.new(|cx| {
-                TextareaState::new(window, cx)
-                    .auto_grow(12, 20)
-                    .default_value(original.clone())
+                CodeEditor::new(
+                    original.clone(),
+                    code_editor::Options::for_path("assistant.json").lines(18),
+                    window,
+                    cx,
+                )
             }),
             file: "assistant.json".into(),
             original,
@@ -222,6 +226,16 @@ impl AssistantSettings {
             mcp,
             _subscriptions: subscriptions,
         };
+        let save = cx.subscribe_in(
+            &this.editor,
+            window,
+            |this, _, event: &CodeEditorEvent, window, cx| {
+                if let CodeEditorEvent::Save = event {
+                    this.save(window, cx);
+                }
+            },
+        );
+        this._subscriptions.push(save);
         // Options generated while the dialog was closed are still waiting.
         if this
             .options_dir(cx)
@@ -476,8 +490,11 @@ impl AssistantSettings {
                     self.name
                         .update(cx, |n, cx| n.set_value(config.name, window, cx));
                 }
-                self.editor
-                    .update(cx, |e, cx| e.set_value(text, window, cx));
+                let language = code_editor::language_for_path(&self.file);
+                self.editor.update(cx, |e, cx| {
+                    e.set_text(text, window, cx);
+                    e.set_language(language.as_deref(), cx);
+                });
                 self.error = None;
             }
             Err(e) => self.error = Some(format!("{e:#}")),
@@ -486,7 +503,7 @@ impl AssistantSettings {
     }
 
     fn has_edits(&self, cx: &App) -> bool {
-        if self.editor.read(cx).value().as_ref() != self.original {
+        if self.editor.read(cx).text(cx) != self.original {
             return true;
         }
         if self.file == "assistant.json"
@@ -697,7 +714,7 @@ Skills live in Settings → Skills. A skill the assistant creates is added here 
                 match result {
                     Ok(()) => {
                         this.original.clear();
-                        this.editor.update(cx, |e, cx| e.set_value("", window, cx));
+                        this.editor.update(cx, |e, cx| e.set_text("", window, cx));
                         this.error = None;
                     }
                     Err(e) => this.error = Some(format!("{e:#}")),
@@ -714,7 +731,7 @@ Skills live in Settings → Skills. A skill the assistant creates is added here 
         if self.saving {
             return;
         }
-        let mut text = self.editor.read(cx).value().to_string();
+        let mut text = self.editor.read(cx).text(cx);
         if self.file == "assistant.json" {
             let parsed = serde_json::from_str::<AssistantConfig>(&text).and_then(|mut config| {
                 let name = self.name.read(cx).value().trim().to_string();
@@ -756,8 +773,9 @@ Skills live in Settings → Skills. A skill the assistant creates is added here 
                             this.original =
                                 std::fs::read_to_string(assistant.record.path.join(&this.file))
                                     .unwrap_or_default();
+                            let original = this.original.clone();
                             this.editor
-                                .update(cx, |e, cx| e.set_value(this.original.clone(), window, cx));
+                                .update(cx, |e, cx| e.set_text(original, window, cx));
                             if this.file == "assistant.json"
                                 && let Ok(config) =
                                     serde_json::from_str::<AssistantConfig>(&this.original)
@@ -828,6 +846,10 @@ impl Render for AssistantSettings {
         let content_height = (window.viewport_size().height - px(264.))
             .min(crate::design::layout_px(490.))
             .max(px(120.));
+        let editing_busy =
+            self.saving || self.hub.read(cx).entry_for(&self.id).is_some_and(|a| a.busy);
+        self.editor
+            .update(cx, |editor, cx| editor.set_disabled(editing_busy, cx));
         let Some(assistant) = self.hub.read(cx).entry_for(&self.id) else {
             return div().child("Assistant removed").into_any_element();
         };
@@ -1047,7 +1069,7 @@ it was closed then.",
             if self.tab != 2 && (self.tab != 0 || self.show_source) {
                 content = content
                     .child(div().text_xs().font_semibold().child(self.file.clone()))
-                    .child(Textarea::new(&self.editor).disabled(editing_busy));
+                    .child(self.editor.clone());
             }
         }
         let editor_actions = h_flex()
