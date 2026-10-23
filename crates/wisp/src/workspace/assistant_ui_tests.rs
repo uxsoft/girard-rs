@@ -606,6 +606,7 @@ fn agents_ui_preview() {
         wisp_tools: Some(["list_sessions".to_string(), "browser".to_string()].into()),
         mcp_servers: None,
         skills: Some(["triage".to_string()].into()),
+        container: None,
     };
     let icon = agents::Icon::from_bytes(svg.as_bytes().to_vec()).unwrap();
     let id = agents::create(config, Some(icon)).unwrap();
@@ -618,6 +619,7 @@ fn agents_ui_preview() {
         wisp_tools: None,
         mcp_servers: None,
         skills: None,
+        container: None,
     };
     agents::create(plain, None).unwrap();
     for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
@@ -855,6 +857,7 @@ fn agent_composer_preview() {
             wisp_tools: Some(["list_sessions".to_string()].into()),
             mcp_servers: Some(Default::default()),
             skills: None,
+            container: None,
         },
         Some(agents::Icon::from_bytes(svg.as_bytes().to_vec()).unwrap()),
     )
@@ -869,6 +872,7 @@ fn agent_composer_preview() {
             wisp_tools: None,
             mcp_servers: None,
             skills: None,
+            container: None,
         },
         None,
     )
@@ -989,6 +993,7 @@ fn agent_composer_preview() {
                 wisp_tools: Some(["list_sessions".to_string()].into()),
                 mcp_servers: Some(Default::default()),
                 skills: None,
+                container: None,
             },
             Some(agents::Icon::from_bytes(svg.as_bytes().to_vec()).unwrap()),
         )

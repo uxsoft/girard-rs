@@ -43,7 +43,10 @@ impl Harness for ClaudeHarness {
     }
 
     fn spawn(&self, req: SpawnRequest) -> Result<(Box<dyn AgentProcess>, EventStream)> {
-        let claude_path = HarnessKind::ClaudeCode.locate()?;
+        let claude_path = match &req.container {
+            Some(_) => HarnessKind::ClaudeCode.spec().binary.into(),
+            None => HarnessKind::ClaudeCode.locate()?,
+        };
         let mut settings_env: BTreeMap<String, String> = req.env.iter().cloned().collect();
         // The small model, when it isn't the session's: Claude Code's
         // helper requests (WebFetch's summaries) go to it.
@@ -101,6 +104,7 @@ impl Harness for ClaudeHarness {
             runtime_dir: req.runtime_dir,
             mcp_servers: req.mcp_servers,
             extra_args,
+            container: req.container,
         })?;
         Ok((Box::new(process), events))
     }

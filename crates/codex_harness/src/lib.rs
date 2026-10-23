@@ -120,9 +120,12 @@ impl Harness for CodexHarness {
     }
 
     fn spawn(&self, req: SpawnRequest) -> Result<(Box<dyn AgentProcess>, EventStream)> {
-        let binary = HarnessKind::Codex.locate()?;
+        let binary = match &req.container {
+            Some(_) => HarnessKind::Codex.spec().binary.into(),
+            None => HarnessKind::Codex.locate()?,
+        };
         let (cmd, model_provider) = launch::command(binary, &req)?;
-        let (rpc, incoming) = RpcClient::spawn(cmd)?;
+        let (rpc, incoming) = RpcClient::spawn_in(cmd, req.container.as_ref())?;
         let (events_tx, events_rx) = fmpsc::unbounded();
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let driver = Driver {

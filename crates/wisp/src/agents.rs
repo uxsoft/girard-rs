@@ -1,7 +1,8 @@
 //! Agents: named presets of a harness, model and effort that also limit the
-//! Wisp tools, MCP servers and skills a session gets. Each one is a folder
-//! `agents/<id>/` in Wisp's data directory holding `config.json` and an
-//! optional `icon.svg` or `icon.png`. The folder name is a slug of the name
+//! Wisp tools, MCP servers and skills a session gets, and can isolate it in
+//! a container. Each one is a folder `agents/<id>/` in Wisp's data directory
+//! holding `config.json`, an optional `icon.svg` or `icon.png`, and the
+//! `Dockerfile` of its container. The folder name is a slug of the name
 //! the agent was created with and never changes, so sessions stay linked
 //! through renames.
 
@@ -16,10 +17,14 @@ use anyhow::{Context as _, Result, bail, ensure};
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
+use crate::containers::ContainerConfig;
 use crate::store::{self, AgentSetup};
 
 const DIR: &str = "agents";
 const CONFIG: &str = "config.json";
+const DOCKERFILE: &str = "Dockerfile";
+/// Largest Dockerfile, in bytes.
+pub const MAX_DOCKERFILE_BYTES: usize = 256 * 1024;
 /// Not `agent-icons`: that was the assistants' icon cache before they were
 /// renamed, and the migration removes it on every start.
 const ICON_CACHE: &str = "agent-preset-icons";
@@ -49,6 +54,9 @@ pub struct AgentConfig {
     /// Global skill names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skills: Option<BTreeSet<String>>,
+    /// Runs the agent's sessions in a container built from its Dockerfile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<ContainerConfig>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -60,6 +68,8 @@ pub struct Agent {
     /// A PNG to show, cached outside the folder.
     pub icon: Option<PathBuf>,
     pub icon_error: Option<String>,
+    /// The container's Dockerfile, when there is one.
+    pub dockerfile: Option<String>,
 }
 
 impl Agent {
@@ -223,11 +233,13 @@ fn read_agent(id: String, path: &Path) -> Agent {
         }
         break;
     }
+    let dockerfile = std::fs::read_to_string(path.join(DOCKERFILE)).ok();
     Agent {
         id,
         config,
         icon,
         icon_error,
+        dockerfile,
     }
 }
 
@@ -326,6 +338,26 @@ pub fn update(id: &str, mut config: AgentConfig, icon: IconChange) -> Result<()>
     validate(&mut config, Some(id))?;
     store::write_json(&folder.join(CONFIG), &config)?;
     write_icon(&folder, &icon)
+}
+
+/// Writes agent `id`'s Dockerfile, or removes it with `None`.
+pub fn set_dockerfile(id: &str, dockerfile: Option<&str>) -> Result<()> {
+    let path = folder(id)?.join(DOCKERFILE);
+    match dockerfile {
+        Some(text) => {
+            ensure!(!text.trim().is_empty(), "Write a Dockerfile for the container.");
+            ensure!(
+                text.len() <= MAX_DOCKERFILE_BYTES,
+                "Dockerfiles are limited to {} KiB.",
+                MAX_DOCKERFILE_BYTES / 1024
+            );
+            store::write_atomic(&path, text.as_bytes())
+        }
+        None if path.exists() => {
+            std::fs::remove_file(&path).with_context(|| format!("Removing {DOCKERFILE}"))
+        }
+        None => Ok(()),
+    }
 }
 
 /// Lets agent `id` use skill `name`, when its list of skills is narrowed;

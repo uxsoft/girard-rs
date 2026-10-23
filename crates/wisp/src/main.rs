@@ -18,6 +18,7 @@ mod clone_dialog;
 mod code_editor;
 mod code_review;
 mod commands;
+mod containers;
 mod context_panel;
 mod crash;
 mod design;
@@ -339,6 +340,8 @@ fn main() {
             skills::init(cx);
             agents::init(cx);
             code_editor::init(cx);
+            containers::images::init(cx);
+            containers::sessions::init(cx);
             canvas::terminal::font::init(cx);
             notifications::init(cx);
             code_review::init(cx);

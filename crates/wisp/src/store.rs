@@ -572,7 +572,7 @@ pub struct SavedImage {
     pub height: u32,
 }
 
-fn images_dir() -> PathBuf {
+pub fn images_dir() -> PathBuf {
     data_dir().join("images")
 }
 

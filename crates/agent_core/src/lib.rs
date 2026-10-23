@@ -7,6 +7,7 @@
 //! their wire protocol into the common [`Event`] stream.
 
 mod attachments;
+pub mod container;
 mod effort;
 mod events;
 mod harness_spec;
@@ -230,6 +231,9 @@ pub struct SpawnRequest {
     pub env: Vec<(String, String)>,
     /// MCP servers to give the agent, secrets resolved.
     pub mcp_servers: Vec<McpServer>,
+    /// Run the harness in this container rather than on the host. Its CLI
+    /// is then the image's, found on the image's `PATH`.
+    pub container: Option<container::ContainerExec>,
 }
 
 pub type EventStream = UnboundedReceiver<Event>;
