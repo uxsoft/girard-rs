@@ -1,22 +1,26 @@
 //! Wisp's local model gateway.
 //!
 //! One localhost server, many upstreams: each signed-in provider registers an
-//! [`Upstream`] under an id and is served at `/p/<id>/v1/...` in whichever wire
-//! format a harness speaks:
+//! [`Upstream`] under an id and is served at `/p/<id>/v1/...` in every wire
+//! format a harness may speak:
 //!
-//! * `/v1/messages` — Anthropic Messages (Claude Code). Passed through when the
-//!   upstream serves Messages for the model, otherwise translated to Chat
-//!   Completions (see [`translate`]).
-//! * `/v1/responses` — OpenAI Responses (Codex). Passed through when served,
-//!   otherwise translated to Chat Completions (see [`responses`]).
-//! * `/v1/chat/completions` — passed through.
+//! * `/v1/messages` — Anthropic Messages (Claude Code).
+//! * `/v1/responses` — OpenAI Responses (Codex).
+//! * `/v1/chat/completions` — OpenAI Chat Completions (Copilot CLI).
+//!
+//! A request is passed through when the upstream serves the model in the
+//! client's format. Otherwise it is decoded into the wire-neutral [`ir`] and
+//! encoded in a format the upstream does serve, and the answer comes back
+//! the same way (see [`wire`]). Each format has one codec, so any harness
+//! reaches any model in one translation, and a harness speaking a new format
+//! needs only a codec for it.
 //!
 //! Requests are authenticated with a per-launch secret; upstream credentials
 //! (refreshed Copilot tokens, API keys) never leave the app.
 
-pub mod responses;
+pub mod ir;
 mod server;
-pub mod translate;
+pub mod wire;
 
 use anyhow::Result;
 use bytes::Bytes;
@@ -199,6 +203,3 @@ impl Upstream for OpenAiUpstream {
         Box::pin(async move { Ok(self.models.clone()) })
     }
 }
-
-#[cfg(test)]
-mod stream_tests;

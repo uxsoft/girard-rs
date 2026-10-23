@@ -170,13 +170,8 @@ pub fn model_info(m: &copilot_auth::Model) -> ModelInfo {
 /// Whether a harness reaching the provider over `route` can use `model`.
 pub fn usable(route: Route, model: &ModelInfo) -> bool {
     match route {
-        Route::Native => true,
-        // The gateway translates to Chat Completions when needed.
-        Route::Gateway(wire) => {
-            model.wires.is_empty()
-                || model.wires.contains(&wire)
-                || model.wires.contains(&WireApi::ChatCompletions)
-        }
+        // The gateway translates between every wire format it serves.
+        Route::Native | Route::Gateway(_) => true,
         Route::Direct(wire) => model.wires.is_empty() || model.wires.contains(&wire),
     }
 }
@@ -264,8 +259,9 @@ mod tests {
         let gpt = model("gpt", &[WireApi::Responses]);
         let any = model("x", &[]);
         assert!(usable(Route::Gateway(WireApi::Messages), &gemini));
-        assert!(!usable(Route::Gateway(WireApi::Messages), &gpt));
-        assert!(usable(Route::Gateway(WireApi::Responses), &gpt));
+        // Claude Code reaches a Responses-only model through the gateway.
+        assert!(usable(Route::Gateway(WireApi::Messages), &gpt));
+        assert!(usable(Route::Gateway(WireApi::ChatCompletions), &gpt));
         assert!(!usable(Route::Direct(WireApi::ChatCompletions), &gpt));
         assert!(usable(Route::Direct(WireApi::ChatCompletions), &any));
         assert!(usable(Route::Native, &gpt));
