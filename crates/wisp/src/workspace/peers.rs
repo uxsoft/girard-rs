@@ -128,6 +128,7 @@ impl Workspace {
                                 "description": s.description,
                                 "enabled": s.enabled,
                                 "path": s.path,
+                                "files": s.files,
                             })
                         })
                         .collect(),
@@ -137,11 +138,50 @@ impl Workspace {
                 name,
                 description,
                 body,
+                files,
             } => {
-                let path =
-                    crate::skills::change(cx, || crate::skills::save(&name, &description, &body))
-                        .map_err(|e| format!("{e:#}"))?;
-                Ok(json!({ "saved": name, "path": path }))
+                let existed = crate::skills::exists(&name);
+                let current = crate::skills::get(&name);
+                let rewrite = description.is_some() || body.is_some();
+                let (path, written, removed) = crate::skills::change(cx, || {
+                    let path = if rewrite {
+                        let (description, body) = match (current, description, body) {
+                            (Some(s), d, b) => (d.unwrap_or(s.description), b.unwrap_or(s.body)),
+                            (None, Some(d), Some(b)) => (d, b),
+                            (None, ..) => anyhow::bail!(
+                                "A new skill needs both a `description` and a `body`."
+                            ),
+                        };
+                        crate::skills::save(&name, &description, &body)?
+                    } else {
+                        anyhow::ensure!(
+                            existed,
+                            "There is no skill named {name}. Give its `description` and `body` \
+                             to create it."
+                        );
+                        crate::skills::dir().join(&name).join("SKILL.md")
+                    };
+                    let (written, removed) = if files.is_empty() {
+                        (0, 0)
+                    } else {
+                        crate::skills::save_files(&name, &files)?
+                    };
+                    Ok((path, written, removed))
+                })
+                .map_err(|e| format!("{e:#}"))?;
+                let created = !existed && crate::skills::exists(&name);
+                if created {
+                    self.allow_created_skill(caller_session, &name, cx);
+                }
+                let enabled = crate::skills::get(&name).is_some_and(|s| s.enabled);
+                Ok(json!({
+                    "saved": name,
+                    "path": path,
+                    "created": created,
+                    "files_written": written,
+                    "files_removed": removed,
+                    "enabled": enabled,
+                }))
             }
             ToolCall::List | ToolCall::Send { .. } if scope == Scope::Assistants => {
                 self.assistant_call(caller_session, call, cx)
@@ -163,6 +203,25 @@ impl Workspace {
     }
 
     /// Agent Intercom: the other sessions of the caller's project.
+    /// Lets the session that created skill `name` use it: its assistant's or
+    /// agent's narrowed list of skills gains it, until the user turns it off.
+    fn allow_created_skill(
+        &mut self,
+        caller_session: &Entity<Session>,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let record = &caller_session.read(cx).record;
+        if let Some(id) = record.assistant_id.clone() {
+            self.assistants
+                .update(cx, |hub, cx| hub.allow_skill(&id, name.to_string(), cx));
+        } else if let Some(id) = record.setup.agent.clone()
+            && let Err(error) = crate::agents::change(cx, || crate::agents::allow_skill(&id, name))
+        {
+            tracing::warn!("Cannot allow skill {name} for agent {id}: {error:#}");
+        }
+    }
+
     fn intercom_call(
         &mut self,
         caller_session: &Entity<Session>,

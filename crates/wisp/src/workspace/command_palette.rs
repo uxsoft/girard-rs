@@ -324,6 +324,8 @@ impl Workspace {
                 "Assistant".to_string()
             } else if s.record.automation_id.is_some() {
                 "Automation".to_string()
+            } else if s.record.skills_sync {
+                "Skills sync".to_string()
             } else if s.record.project_orchestrator {
                 match &project {
                     Some(name) => format!("Orchestrator · {name}"),

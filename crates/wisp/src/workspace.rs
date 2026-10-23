@@ -223,6 +223,7 @@ impl Workspace {
                 .submit_on_enter(true)
         });
         let browser_hub = crate::canvas::browser::hub::hub(cx);
+        let skill_hub = crate::skills::hub(cx);
         let mut subs = vec![
             cx.observe_in(&mcp, window, |this, _, window, cx| {
                 this.refresh_project_mcp(cx);
@@ -242,10 +243,22 @@ impl Workspace {
                     }
                 },
             ),
+            cx.subscribe_in(
+                &skill_hub,
+                window,
+                |this, _, event: &crate::skills::SkillSyncEvent, window, cx| match event {
+                    crate::skills::SkillSyncEvent::Conflict { branch, requested } => {
+                        this.resolve_skills_conflict(branch, *requested, window, cx)
+                    }
+                },
+            ),
             // Blocks inside the callback: GPUI only waits 200 ms for the returned future.
             cx.on_app_quit(|this, cx| {
                 store::flush_session_saves();
                 this.assistants
+                    .read(cx)
+                    .sync_on_quit(std::time::Duration::from_secs(10));
+                crate::skills::hub(cx)
                     .read(cx)
                     .sync_on_quit(std::time::Duration::from_secs(10));
                 // Pages save their cookies as they close.
@@ -547,6 +560,10 @@ impl Workspace {
                             this.assistants
                                 .update(cx, |h, cx| h.set_busy(&id, false, cx));
                         }
+                        // The skills chat may have finished a rebase: sync again.
+                        if session.read(cx).record.skills_sync {
+                            crate::skills::hub(cx).update(cx, |h, cx| h.refresh(cx));
+                        }
                     }
                     SessionEvent::ModeChanged => {
                         if this.active.as_ref() == Some(session) {
@@ -836,6 +853,7 @@ mod projects;
 mod resize_band;
 mod selection;
 mod sidebar;
+mod skills_sync;
 
 mod initialization;
 mod issue_sync;

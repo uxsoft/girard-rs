@@ -1,5 +1,5 @@
-//! The "Skills" settings tab: the global skills every session is told about,
-//! with a form to add or edit one.
+//! The "Skills" settings tab: the global skills sessions are told about, with
+//! a form to add or edit one, and the Git remote they sync with.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
@@ -7,6 +7,7 @@ use gpui_kit::component::{
     button::ButtonVariants as _,
     h_flex,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    spinner::Spinner,
     v_flex,
 };
 use gpui_kit::component::{Disableable as _, StyledExt as _};
@@ -32,22 +33,159 @@ pub struct SkillSettings {
     /// The skill whose Delete button was pressed once and awaits confirmation.
     confirm_delete: Option<String>,
     error: Option<String>,
+    /// The Git remote to connect to.
+    remote: Entity<InputState>,
+    sync_error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl SkillSettings {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = skills::hub(cx);
         // Agents may have saved skills since the hub last looked.
         hub.update(cx, |hub, cx| hub.reload(cx));
         let observe = cx.observe(&hub, |_, _, cx| cx.notify());
+        let remote =
+            cx.new(|cx| InputState::new(window, cx).placeholder("git@github.com:you/skills.git"));
         Self {
             hub,
             form: None,
             confirm_delete: None,
             error: None,
+            remote,
+            sync_error: None,
             _subscriptions: vec![observe],
         }
+    }
+
+    fn connect(&mut self, cx: &mut Context<Self>) {
+        let url = self.remote.read(cx).value().trim().to_string();
+        if url.is_empty() {
+            self.sync_error = Some("Enter the repository's URL.".into());
+            cx.notify();
+            return;
+        }
+        self.sync_error = None;
+        let task = self.hub.update(cx, |hub, cx| hub.connect(url, cx));
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.sync_error = result.err().map(|e| format!("Couldn't connect: {e:#}"));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn render_sync(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let hub = self.hub.read(cx);
+        let syncing = hub.syncing();
+        let remote = hub.remote().map(str::to_string);
+        let status = hub.status().to_string();
+        let conflict = hub.conflict().is_some();
+        let mut card = v_flex()
+            .gap_2()
+            .p_3()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(Icon::new(Lucide::GitBranch).text_color(theme.muted_foreground))
+                    .child(div().font_semibold().text_sm().child("Sync"))
+                    .when(syncing, |d| d.child(Spinner::new().xsmall())),
+            );
+        match remote {
+            None => {
+                card = card
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(
+                        "Sync the skills folder with a Git repository to share skills \
+                                 between computers. Local skills are committed and merged with \
+                                 the repository's.",
+                    ))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div().flex_1().child(
+                                    Input::new(&self.remote)
+                                        .small()
+                                        .h(px(crate::design::CONTROL))
+                                        .disabled(syncing),
+                                ),
+                            )
+                            .child(
+                                crate::design::button("skills-connect")
+                                    .label(if syncing { "Connecting…" } else { "Connect" })
+                                    .small()
+                                    .primary()
+                                    .disabled(syncing)
+                                    .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
+                            ),
+                    );
+            }
+            Some(url) => {
+                card = card
+                    .child(div().text_sm().truncate().child(url))
+                    .when(!status.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_xs()
+                                .text_color(if conflict || status.starts_with("Sync failed") {
+                                    theme.danger
+                                } else {
+                                    theme.muted_foreground
+                                })
+                                .child(status),
+                        )
+                    })
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .when(conflict, |d| {
+                                d.child(
+                                    crate::design::button("skills-resolve")
+                                        .label("Resolve in chat")
+                                        .small()
+                                        .primary()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.hub.update(cx, |h, cx| h.resolve_in_chat(cx))
+                                        })),
+                                )
+                            })
+                            .child(
+                                crate::design::button("skills-sync-now")
+                                    .label("Sync now")
+                                    .small()
+                                    .secondary()
+                                    .disabled(syncing)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.hub.update(cx, |h, cx| h.sync_now(cx))
+                                    })),
+                            )
+                            .child(
+                                crate::design::button("skills-disconnect")
+                                    .label("Disconnect")
+                                    .small()
+                                    .ghost()
+                                    .disabled(syncing)
+                                    .tooltip("Stop syncing; the skills and their history stay")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let result = this.hub.update(cx, |h, cx| h.disconnect(cx));
+                                        this.sync_error = result.err().map(|e| format!("{e:#}"));
+                                        cx.notify();
+                                    })),
+                            ),
+                    );
+            }
+        }
+        card.when_some(self.sync_error.clone(), |d, err| {
+            d.child(div().text_xs().text_color(theme.danger).child(err))
+        })
+        .into_any_element()
     }
 
     fn open_form(&mut self, name: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -124,12 +262,10 @@ impl SkillSettings {
         let result = if form.editing.as_deref() != Some(name.as_str()) && exists {
             Err(anyhow::anyhow!("A skill named {name} already exists."))
         } else {
-            skills::change(cx, || {
-                skills::save(&name, &description, &body)?;
-                if let Some(old) = renamed {
-                    skills::delete(&old)?;
-                }
-                Ok(())
+            // A renamed skill keeps its supporting files.
+            skills::change(cx, || match &renamed {
+                Some(old) => skills::rename(old, &name, &description, &body).map(|_| ()),
+                None => skills::save(&name, &description, &body).map(|_| ()),
             })
         };
         match result {
@@ -158,6 +294,23 @@ impl SkillSettings {
         let name = s.name.clone();
         let btn = |suffix: &str| SharedString::from(format!("skill-{suffix}-{name}"));
         let (toggle, edit, delete) = (name.clone(), name.clone(), name.clone());
+        let folder = s.path.parent().map(|p| p.to_path_buf());
+        let files = (!s.files.is_empty()).then(|| {
+            let count = s.files.len();
+            let list = s.files.join("\n");
+            div()
+                .id(btn("files"))
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(if count == 1 {
+                    "1 supporting file".to_string()
+                } else {
+                    format!("{count} supporting files")
+                })
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(list.clone()).build(window, cx)
+                })
+        });
         let confirming = self.confirm_delete.as_deref() == Some(name.as_str());
         h_flex()
             .gap_3()
@@ -177,7 +330,8 @@ impl SkillSettings {
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(s.description.clone()),
-                    ),
+                    )
+                    .children(files),
             )
             .child(
                 h_flex()
@@ -194,6 +348,16 @@ impl SkillSettings {
                                 this.report(result, cx);
                             })),
                     )
+                    .when_some(folder, |d, folder| {
+                        d.child(
+                            crate::design::compact_button(btn("folder"))
+                                .icon(Lucide::FolderOpen)
+                                .xsmall()
+                                .ghost()
+                                .tooltip("Open folder")
+                                .on_click(move |_, _, _| crate::launch::open_url(&folder)),
+                        )
+                    })
                     .child(
                         crate::design::compact_button(btn("edit"))
                             .label("Edit")
@@ -320,12 +484,14 @@ impl Render for SkillSettings {
                     .text_sm()
                     .text_color(theme.muted_foreground)
                     .child(format!(
-                        "Global skills are available in every conversation and to every assistant. \
-                 Enabled skills are listed in each new session's context, and agents read a \
-                 skill's file when it fits the task. They are stored in {}.",
+                        "Enabled skills are listed in each new session's context, and agents read \
+                 a skill's files when it fits the task. Assistants and agent presets pick which \
+                 skills they use; a skill an agent creates is on for it until you turn it off. \
+                 Skills are stored in {}, with any supporting files next to SKILL.md.",
                         skills::dir().display()
                     )),
             )
+            .child(self.render_sync(&theme, cx))
             .when_some(self.error.clone(), |d, err| {
                 d.child(div().text_xs().text_color(theme.danger).child(err))
             });

@@ -246,6 +246,10 @@ pub struct SessionRecord {
     /// listed under Automations, not their project.
     #[serde(default)]
     pub automation_id: Option<String>,
+    /// The chat that resolves conflicts syncing the global skills; it works
+    /// in the skills folder and is listed under Automations.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skills_sync: bool,
     /// The ticket this session reviews in the Code Review stage; such
     /// sessions are opened from the ticket, not listed in the sidebar.
     #[serde(default)]
@@ -320,6 +324,7 @@ impl SessionRecord {
             project_id: Some(project.id.clone()),
             assistant_id: None,
             automation_id: None,
+            skills_sync: false,
             review_of: None,
             review_done: false,
             setup,
@@ -416,7 +421,8 @@ pub fn assign_projects(
 ) -> Vec<usize> {
     let mut changed = Vec::new();
     for (ix, session) in sessions.iter_mut().enumerate() {
-        if session.assistant_id.is_some() || session.automation_id.is_some() {
+        if session.assistant_id.is_some() || session.automation_id.is_some() || session.skills_sync
+        {
             continue;
         }
         let known = session
