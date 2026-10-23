@@ -15,6 +15,7 @@ mod automations;
 mod canvas;
 mod chat;
 mod clone_dialog;
+mod code_editor;
 mod code_review;
 mod commands;
 mod context_panel;
@@ -337,6 +338,7 @@ fn main() {
             search_tool::init(cx);
             skills::init(cx);
             agents::init(cx);
+            code_editor::init(cx);
             canvas::terminal::font::init(cx);
             notifications::init(cx);
             code_review::init(cx);

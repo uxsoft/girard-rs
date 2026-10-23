@@ -6,7 +6,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, Theme,
     button::ButtonVariants as _,
     h_flex,
-    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    input::{Input, InputEvent, InputState},
     spinner::Spinner,
     v_flex,
 };
@@ -14,6 +14,7 @@ use gpui_kit::component::{Disableable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::code_editor::{self, CodeEditor, CodeEditorEvent};
 use crate::skills::{self, Skill, SkillHub};
 
 /// Adding or editing a skill.
@@ -22,7 +23,7 @@ struct SkillForm {
     editing: Option<String>,
     name: Entity<InputState>,
     description: Entity<InputState>,
-    body: Entity<TextareaState>,
+    body: Entity<CodeEditor>,
     error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
@@ -214,10 +215,15 @@ impl SkillSettings {
                 .default_value(description_value)
         });
         let body = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(8, 16)
-                .placeholder("Markdown instructions")
-                .default_value(body_value)
+            CodeEditor::new(
+                body_value,
+                code_editor::Options::language("markdown")
+                    .lines(14)
+                    .soft_wrap()
+                    .placeholder("Markdown instructions"),
+                window,
+                cx,
+            )
         });
         let clear = |this: &mut Self, cx: &mut Context<Self>| {
             if let Some(form) = &mut this.form
@@ -236,6 +242,10 @@ impl SkillSettings {
                 if let InputEvent::Change = e {
                     clear(this, cx)
                 }
+            }),
+            cx.subscribe(&body, move |this, _, e: &CodeEditorEvent, cx| match e {
+                CodeEditorEvent::Changed => clear(this, cx),
+                CodeEditorEvent::Save => this.save(cx),
             }),
         ];
         self.form = Some(SkillForm {
@@ -256,7 +266,7 @@ impl SkillSettings {
         };
         let name = form.name.read(cx).value().trim().to_string();
         let description = form.description.read(cx).value().to_string();
-        let body = form.body.read(cx).value().to_string();
+        let body = form.body.read(cx).text(cx);
         let renamed = form.editing.clone().filter(|old| *old != name);
         let exists = self.hub.read(cx).skills().iter().any(|s| s.name == name);
         let result = if form.editing.as_deref() != Some(name.as_str()) && exists {
@@ -437,7 +447,7 @@ impl SkillSettings {
                     .gap_1()
                     .items_start()
                     .child(label("Instructions").pt_1())
-                    .child(div().flex_1().child(Textarea::new(&form.body))),
+                    .child(div().flex_1().min_w_0().child(form.body.clone())),
             )
             .when_some(form.error.clone(), |d, err| {
                 d.child(div().text_xs().text_color(theme.danger).child(err))
