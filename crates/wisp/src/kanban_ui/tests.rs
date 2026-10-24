@@ -190,7 +190,8 @@ fn kanban_ui_preview() {
                         let source = window
                             .find(SharedString::from(format!("ticket-{id}")))
                             .bounds();
-                        let start = source.origin + point(px(18.), px(18.));
+                        // On the title, below the agent picker, which doesn't drag.
+                        let start = source.origin + point(px(18.), px(64.));
                         window.dispatch_event(
                             MouseDownEvent {
                                 position: start,
@@ -352,7 +353,7 @@ fn kanban_ui_preview() {
                     .find(SharedString::from(format!("ticket-{}", ids[1])))
                     .bounds();
                 window.drag(
-                    second.origin + point(px(18.), px(18.)),
+                    second.origin + point(px(18.), px(64.)),
                     first.origin + point(px(18.), px(4.)),
                     cx,
                 );
@@ -428,7 +429,7 @@ fn kanban_ui_preview() {
                             .find(SharedString::from(format!("ticket-{}", progress.id)))
                             .bounds()
                             .origin
-                            + point(px(18.), px(18.));
+                            + point(px(18.), px(64.));
                         // Six columns overflow the window: drop on Merging's visible
                         // part, clear of the edge that scrolls the board.
                         let to = window.find("column-Merging").bounds().origin
@@ -647,7 +648,7 @@ fn kanban_ui_preview() {
                         .find(SharedString::from(format!("ticket-{}", ids[0])))
                         .bounds();
                     let column = window.find("column-To Do").bounds();
-                    let start = source.origin + point(px(18.), px(18.));
+                    let start = source.origin + point(px(18.), px(64.));
                     window.dispatch_event(
                         MouseDownEvent {
                             position: start,
@@ -1207,4 +1208,132 @@ fn worktree_setup_holds_the_agent_until_it_finishes() {
         })
     })
     .unwrap();
+}
+
+#[::core::prelude::v1::test]
+fn only_idle_to_do_tickets_change_their_agent() {
+    let project = ProjectRecord::new("Wisp".into(), "/tmp".into());
+    let mut ticket = Ticket::new(&project, "T".into(), "P".into(), AgentSetup::default());
+    assert!(super::ticket_agent_editable(&ticket, false));
+    assert!(!super::ticket_agent_editable(&ticket, true));
+    ticket.deletion_pending = true;
+    assert!(!super::ticket_agent_editable(&ticket, false));
+    ticket.deletion_pending = false;
+    ticket.remote = true;
+    assert!(!super::ticket_agent_editable(&ticket, false));
+    ticket.remote = false;
+    for stage in Stage::ALL.into_iter().filter(|s| *s != Stage::Todo) {
+        ticket.stage = stage;
+        assert!(!super::ticket_agent_editable(&ticket, false), "{stage:?}");
+    }
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan"]
+fn card_picker_sets_the_ticket_agent() {
+    use super::AgentChoice;
+    use crate::agent_picker::CustomPick;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Wisp".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let setup = AgentSetup {
+        agent: None,
+        effort: None,
+        harness: HarnessKind::Codex,
+        provider: "chatgpt".into(),
+        model: Some("gpt-5.4".into()),
+        mode: "auto".into(),
+    };
+    let todo = Ticket::new(&project, "Waiting".into(), "Do it".into(), setup.clone());
+    todo.save().unwrap();
+    let mut started = Ticket::new(&project, "Started".into(), "Do it".into(), setup.clone());
+    started.stage = Stage::Planning;
+    started.save().unwrap();
+    let planner = crate::agents::create(
+        crate::agents::AgentConfig {
+            name: "Planner".into(),
+            harness: HarnessKind::ClaudeCode,
+            provider: "claude".into(),
+            model: "opus".into(),
+            effort: Some("high".into()),
+            wisp_tools: None,
+            mcp_servers: None,
+            skills: None,
+            container: None,
+        },
+        None,
+    )
+    .unwrap();
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(crate::assets::Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::design::init(cx);
+    });
+    let mut workspace = None;
+    let handle = cx
+        .open_window(size(px(1100.), px(700.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let workspace = workspace.unwrap();
+    let saved = |id: &str| {
+        kanban::load()
+            .unwrap()
+            .into_iter()
+            .find(|t| t.id == id)
+            .unwrap()
+            .setup
+    };
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            w.set_ticket_agent(
+                &todo.id,
+                AgentChoice::Agent(Some(planner.clone())),
+                window,
+                cx,
+            );
+        });
+    })
+    .unwrap();
+    let picked = saved(&todo.id);
+    assert_eq!(picked.agent.as_deref(), Some(planner.as_str()));
+    assert_eq!(picked.harness, HarnessKind::ClaudeCode);
+    assert_eq!(picked.model.as_deref(), Some("opus"));
+    let custom = CustomPick {
+        harness: HarnessKind::Codex,
+        provider: "chatgpt".into(),
+        model: Some("gpt-5.4-mini".into()),
+    };
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            w.set_ticket_agent(&todo.id, AgentChoice::Custom(custom.clone()), window, cx);
+            // A ticket past To Do keeps its agent.
+            w.set_ticket_agent(&started.id, AgentChoice::Custom(custom.clone()), window, cx);
+            let live = &w
+                .workflow
+                .tickets
+                .iter()
+                .find(|t| t.id == todo.id)
+                .unwrap()
+                .setup;
+            assert_eq!(CustomPick::of(live), custom);
+        });
+    })
+    .unwrap();
+    let picked = saved(&todo.id);
+    assert_eq!(picked.agent, None);
+    assert_eq!(CustomPick::of(&picked), custom);
+    assert_eq!(
+        picked.mode,
+        crate::harnesses::get(HarnessKind::Codex).default_mode()
+    );
+    assert_eq!(saved(&started.id), setup);
 }

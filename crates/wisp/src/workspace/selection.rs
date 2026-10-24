@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent_picker::CustomPick;
 
 impl Workspace {
     /// Stops the sessions using provider `id`, which was signed out of.
@@ -234,6 +235,33 @@ impl Workspace {
     pub(super) fn apply_agent(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         if let Some(session) = self.active.clone() {
             self.set_session_agent(&session, id, cx);
+        }
+    }
+
+    /// Picks a harness and model without an agent for the active session.
+    /// The agent goes last, so a ticket using one takes the new model.
+    pub(super) fn apply_custom(&mut self, pick: &CustomPick, cx: &mut Context<Self>) {
+        let Some(session) = self.active.clone() else {
+            return;
+        };
+        let r = &session.read(cx).record;
+        if r.started() && r.setup.harness != pick.harness {
+            return;
+        }
+        if r.setup.harness != pick.harness {
+            self.apply_harness(pick.harness, cx);
+        }
+        if let Some(model) = &pick.model {
+            self.apply_model(
+                ModelKey {
+                    provider: pick.provider.clone().into(),
+                    model: model.clone().into(),
+                },
+                cx,
+            );
+        }
+        if session.read(cx).record.setup.agent.is_some() {
+            self.set_session_agent(&session, None, cx);
         }
     }
 

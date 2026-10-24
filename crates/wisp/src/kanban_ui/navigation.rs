@@ -204,6 +204,57 @@ impl Workspace {
         let title = if editing { "Edit ticket" } else { "New ticket" };
         TicketDialog::open(view, title, window, cx);
     }
+    /// Gives To Do ticket `id` the agent, or harness and model, its card's
+    /// picker chose.
+    pub(in crate::workspace) fn set_ticket_agent(
+        &mut self,
+        id: &str,
+        choice: AgentChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let working = self.workflow.ticket_operations.contains(id);
+        let Some(mut ticket) = self.workflow.tickets.iter().find(|t| t.id == id).cloned() else {
+            return;
+        };
+        if self.workflow.workflow_error.is_some() || !ticket_agent_editable(&ticket, working) {
+            window.push_notification("Only idle To Do tickets can change their agent.", cx);
+            return;
+        }
+        match choice {
+            AgentChoice::Agent(Some(agent)) => {
+                let Some(config) =
+                    crate::agents::try_hub(cx).and_then(|hub| hub.read(cx).config(&agent).cloned())
+                else {
+                    return;
+                };
+                crate::agents::apply(&agent, &config, &mut ticket.setup, false).ok();
+            }
+            AgentChoice::Agent(None) => ticket.setup.agent = None,
+            AgentChoice::Custom(pick) => agent_picker::apply_custom(&mut ticket.setup, &pick),
+        }
+        let setup = &mut ticket.setup;
+        let caps = self.hub.read(cx).effort_capabilities(
+            setup.harness,
+            &setup.provider,
+            setup.model.as_deref(),
+        );
+        if setup
+            .effort
+            .as_deref()
+            .is_some_and(|e| !caps.as_ref().is_some_and(|c| c.supports(e)))
+        {
+            setup.effort = None;
+        }
+        if let Err(error) = ticket.save() {
+            window.push_notification(format!("Could not save ticket: {error:#}"), cx);
+            return;
+        }
+        if let Some(t) = self.workflow.tickets.iter_mut().find(|t| t.id == id) {
+            *t = ticket;
+        }
+        cx.notify();
+    }
     /// A local merge is running, so the remote and merge target must stay.
     pub(in crate::workspace) fn settings_blocked(&self, project_id: &str) -> bool {
         self.workflow
