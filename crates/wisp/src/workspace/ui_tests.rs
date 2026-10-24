@@ -547,7 +547,7 @@ fn agents_ui_preview() {
         wisp_tools: Some(["list_sessions".to_string(), "browser".to_string()].into()),
         mcp_servers: None,
         skills: Some(["triage".to_string()].into()),
-        container: None,
+        sandbox: None,
     };
     let icon = agents::Icon::from_bytes(svg.as_bytes().to_vec()).unwrap();
     let id = agents::create(config, Some(icon)).unwrap();
@@ -560,7 +560,7 @@ fn agents_ui_preview() {
         wisp_tools: None,
         mcp_servers: None,
         skills: None,
-        container: None,
+        sandbox: None,
     };
     agents::create(plain, None).unwrap();
     for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
@@ -607,6 +607,14 @@ fn agents_ui_preview() {
                 .save(output.join(format!("{name}-{appearance}.png")))
                 .unwrap();
         };
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("review-agent").label(), Some("Not set"));
+            crate::code_review::set(Some(id.clone()), window, cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("review-agent").label(), Some("Code Reviewer"));
+        })
+        .unwrap();
         shoot(&mut cx, "agents");
         let edit = gpui_kit::SharedString::from(format!("agent-edit-{id}"));
         cx.update_window(handle.into(), |_, window, cx| {
@@ -645,6 +653,10 @@ fn agents_ui_preview() {
         let mut restored = saved.clone();
         restored.skills = Some(["triage".to_string()].into());
         agents::update(&id, restored, agents::IconChange::Keep).unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            crate::code_review::set(None, window, cx)
+        })
+        .unwrap();
     }
 }
 
@@ -798,7 +810,7 @@ fn agent_composer_preview() {
             wisp_tools: Some(["list_sessions".to_string()].into()),
             mcp_servers: Some(Default::default()),
             skills: None,
-            container: None,
+            sandbox: None,
         },
         Some(agents::Icon::from_bytes(svg.as_bytes().to_vec()).unwrap()),
     )
@@ -813,7 +825,7 @@ fn agent_composer_preview() {
             wisp_tools: None,
             mcp_servers: None,
             skills: None,
-            container: None,
+            sandbox: None,
         },
         None,
     )
@@ -875,7 +887,8 @@ fn agent_composer_preview() {
         };
         cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
-            assert_eq!(window.find("agent-picker").label(), Some("No agent"));
+            // Without an agent, the picker shows the custom model.
+            assert_eq!(window.find("agent-picker").label(), Some("Basic model"));
             // The icon survives the start-up migrations.
             let icon = agents::hub(cx)
                 .read(cx)
@@ -885,12 +898,22 @@ fn agent_composer_preview() {
                 .clone();
             assert!(icon.is_some_and(|p| p.is_file()));
             window.click("agent-picker", cx);
+            window.render_frame(cx);
+            // The agents by name, a separator, then Custom, which opens
+            // Provider ▸ Model ▸ Harness.
+            window.within("popup-menu").hover(3usize, cx);
+            window.render_frame(cx);
+            for _ in 0..3 {
+                window.press("right", cx);
+            }
         })
         .unwrap();
         shoot(&mut cx, "composer-agent-menu");
         cx.update_window(handle.into(), |_, window, cx| {
-            // "No agent", then the agents by name.
-            window.within("popup-menu").click(1usize, cx);
+            // Back to Custom, then up past Planner to the first agent.
+            for key in ["left", "left", "left", "up", "up", "enter"] {
+                window.press(key, cx);
+            }
         })
         .unwrap();
         cx.run_until_parked();
@@ -903,8 +926,8 @@ fn agent_composer_preview() {
             });
             window.render_frame(cx);
             assert_eq!(window.find("agent-picker").label(), Some("Code Reviewer"));
-            // The agent locks the model: its menu doesn't open.
-            window.click("model-picker", cx);
+            // The agent locks the effort: its menu doesn't open.
+            window.click("effort-picker", cx);
             window.render_frame(cx);
             assert!(window.try_find("popup-menu").is_none());
         })
@@ -934,7 +957,7 @@ fn agent_composer_preview() {
                 wisp_tools: Some(["list_sessions".to_string()].into()),
                 mcp_servers: Some(Default::default()),
                 skills: None,
-                container: None,
+                sandbox: None,
             },
             Some(agents::Icon::from_bytes(svg.as_bytes().to_vec()).unwrap()),
         )
@@ -3038,23 +3061,43 @@ fn palette_ui_preview() {
     }
 }
 
-/// Settings → Agents with container agents: a build running with its log,
-/// a ready image, and the form's Isolation section with the Dockerfile in
-/// the code editor, in both appearances.
+/// Settings → Agents with agents in sandboxes, and Settings → Sandboxes: a
+/// build running with its log, a ready image, the agent form's sandbox
+/// picker and the sandbox form with its Dockerfile in the code editor, in
+/// both appearances.
 #[test]
 #[ignore = "requires Vulkan; writes isolated screenshots under target/container-ui-test"]
 fn container_ui_preview() {
     use crate::containers::{
-        ContainerConfig, ContainerRuntime,
+        ContainerRuntime,
         images::{self, ImageInfo, ImageStatus},
         templates,
     };
-    use crate::{agents, settings_dialog::SettingsDialog, store};
+    use crate::{agents, sandboxes, settings_dialog::SettingsDialog, store};
     let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/container-ui-test");
     std::fs::create_dir_all(&output).unwrap();
     let temp = tempfile::tempdir().unwrap();
     let _data = store::TestDataDir::new(temp.path().join("data"));
-    let agent = |name: &str, harness, runtime| agents::AgentConfig {
+    let node_file = templates::default_dockerfile();
+    let vm_file =
+        "FROM docker.io/library/node:22-bookworm-slim\nRUN npm install -g @openai/codex\n";
+    let node = sandboxes::create(
+        sandboxes::SandboxConfig {
+            name: "Node tools".into(),
+            runtime: ContainerRuntime::Container,
+        },
+        &node_file,
+    )
+    .unwrap();
+    let vm = sandboxes::create(
+        sandboxes::SandboxConfig {
+            name: "Isolated VM".into(),
+            runtime: ContainerRuntime::MicroVm,
+        },
+        vm_file,
+    )
+    .unwrap();
+    let agent = |name: &str, harness, sandbox: Option<&str>| agents::AgentConfig {
         name: name.into(),
         harness,
         provider: "claude".into(),
@@ -3063,38 +3106,21 @@ fn container_ui_preview() {
         wisp_tools: None,
         mcp_servers: None,
         skills: None,
-        container: Some(ContainerConfig { runtime }),
+        sandbox: sandbox.map(String::from),
     };
-    let sandboxed = agents::create(
-        agent(
-            "Sandboxed",
-            agent_core::HarnessKind::ClaudeCode,
-            ContainerRuntime::Container,
-        ),
-        None,
-    )
-    .unwrap();
-    let vm = agents::create(
-        agent(
-            "Isolated VM",
-            agent_core::HarnessKind::Codex,
-            ContainerRuntime::MicroVm,
-        ),
-        None,
-    )
-    .unwrap();
-    let claude_file = templates::default_dockerfile(agent_core::HarnessKind::ClaudeCode);
-    let codex_file = templates::default_dockerfile(agent_core::HarnessKind::Codex);
-    agents::set_dockerfile(&sandboxed, Some(&claude_file)).unwrap();
-    agents::set_dockerfile(&vm, Some(&codex_file)).unwrap();
-    let log = "$ podman build --pull=missing -t localhost/wisp-agent-sandboxed:0f3a…\n\
+    use agent_core::HarnessKind::{ClaudeCode, Codex};
+    let sandboxed = agents::create(agent("Sandboxed", ClaudeCode, Some(&node)), None).unwrap();
+    agents::create(agent("Reviewer", Codex, Some(&node)), None).unwrap();
+    agents::create(agent("VM worker", Codex, Some(&vm)), None).unwrap();
+    agents::create(agent("Local", ClaudeCode, None), None).unwrap();
+    let log = "$ podman build --pull=missing -t localhost/wisp-sandbox-node-tools:0f3a…\n\
 STEP 1/4: FROM docker.io/library/node:22-bookworm-slim\n\
 STEP 2/4: RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git\n\
 Get:1 http://deb.debian.org/debian bookworm InRelease [151 kB]\n\
 Get:2 http://deb.debian.org/debian bookworm/main amd64 Packages [8792 kB]\n\
 Fetched 9198 kB in 2s (4120 kB/s)\n\
 Setting up git (1:2.39.5-0+deb12u2) ...\n\
-STEP 3/4: RUN npm install -g @anthropic-ai/claude-code && npm cache clean --force\n\
+STEP 3/4: RUN npm install -g @anthropic-ai/claude-code @openai/codex @github/copilot\n\
 added 3 packages in 6s\n";
     for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
         let mut cx = HeadlessAppContext::with_platform(
@@ -3111,8 +3137,8 @@ added 3 packages in 6s\n";
             design::match_syntax_theme(cx);
             images::hub(cx).update(cx, |hub, _| {
                 hub.preview(
-                    &sandboxed,
-                    &claude_file,
+                    &node,
+                    &node_file,
                     ImageStatus::Building {
                         started: std::time::Instant::now() - Duration::from_secs(42),
                     },
@@ -3120,7 +3146,7 @@ added 3 packages in 6s\n";
                 );
                 hub.preview(
                     &vm,
-                    &codex_file,
+                    vm_file,
                     ImageStatus::Ready(ImageInfo {
                         created: chrono::Local::now().timestamp() - 600,
                         size: 812 * 1024 * 1024,
@@ -3139,16 +3165,19 @@ added 3 packages in 6s\n";
             .unwrap();
         let workspace = workspace.unwrap();
         cx.run_until_parked();
+        let mut dialog = None;
         cx.update_window(handle.into(), |_, window, cx| {
-            let dialog = workspace.update(cx, |w, cx| {
+            let view = workspace.update(cx, |w, cx| {
                 cx.new(|cx| SettingsDialog::new(w.hub.clone(), w.mcp.clone(), window, cx))
             });
-            dialog.update(cx, |s, _| s.preview_agents());
+            view.update(cx, |s, _| s.preview_agents());
+            dialog = Some(view.clone());
             window.open_dialog(cx, move |d, _, _| {
-                d.title("Settings").w(px(760.)).child(dialog.clone())
+                d.title("Settings").w(px(760.)).child(view.clone())
             });
         })
         .unwrap();
+        let dialog = dialog.unwrap();
         let shoot = |cx: &mut HeadlessAppContext, name: &str| {
             for _ in 0..4 {
                 cx.advance_clock(Duration::from_millis(250));
@@ -3167,31 +3196,47 @@ added 3 packages in 6s\n";
             window.render_frame(cx);
             window.click(edit.clone(), cx);
             window.render_frame(cx);
-        })
-        .unwrap();
-        shoot(&mut cx, "agent-form");
-        cx.update_window(handle.into(), |_, window, cx| {
             window.scroll(
-                "agent-container",
-                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-900.))),
+                "agent-icon-choose",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-500.))),
                 cx,
             );
-            window.render_frame(cx);
-            window.click("agent-build-log", cx);
             window.render_frame(cx);
         })
         .unwrap();
         shoot(&mut cx, "agent-isolation");
         cx.update_window(handle.into(), |_, window, cx| {
+            dialog.update(cx, |s, _| s.preview_sandboxes());
+            window.render_frame(cx);
+        })
+        .unwrap();
+        shoot(&mut cx, "sandboxes");
+        let edit = gpui_kit::SharedString::from(format!("sandbox-edit-{node}"));
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(edit.clone(), cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        shoot(&mut cx, "sandbox-form");
+        cx.update_window(handle.into(), |_, window, cx| {
             window.scroll(
-                "agent-build-log",
+                "sandbox-runtime",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-900.))),
+                cx,
+            );
+            window.render_frame(cx);
+            window.click("sandbox-build-log", cx);
+            window.render_frame(cx);
+            window.scroll(
+                "sandbox-build-log",
                 gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-900.))),
                 cx,
             );
             window.render_frame(cx);
         })
         .unwrap();
-        shoot(&mut cx, "agent-isolation-bottom");
+        shoot(&mut cx, "sandbox-build-log");
     }
 }
 
@@ -3208,8 +3253,7 @@ fn editor_preview() {
     let project = store::ProjectRecord::new("Editor preview".into(), temp.path().into());
     store::save_projects(std::slice::from_ref(&project)).unwrap();
     let file = temp.path().join("Dockerfile");
-    let text =
-        crate::containers::templates::default_dockerfile(agent_core::HarnessKind::ClaudeCode);
+    let text = crate::containers::templates::default_dockerfile();
     for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
         std::fs::write(&file, &text).unwrap();
         let mut cx = HeadlessAppContext::with_platform(
@@ -3325,16 +3369,16 @@ fn container_card_preview() {
                 let started = chrono::Utc::now() - chrono::Duration::seconds(95);
                 record.items.push(ChatItem::ContainerPrep {
                     status: SetupStatus::Done,
-                    agent: "Sandboxed".into(),
+                    sandbox: "Node tools".into(),
                     phase: ContainerPhase::Starting,
-                    output: "STEP 1/4: FROM docker.io/library/node:22-bookworm-slim\nBuilt localhost/wisp-agent-sandboxed:0f3a.\n".into(),
+                    output: "STEP 1/4: FROM docker.io/library/node:22-bookworm-slim\nBuilt localhost/wisp-sandbox-node-tools:0f3a.\n".into(),
                     error: None,
                     started_at: started,
                     finished_at: Some(started + chrono::Duration::seconds(48)),
                 });
                 record.items.push(ChatItem::ContainerPrep {
                     status: SetupStatus::Failed,
-                    agent: "Sandboxed".into(),
+                    sandbox: "Node tools".into(),
                     phase: ContainerPhase::Building,
                     output: "STEP 3/4: RUN npm install -g @anthropic-ai/claude-code\nnpm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/@anthropic-ai%2fclaude-cod\n".into(),
                     error: Some("podman build failed with exit code 1".into()),

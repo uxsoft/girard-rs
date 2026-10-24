@@ -1,6 +1,6 @@
 //! The "Agents" settings tab: presets of a harness, model and effort that
 //! limit a session's Wisp tools, MCP servers and skills, with a form to add
-//! or edit one.
+//! or edit one, and the agent that reviews tickets in Code Review.
 
 use std::{collections::BTreeSet, path::PathBuf};
 
@@ -20,17 +20,18 @@ use gpui_kit::*;
 mod isolation;
 
 use crate::{
-    agent_picker::agent_icon,
+    agent_picker::{AgentPicker, agent_icon},
     agents::{self, Agent, AgentConfig, AgentHub, Icon, IconChange},
     allow_list::Item,
-    code_editor::{self, CodeEditor, CodeEditorEvent},
-    containers::{self, ContainerConfig, ContainerRuntime, images},
+    code_review,
+    containers::images,
     harness_picker::HarnessPicker,
     harnesses,
     local_server::TOOL_GROUPS,
     mcp::McpHub,
     model_picker::ModelPicker,
     provider_hub::ProviderHub,
+    sandboxes::{self, SandboxHub},
     skills,
 };
 
@@ -58,11 +59,8 @@ struct AgentForm {
     icon: IconChange,
     /// The icon shown in the form: the chosen one, or the saved one.
     icon_preview: Option<PathBuf>,
-    /// How the agent is isolated; `None` runs it on this computer.
-    container: Option<ContainerRuntime>,
-    dockerfile: Entity<CodeEditor>,
-    /// The image build's log is open.
-    show_log: bool,
+    /// The sandbox the agent runs in; `None` runs it on this computer.
+    sandbox: Option<String>,
     error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
@@ -79,15 +77,13 @@ impl AgentForm {
 
 pub struct AgentSettings {
     hub: Entity<AgentHub>,
+    sandboxes: Entity<SandboxHub>,
     providers: Entity<ProviderHub>,
     mcp: Entity<McpHub>,
     form: Option<AgentForm>,
     /// The agent whose Delete button was pressed once and awaits confirmation.
     confirm_delete: Option<String>,
     error: Option<String>,
-    /// Podman, which isolating agents needs, and whether it runs MicroVMs.
-    podman: Option<PathBuf>,
-    krun: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -138,24 +134,27 @@ impl AgentSettings {
         let hub = agents::hub(cx);
         // Agent folders may have been edited since the hub last looked.
         hub.update(cx, |hub, cx| hub.reload(cx));
+        let sandboxes = sandboxes::hub(cx);
+        sandboxes.update(cx, |hub, cx| hub.reload(cx));
         let images = images::hub(cx);
         // Images may have been built or removed outside Wisp.
         images.update(cx, |images, cx| images.refresh(false, cx));
         let subscriptions = vec![
             cx.observe(&hub, |_, _, cx| cx.notify()),
+            cx.observe(&sandboxes, |_, _, cx| cx.notify()),
             cx.observe(&providers, |_, _, cx| cx.notify()),
             cx.observe(&mcp, |_, _, cx| cx.notify()),
             cx.observe(&images, |_, _, cx| cx.notify()),
+            cx.observe_global::<code_review::CodeReviewPrefs>(|_, cx| cx.notify()),
         ];
         Self {
             hub,
+            sandboxes,
             providers,
             mcp,
             form: None,
             confirm_delete: None,
             error: None,
-            podman: containers::podman_path(),
-            krun: containers::krun_available(),
             _subscriptions: subscriptions,
         }
     }
@@ -171,40 +170,14 @@ impl AgentSettings {
                 .placeholder("Code Reviewer")
                 .default_value(config.as_ref().map(|c| c.name.clone()).unwrap_or_default())
         });
-        let harness = config.as_ref().map(|c| c.harness);
-        let dockerfile_text = existing
-            .as_ref()
-            .and_then(|a| a.dockerfile.clone())
-            .unwrap_or_else(|| {
-                containers::templates::default_dockerfile(harness.unwrap_or_default())
-            });
-        let dockerfile = cx.new(|cx| {
-            CodeEditor::new(
-                dockerfile_text,
-                code_editor::Options::language(code_editor::DOCKERFILE).lines(16),
-                window,
-                cx,
-            )
-        });
-        let subscriptions = vec![
-            cx.subscribe(&name, |this, _, e: &InputEvent, cx| {
-                if let InputEvent::Change = e
-                    && let Some(form) = &mut this.form
-                    && form.error.take().is_some()
-                {
-                    cx.notify();
-                }
-            }),
-            cx.subscribe(&dockerfile, |this, _, e: &CodeEditorEvent, cx| match e {
-                CodeEditorEvent::Changed => {
-                    if let Some(form) = &mut this.form {
-                        form.error = None;
-                    }
-                    cx.notify();
-                }
-                CodeEditorEvent::Save => this.save(cx),
-            }),
-        ];
+        let subscriptions = vec![cx.subscribe(&name, |this, _, e: &InputEvent, cx| {
+            if let InputEvent::Change = e
+                && let Some(form) = &mut this.form
+                && form.error.take().is_some()
+            {
+                cx.notify();
+            }
+        })];
         let form = match config {
             Some(config) => AgentForm {
                 editing: id,
@@ -218,9 +191,7 @@ impl AgentSettings {
                 skills: config.skills,
                 icon: IconChange::Keep,
                 icon_preview: existing.and_then(|a| a.icon),
-                container: config.container.map(|c| c.runtime),
-                dockerfile,
-                show_log: false,
+                sandbox: config.sandbox,
                 error: None,
                 _subscriptions: subscriptions,
             },
@@ -231,8 +202,6 @@ impl AgentSettings {
                     .find(|&h| harnesses::binary(h).is_some() && providers.harness_usable(h))
                     .unwrap_or_default();
                 let choice = providers.default_choice(harness, None, None);
-                let template = containers::templates::default_dockerfile(harness);
-                dockerfile.update(cx, |editor, cx| editor.set_text(template, window, cx));
                 AgentForm {
                     editing: None,
                     name,
@@ -248,9 +217,7 @@ impl AgentSettings {
                     skills: None,
                     icon: IconChange::Keep,
                     icon_preview: None,
-                    container: None,
-                    dockerfile,
-                    show_log: false,
+                    sandbox: None,
                     error: None,
                     _subscriptions: subscriptions,
                 }
@@ -269,22 +236,7 @@ impl AgentSettings {
         }
     }
 
-    fn select_harness(
-        &mut self,
-        harness: HarnessKind,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // An untouched template follows the harness.
-        if let Some(form) = &self.form
-            && form.harness != harness
-            && form.dockerfile.read(cx).text(cx)
-                == containers::templates::default_dockerfile(form.harness)
-        {
-            let template = containers::templates::default_dockerfile(harness);
-            form.dockerfile
-                .update(cx, |editor, cx| editor.replace_text(template, window, cx));
-        }
+    fn select_harness(&mut self, harness: HarnessKind, cx: &mut Context<Self>) {
         let choice = self.providers.read(cx).default_choice(harness, None, None);
         self.update_form(cx, |form| {
             if form.harness == harness {
@@ -390,55 +342,33 @@ impl AgentSettings {
             wisp_tools: form.wisp_tools.clone(),
             mcp_servers: form.mcp_servers.clone(),
             skills: form.skills.clone(),
-            container: form.container.map(|runtime| ContainerConfig { runtime }),
+            sandbox: form.sandbox.clone(),
         };
-        let runtime = form.container;
-        let dockerfile = form.dockerfile.read(cx).text(cx);
-        if runtime.is_some() && dockerfile.trim().is_empty() {
-            if let Some(form) = &mut self.form {
-                form.error = Some("Write a Dockerfile for the container.".into());
-            }
-            cx.notify();
-            return;
-        }
+        let sandbox = form.sandbox.clone();
         let (editing, icon) = (form.editing.clone(), form.icon.clone());
-        let result = agents::change(cx, || {
-            let id = match &editing {
-                Some(id) => {
-                    agents::update(id, config, icon)?;
-                    id.clone()
-                }
-                None => agents::create(
-                    config,
-                    match icon {
-                        IconChange::Set(icon) => Some(icon),
-                        _ => None,
-                    },
-                )?,
-            };
-            // Kept when the container is turned off, for turning it back on.
-            if runtime.is_some() {
-                agents::set_dockerfile(&id, Some(&dockerfile))?;
-            }
-            Ok(id)
+        let result = agents::change(cx, || match &editing {
+            Some(id) => agents::update(id, config, icon),
+            None => agents::create(
+                config,
+                match icon {
+                    IconChange::Set(icon) => Some(icon),
+                    _ => None,
+                },
+            )
+            .map(|_| ()),
         });
         match result {
-            Ok(id) => {
+            Ok(()) => {
                 self.form = None;
                 // Built ahead, so the agent's first session starts at once.
-                if let Some(runtime) = runtime
-                    && self.podman.is_some()
+                let sandbox = sandbox.and_then(|id| self.sandboxes.read(cx).get(&id).cloned());
+                if let Some(sandbox) = sandbox
+                    && let Ok(config) = &sandbox.config
+                    && let Some(dockerfile) = &sandbox.dockerfile
                 {
                     images::hub(cx).update(cx, |hub, cx| {
-                        let status = hub.status(&id, &dockerfile);
-                        if matches!(
-                            status,
-                            images::ImageStatus::NotBuilt
-                                | images::ImageStatus::Unknown
-                                | images::ImageStatus::Failed(_)
-                                | images::ImageStatus::Cancelled
-                        ) {
-                            hub.build(&id, &dockerfile, runtime, false, cx);
+                        if hub.status(&sandbox.id, dockerfile) == images::ImageStatus::NotBuilt {
+                            hub.build(&sandbox.id, dockerfile, config.runtime, false, cx);
                         }
                     });
                 }
@@ -480,6 +410,33 @@ impl AgentSettings {
         format!("{} · {model} · {effort}", config.harness.label())
     }
 
+    /// The agent that reviews tickets in Code Review.
+    fn render_code_review(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let picker = AgentPicker::new(
+            "review-agent",
+            code_review::agent_id(cx),
+            Some(&self.hub),
+            cx,
+        )
+        .none_label("Not set")
+        .tooltip("Code review agent")
+        .on_select(code_review::set);
+        v_flex()
+            .gap_2()
+            .pb_4()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(div().text_sm().font_medium().child("Code review"))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("Reviews a ticket's changes when it moves to Code Review."),
+            )
+            .child(h_flex().child(picker))
+            .into_any_element()
+    }
+
     fn render_agent(
         &self,
         agent: &Agent,
@@ -506,7 +463,7 @@ impl AgentSettings {
                         .text_color(theme.muted_foreground)
                         .child(limits(config)),
                 )
-                .children(self.render_card_container(agent, busy, theme, cx)),
+                .children(self.render_card_sandbox(agent, theme, cx)),
             Err(err) => v_flex().child(div().text_xs().text_color(theme.danger).child(err.clone())),
         };
         h_flex()
@@ -569,8 +526,7 @@ impl AgentSettings {
                                     this.confirm_delete = None;
                                     let result = agents::change(cx, || agents::delete(&delete));
                                     if result.is_ok() {
-                                        images::hub(cx)
-                                            .update(cx, |hub, cx| hub.remove_agent(&delete, cx));
+                                        images::hub(cx).read(cx).remove_home(&delete);
                                     }
                                     this.report(result, cx);
                                 } else {
@@ -679,8 +635,8 @@ impl AgentSettings {
             .tooltip("Harness")
             .on_select({
                 let weak = weak.clone();
-                move |kind, window, cx| {
-                    weak.update(cx, |this, cx| this.select_harness(kind, window, cx))
+                move |kind, _, cx| {
+                    weak.update(cx, |this, cx| this.select_harness(kind, cx))
                         .ok();
                 }
             });
@@ -908,6 +864,7 @@ impl Render for AgentSettings {
         let form = self.form.take();
         let mut list = v_flex()
             .gap_2()
+            .child(self.render_code_review(&theme, cx))
             .child(
                 div()
                     .text_sm()
