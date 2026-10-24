@@ -40,7 +40,9 @@ impl Session {
 
     /// Whether the session's container is being prepared right now.
     pub fn container_preparing_now(&self) -> bool {
-        self.container_wait.as_ref().is_some_and(|w| w.task.is_some())
+        self.container_wait
+            .as_ref()
+            .is_some_and(|w| w.task.is_some())
     }
 
     /// The running container `spec` asks for, if it runs.
@@ -60,7 +62,9 @@ impl Session {
         cx: &mut Context<Self>,
     ) {
         let building = !matches!(
-            images::hub(cx).read(cx).status(&spec.agent_id, &spec.dockerfile),
+            images::hub(cx)
+                .read(cx)
+                .status(&spec.agent_id, &spec.dockerfile),
             images::ImageStatus::Ready(_)
         );
         let phase = if building {
@@ -192,7 +196,12 @@ impl Session {
         self.changed(cx);
     }
 
-    fn finish_container_card(&mut self, ix: usize, new_status: SetupStatus, failure: Option<String>) {
+    fn finish_container_card(
+        &mut self,
+        ix: usize,
+        new_status: SetupStatus,
+        failure: Option<String>,
+    ) {
         if let Some(ChatItem::ContainerPrep {
             status,
             error,
@@ -270,15 +279,17 @@ async fn prepare(
     spec: &ContainerSpec,
     cx: &mut AsyncApp,
 ) -> Result<(), String> {
-    let built = cx
-        .update(|cx| {
-            images::hub(cx).update(cx, |hub, cx| {
-                hub.ensure_built(&spec.agent_id, &spec.dockerfile, spec.runtime, cx)
-            })
-        });
+    let built = cx.update(|cx| {
+        images::hub(cx).update(cx, |hub, cx| {
+            hub.ensure_built(&spec.agent_id, &spec.dockerfile, spec.runtime, cx)
+        })
+    });
     let mut built = built.fuse();
     let built = loop {
-        let mut tick = cx.background_executor().timer(Duration::from_millis(250)).fuse();
+        let mut tick = cx
+            .background_executor()
+            .timer(Duration::from_millis(250))
+            .fuse();
         futures::select_biased! {
             result = built => break result,
             _ = tick => {

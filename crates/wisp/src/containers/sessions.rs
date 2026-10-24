@@ -14,6 +14,9 @@ use gpui_kit::*;
 use super::{ContainerSpec, SESSION_LABEL, container_name, podman_output};
 use crate::runtime;
 
+/// Who waits for a session's container to start.
+type Waiters = Vec<oneshot::Sender<Result<ContainerExec, String>>>;
+
 struct Started {
     hash: String,
     exec: ContainerExec,
@@ -24,7 +27,7 @@ pub struct ContainerHub {
     /// Running containers by session id.
     running: HashMap<String, Started>,
     /// Sessions whose container is starting, and who waits for it.
-    starting: HashMap<String, (String, Vec<oneshot::Sender<Result<ContainerExec, String>>>)>,
+    starting: HashMap<String, (String, Waiters)>,
     _tasks: Vec<Task<()>>,
 }
 
@@ -222,16 +225,21 @@ fn start(podman: &Path, spec: &ContainerSpec) -> Result<ContainerExec> {
     let label = format!("{{{{index .Config.Labels \"{}\"}}}}", super::HASH_LABEL);
     if let Ok(state) = podman_output(
         podman,
-        &["container", "inspect", &name, "--format", &format!("{{{{.State.Running}}}} {label}")],
+        &[
+            "container",
+            "inspect",
+            &name,
+            "--format",
+            &format!("{{{{.State.Running}}}} {label}"),
+        ],
     ) && state.trim() == format!("true {}", spec.hash())
     {
         return Ok(exec);
     }
     let _ = podman_output(podman, &["rm", "-f", "-t", "0", &name]);
     let home = dirs::home_dir().context("No home folder")?;
-    let (harness_dir, pointer) = super::harness_config_dir(spec.harness, &home, |name| {
-        std::env::var(name).ok()
-    });
+    let (harness_dir, pointer) =
+        super::harness_config_dir(spec.harness, &home, |name| std::env::var(name).ok());
     for dir in [
         harness_dir.clone(),
         crate::store::runtime_dir(),

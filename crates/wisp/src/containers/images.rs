@@ -34,7 +34,9 @@ pub enum ImageStatus {
     Unknown,
     NotBuilt,
     Queued,
-    Building { started: Instant },
+    Building {
+        started: Instant,
+    },
     Ready(ImageInfo),
     Failed(String),
     Cancelled,
@@ -122,10 +124,6 @@ pub fn hub(cx: &mut App) -> Entity<ImageHub> {
 }
 
 impl ImageHub {
-    pub fn podman(&self) -> Option<&Path> {
-        self.podman.as_deref()
-    }
-
     /// Where the image for agent `agent_id`'s `dockerfile` stands.
     pub fn status(&self, agent_id: &str, dockerfile: &str) -> ImageStatus {
         let hash = dockerfile_hash(dockerfile);
@@ -150,9 +148,25 @@ impl ImageHub {
         self.builds.get(agent_id).filter(|b| b.hash == hash)
     }
 
-    /// Agent `agent_id`'s latest build, of whichever Dockerfile.
-    pub fn latest_build(&self, agent_id: &str) -> Option<&Build> {
-        self.builds.get(agent_id)
+    /// Shows agent `agent_id`'s image for `dockerfile` as `status`, with
+    /// `log`, for previews.
+    #[cfg(test)]
+    pub fn preview(&mut self, agent_id: &str, dockerfile: &str, status: ImageStatus, log: &str) {
+        let mut tail = OutputTail::default();
+        tail.push(log);
+        if let ImageStatus::Ready(info) = status {
+            self.images.insert(image_tag(agent_id, dockerfile), info);
+        }
+        self.refreshed = true;
+        self.builds.insert(
+            agent_id.to_string(),
+            Build {
+                hash: dockerfile_hash(dockerfile),
+                status,
+                log: tail,
+                finished_at: None,
+            },
+        );
     }
 
     /// Queues a build of `dockerfile` for agent `agent_id`, unless one is
@@ -336,7 +350,12 @@ impl ImageHub {
         };
         let Some(podman) = self.podman.clone() else {
             let tag = image_tag(&job.agent_id, &job.dockerfile);
-            self.finished(&job.agent_id, &tag, Err("Podman isn't installed.".into()), cx);
+            self.finished(
+                &job.agent_id,
+                &tag,
+                Err("Podman isn't installed.".into()),
+                cx,
+            );
             return;
         };
         let tag = image_tag(&job.agent_id, &job.dockerfile);
@@ -350,9 +369,8 @@ impl ImageHub {
         let task_tag = tag.clone();
         let task = cx.spawn(async move |this, cx| {
             let (tx, mut rx) = mpsc::unbounded::<String>();
-            let work = runtime::on_tokio_cancellable(async move {
-                build_image(&podman, &job, tx).await
-            });
+            let work =
+                runtime::on_tokio_cancellable(async move { build_image(&podman, &job, tx).await });
             let forward = async {
                 while let Some(chunk) = rx.next().await {
                     let pushed = this.update(cx, |this, cx| {
@@ -411,7 +429,10 @@ impl ImageHub {
                 },
             );
             // Older builds of this agent were pruned; podman knows sizes.
-            let repository = tag.rsplit_once(':').map_or(tag, |(repo, _)| repo).to_string();
+            let repository = tag
+                .rsplit_once(':')
+                .map_or(tag, |(repo, _)| repo)
+                .to_string();
             self.images
                 .retain(|t, _| t == tag || !t.starts_with(&format!("{repository}:")));
             self.refresh(false, cx);
@@ -491,7 +512,8 @@ async fn build_image(podman: &Path, job: &Job, log: mpsc::UnboundedSender<String
         let _ = log.unbounded_send(format!("{tag} is already built.\n"));
         return Ok(());
     }
-    let dir = ContextDir(crate::store::runtime_dir().join(format!("build-{}", uuid::Uuid::new_v4())));
+    let dir =
+        ContextDir(crate::store::runtime_dir().join(format!("build-{}", uuid::Uuid::new_v4())));
     std::fs::create_dir_all(&dir.0).context("Creating the build folder")?;
     let file = dir.0.join("Dockerfile");
     std::fs::write(&file, &job.dockerfile).context("Writing the Dockerfile")?;
@@ -536,7 +558,13 @@ async fn build_image(podman: &Path, job: &Job, log: mpsc::UnboundedSender<String
     // Older images of this agent: in use by a running session, they stay.
     let filter = format!("label={AGENT_LABEL}={}", job.agent_id);
     if let Ok(output) = tokio::process::Command::new(podman)
-        .args(["images", "--filter", &filter, "--format", "{{.Repository}}:{{.Tag}}"])
+        .args([
+            "images",
+            "--filter",
+            &filter,
+            "--format",
+            "{{.Repository}}:{{.Tag}}",
+        ])
         .stdin(Stdio::null())
         .output()
         .await

@@ -410,10 +410,22 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn files_open_in_the_viewer_or_the_editor() {
-        assert_eq!(tool_for_file(Path::new("/r/README.md")), CanvasTool::Markdown);
-        assert_eq!(tool_for_file(Path::new("/r/logo.PNG")), CanvasTool::Markdown);
-        assert_eq!(tool_for_file(Path::new("/r/src/main.rs")), CanvasTool::Editor);
-        assert_eq!(tool_for_file(Path::new("/r/Dockerfile")), CanvasTool::Editor);
+        assert_eq!(
+            tool_for_file(Path::new("/r/README.md")),
+            CanvasTool::Markdown
+        );
+        assert_eq!(
+            tool_for_file(Path::new("/r/logo.PNG")),
+            CanvasTool::Markdown
+        );
+        assert_eq!(
+            tool_for_file(Path::new("/r/src/main.rs")),
+            CanvasTool::Editor
+        );
+        assert_eq!(
+            tool_for_file(Path::new("/r/Dockerfile")),
+            CanvasTool::Editor
+        );
         let mut tabs = CanvasTabs::default();
         tabs.open_file(CanvasTool::Markdown, PathBuf::from("/r/notes.md"));
         tabs.open_file(CanvasTool::Markdown, PathBuf::from("/r/main.rs"));
@@ -422,10 +434,17 @@ mod tests {
         let tools: Vec<_> = tabs.tabs.iter().map(|t| t.tool).collect();
         assert_eq!(
             tools,
-            [CanvasTool::Markdown, CanvasTool::Editor, CanvasTool::Markdown]
+            [
+                CanvasTool::Markdown,
+                CanvasTool::Editor,
+                CanvasTool::Markdown
+            ]
         );
         assert!(!CanvasTool::ALL.contains(&CanvasTool::Editor));
-        assert_eq!(serde_json::to_string(&CanvasTool::Editor).unwrap(), "\"editor\"");
+        assert_eq!(
+            serde_json::to_string(&CanvasTool::Editor).unwrap(),
+            "\"editor\""
+        );
     }
 
     #[::core::prelude::v1::test]

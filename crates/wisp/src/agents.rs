@@ -345,7 +345,10 @@ pub fn set_dockerfile(id: &str, dockerfile: Option<&str>) -> Result<()> {
     let path = folder(id)?.join(DOCKERFILE);
     match dockerfile {
         Some(text) => {
-            ensure!(!text.trim().is_empty(), "Write a Dockerfile for the container.");
+            ensure!(
+                !text.trim().is_empty(),
+                "Write a Dockerfile for the container."
+            );
             ensure!(
                 text.len() <= MAX_DOCKERFILE_BYTES,
                 "Dockerfiles are limited to {} KiB.",

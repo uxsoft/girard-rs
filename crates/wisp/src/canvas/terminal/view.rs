@@ -159,7 +159,11 @@ impl TerminalView {
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        match TerminalCore::spawn(cwd, Some(super::Shell::new(program, args)), TerminalSize::default()) {
+        match TerminalCore::spawn(
+            cwd,
+            Some(super::Shell::new(program, args)),
+            TerminalSize::default(),
+        ) {
             Ok((core, rx)) => {
                 self.core = Ok(core);
                 self._events = Self::pump(rx, cx);

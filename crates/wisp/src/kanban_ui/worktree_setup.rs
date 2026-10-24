@@ -88,21 +88,23 @@ impl Workspace {
             // A container agent's setup runs in its session's container.
             let exec = match container {
                 None => None,
-                Some(spec) => match prepare_container(spec, &session, ix, &mut tail, &cancel, cx).await {
-                    Ok(exec) => Some(exec),
-                    Err(error) => {
-                        let end = SetupEnd {
-                            exit: None,
-                            error: Some(format!("{}: {error}", hooks::SETUP_FAILED)),
-                        };
-                        tail.push(&format!("{error}\n"));
-                        this.update_in(cx, |this, window, cx| {
-                            this.worktree_setup_finished(&id, ix, &tail.text, end, window, cx)
-                        })
-                        .ok();
-                        return;
+                Some(spec) => {
+                    match prepare_container(spec, &session, ix, &mut tail, &cancel, cx).await {
+                        Ok(exec) => Some(exec),
+                        Err(error) => {
+                            let end = SetupEnd {
+                                exit: None,
+                                error: Some(format!("{}: {error}", hooks::SETUP_FAILED)),
+                            };
+                            tail.push(&format!("{error}\n"));
+                            this.update_in(cx, |this, window, cx| {
+                                this.worktree_setup_finished(&id, ix, &tail.text, end, window, cx)
+                            })
+                            .ok();
+                            return;
+                        }
                     }
-                },
+                }
             };
             let (output, mut chunks) = futures::channel::mpsc::unbounded::<String>();
             let (done, end) = futures::channel::oneshot::channel::<SetupEnd>();
@@ -416,6 +418,70 @@ pub(in crate::workspace) fn interrupt_setups(
     }
 }
 
+/// Builds the image and starts the container `spec` names for a worktree's
+/// setup, showing the build in setup card `ix`.
+async fn prepare_container(
+    spec: Result<crate::containers::ContainerSpec, String>,
+    session: &Entity<crate::session::Session>,
+    ix: usize,
+    tail: &mut OutputTail,
+    cancel: &AtomicBool,
+    cx: &mut AsyncWindowContext,
+) -> Result<agent_core::container::ContainerExec, String> {
+    use crate::containers::{images, sessions};
+    use futures::FutureExt as _;
+    let spec = spec?;
+    tail.push(&format!("Preparing {}'s container…\n", spec.agent_name));
+    session.update(cx, |s, cx| s.set_setup_output(ix, &tail.text, false, cx));
+    let built = cx.update(|_, cx| {
+        images::hub(cx).update(cx, |hub, cx| {
+            hub.ensure_built(&spec.agent_id, &spec.dockerfile, spec.runtime, cx)
+        })
+    });
+    let built = built.map_err(|_| "Wisp is closing.".to_string())?;
+    let start = tail.text.clone();
+    let mut built = built.fuse();
+    let built = loop {
+        let mut tick = cx
+            .background_executor()
+            .timer(Duration::from_millis(250))
+            .fuse();
+        futures::select_biased! {
+            result = built => break result,
+            _ = tick => {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("stopped".into());
+                }
+                let log = cx.update(|_, cx| {
+                    images::hub(cx)
+                        .read(cx)
+                        .build_of(&spec.agent_id, &spec.dockerfile)
+                        .map(|b| b.log.text.clone())
+                });
+                if let Ok(Some(log)) = log {
+                    *tail = OutputTail::default();
+                    tail.push(&start);
+                    tail.push(&log);
+                    session.update(cx, |s, cx| s.set_setup_output(ix, &tail.text, false, cx));
+                }
+            }
+        }
+    };
+    built.unwrap_or_else(|_| Err("The image build stopped.".into()))?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("stopped".into());
+    }
+    let started = cx
+        .update(|_, cx| sessions::hub(cx).update(cx, |hub, cx| hub.ensure_running(&spec, cx)))
+        .map_err(|_| "Wisp is closing.".to_string())?;
+    let exec = started
+        .await
+        .unwrap_or_else(|_| Err("The container didn't start.".into()))?;
+    tail.push("The container runs; setup continues in it.\n");
+    session.update(cx, |s, cx| s.set_setup_output(ix, &tail.text, false, cx));
+    Ok(exec)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -485,68 +551,4 @@ mod tests {
         t.skip_teardown = true;
         assert!(!teardown_failed(&t));
     }
-}
-
-/// Builds the image and starts the container `spec` names for a worktree's
-/// setup, showing the build in setup card `ix`.
-async fn prepare_container(
-    spec: Result<crate::containers::ContainerSpec, String>,
-    session: &Entity<crate::session::Session>,
-    ix: usize,
-    tail: &mut OutputTail,
-    cancel: &AtomicBool,
-    cx: &mut AsyncWindowContext,
-) -> Result<agent_core::container::ContainerExec, String> {
-    use crate::containers::{images, sessions};
-    use futures::FutureExt as _;
-    let spec = spec?;
-    tail.push(&format!("Preparing {}'s container…\n", spec.agent_name));
-    session.update(cx, |s, cx| s.set_setup_output(ix, &tail.text, false, cx));
-    let built = cx.update(|_, cx| {
-        images::hub(cx).update(cx, |hub, cx| {
-            hub.ensure_built(&spec.agent_id, &spec.dockerfile, spec.runtime, cx)
-        })
-    });
-    let built = built.map_err(|_| "Wisp is closing.".to_string())?;
-    let start = tail.text.clone();
-    let mut built = built.fuse();
-    let built = loop {
-        let mut tick = cx
-            .background_executor()
-            .timer(Duration::from_millis(250))
-            .fuse();
-        futures::select_biased! {
-            result = built => break result,
-            _ = tick => {
-                if cancel.load(Ordering::Relaxed) {
-                    return Err("stopped".into());
-                }
-                let log = cx.update(|_, cx| {
-                    images::hub(cx)
-                        .read(cx)
-                        .build_of(&spec.agent_id, &spec.dockerfile)
-                        .map(|b| b.log.text.clone())
-                });
-                if let Ok(Some(log)) = log {
-                    *tail = OutputTail::default();
-                    tail.push(&start);
-                    tail.push(&log);
-                    session.update(cx, |s, cx| s.set_setup_output(ix, &tail.text, false, cx));
-                }
-            }
-        }
-    };
-    built.unwrap_or_else(|_| Err("The image build stopped.".into()))?;
-    if cancel.load(Ordering::Relaxed) {
-        return Err("stopped".into());
-    }
-    let started = cx
-        .update(|_, cx| sessions::hub(cx).update(cx, |hub, cx| hub.ensure_running(&spec, cx)))
-        .map_err(|_| "Wisp is closing.".to_string())?;
-    let exec = started
-        .await
-        .unwrap_or_else(|_| Err("The container didn't start.".into()))?;
-    tail.push("The container runs; setup continues in it.\n");
-    session.update(cx, |s, cx| s.set_setup_output(ix, &tail.text, false, cx));
-    Ok(exec)
 }

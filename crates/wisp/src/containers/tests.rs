@@ -73,8 +73,14 @@ fn mounts_the_session_folder_and_its_main_checkout() {
 #[::core::prelude::v1::test]
 fn starts_containers_idle_on_the_host_network() {
     let home = Path::new("/home/u");
-    let mounts = [Mount::rw(PathBuf::from("/w")), Mount::ro(PathBuf::from("/r"))];
-    let env = [("CLAUDE_CONFIG_DIR".to_string(), "/home/u/.claude".to_string())];
+    let mounts = [
+        Mount::rw(PathBuf::from("/w")),
+        Mount::ro(PathBuf::from("/r")),
+    ];
+    let env = [(
+        "CLAUDE_CONFIG_DIR".to_string(),
+        "/home/u/.claude".to_string(),
+    )];
     let args = run_args(&spec(), home, &mounts, &env);
     let joined = args.join(" ");
     assert!(joined.starts_with("run -d --name wisp-s1 --label dev.uxsoft.wisp.session=s1"));
@@ -97,7 +103,11 @@ fn starts_containers_idle_on_the_host_network() {
         runtime: ContainerRuntime::MicroVm,
         ..spec()
     };
-    assert!(run_args(&vm, home, &mounts, &env).join(" ").contains("--runtime krun"));
+    assert!(
+        run_args(&vm, home, &mounts, &env)
+            .join(" ")
+            .contains("--runtime krun")
+    );
 }
 
 #[::core::prelude::v1::test]

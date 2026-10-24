@@ -1967,9 +1967,7 @@ fn batched_events_end_as_events_handled_one_by_one(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn container_agents_wait_for_their_container_and_never_run_on_the_host(
-    cx: &mut TestAppContext,
-) {
+fn container_agents_wait_for_their_container_and_never_run_on_the_host(cx: &mut TestAppContext) {
     use crate::containers::{ContainerRuntime, ContainerSpec};
     let temp = tempfile::tempdir().unwrap();
     let _data = TestDataDir::new(temp.path().join("data"));
@@ -2016,7 +2014,8 @@ fn container_agents_wait_for_their_container_and_never_run_on_the_host(
             podman: "/usr/bin/podman".into(),
             container: spec.name(),
         };
-        crate::containers::sessions::hub(cx).update(cx, |hub, _| hub.mark_running(&spec, exec.clone()));
+        crate::containers::sessions::hub(cx)
+            .update(cx, |hub, _| hub.mark_running(&spec, exec.clone()));
         s.continue_after_container(&spawn, cx);
         assert!(!s.preparing_container());
         let requests = observed.lock().unwrap().requests.clone();
