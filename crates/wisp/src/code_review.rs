@@ -41,11 +41,6 @@ impl Reviewer {
                 .unwrap_or_else(|| harness.default_mode()),
         }
     }
-
-    /// Whether it would review with the ticket's own harness and model.
-    pub fn same_as(&self, setup: &AgentSetup) -> bool {
-        self.harness == setup.harness && setup.model.as_deref() == Some(self.model.as_str())
-    }
 }
 
 pub fn init(cx: &mut App) {
@@ -62,33 +57,4 @@ pub fn set(reviewer: Option<Reviewer>, window: &mut Window, cx: &mut App) {
     let value = CodeReviewPrefs { reviewer };
     crate::store::save_setting(FILE, &value, "the code review settings", window, cx);
     cx.set_global(value);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{AgentSetup, HarnessKind, Reviewer};
-
-    #[test]
-    fn reviewer_must_differ_in_harness_or_model() {
-        let reviewer = Reviewer {
-            harness: HarnessKind::Codex,
-            provider: "chatgpt".into(),
-            model: "gpt-5".into(),
-            effort: None,
-        };
-        let mut setup = AgentSetup {
-            agent: None,
-            harness: HarnessKind::Codex,
-            provider: "chatgpt".into(),
-            model: Some("gpt-5".into()),
-            effort: None,
-            mode: String::new(),
-        };
-        assert!(reviewer.same_as(&setup));
-        setup.model = Some("gpt-5-mini".into());
-        assert!(!reviewer.same_as(&setup));
-        setup.model = Some("gpt-5".into());
-        setup.harness = HarnessKind::CopilotCli;
-        assert!(!reviewer.same_as(&setup));
-    }
 }

@@ -1,6 +1,6 @@
-//! The Code Review stage: a reviewer session on another harness or model
-//! reviews the ticket's changes once, and its findings become a checklist in
-//! the ticket's chat for the user to send to the ticket's agent.
+//! The Code Review stage: a separate reviewer session reviews the ticket's
+//! changes once, and its findings become a checklist in the ticket's chat for
+//! the user to send to the ticket's agent.
 use super::*;
 use crate::{
     code_review,
@@ -33,18 +33,12 @@ impl Workspace {
             )
     }
 
-    /// Why a code review can't start for `ticket` now, if anything.
-    pub(in crate::workspace) fn review_block_reason(
-        &self,
-        ticket: &Ticket,
-        cx: &App,
-    ) -> Option<&'static str> {
+    /// Why a code review can't start now, if anything.
+    pub(in crate::workspace) fn review_block_reason(&self, cx: &App) -> Option<&'static str> {
         let Some(reviewer) = code_review::reviewer(cx) else {
             return Some("Choose a code review model in Settings → Harnesses");
         };
-        if reviewer.same_as(&ticket.setup) {
-            Some("The reviewer must use a different harness or model than the ticket")
-        } else if harnesses::binary(reviewer.harness).is_none()
+        if harnesses::binary(reviewer.harness).is_none()
             || !self.hub.read(cx).harness_usable(reviewer.harness)
         {
             Some("The code review harness can't run; check Settings → Harnesses")
@@ -75,7 +69,7 @@ impl Workspace {
         {
             return;
         }
-        if let Some(reason) = self.review_block_reason(&ticket, cx) {
+        if let Some(reason) = self.review_block_reason(cx) {
             window.push_notification(reason, cx);
             return;
         }

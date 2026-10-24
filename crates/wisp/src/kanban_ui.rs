@@ -518,7 +518,7 @@ impl Workspace {
                 if working {
                     Some("Wait for the ticket operation to finish")
                 } else {
-                    self.review_block_reason(ticket, cx)
+                    self.review_block_reason(cx)
                 }
             })
             .map(|reason| reason.map(str::to_owned));
