@@ -242,8 +242,21 @@ impl Workspace {
         let Some(cwd) = self.canvas_cwd(cx).or_else(dirs::home_dir) else {
             return;
         };
+        // A session whose agent runs in a container gets its shell there.
+        let owner = self
+            .active
+            .as_ref()
+            .filter(|_| self.canvas_board().is_none())
+            .filter(|session| self.session_container(session, cx).is_some())
+            .map(|session| session.read(cx).record.id.clone());
         let mut id = None;
-        self.update_canvas_tabs(cx, |tabs| id = Some(tabs.add_terminal(cwd.clone())));
+        self.update_canvas_tabs(cx, |tabs| {
+            let tab = tabs.add_terminal(cwd.clone());
+            if let Some(t) = tabs.tabs.iter_mut().find(|t| t.id == tab) {
+                t.owner = owner;
+            }
+            id = Some(tab);
+        });
         if let Some(id) = id {
             let view = self.terminal_view(&id, Some(&cwd), cx);
             window.focus(&view.focus_handle(cx), cx);
@@ -326,7 +339,24 @@ impl Workspace {
             .map(Path::to_path_buf)
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("/"));
-        let view = cx.new(|cx| TerminalView::new(&cwd, cx));
+        let owner = self
+            .settings
+            .canvas_tabs
+            .values()
+            .flat_map(|tabs| &tabs.tabs)
+            .find(|tab| tab.id == id)
+            .and_then(|tab| tab.owner.clone());
+        let container = owner
+            .and_then(|owner| self.sessions.iter().find(|s| s.read(cx).record.id == owner).cloned())
+            .and_then(|session| self.session_container(&session, cx));
+        let view = match container {
+            Some(spec) => {
+                let agent = spec.agent_name.clone();
+                let prepare = crate::containers::sessions::prepare(spec, cx);
+                cx.new(|cx| TerminalView::in_container(&cwd, &agent, prepare, cx))
+            }
+            None => cx.new(|cx| TerminalView::new(&cwd, cx)),
+        };
         let tab = id.to_string();
         let events = cx.subscribe(
             &view,
@@ -343,6 +373,24 @@ impl Workspace {
             },
         );
         view
+    }
+
+    /// The container `session` runs in, when its agent has one.
+    fn session_container(
+        &self,
+        session: &Entity<Session>,
+        cx: &App,
+    ) -> Option<crate::containers::ContainerSpec> {
+        let r = &session.read(cx).record;
+        if r.assistant_id.is_some() {
+            return None;
+        }
+        let agent = crate::agents::try_hub(cx)?
+            .read(cx)
+            .get(r.setup.agent.as_deref()?)?
+            .clone();
+        let settings = agent.config.as_ref().ok()?.container.clone()?;
+        crate::agents::container_spec(&agent, &settings, r.setup.harness, &r.id, &r.cwd).ok()
     }
 
     /// The explorer of Files tab `id`, showing `dir`.
@@ -838,6 +886,7 @@ impl Workspace {
                     _ => None,
                 };
                 let dirty = self.canvas_tab_dirty(&tab.id, cx);
+                let contained = tab.tool == CanvasTool::Terminal && tab.owner.is_some();
                 let label = h_flex()
                     .gap_1p5()
                     .child(tab.tool.icon().small())
@@ -847,6 +896,20 @@ impl Workspace {
                             .truncate()
                             .child(title.unwrap_or_else(|| tab.label())),
                     )
+                    .when(contained, |label| {
+                        label.child(
+                            div()
+                                .id(SharedString::from(format!("canvas-tab-container-{id}")))
+                                .text_color(theme.muted_foreground)
+                                .child(Icon::new(Lucide::Container).xsmall())
+                                .tooltip(|window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(
+                                        "Runs in the agent's container",
+                                    )
+                                    .build(window, cx)
+                                }),
+                        )
+                    })
                     .when(dirty, |label| {
                         label.child(
                             div()

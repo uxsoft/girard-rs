@@ -169,6 +169,22 @@ impl ContainerHub {
     }
 }
 
+/// Builds `spec`'s image when it is missing, then starts its container.
+pub fn prepare(spec: ContainerSpec, cx: &mut App) -> Task<Result<ContainerExec, String>> {
+    let built = super::images::hub(cx).update(cx, |hub, cx| {
+        hub.ensure_built(&spec.agent_id, &spec.dockerfile, spec.runtime, cx)
+    });
+    cx.spawn(async move |cx| {
+        built
+            .await
+            .unwrap_or_else(|_| Err("The image build stopped.".into()))?;
+        let started = cx.update(|cx| hub(cx).update(cx, |hub, cx| hub.ensure_running(&spec, cx)));
+        started
+            .await
+            .unwrap_or_else(|_| Err("The container didn't start.".into()))
+    })
+}
+
 /// Removes session `session_id`'s container, if it has one, when the
 /// session is deleted.
 #[cfg_attr(test, allow(dead_code))]
@@ -180,6 +196,20 @@ pub fn remove_container(session_id: &str) {
     runtime::rt().spawn_blocking(move || {
         let _ = podman_output(&podman, &["rm", "-f", "-t", "0", &name]);
     });
+}
+
+/// Starts `spec`'s container, blocking, when its image is built; for work
+/// off the UI thread, like a worktree's teardown.
+pub fn start_blocking(spec: &ContainerSpec) -> Result<ContainerExec> {
+    let podman = super::podman_path().context("Podman isn't installed.")?;
+    let image = spec.image();
+    if podman_output(&podman, &["image", "exists", &image]).is_err() {
+        anyhow::bail!(
+            "{}'s container image isn't built. Build it in Settings → Agents.",
+            spec.agent_name
+        );
+    }
+    start(&podman, spec)
 }
 
 /// Starts `spec`'s container unless it already runs its image.
