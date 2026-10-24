@@ -1,0 +1,403 @@
+//! The MCP server marketplace: ready-made setups from
+//! github.com/uxsoft/wisp-marketplace, kept as a shallow clone in the data
+//! folder. Each `mcp/<id>/` holds an `mcp.json`, an `icon.svg` and a README;
+//! adding one turns it into an ordinary [`crate::mcp`] server.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context as _, Result, ensure};
+use serde::Deserialize;
+
+use crate::git::git;
+use crate::mcp::{McpDraft, McpKind};
+use crate::store;
+
+pub const REPO_URL: &str = "https://github.com/uxsoft/wisp-marketplace.git";
+pub const PAGE_URL: &str = "https://github.com/uxsoft/wisp-marketplace";
+
+/// How long a sync counts as fresh, so reopening Settings doesn't fetch again.
+const FRESH: Duration = Duration::from_secs(10 * 60);
+
+/// A server in the marketplace. Unknown fields are ignored, so entries
+/// written for newer Wisp versions still load.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Entry {
+    /// The folder name; also the server's id once added.
+    #[serde(skip)]
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub homepage: String,
+    pub kind: McpKind,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub oauth: bool,
+    #[serde(default)]
+    pub oauth_client_name: Option<String>,
+    #[serde(default)]
+    pub inputs: Vec<Input>,
+    #[serde(default)]
+    pub secrets: Vec<Secret>,
+    /// The icon, rendered to a cached PNG.
+    #[serde(skip)]
+    pub icon: Option<PathBuf>,
+}
+
+/// A plain value asked for when adding a server, put in place of `{id}` in
+/// its arguments or URL.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Input {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub placeholder: String,
+}
+
+/// An env var (stdio) or header (HTTP) whose value goes in the keychain.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Secret {
+    pub name: String,
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+    /// Where to get the value.
+    #[serde(default)]
+    pub link: String,
+    /// Put before the value the user enters, such as `Bearer `.
+    #[serde(default)]
+    pub prefix: String,
+    /// Left out when the user leaves it empty.
+    #[serde(default)]
+    pub optional: bool,
+}
+
+impl Entry {
+    /// Whether adding it asks for anything.
+    pub fn needs_form(&self) -> bool {
+        !self.inputs.is_empty() || !self.secrets.is_empty()
+    }
+
+    /// `npx -y server` or the URL, for the card.
+    pub fn summary(&self) -> String {
+        match self.kind {
+            McpKind::Stdio => std::iter::once(self.command.as_str())
+                .chain(self.args.iter().map(String::as_str))
+                .collect::<Vec<_>>()
+                .join(" "),
+            McpKind::Http => self.url.clone(),
+        }
+    }
+}
+
+pub fn dir() -> PathBuf {
+    store::data_dir().join("marketplace")
+}
+
+fn icon_cache() -> PathBuf {
+    store::data_dir().join("marketplace-icons")
+}
+
+fn valid_id(id: &str) -> bool {
+    id.chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+static LAST_SYNC: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Brings the clone in `dir` up to date with the marketplace, unless it
+/// was synced in the last few minutes and isn't `force`d. Blocks on Git.
+pub fn sync(dir: &Path, force: bool) -> Result<()> {
+    let fresh = LAST_SYNC
+        .lock()
+        .unwrap()
+        .is_some_and(|at| at.elapsed() < FRESH);
+    if fresh && !force && dir.join(".git").exists() {
+        return Ok(());
+    }
+    sync_from(dir, REPO_URL)?;
+    *LAST_SYNC.lock().unwrap() = Some(Instant::now());
+    Ok(())
+}
+
+/// Clones `url` into `dir`, or fetches its latest commit and checks it out.
+fn sync_from(dir: &Path, url: &str) -> Result<()> {
+    if dir.join(".git").exists() {
+        git(dir, &["fetch", "--depth", "1", "origin", "HEAD"])?;
+        git(dir, &["reset", "--hard", "FETCH_HEAD"])?;
+        return Ok(());
+    }
+    let parent = dir
+        .parent()
+        .context("The marketplace folder has no parent")?;
+    std::fs::create_dir_all(parent).context("Creating the data folder")?;
+    // Cloned beside it and moved in, so a failed clone leaves nothing behind.
+    let temp = parent.join(format!(".marketplace-{}", uuid::Uuid::new_v4()));
+    let temp_arg = temp.to_string_lossy().into_owned();
+    if let Err(err) = git(
+        parent,
+        &["clone", "--depth", "1", "--quiet", url, &temp_arg],
+    ) {
+        let _ = std::fs::remove_dir_all(&temp);
+        return Err(err);
+    }
+    if dir.exists() {
+        std::fs::remove_dir_all(dir).context("Replacing the marketplace folder")?;
+    }
+    std::fs::rename(&temp, dir).context("Moving the marketplace into place")
+}
+
+/// The servers in the clone in `dir`, by name. Broken entries are left out.
+pub fn load(dir: &Path) -> Vec<Entry> {
+    let Ok(folders) = std::fs::read_dir(dir.join("mcp")) else {
+        return Vec::new();
+    };
+    let icons = icon_cache();
+    let mut entries: Vec<Entry> = folders
+        .flatten()
+        .filter(|f| f.path().is_dir())
+        .filter_map(|f| {
+            let id = f.file_name().to_string_lossy().into_owned();
+            load_entry(&f.path(), &id, &icons)
+                .inspect_err(|err| tracing::warn!("Marketplace server {id}: {err:#}"))
+                .ok()
+        })
+        .collect();
+    entries.sort_by_key(|e| e.name.to_lowercase());
+    entries
+}
+
+fn load_entry(folder: &Path, id: &str, icons: &Path) -> Result<Entry> {
+    ensure!(valid_id(id), "the folder name isn't a valid id");
+    let json = std::fs::read(folder.join("mcp.json")).context("Reading mcp.json")?;
+    let mut entry: Entry = serde_json::from_slice(&json).context("Reading mcp.json")?;
+    entry.id = id.to_string();
+    ensure!(!entry.name.trim().is_empty(), "it has no name");
+    match entry.kind {
+        McpKind::Stdio => ensure!(!entry.command.trim().is_empty(), "it has no command"),
+        McpKind::Http => ensure!(
+            entry.url.starts_with("https://") || entry.url.starts_with("http://"),
+            "it has no HTTP URL"
+        ),
+    }
+    entry.icon = std::fs::read(folder.join("icon.svg")).ok().and_then(|svg| {
+        crate::agents::icons::cache_icon(&svg, icons)
+            .inspect_err(|err| tracing::warn!("Marketplace icon of {id}: {err:#}"))
+            .ok()
+    });
+    Ok(entry)
+}
+
+/// The server to add from `entry`, given the values entered for its
+/// `inputs` and `secrets`, in order; or what's missing.
+pub fn draft(entry: &Entry, inputs: &[String], secrets: &[String]) -> Result<McpDraft, String> {
+    let mut filled = Vec::new();
+    for (input, value) in entry.inputs.iter().zip(inputs) {
+        let value = value.trim();
+        if value.is_empty() {
+            return Err(format!("Enter the {}.", input.label.to_lowercase()));
+        }
+        filled.push((format!("{{{}}}", input.id), value));
+    }
+    let fill = |text: &str| {
+        filled.iter().fold(text.to_string(), |text, (key, value)| {
+            text.replace(key, value)
+        })
+    };
+    let mut values = Vec::new();
+    for (secret, value) in entry.secrets.iter().zip(secrets) {
+        let value = value.trim();
+        if value.is_empty() {
+            if secret.optional {
+                continue;
+            }
+            return Err(format!("Enter the {}.", secret.label.to_lowercase()));
+        }
+        // Pasting the whole `Bearer …` value works too.
+        let prefixed = value
+            .get(..secret.prefix.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(&secret.prefix));
+        let value = if prefixed {
+            value.to_string()
+        } else {
+            format!("{}{value}", secret.prefix)
+        };
+        values.push((secret.name.clone(), Some(value)));
+    }
+    let oauth = entry.oauth && entry.kind == McpKind::Http;
+    Ok(McpDraft {
+        name: entry.name.clone(),
+        kind: entry.kind,
+        command: fill(&entry.command),
+        args: entry.args.iter().map(|arg| fill(arg)).collect(),
+        url: fill(&entry.url),
+        values,
+        oauth,
+        oauth_client_name: entry.oauth_client_name.clone().filter(|_| oauth),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(dir: &Path, file: &str, text: &str) {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    const ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="5" fill="#2EAD33"/></svg>"##;
+
+    fn sqlite() -> Entry {
+        serde_json::from_str(
+            r#"{
+                "name": "SQLite", "description": "Query a database.", "kind": "stdio",
+                "command": "uvx", "args": ["mcp-server-sqlite", "--db-path", "{db_path}"],
+                "inputs": [{"id": "db_path", "label": "Database file"}],
+                "secrets": [
+                    {"name": "Authorization", "label": "Token", "prefix": "Bearer "},
+                    {"name": "X-Extra", "label": "Extra key", "optional": true}
+                ],
+                "added_in_a_later_version": true
+            }"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn draft_fills_inputs_and_prefixes_secrets() {
+        let entry = sqlite();
+        let inputs = ["/data/app.db".to_string()];
+        let draft = draft(&entry, &inputs, &["abc".into(), String::new()]).unwrap();
+        assert_eq!(
+            draft.args,
+            ["mcp-server-sqlite", "--db-path", "/data/app.db"]
+        );
+        assert_eq!(
+            draft.values,
+            [("Authorization".to_string(), Some("Bearer abc".to_string()))],
+            "an empty optional secret is left out"
+        );
+        let pasted = super::draft(&entry, &inputs, &["bearer abc".into(), "x".into()]).unwrap();
+        assert_eq!(pasted.values[0].1.as_deref(), Some("bearer abc"));
+        assert_eq!(pasted.values[1].1.as_deref(), Some("x"));
+    }
+
+    #[test]
+    fn draft_asks_for_what_is_missing() {
+        let entry = sqlite();
+        assert_eq!(
+            draft(&entry, &[" ".into()], &["abc".into(), String::new()])
+                .err()
+                .unwrap(),
+            "Enter the database file."
+        );
+        assert_eq!(
+            draft(&entry, &["/a.db".into()], &[String::new(), String::new()])
+                .err()
+                .unwrap(),
+            "Enter the token."
+        );
+    }
+
+    #[test]
+    fn oauth_is_for_remote_servers_only() {
+        let mut entry = sqlite();
+        entry.oauth = true;
+        entry.oauth_client_name = Some("Claude Code".into());
+        let local = draft(&entry, &["/a.db".into()], &["t".into(), String::new()]).unwrap();
+        assert!(!local.oauth && local.oauth_client_name.is_none());
+        entry.kind = McpKind::Http;
+        let remote = draft(&entry, &["/a.db".into()], &["t".into(), String::new()]).unwrap();
+        assert!(remote.oauth);
+        assert_eq!(remote.oauth_client_name.as_deref(), Some("Claude Code"));
+    }
+
+    #[test]
+    fn load_skips_broken_entries_and_sorts_by_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().join("data"));
+        let root = temp.path().join("marketplace");
+        let entry = |name: &str| {
+            format!(
+                r#"{{"name":"{name}","description":"d","kind":"http","url":"https://x.test/mcp"}}"#
+            )
+        };
+        write(&root, "mcp/zeta/mcp.json", &entry("Zeta"));
+        write(&root, "mcp/zeta/icon.svg", ICON);
+        write(&root, "mcp/alpha/mcp.json", &entry("alpha"));
+        write(&root, "mcp/Bad_Id/mcp.json", &entry("Bad"));
+        write(&root, "mcp/broken/mcp.json", "{");
+        write(
+            &root,
+            "mcp/no-url/mcp.json",
+            r#"{"name":"No URL","description":"d","kind":"http"}"#,
+        );
+        let entries = load(&root);
+        let ids: Vec<_> = entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["alpha", "zeta"]);
+        assert!(entries[0].icon.is_none());
+        assert!(entries[1].icon.as_ref().is_some_and(|p| p.is_file()));
+    }
+
+    #[test]
+    fn sync_clones_then_follows_the_remote() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        git(&source, &["init", "--initial-branch=main"]).unwrap();
+        git(&source, &["config", "user.name", "Marketplace Test"]).unwrap();
+        git(&source, &["config", "user.email", "market@example.invalid"]).unwrap();
+        let commit = |file: &str, text: &str| {
+            write(&source, file, text);
+            git(&source, &["add", "--all"]).unwrap();
+            git(&source, &["commit", "-m", file]).unwrap();
+        };
+        commit("mcp/one/mcp.json", "1");
+        let url = format!("file://{}", source.display());
+        let clone = temp.path().join("data/marketplace");
+        sync_from(&clone, &url).unwrap();
+        assert!(clone.join("mcp/one/mcp.json").is_file());
+        commit("mcp/two/mcp.json", "2");
+        sync_from(&clone, &url).unwrap();
+        assert!(clone.join("mcp/two/mcp.json").is_file());
+        // A failed clone leaves no folder behind.
+        let missing = temp.path().join("elsewhere/marketplace");
+        assert!(sync_from(&missing, "file:///nonexistent/repo").is_err());
+        assert!(!missing.exists());
+        let leftovers = std::fs::read_dir(temp.path().join("elsewhere")).unwrap();
+        assert_eq!(leftovers.count(), 0);
+    }
+
+    /// Reads the real marketplace from GitHub, or from the repository in
+    /// `MARKETPLACE_URL` to check changes before they are pushed.
+    #[test]
+    #[ignore = "needs the network"]
+    fn the_published_marketplace_loads() {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().join("data"));
+        let clone = temp.path().join("marketplace");
+        let url = std::env::var("MARKETPLACE_URL").unwrap_or_else(|_| REPO_URL.into());
+        sync_from(&clone, &url).unwrap();
+        let folders = std::fs::read_dir(clone.join("mcp")).unwrap().count();
+        let entries = load(&clone);
+        assert_eq!(entries.len(), folders, "every server loads");
+        for entry in &entries {
+            assert!(entry.icon.is_some(), "{} has an icon", entry.id);
+        }
+    }
+}
