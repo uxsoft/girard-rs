@@ -1,5 +1,6 @@
 //! The dropdown that picks an agent preset (see [`crate::agents`]) for a
-//! session or ticket: the composer and the ticket form.
+//! session or ticket, or the code reviewer: the composer, the ticket form and
+//! Settings → Agents.
 
 use std::{path::PathBuf, rc::Rc};
 
@@ -37,6 +38,8 @@ pub struct AgentPicker {
     /// The session's harness when it can't change any more.
     harness_locked: Option<HarnessKind>,
     ghost: bool,
+    /// What the button and the first item say when no agent is picked.
+    none_label: &'static str,
     tooltip: Option<SharedString>,
     on_select: Option<OnSelect>,
 }
@@ -68,6 +71,7 @@ impl AgentPicker {
             choices,
             harness_locked: None,
             ghost: false,
+            none_label: "No agent",
             tooltip: None,
             on_select: None,
         }
@@ -76,6 +80,12 @@ impl AgentPicker {
     /// The composer's borderless style, instead of a secondary button.
     pub fn ghost(mut self) -> Self {
         self.ghost = true;
+        self
+    }
+
+    /// What to call no agent, instead of "No agent".
+    pub fn none_label(mut self, label: &'static str) -> Self {
+        self.none_label = label;
         self
     }
 
@@ -116,11 +126,12 @@ impl RenderOnce for AgentPicker {
             choices,
             harness_locked,
             ghost,
+            none_label,
             tooltip,
             on_select,
         } = self;
         let (label, icon): (SharedString, _) = match (&selected, current) {
-            (None, _) => ("No agent".into(), None),
+            (None, _) => (none_label.into(), None),
             (Some(_), None) => ("Missing agent".into(), None),
             (Some(_), Some((name, icon))) => (name.into(), icon),
         };
@@ -147,7 +158,7 @@ impl RenderOnce for AgentPicker {
                 menu = menu.check_side(Side::Right);
                 let on_none = on_select.clone();
                 menu = menu.item(
-                    PopupMenuItem::new("No agent")
+                    PopupMenuItem::new(none_label)
                         .checked(selected.is_none())
                         .on_click(move |_, window, cx| {
                             if let Some(f) = &on_none {
