@@ -112,15 +112,15 @@ impl TerminalView {
     }
 
     /// Starts a login shell in `cwd` inside the container `prepare` starts,
-    /// for a session whose agent has one; `agent` names it meanwhile.
+    /// for a session whose agent has a sandbox; `sandbox` names it meanwhile.
     pub fn in_container(
         cwd: &Path,
-        agent: &str,
+        sandbox: &str,
         prepare: Task<Result<agent_core::container::ContainerExec, String>>,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self::with_core(Err(String::new()), Task::ready(()), cx);
-        this.starting = Some(format!("Starting {agent}'s container…").into());
+        this.starting = Some(format!("Starting the “{sandbox}” sandbox…").into());
         let cwd = cwd.to_path_buf();
         this._events = cx.spawn(async move |this, cx| {
             let exec = prepare.await;

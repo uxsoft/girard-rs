@@ -878,7 +878,7 @@ fn code_review_moves_and_findings() {
             wisp_tools: None,
             mcp_servers: None,
             skills: None,
-            container: None,
+            sandbox: None,
         },
         None,
     )
@@ -1260,7 +1260,7 @@ fn card_picker_sets_the_ticket_agent() {
             wisp_tools: None,
             mcp_servers: None,
             skills: None,
-            container: None,
+            sandbox: None,
         },
         None,
     )

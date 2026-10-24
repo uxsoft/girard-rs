@@ -1,8 +1,9 @@
-//! Agents isolated in podman containers. An agent with a container has a
-//! Dockerfile that installs its harness CLI; Wisp builds it ahead of time
-//! ([`images`]) and runs each of the agent's sessions in a container of its
-//! own ([`sessions`]): the harness, the session's terminal and its ticket's
-//! worktree scripts. The container sees the session's folder and the
+//! Agents isolated in podman containers. An agent in a
+//! [sandbox](crate::sandboxes) runs from the sandbox's image, which its
+//! Dockerfile builds with the harness CLIs; Wisp builds it ahead of time
+//! ([`images`]) and runs each session in a container of its own
+//! ([`sessions`]): the harness, the session's terminal and its ticket's
+//! worktree scripts. Agents share a sandbox's image, never a container. The container sees the session's folder and the
 //! harness's config folder, not the rest of the home folder, and shares the
 //! host network so Wisp's local servers stay reachable.
 
@@ -18,7 +19,7 @@ use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-/// What isolates an agent.
+/// What isolates a sandbox's containers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContainerRuntime {
@@ -46,15 +47,10 @@ impl ContainerRuntime {
     }
 }
 
-/// An agent's container settings; its Dockerfile is a file beside them.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ContainerConfig {
-    #[serde(default)]
-    pub runtime: ContainerRuntime,
-}
-
-/// Labels Wisp's images and containers carry.
+/// Labels Wisp's images and containers carry. Containers carry the agent
+/// label; so did the images of older versions, built per agent.
 pub const AGENT_LABEL: &str = "dev.uxsoft.wisp.agent";
+pub const SANDBOX_LABEL: &str = "dev.uxsoft.wisp.sandbox";
 pub const HASH_LABEL: &str = "dev.uxsoft.wisp.hash";
 pub const SESSION_LABEL: &str = "dev.uxsoft.wisp.session";
 
@@ -88,17 +84,17 @@ pub fn dockerfile_hash(dockerfile: &str) -> String {
     digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
-/// The repository of agent `agent_id`'s images.
-pub fn image_repository(agent_id: &str) -> String {
-    format!("localhost/wisp-agent-{agent_id}")
+/// The repository of sandbox `sandbox_id`'s images.
+pub fn image_repository(sandbox_id: &str) -> String {
+    format!("localhost/wisp-sandbox-{sandbox_id}")
 }
 
-/// The image built from `dockerfile` for agent `agent_id`: named by its
+/// The image built from `dockerfile` for sandbox `sandbox_id`: named by its
 /// content, so editing the Dockerfile back finds the earlier build.
-pub fn image_tag(agent_id: &str, dockerfile: &str) -> String {
+pub fn image_tag(sandbox_id: &str, dockerfile: &str) -> String {
     format!(
         "{}:{}",
-        image_repository(agent_id),
+        image_repository(sandbox_id),
         dockerfile_hash(dockerfile)
     )
 }
@@ -179,8 +175,11 @@ pub fn harness_config_dir(
 /// Everything a session container needs to start.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContainerSpec {
+    /// The agent, whose home volume the container mounts.
     pub agent_id: String,
-    pub agent_name: String,
+    /// The sandbox, whose image the container runs.
+    pub sandbox_id: String,
+    pub sandbox_name: String,
     pub dockerfile: String,
     pub runtime: ContainerRuntime,
     pub harness: HarnessKind,
@@ -190,7 +189,7 @@ pub struct ContainerSpec {
 
 impl ContainerSpec {
     pub fn image(&self) -> String {
-        image_tag(&self.agent_id, &self.dockerfile)
+        image_tag(&self.sandbox_id, &self.dockerfile)
     }
 
     pub fn hash(&self) -> String {
@@ -208,7 +207,7 @@ pub fn container_name(session_id: &str) -> String {
 }
 
 /// The per-agent volume that is the container's home folder, so caches
-/// outlive a container.
+/// outlive a container. Agents sharing a sandbox don't share it.
 pub fn home_volume(agent_id: &str) -> String {
     format!("wisp-home-{agent_id}")
 }
@@ -257,6 +256,8 @@ pub fn run_args(
         &format!("{SESSION_LABEL}={}", spec.session_id),
         "--label",
         &format!("{AGENT_LABEL}={}", spec.agent_id),
+        "--label",
+        &format!("{SANDBOX_LABEL}={}", spec.sandbox_id),
         "--label",
         &format!("{HASH_LABEL}={}", spec.hash()),
         "--userns=keep-id",

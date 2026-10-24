@@ -1770,7 +1770,8 @@ fn container_agents_wait_for_their_container_and_never_run_on_the_host(cx: &mut 
     let record = SessionRecord::new(&project, AgentSetup::default());
     let spec = ContainerSpec {
         agent_id: "dev".into(),
-        agent_name: "Dev".into(),
+        sandbox_id: "node".into(),
+        sandbox_name: "Node".into(),
         dockerfile: "FROM alpine\n".into(),
         runtime: ContainerRuntime::Container,
         harness: record.setup.harness,

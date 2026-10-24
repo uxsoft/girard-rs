@@ -149,8 +149,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The container ticket `ticket`'s session runs in, when its agent has
-    /// one.
+    /// The container ticket `ticket`'s session runs in, when its agent has a
+    /// sandbox.
     fn ticket_container_spec(
         &self,
         ticket: &crate::kanban::Ticket,
@@ -158,14 +158,13 @@ impl Workspace {
     ) -> Option<Result<crate::containers::ContainerSpec, String>> {
         let id = ticket.setup.agent.as_deref()?;
         let agent = crate::agents::try_hub(cx)?.read(cx).get(id)?.clone();
-        let settings = agent.config.as_ref().ok()?.container.clone()?;
-        Some(crate::agents::container_spec(
+        crate::agents::container_spec(
             &agent,
-            &settings,
+            &crate::sandboxes::current(cx),
             ticket.setup.harness,
             &ticket.session_id,
             &ticket.worktree,
-        ))
+        )
     }
 
     fn worktree_setup_finished(
@@ -431,11 +430,11 @@ async fn prepare_container(
     use crate::containers::{images, sessions};
     use futures::FutureExt as _;
     let spec = spec?;
-    tail.push(&format!("Preparing {}'s container…\n", spec.agent_name));
+    tail.push(&format!("Preparing the “{}” sandbox…\n", spec.sandbox_name));
     session.update(cx, |s, cx| s.set_setup_output(ix, &tail.text, false, cx));
     let built = cx.update(|_, cx| {
         images::hub(cx).update(cx, |hub, cx| {
-            hub.ensure_built(&spec.agent_id, &spec.dockerfile, spec.runtime, cx)
+            hub.ensure_built(&spec.sandbox_id, &spec.dockerfile, spec.runtime, cx)
         })
     });
     let built = built.map_err(|_| "Wisp is closing.".to_string())?;
@@ -455,7 +454,7 @@ async fn prepare_container(
                 let log = cx.update(|_, cx| {
                     images::hub(cx)
                         .read(cx)
-                        .build_of(&spec.agent_id, &spec.dockerfile)
+                        .build_of(&spec.sandbox_id, &spec.dockerfile)
                         .map(|b| b.log.text.clone())
                 });
                 if let Ok(Some(log)) = log {

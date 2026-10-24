@@ -244,7 +244,7 @@ fn create_agent(config: &AssistantConfig, checkout: &Path, setup: &AgentSetup) -
         wisp_tools: None,
         mcp_servers: None,
         skills: config.skills.clone(),
-        container: None,
+        sandbox: None,
     };
     agents::create(agent, icon)
         .inspect_err(|err| tracing::warn!("Cannot create an agent for an assistant: {err:#}"))
