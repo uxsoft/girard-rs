@@ -641,3 +641,26 @@ mod tests {
         assert!(parse_images(b"not json").is_empty());
     }
 }
+
+/// Builds `dockerfile` for agent `agent_id` the way the hub does, for tests
+/// against a real podman.
+#[cfg(test)]
+pub(crate) async fn build_for_test(
+    podman: &Path,
+    agent_id: &str,
+    dockerfile: &str,
+) -> Result<String> {
+    let (tx, mut rx) = mpsc::unbounded();
+    let job = Job {
+        agent_id: agent_id.into(),
+        dockerfile: dockerfile.into(),
+        runtime: ContainerRuntime::Container,
+        no_cache: false,
+    };
+    build_image(podman, &job, tx).await?;
+    let mut log = String::new();
+    while let Ok(line) = rx.try_recv() {
+        log.push_str(&line);
+    }
+    Ok(log)
+}
