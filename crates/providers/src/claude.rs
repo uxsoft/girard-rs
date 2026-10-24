@@ -51,6 +51,15 @@ fn claude_credentials() -> Result<Value> {
     Ok(v["claudeAiOauth"].clone())
 }
 
+/// The Claude subscription's access token, for a Claude Code that can't
+/// read the sign-in itself: one in a container on macOS, where the sign-in
+/// is in the Keychain.
+pub fn subscription_access_token() -> Option<String> {
+    claude_credentials().ok()?["accessToken"]
+        .as_str()
+        .map(str::to_string)
+}
+
 /// Keeps a global Bedrock/Vertex/Foundry setup (env or settings.json) from
 /// masking the subscription sign-in.
 const FIRST_PARTY: &str = r#"{"env":{"CLAUDE_CODE_USE_BEDROCK":"0","CLAUDE_CODE_USE_VERTEX":"0","CLAUDE_CODE_USE_FOUNDRY":"0"}}"#;

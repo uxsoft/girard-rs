@@ -34,13 +34,59 @@ pub struct ContainerHub {
 struct GlobalContainers(Entity<ContainerHub>);
 impl Global for GlobalContainers {}
 
+/// How often idle containers are looked for; one idle at two looks in a
+/// row is removed.
+const IDLE_CHECK: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
 /// Creates the hub and removes containers left from an earlier run: their
-/// processes ended with it.
+/// processes ended with it. Containers left idle are removed later on.
 pub fn init(cx: &mut App) {
     let hub = hub(cx);
     let podman = hub.read(cx).podman.clone();
-    if let Some(podman) = podman {
+    if let Some(podman) = podman.clone() {
         runtime::rt().spawn_blocking(move || remove_all(&podman));
+    }
+    if let Some(podman) = podman {
+        let weak = hub.downgrade();
+        cx.spawn(async move |cx| {
+            let mut idle_before: Vec<String> = Vec::new();
+            loop {
+                cx.background_executor().timer(IDLE_CHECK).await;
+                let check = podman.clone();
+                let idle = runtime::on_tokio(async move {
+                    tokio::task::spawn_blocking(move || Ok(idle_containers(&check)))
+                        .await
+                        .map_err(anyhow::Error::from)?
+                })
+                .await
+                .unwrap_or_default();
+                let stale: Vec<String> = idle
+                    .iter()
+                    .filter(|name| idle_before.contains(name))
+                    .cloned()
+                    .collect();
+                idle_before = idle;
+                if stale.is_empty() {
+                    continue;
+                }
+                if weak
+                    .update(cx, |hub, _| {
+                        hub.running
+                            .retain(|_, started| !stale.contains(&started.exec.container));
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                let podman = podman.clone();
+                runtime::rt().spawn_blocking(move || {
+                    for name in stale {
+                        let _ = podman_output(&podman, &["rm", "-f", "-t", "0", &name]);
+                    }
+                });
+            }
+        })
+        .detach();
     }
     cx.on_app_quit(|cx| {
         let podman = cx
@@ -68,6 +114,34 @@ pub fn hub(cx: &mut App) -> Entity<ContainerHub> {
     });
     cx.set_global(GlobalContainers(hub.clone()));
     hub
+}
+
+/// Session containers running nothing but their idle `sleep`.
+fn idle_containers(podman: &Path) -> Vec<String> {
+    let filter = format!("label={SESSION_LABEL}");
+    let Ok(names) = podman_output(
+        podman,
+        &["ps", "--filter", &filter, "--format", "{{.Names}}"],
+    ) else {
+        return Vec::new();
+    };
+    names
+        .lines()
+        .filter(|name| !name.is_empty())
+        .filter(|name| {
+            podman_output(podman, &["top", name, "args"]).is_ok_and(|top| only_idle(&top))
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+/// Whether `podman top … args` lists only the container's init and sleep.
+fn only_idle(top: &str) -> bool {
+    top.lines()
+        .skip(1)
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .all(|line| line.starts_with("/run/podman-init") || line == "sleep infinity")
 }
 
 /// Removes every session container.
@@ -269,4 +343,18 @@ fn git_common_dir(cwd: &Path) -> Option<PathBuf> {
     .ok()?;
     let path = String::from_utf8_lossy(&out).trim().to_string();
     (!path.is_empty()).then(|| PathBuf::from(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn tells_idle_containers() {
+        let idle = "COMMAND\n/run/podman-init -- sleep infinity \nsleep infinity\n";
+        assert!(only_idle(idle));
+        let busy = format!("{idle}claude --output-format stream-json\n");
+        assert!(!only_idle(&busy));
+        assert!(!only_idle(&format!("{idle}bash -l\n")));
+    }
 }

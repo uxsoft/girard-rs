@@ -200,6 +200,16 @@ impl Workspace {
             r.setup.model.as_deref(),
             container.is_some(),
         )?;
+        // A container can't read the Keychain, where macOS keeps Claude
+        // Code's sign-in.
+        if cfg!(target_os = "macos")
+            && container.is_some()
+            && r.setup.harness == agent_core::HarnessKind::ClaudeCode
+            && matches!(ctx.binding, agent_core::Binding::Native)
+            && let Some(token) = providers::subscription_access_token()
+        {
+            ctx.env.push(("CLAUDE_CODE_OAUTH_TOKEN".into(), token));
+        }
         ctx.container = container;
         if let Some(id) = &r.assistant_id {
             let assistant = self

@@ -271,6 +271,12 @@ impl ClaudeProcess {
             cmd.env("MCP_TOOL_TIMEOUT", ms.to_string());
         }
 
+        // A container gets the settings' environment as its own too: it
+        // starts from the image's, and a sign-in token has to be there
+        // before the settings are read.
+        if opts.container.is_some() {
+            cmd.envs(&opts.settings_env);
+        }
         let (mut cmd, guard) = match &opts.container {
             Some(container) => {
                 let (cmd, guard) = container.wrap(cmd, false);

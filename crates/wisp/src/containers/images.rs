@@ -619,29 +619,6 @@ pub(crate) async fn run_logged(
     Ok(status.context("Waiting for podman")?.code())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[::core::prelude::v1::test]
-    fn parses_podman_image_lists() {
-        let json = br#"[
-            {"Id": "a", "Names": ["localhost/wisp-agent-dev:0123456789abcdef"], "Created": 1700000000, "Size": 12345},
-            {"Id": "b", "Created": 1, "Size": 2}
-        ]"#;
-        let images = parse_images(json);
-        assert_eq!(
-            images.get("localhost/wisp-agent-dev:0123456789abcdef"),
-            Some(&ImageInfo {
-                created: 1_700_000_000,
-                size: 12345
-            })
-        );
-        assert_eq!(images.len(), 1);
-        assert!(parse_images(b"not json").is_empty());
-    }
-}
-
 /// Builds `dockerfile` for agent `agent_id` the way the hub does, for tests
 /// against a real podman.
 #[cfg(test)]
@@ -663,4 +640,27 @@ pub(crate) async fn build_for_test(
         log.push_str(&line);
     }
     Ok(log)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn parses_podman_image_lists() {
+        let json = br#"[
+            {"Id": "a", "Names": ["localhost/wisp-agent-dev:0123456789abcdef"], "Created": 1700000000, "Size": 12345},
+            {"Id": "b", "Created": 1, "Size": 2}
+        ]"#;
+        let images = parse_images(json);
+        assert_eq!(
+            images.get("localhost/wisp-agent-dev:0123456789abcdef"),
+            Some(&ImageInfo {
+                created: 1_700_000_000,
+                size: 12345
+            })
+        );
+        assert_eq!(images.len(), 1);
+        assert!(parse_images(b"not json").is_empty());
+    }
 }
