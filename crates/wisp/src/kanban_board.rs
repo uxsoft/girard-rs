@@ -906,23 +906,30 @@ Its agent pushes to it, and Merging squash-merges it once its checks pass.",
             })
     }
 
-    /// The sync button, whose dot tells the GitHub issue sync's health, and
-    /// its popover to turn the sync on or off.
+    /// The sync button, whose dot, centered in the icon's circle, tells the
+    /// GitHub issue sync's health, and its popover to turn the sync on or off.
     fn render_sync(&mut self, cx: &mut Context<Self>) -> Popover {
         let theme = cx.theme();
         let sync = self.model.sync.clone();
         let dot = sync.on.then(|| {
-            div()
-                .absolute()
-                .top(px(3.))
-                .right(px(3.))
+            let dot = div()
+                .id("board-sync-dot")
                 .size(px(6.))
                 .rounded_full()
                 .bg(if sync.failed {
                     theme.danger
                 } else {
                     theme.success
-                })
+                });
+            #[cfg(test)]
+            let dot = dot.test_support();
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(dot)
         });
         let workspace = self.workspace.clone();
         let project = self.model.project.clone();
@@ -1497,6 +1504,41 @@ mod tests {
             cx.update(|window, cx| {
                 window.render_frame(cx);
                 assert_eq!(board.read(cx).scroll.max_offset().x, px(0.));
+            });
+        }
+    }
+
+    mod header {
+        use super::super::Board;
+        use super::model;
+        use crate::kanban::Stage;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AppContext as _, WeakEntity, px, size};
+
+        /// The status dot sits in the middle of the sync icon's circle.
+        #[gpui_kit::test]
+        fn sync_dot_is_centered_in_its_button(cx: &mut gpui_kit::TestAppContext) {
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                crate::design::init(cx);
+            });
+            let (mut model, _) = model(Stage::Todo);
+            model.sync.on = true;
+            let (_, cx) = cx.add_window_view(|window, cx| {
+                let view = cx.new(|cx| Board::new(model, WeakEntity::new_invalid(), cx));
+                gpui_kit::base::Root::new(view, window, cx)
+            });
+            cx.simulate_resize(size(px(1200.), px(500.)));
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                let button = window.find("board-sync").bounds().center();
+                let dot = window.find("board-sync-dot").bounds();
+                assert_eq!(dot.size, size(px(6.), px(6.)));
+                let dot = dot.center();
+                assert!(
+                    (button.x - dot.x).abs() <= px(0.5) && (button.y - dot.y).abs() <= px(0.5),
+                    "dot {dot:?} vs button {button:?}"
+                );
             });
         }
     }
