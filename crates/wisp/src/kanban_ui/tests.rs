@@ -899,6 +899,7 @@ fn code_review_moves_and_findings() {
             );
             // Skipping the review is always possible.
             assert_eq!(reason(w, Stage::Merge, cx), None);
+            // A reviewer may use the ticket's own harness and model.
             cx.set_global(CodeReviewPrefs {
                 reviewer: Some(Reviewer {
                     harness: HarnessKind::Codex,
@@ -907,9 +908,9 @@ fn code_review_moves_and_findings() {
                     effort: None,
                 }),
             });
-            assert_eq!(
+            assert_ne!(
                 reason(w, Stage::CodeReview, cx).as_deref(),
-                Some("The reviewer must use a different harness or model than the ticket")
+                Some("Choose a code review model in Settings → Harnesses")
             );
 
             // The reviewer stays out of the project's session list.
