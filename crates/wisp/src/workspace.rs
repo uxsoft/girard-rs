@@ -603,6 +603,14 @@ impl Workspace {
                     SessionEvent::WorktreeSetup(action) => {
                         this.setup_action(session, *action, window, cx)
                     }
+                    SessionEvent::ContainerReady => match this.spawn_context(session, cx) {
+                        Ok(ctx) => {
+                            this.mark_assistant_busy(session, true, cx);
+                            session.update(cx, |s, cx| s.continue_after_container(&ctx, cx));
+                            this.mark_assistant_busy(session, session.read(cx).is_busy(), cx);
+                        }
+                        Err(err) => window.push_notification(err, cx),
+                    },
                     SessionEvent::SendQueued => match this.spawn_context(session, cx) {
                         Ok(ctx) => {
                             this.mark_assistant_busy(session, true, cx);

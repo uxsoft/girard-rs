@@ -46,7 +46,7 @@ fn subtitle(row: &SetupRow) -> String {
 }
 
 /// The last `lines` lines of `text`, and how many came before them.
-fn tail(text: &str, lines: usize) -> (&str, usize) {
+pub(super) fn tail(text: &str, lines: usize) -> (&str, usize) {
     let text = text.trim_end();
     let total = text.lines().count();
     if total <= lines {

@@ -612,13 +612,17 @@ impl ProviderHub {
     }
 
     /// How to launch `harness` with `provider`'s `model`, or why it can't be.
+    /// How to launch `harness` against `provider`; `containerized` when it
+    /// runs in an agent's container rather than on the host.
     pub fn spawn_context(
         &self,
         harness: HarnessKind,
         provider: &str,
         model: Option<&str>,
+        containerized: bool,
     ) -> Result<SpawnContext, String> {
-        if harnesses::binary(harness).is_none() {
+        // A container's image has its own CLI.
+        if !containerized && harnesses::binary(harness).is_none() {
             return Err(format!(
                 "{} isn't installed. {}",
                 harness.label(),
@@ -663,6 +667,7 @@ impl ProviderHub {
             env,
             mcp_servers: Vec::new(),
             mcp_skipped: Vec::new(),
+            container: None,
             agent_context: None,
         })
     }

@@ -169,6 +169,29 @@ pub enum ChatItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         finished_at: Option<DateTime<Utc>>,
     },
+    /// Building the image and starting the container a session's agent
+    /// runs in, before its first message goes out.
+    ContainerPrep {
+        status: SetupStatus,
+        /// The agent's name.
+        agent: String,
+        phase: ContainerPhase,
+        /// The build's output tail.
+        output: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        started_at: DateTime<Utc>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        finished_at: Option<DateTime<Utc>>,
+    },
+}
+
+/// What preparing a session's container is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContainerPhase {
+    Building,
+    Starting,
 }
 
 /// Where a ticket worktree's setup is.
@@ -884,6 +907,9 @@ pub fn flush_session_saves() {
 /// Deletes the session's file after any saves of it queued before, so a
 /// late save can't bring it back.
 pub fn delete_session(id: &str) -> Result<()> {
+    // Its container, if its agent had one, goes with it.
+    #[cfg(not(test))]
+    crate::containers::sessions::remove_container(id);
     let (done, finished) = std::sync::mpsc::channel();
     session_writer().send(WriteOp::Delete(session_path(id), done));
     finished
