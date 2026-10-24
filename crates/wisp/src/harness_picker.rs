@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use agent_core::HarnessKind;
 use gpui_kit::component::{
-    Disableable as _, Side, Sizable as _,
+    Side, Sizable as _,
     button::ButtonVariants as _,
     menu::{DropdownMenu as _, PopupMenuItem},
 };
@@ -24,8 +24,6 @@ pub struct HarnessPicker {
     selected: Option<HarnessKind>,
     /// Each harness, its menu title and whether it can be picked.
     choices: Vec<(HarnessKind, String, bool)>,
-    ghost: bool,
-    disabled: bool,
     tooltip: Option<SharedString>,
     on_select: Option<OnSelect>,
 }
@@ -44,22 +42,9 @@ impl HarnessPicker {
             id: id.into(),
             selected,
             choices,
-            ghost: false,
-            disabled: false,
             tooltip: None,
             on_select: None,
         }
-    }
-
-    /// The composer's borderless style, instead of a secondary button.
-    pub fn ghost(mut self) -> Self {
-        self.ghost = true;
-        self
-    }
-
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
     }
 
     pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
@@ -79,19 +64,16 @@ impl RenderOnce for HarnessPicker {
             id,
             selected,
             choices,
-            ghost,
-            disabled,
             tooltip,
             on_select,
         } = self;
         let label: SharedString = selected.map_or("Agent", HarnessKind::label).into();
         crate::design::button(id)
             .small()
-            .map(|b| if ghost { b.ghost() } else { b.secondary() })
+            .secondary()
             .when_some(selected, |b, kind| b.icon(harness_icon(kind)))
             .label(label)
             .dropdown_caret(true)
-            .disabled(disabled)
             .when_some(tooltip, |b, tooltip| b.tooltip(tooltip))
             .dropdown_menu(move |mut menu, _, _| {
                 // Keep the logos; the check goes on the right.
@@ -116,7 +98,7 @@ impl RenderOnce for HarnessPicker {
 }
 
 /// The harness's name, and why it can't be picked if it can't.
-fn title(kind: HarnessKind, installed: bool, usable: bool) -> String {
+pub(crate) fn title(kind: HarnessKind, installed: bool, usable: bool) -> String {
     match (installed, usable) {
         (false, _) => format!("{} (not installed)", kind.label()),
         (true, false) => format!("{} (no provider)", kind.label()),

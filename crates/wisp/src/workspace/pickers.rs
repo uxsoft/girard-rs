@@ -1,8 +1,9 @@
 use super::*;
-use crate::{agent_picker::AgentPicker, harness_picker::HarnessPicker, model_picker::ModelPicker};
+use crate::agent_picker::{AgentPicker, CustomPick};
 
 impl Workspace {
-    /// Ghost buttons picking the active session's harness, model and mode.
+    /// Ghost buttons picking the active session's agent (or harness and
+    /// model), effort and mode.
     pub(super) fn render_pickers(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(session) = &self.active else {
             return Vec::new();
@@ -21,70 +22,46 @@ impl Workspace {
                 .unwrap_or_else(|| id.to_string());
             format!("Set by agent “{name}”").into()
         });
-        let agent_button = agent_hub
-            .filter(|_| Self::takes_agent(session.read(cx)))
-            .map(|hub| {
-                let this = cx.entity().downgrade();
-                AgentPicker::new("agent-picker", record.setup.agent.clone(), hub.read(cx))
-                    .ghost()
-                    .harness_locked(started.then_some(harness))
-                    .tooltip(if started {
-                        "Agent preset · changing it restarts the agent after the current turn"
-                    } else {
-                        "Agent preset"
-                    })
-                    .on_select(move |id, _, cx| {
-                        this.update(cx, |this, cx| this.apply_agent(id, cx)).ok();
-                    })
-            });
+        let this = cx.entity().downgrade();
+        let agent_button = AgentPicker::new(
+            "agent-picker",
+            record.setup.agent.clone(),
+            agent_hub.as_ref(),
+            cx,
+        )
+        .custom(self.hub.clone(), CustomPick::of(&record.setup))
+        .when(
+            !Self::takes_agent(session.read(cx)),
+            AgentPicker::without_agents,
+        )
+        .ghost()
+        .harness_locked(started.then_some(harness))
+        .when(record.setup.agent.is_some(), |p| {
+            p.tooltip(if started {
+                "Agent preset · changing it restarts the agent after the current turn"
+            } else {
+                "Agent preset"
+            })
+        })
+        .on_select({
+            let this = this.clone();
+            move |id, _, cx| {
+                this.update(cx, |this, cx| this.apply_agent(id, cx)).ok();
+            }
+        })
+        .on_custom({
+            let this = this.clone();
+            move |pick, _, cx| {
+                this.update(cx, |this, cx| this.apply_custom(pick, cx)).ok();
+            }
+        });
         let hub = self.hub.read(cx);
-        let models = hub.models_for(harness);
         let modes = harnesses::get(harness).modes();
         let mode_label = modes
             .iter()
             .find(|m| m.id == mode)
             .map(|m| m.label.clone())
             .unwrap_or_else(|| mode.clone());
-        let this = cx.entity().downgrade();
-
-        let harness_button = HarnessPicker::new("harness-picker", Some(harness), hub)
-            .ghost()
-            .disabled(started || agent_lock.is_some())
-            .tooltip(if let Some(lock) = agent_lock.clone() {
-                lock
-            } else if started {
-                "The harness can't change once the session started".into()
-            } else {
-                "Harness".into()
-            })
-            .on_select({
-                let this = this.clone();
-                move |kind, _, cx| {
-                    this.update(cx, |this, cx| this.apply_harness(kind, cx))
-                        .ok();
-                }
-            });
-
-        let model_button = ModelPicker::new(
-            "model-picker",
-            models,
-            &record.setup.provider,
-            record.setup.model.as_deref(),
-        )
-        .ghost()
-        .max_w(px(200.))
-        .disabled(agent_lock.is_some())
-        .tooltip(agent_lock.clone().unwrap_or("Model".into()))
-        .on_select({
-            let this = this.clone();
-            move |c, _, cx| {
-                let key = ModelKey {
-                    provider: c.provider_id.clone().into(),
-                    model: c.model.id.clone().into(),
-                };
-                this.update(cx, |this, cx| this.apply_model(key, cx)).ok();
-            }
-        });
 
         let mode_button = crate::design::button("mode-picker")
             .disabled(record.ticket == Some(crate::session::TicketPhase::Planning))
@@ -111,14 +88,7 @@ impl Workspace {
                 menu
             });
 
-        let mut pickers: Vec<AnyElement> = agent_button
-            .into_iter()
-            .map(IntoElement::into_any_element)
-            .collect();
-        pickers.extend([
-            harness_button.into_any_element(),
-            model_button.into_any_element(),
-        ]);
+        let mut pickers = vec![agent_button.into_any_element()];
         if let Some(caps) = hub
             .effort_capabilities(
                 harness,
