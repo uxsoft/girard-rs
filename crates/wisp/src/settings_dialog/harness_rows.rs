@@ -219,8 +219,7 @@ impl SettingsDialog {
             .pt_4()
             .child(div().text_sm().font_medium().child("Code review"))
             .child(div().text_sm().text_color(theme.muted_foreground).child(
-                "Reviews a ticket's changes when it moves to Code Review. \
-                 It must use a different harness or model than the ticket.",
+                "Reviews a ticket's changes when it moves to Code Review.",
             ))
             .child(h_flex().gap_2().flex_wrap().children(pickers))
             .into_any_element()

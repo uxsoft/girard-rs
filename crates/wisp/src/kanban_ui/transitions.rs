@@ -419,7 +419,7 @@ impl Workspace {
                     "This ticket has already been reviewed"
                 }
                 (Stage::InProgress, Stage::CodeReview) => {
-                    return self.review_block_reason(ticket, cx).map(Into::into);
+                    return self.review_block_reason(cx).map(Into::into);
                 }
                 (Stage::InProgress | Stage::CodeReview, _) if session.is_none() => {
                     "Prepare the ticket session before merging"
