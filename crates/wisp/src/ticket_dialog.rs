@@ -1,9 +1,11 @@
 use crate::{
-    agent_picker::AgentPicker, harness_picker::HarnessPicker, harnesses, kanban::Ticket,
-    model_picker::ModelPicker, movable_dialog::MovableDialogExt as _, provider_hub::ProviderHub,
+    agent_picker::{self, AgentPicker, CustomPick},
+    harnesses,
+    kanban::Ticket,
+    movable_dialog::MovableDialogExt as _,
+    provider_hub::ProviderHub,
     store::AgentSetup,
 };
-use agent_core::HarnessKind;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _,
     button::{ButtonVariant, ButtonVariants as _},
@@ -123,15 +125,9 @@ impl TicketDialog {
         cx.notify();
     }
 
-    fn select_harness(&mut self, kind: HarnessKind, cx: &mut Context<Self>) {
-        self.ticket.setup.harness = kind;
-        self.ticket.setup.mode = harnesses::get(kind).default_mode();
-        if let Some(c) = self.hub.read(cx).default_choice(kind, None, None) {
-            self.ticket.setup.provider = c.provider_id;
-            self.ticket.setup.model = Some(c.model.id);
-        } else {
-            self.ticket.setup.model = None;
-        }
+    /// Picks a harness and model without an agent.
+    fn select_custom(&mut self, pick: &CustomPick, cx: &mut Context<Self>) {
+        agent_picker::apply_custom(&mut self.ticket.setup, pick);
         self.normalize_effort(cx);
         cx.notify();
     }
@@ -207,7 +203,6 @@ impl Render for TicketDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let weak = cx.entity().downgrade();
         let harness = self.ticket.setup.harness;
-        let models = self.hub.read(cx).models_for(harness);
         let modes = harnesses::get(harness)
             .modes()
             .into_iter()
@@ -224,51 +219,29 @@ impl Render for TicketDialog {
                 .unwrap_or_else(|| id.to_string());
             format!("Set by agent “{name}”").into()
         });
-        let agent_picker = crate::agents::try_hub(cx).map(|agents| {
-            AgentPicker::new(
-                "ticket-agent",
-                self.ticket.setup.agent.clone(),
-                agents.read(cx),
-            )
-            .tooltip("Agent preset")
-            .on_select({
-                let weak = weak.clone();
-                move |id, _, cx| {
-                    weak.update(cx, |this, cx| this.select_agent(id, cx)).ok();
-                }
-            })
-        });
-        let model_picker = ModelPicker::new(
-            "ticket-model",
-            models,
-            &self.ticket.setup.provider,
-            self.ticket.setup.model.as_deref(),
+        let agent_picker = AgentPicker::new(
+            "ticket-agent",
+            self.ticket.setup.agent.clone(),
+            crate::agents::try_hub(cx).as_ref(),
+            cx,
         )
-        .placeholder("Choose model")
-        .disabled(agent_lock.is_some())
-        .when_some(agent_lock.clone(), |p, lock| p.tooltip(lock))
+        .custom(self.hub.clone(), CustomPick::of(&self.ticket.setup))
+        .when(self.ticket.setup.agent.is_some(), |p| {
+            p.tooltip("Agent preset")
+        })
         .on_select({
             let weak = weak.clone();
-            move |choice, _, cx| {
-                weak.update(cx, |this, cx| {
-                    this.ticket.setup.provider = choice.provider_id.clone();
-                    this.ticket.setup.model = Some(choice.model.id.clone());
-                    this.normalize_effort(cx);
-                    cx.notify();
-                })
-                .ok();
+            move |id, _, cx| {
+                weak.update(cx, |this, cx| this.select_agent(id, cx)).ok();
+            }
+        })
+        .on_custom({
+            let weak = weak.clone();
+            move |pick, _, cx| {
+                weak.update(cx, |this, cx| this.select_custom(pick, cx))
+                    .ok();
             }
         });
-        let harness_picker = HarnessPicker::new("ticket-harness", Some(harness), self.hub.read(cx))
-            .disabled(agent_lock.is_some())
-            .when_some(agent_lock.clone(), |p, lock| p.tooltip(lock))
-            .on_select({
-                let weak = weak.clone();
-                move |kind, _, cx| {
-                    weak.update(cx, |this, cx| this.select_harness(kind, cx))
-                        .ok();
-                }
-            });
         let effort = self
             .hub
             .read(cx)
@@ -344,9 +317,7 @@ impl Render for TicketDialog {
             // The prompt spans the dialog, so it widens as the dialog is resized.
             .child(v_flex().gap_1().child(field_label("Prompt")).child(Textarea::new(&self.prompt).w_full()))
             .child(h_flex().gap_2().flex_wrap()
-                .children(agent_picker)
-                .child(harness_picker)
-                .child(model_picker)
+                .child(agent_picker)
                 .children(effort)
                 .child(crate::design::button("ticket-mode").secondary().small().label(format!("Execution: {mode_label}")).dropdown_caret(true).dropdown_menu(move |mut menu,_,_| {
                     for mode in &modes { let weak=weak.clone(); let id=mode.id.clone(); menu=menu.item(PopupMenuItem::new(mode.label.clone()).checked(mode.id == selected_mode).on_click(move |_,_,cx|{ weak.update(cx,|this,cx|{this.ticket.setup.mode=id.clone();cx.notify();}).ok(); })); } menu
@@ -552,7 +523,14 @@ mod tests {
             view.update(cx, |dialog, _| dialog.ticket.setup.mode = "auto".into());
             assert!(!view.read(cx).has_unsaved_changes(cx));
             view.update(cx, |dialog, cx| {
-                dialog.select_harness(HarnessKind::ClaudeCode, cx)
+                dialog.select_custom(
+                    &crate::agent_picker::CustomPick {
+                        harness: HarnessKind::ClaudeCode,
+                        provider: "claude".into(),
+                        model: Some("opus".into()),
+                    },
+                    cx,
+                )
             });
             assert!(view.read(cx).has_unsaved_changes(cx));
         });

@@ -1,8 +1,21 @@
 use super::*;
 use crate::{
+    agent_picker::{self, CustomPick},
     kanban::{self, MergeStep, ReviewStatus, Stage, Ticket},
     ticket_dialog::{Saved, TicketDialog},
 };
+
+/// Whether the card's picker may change the ticket's agent: like the ticket
+/// form, only in To Do, and not while an operation runs.
+fn ticket_agent_editable(ticket: &Ticket, working: bool) -> bool {
+    ticket.stage == Stage::Todo && !ticket.remote && !ticket.deletion_pending && !working
+}
+
+/// What a ticket card's picker chose.
+pub(in crate::workspace) enum AgentChoice {
+    Agent(Option<String>),
+    Custom(CustomPick),
+}
 
 /// Transient presentation state, shared by board cards and ticket conversations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,7 +214,7 @@ impl ActivityPresentation {
 #[path = "kanban_board.rs"]
 mod board;
 pub(super) use board::Board;
-use board::{BoardModel, CardAction, CardPresentation, DragTicket};
+use board::{BoardModel, CardAction, CardAgent, CardPresentation, DragTicket};
 
 /// What the header's sync button shows about the GitHub issue sync.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -367,6 +380,26 @@ impl Workspace {
         ActivityPresentation { activity, tooltip }
     }
 
+    /// The card's agent picker: changeable while the ticket waits in To Do.
+    fn card_agent(&self, ticket: &Ticket, working: bool, cx: &App) -> CardAgent {
+        let custom = CustomPick::of(&ticket.setup);
+        let agents = crate::agents::try_hub(cx);
+        let (label, icon) = agent_picker::label_for(
+            ticket.setup.agent.as_deref(),
+            agents.as_ref().map(|hub| hub.read(cx)),
+            Some((&custom, self.hub.read(cx))),
+            "No agent",
+        );
+        CardAgent {
+            agent: ticket.setup.agent.clone(),
+            custom,
+            label,
+            icon,
+            editable: self.workflow.workflow_error.is_none()
+                && ticket_agent_editable(ticket, working),
+        }
+    }
+
     pub(super) fn render_board(&mut self, project_id: &str, cx: &mut Context<Self>) -> AnyElement {
         let Some(project) = self.project(project_id).cloned() else {
             return div().into_any_element();
@@ -475,6 +508,7 @@ impl Workspace {
                         flagged: ticket.flagged,
                         usage: None,
                         pull_request: None,
+                        agent: None,
                     }),
                 );
                 continue;
@@ -583,21 +617,7 @@ impl Workspace {
                 Arc::new(CardPresentation {
                     id: ticket.id.clone(),
                     title: ticket.title.clone(),
-                    metadata: [
-                        issue_sync::issue_prefix(ticket),
-                        Some(ticket.setup.harness.label().to_string()),
-                        Some(
-                            ticket
-                                .setup
-                                .model
-                                .clone()
-                                .unwrap_or_else(|| "Choose model".into()),
-                        ),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(" · "),
+                    metadata: issue_sync::issue_prefix(ticket).unwrap_or_default(),
                     stage: ticket.stage,
                     state,
                     activity,
@@ -622,6 +642,7 @@ impl Workspace {
                         .pull_request
                         .as_ref()
                         .map(|pr| (pr.number, pr.url.clone())),
+                    agent: Some(self.card_agent(ticket, working, cx)),
                 }),
             );
         }
