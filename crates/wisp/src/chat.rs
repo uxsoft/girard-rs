@@ -1061,11 +1061,11 @@ mod merge_preview;
 
 mod gallery;
 pub use gallery::open_image;
+mod container_prep;
 mod plan;
 mod ticket_summary;
 mod tool;
 mod worktree_setup;
-mod container_prep;
 use tool::ToolRow;
 
 mod merge;

@@ -347,7 +347,12 @@ impl Workspace {
             .find(|tab| tab.id == id)
             .and_then(|tab| tab.owner.clone());
         let container = owner
-            .and_then(|owner| self.sessions.iter().find(|s| s.read(cx).record.id == owner).cloned())
+            .and_then(|owner| {
+                self.sessions
+                    .iter()
+                    .find(|s| s.read(cx).record.id == owner)
+                    .cloned()
+            })
             .and_then(|session| self.session_container(&session, cx));
         let view = match container {
             Some(spec) => {

@@ -42,15 +42,20 @@ pub(super) fn render(
     let brand = design::brand(cx);
     let muted = theme.muted_foreground;
     let (icon, title) = match (status, row.phase) {
-        (SetupStatus::Running, ContainerPhase::Building) => {
-            (None, format!("Building the container image for {}", row.agent))
-        }
+        (SetupStatus::Running, ContainerPhase::Building) => (
+            None,
+            format!("Building the container image for {}", row.agent),
+        ),
         (SetupStatus::Running, ContainerPhase::Starting) => {
             (None, format!("Starting {}'s container", row.agent))
         }
         (SetupStatus::Done, _) => (
             Some(Icon::new(IconName::CircleCheck).text_color(theme.success)),
             format!("{}'s container is running", row.agent),
+        ),
+        (_, ContainerPhase::Building) => (
+            Some(Icon::new(Lucide::CircleX).text_color(theme.danger)),
+            format!("Couldn't build {}'s container image", row.agent),
         ),
         _ => (
             Some(Icon::new(Lucide::CircleX).text_color(theme.danger)),

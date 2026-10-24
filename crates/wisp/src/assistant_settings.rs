@@ -16,8 +16,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::{
-    code_editor::{self, CodeEditor, CodeEditorEvent},
     assistants::{self, AssistantConfig, AssistantHub},
+    code_editor::{self, CodeEditor, CodeEditorEvent},
     harness_picker::HarnessPicker,
     mcp::{McpHub, McpServerConfig},
     mcp_settings::McpSettings,
@@ -846,8 +846,12 @@ impl Render for AssistantSettings {
         let content_height = (window.viewport_size().height - px(264.))
             .min(crate::design::layout_px(490.))
             .max(px(120.));
-        let editing_busy =
-            self.saving || self.hub.read(cx).entry_for(&self.id).is_some_and(|a| a.busy);
+        let editing_busy = self.saving
+            || self
+                .hub
+                .read(cx)
+                .entry_for(&self.id)
+                .is_some_and(|a| a.busy);
         self.editor
             .update(cx, |editor, cx| editor.set_disabled(editing_busy, cx));
         let Some(assistant) = self.hub.read(cx).entry_for(&self.id) else {

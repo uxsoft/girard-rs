@@ -33,7 +33,8 @@ pub fn renders(path: &Path) -> bool {
         .and_then(|e| e.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    MARKDOWN_EXTENSIONS.contains(&extension.as_str()) || IMAGE_EXTENSIONS.contains(&extension.as_str())
+    MARKDOWN_EXTENSIONS.contains(&extension.as_str())
+        || IMAGE_EXTENSIONS.contains(&extension.as_str())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -174,11 +175,21 @@ impl MarkdownViewer {
             .when(self.editable(), |this| {
                 this.child(
                     crate::design::button("markdown-edit-source")
-                        .icon(if self.editing { Lucide::Eye } else { Lucide::Pencil })
-                        .label(if self.editing { "Preview" } else { "Edit source" })
+                        .icon(if self.editing {
+                            Lucide::Eye
+                        } else {
+                            Lucide::Pencil
+                        })
+                        .label(if self.editing {
+                            "Preview"
+                        } else {
+                            "Edit source"
+                        })
                         .xsmall()
                         .ghost()
-                        .on_click(cx.listener(|this, _, window, cx| this.toggle_source(window, cx))),
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_source(window, cx)),
+                        ),
                 )
             })
             .child(
@@ -202,6 +213,7 @@ impl Render for MarkdownViewer {
         {
             // The editor brings its own toolbar; this one switches back.
             return v_flex()
+                .size_full()
                 .flex_1()
                 .min_h_0()
                 .child(self.toolbar(cx))

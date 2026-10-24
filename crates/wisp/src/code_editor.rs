@@ -210,7 +210,12 @@ impl CodeEditor {
     }
 
     /// Replaces the text, which then counts as saved.
-    pub fn set_text(&mut self, text: impl Into<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn set_text(
+        &mut self,
+        text: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let text = text.into();
         self.state
             .update(cx, |state, cx| state.set_value(text.clone(), window, cx));
@@ -219,7 +224,12 @@ impl CodeEditor {
     }
 
     /// Replaces the text as an edit the user can undo; it counts as unsaved.
-    pub fn replace_text(&mut self, text: impl Into<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn replace_text(
+        &mut self,
+        text: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let text = text.into();
         self.state
             .update(cx, |state, cx| state.replace_all(text, window, cx));
@@ -273,7 +283,7 @@ impl Render for CodeEditor {
             .min_w_0()
             .map(|this| match height {
                 Some(height) => this.h(height),
-                None => this.size_full().min_h_0(),
+                None => this.flex_1().size_full().min_h_0(),
             })
             .child(
                 Editor::new(&self.state)
@@ -295,8 +305,14 @@ mod tests {
             language_for_path("deploy/Containerfile").as_deref(),
             Some("containerfile")
         );
-        assert_eq!(language_for_path("app.dockerfile").as_deref(), Some(DOCKERFILE));
-        assert_eq!(language_for_path("Dockerfile.dev").as_deref(), Some(DOCKERFILE));
+        assert_eq!(
+            language_for_path("app.dockerfile").as_deref(),
+            Some(DOCKERFILE)
+        );
+        assert_eq!(
+            language_for_path("Dockerfile.dev").as_deref(),
+            Some(DOCKERFILE)
+        );
         assert_eq!(language_for_path("icon.svg").as_deref(), Some("html"));
         assert_eq!(language_for_path("Makefile"), None, "make isn't enabled");
         assert_eq!(language_for_path("notes.unknownext"), None);

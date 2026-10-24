@@ -19,9 +19,8 @@ use tokio::{
 };
 
 use agent_core::{
-    container::ContainerExec,
-    Attachment, Event, McpServer, McpTransport, PermissionDecision, secret_var, unique_keys,
-    with_files_note,
+    Attachment, Event, McpServer, McpTransport, PermissionDecision, container::ContainerExec,
+    secret_var, unique_keys, with_files_note,
 };
 
 use crate::parse::{Parsed, context_usage, parse_line};

@@ -149,7 +149,9 @@ impl FileEditor {
                         .await;
                     if let Some((stamp, loaded)) = loaded
                         && this
-                            .update_in(cx, |this, window, cx| this.loaded(stamp, loaded, window, cx))
+                            .update_in(cx, |this, window, cx| {
+                                this.loaded(stamp, loaded, window, cx)
+                            })
                             .is_err()
                     {
                         break;
@@ -174,6 +176,13 @@ impl FileEditor {
         }
     }
 
+    /// Replaces the text as an edit, for previews.
+    #[cfg(test)]
+    pub fn preview_edit(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |editor, cx| editor.replace_text(text, window, cx));
+    }
+
     pub fn is_dirty(&self, cx: &App) -> bool {
         self.state == State::Ready && self.editor.read(cx).is_dirty(cx)
     }
@@ -190,7 +199,13 @@ impl FileEditor {
     }
 
     /// A read of the file at `stamp`; unsaved edits are never replaced.
-    fn loaded(&mut self, stamp: Stamp, loaded: Loaded, window: &mut Window, cx: &mut Context<Self>) {
+    fn loaded(
+        &mut self,
+        stamp: Stamp,
+        loaded: Loaded,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let dirty = self.is_dirty(cx);
         match loaded {
             Loaded::Text(text) => {
@@ -234,7 +249,11 @@ impl FileEditor {
         }
         let path = self.path.clone();
         let text = self.editor.read(cx).text(cx);
-        let expected = if overwrite { file_stamp(&path) } else { self.stamp };
+        let expected = if overwrite {
+            file_stamp(&path)
+        } else {
+            self.stamp
+        };
         self.saving = true;
         self.error = None;
         cx.notify();
@@ -331,7 +350,11 @@ impl FileEditor {
                         .xsmall()
                         .map(|b| if dirty { b.primary() } else { b.ghost() })
                         .disabled(!dirty || self.saving)
-                        .tooltip(if cfg!(target_os = "macos") { "Save (⌘S)" } else { "Save (Ctrl+S)" })
+                        .tooltip(if cfg!(target_os = "macos") {
+                            "Save (⌘S)"
+                        } else {
+                            "Save (Ctrl+S)"
+                        })
                         .on_click(cx.listener(|this, _, window, cx| this.save(false, window, cx))),
                 )
             })
@@ -462,14 +485,16 @@ impl Render for FileEditor {
             State::Loading => note(String::new()),
             State::Missing => note("This file no longer exists.".into()),
             State::Unreadable(error) => note(error.clone()),
-            State::Ready => div()
+            State::Ready => v_flex()
                 .flex_1()
+                .w_full()
                 .min_h_0()
                 .p_2()
                 .child(self.editor.clone())
                 .into_any_element(),
         };
         v_flex()
+            .size_full()
             .flex_1()
             .min_h_0()
             .child(self.toolbar(cx))
