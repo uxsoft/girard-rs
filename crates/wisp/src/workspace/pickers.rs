@@ -9,10 +9,8 @@ impl Workspace {
         };
         let record = &session.read(cx).record;
         let harness = record.setup.harness;
+        // Sessions switch harness only before their conversation starts.
         let started = record.started();
-        // Assistants switch harness at any time; other sessions only before
-        // their conversation starts.
-        let locked = started && record.assistant_id.is_none();
         let mode = record.setup.mode.clone();
         // While an agent is picked, it sets the harness, model and effort.
         let agent_hub = crate::agents::try_hub(cx);
@@ -51,13 +49,11 @@ impl Workspace {
 
         let harness_button = HarnessPicker::new("harness-picker", Some(harness), hub)
             .ghost()
-            .disabled(locked || agent_lock.is_some())
+            .disabled(started || agent_lock.is_some())
             .tooltip(if let Some(lock) = agent_lock.clone() {
                 lock
-            } else if locked {
-                "The harness can't change once the session started".into()
             } else if started {
-                "Harness · switching starts a new conversation (after the current turn)".into()
+                "The harness can't change once the session started".into()
             } else {
                 "Harness".into()
             })

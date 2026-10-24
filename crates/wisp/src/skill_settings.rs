@@ -495,8 +495,8 @@ impl Render for SkillSettings {
                     .text_color(theme.muted_foreground)
                     .child(format!(
                         "Enabled skills are listed in each new session's context, and agents read \
-                 a skill's files when it fits the task. Assistants and agent presets pick which \
-                 skills they use; a skill an agent creates is on for it until you turn it off. \
+                 a skill's files when it fits the task. Agent presets pick which skills they \
+                 use; a skill an agent creates is on for it until you turn it off. \
                  Skills are stored in {}, with any supporting files next to SKILL.md.",
                         skills::dir().display()
                     )),

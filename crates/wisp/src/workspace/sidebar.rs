@@ -1,21 +1,6 @@
 use super::flags;
 use super::*;
 
-/// What the sidebar shows for an assistant, in the full list and on the rail.
-struct AssistantRow {
-    id: String,
-    session: Option<Entity<Session>>,
-    name: String,
-    icon: Option<PathBuf>,
-    active: bool,
-    status: Status,
-    has_error: bool,
-    detail: String,
-    /// When the next wake-up call is, as tooltips show it.
-    wakeup: Option<String>,
-    flagged: bool,
-}
-
 /// What the sidebar shows for an automation, in the full list and on the rail.
 struct AutomationRow {
     id: String,
@@ -105,13 +90,6 @@ impl Render for SidebarView {
 fn dragged_sidebar_width(pointer: f32) -> Option<f32> {
     (pointer >= (design::SIDEBAR_RAIL + design::SIDEBAR_MIN_WIDTH) / 2.)
         .then(|| pointer.clamp(design::SIDEBAR_MIN_WIDTH, design::SIDEBAR_MAX_WIDTH))
-}
-
-fn assistant_icon(icon: Option<PathBuf>) -> AnyElement {
-    match icon {
-        Some(path) => img(path).size(px(24.)).flex_shrink_0().into_any_element(),
-        None => Icon::new(Lucide::Bot).size(px(24.)).into_any_element(),
-    }
 }
 
 /// A status slot's mark, which differs in shape as well as color: an orange
@@ -218,44 +196,6 @@ impl Workspace {
         )
     }
 
-    fn assistant_rows(&self, cx: &App) -> Vec<AssistantRow> {
-        self.assistants
-            .read(cx)
-            .entries
-            .iter()
-            .map(|e| {
-                let session = self.session_by_id(&e.record.session_id, cx);
-                let snapshot = e.snapshot.as_ref();
-                AssistantRow {
-                    id: e.record.id.clone(),
-                    name: snapshot
-                        .map(|s| s.config.name.clone())
-                        .unwrap_or_else(|| "Loading assistant…".into()),
-                    icon: snapshot.and_then(|s| s.icon.clone()),
-                    active: session
-                        .as_ref()
-                        .is_some_and(|s| self.active.as_ref() == Some(s)),
-                    status: session
-                        .as_ref()
-                        .map(|s| s.read(cx).status())
-                        .unwrap_or(Status::Idle),
-                    has_error: e.error.is_some()
-                        || snapshot.is_some_and(|s| s.icon_error.is_some()),
-                    detail: e
-                        .error
-                        .clone()
-                        .or_else(|| snapshot.and_then(|s| s.icon_error.clone()))
-                        .unwrap_or_else(|| e.sync_status.clone()),
-                    wakeup: self.next_wakeup_label(&e.record.session_id, cx),
-                    flagged: session
-                        .as_ref()
-                        .is_some_and(|s| self.session_flagged(s.read(cx))),
-                    session,
-                }
-            })
-            .collect()
-    }
-
     fn automation_rows(&self, cx: &App) -> Vec<AutomationRow> {
         let mut rows: Vec<AutomationRow> = self
             .automations
@@ -343,19 +283,14 @@ impl Workspace {
         self.done_expanded.contains(project_id) || self.active.as_ref() == Some(session)
     }
 
-    /// Every session the expanded sidebar shows, top to bottom: assistants,
-    /// automations, then the sessions of each expanded project.
+    /// Every session the expanded sidebar shows, top to bottom: automations,
+    /// then the sessions of each expanded project.
     pub(super) fn sidebar_sessions(&self, cx: &App) -> Vec<Entity<Session>> {
         let mut sessions: Vec<_> = self
-            .assistant_rows(cx)
+            .automation_rows(cx)
             .into_iter()
             .filter_map(|row| row.session)
             .collect();
-        sessions.extend(
-            self.automation_rows(cx)
-                .into_iter()
-                .filter_map(|row| row.session),
-        );
         let mut projects: Vec<_> = self.projects.iter().filter(|p| !p.collapsed).collect();
         projects.sort_by_key(|p| p.name.to_lowercase());
         for project in projects {
@@ -450,103 +385,6 @@ impl Workspace {
         };
 
         let mut list = v_flex().gap_0p5().p_2().child(
-            section("Assistants").child(
-                crate::design::compact_button("add-assistant")
-                    .icon(IconName::Plus)
-                    .xsmall()
-                    .ghost()
-                    .tooltip("New assistant")
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.open_assistant_picker(window, cx)),
-                    ),
-            ),
-        );
-        let entries = self.assistant_rows(cx);
-        self.sidebar_spinning |= entries
-            .iter()
-            .any(|e| e.status == Status::Working && !e.has_error);
-        if entries.is_empty() {
-            list = list.child(hint("Pick a repository to create an assistant"));
-        }
-        for AssistantRow {
-            id,
-            session,
-            name,
-            icon,
-            active,
-            status,
-            has_error,
-            detail,
-            wakeup: _,
-            flagged,
-        } in entries
-        {
-            let settings_id = id.clone();
-            let menu = {
-                let id = id.clone();
-                self.settings_row_menu(
-                    session.as_ref(),
-                    "Assistant settings…",
-                    move |this, window, cx| this.open_assistant_settings(id.clone(), window, cx),
-                    cx,
-                )
-            };
-            let flag = flagged.then(|| flags::flag_mark(format!("flag-assistant-{id}"), cx));
-            let assistant_tooltip = format!("{name} · {detail}");
-            let wakeups = session
-                .as_ref()
-                .map(|s| s.read(cx).id().to_string())
-                .and_then(|session_id| self.wakeup_indicator(&session_id, cx));
-            list = list.child(
-                h_flex()
-                    .id(SharedString::from(format!("assistant-{id}")))
-                    .h(px(design::CONTROL))
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(assistant_tooltip.clone())
-                            .build(window, cx)
-                    })
-                    .gap_2()
-                    .px_2()
-                    .flex_shrink_0()
-                    .rounded(theme.radius)
-                    .cursor_pointer()
-                    .when(active, |d| d.bg(theme.sidebar_accent))
-                    .when(!active, |d| {
-                        d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
-                    })
-                    .child(assistant_icon(icon))
-                    .child(div().flex_1().min_w_0().text_sm().truncate().child(name))
-                    .children(flag)
-                    .child(h_flex().w(px(44.)).flex_shrink_0().justify_end().map(|d| {
-                        if has_error {
-                            d.child(status_mark(Status::Error, cx))
-                        } else if status == Status::NeedsInput {
-                            d.child(review_badge("Review".into(), cx))
-                        } else {
-                            d.child(status_mark(status, cx))
-                        }
-                    }))
-                    .children(wakeups)
-                    .child(
-                        crate::design::compact_button(SharedString::from(format!("settings-{id}")))
-                            .icon(IconName::Settings)
-                            .xsmall()
-                            .ghost()
-                            .tooltip("Assistant settings")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.open_assistant_settings(settings_id.clone(), window, cx);
-                            })),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(session) = &session {
-                            this.activate(session.clone(), window, cx);
-                        }
-                    }))
-                    .context_menu(menu),
-            );
-        }
-        list = list.child(
             section("Automations").child(
                 crate::design::compact_button("add-automation")
                     .icon(IconName::Plus)
@@ -670,7 +508,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The collapsed sidebar: assistants and projects as icons, names in tooltips.
+    /// The collapsed sidebar: automations and projects as icons, names in tooltips.
     fn render_sidebar_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let brand = design::brand(cx);
@@ -713,44 +551,8 @@ impl Workspace {
             }
         };
         let mut list = v_flex().items_center().gap_1().py_2();
-        let assistants = self.assistant_rows(cx);
-        let any_assistants = !assistants.is_empty();
-        for row in assistants {
-            let status = if row.has_error {
-                Status::Error
-            } else {
-                row.status
-            };
-            let session = row.session;
-            list = list.child(
-                tile(
-                    SharedString::from(format!("rail-assistant-{}", row.id)),
-                    match &row.wakeup {
-                        Some(wakeup) => format!("{} · {} · {wakeup}", row.name, row.detail),
-                        None => format!("{} · {}", row.name, row.detail),
-                    },
-                    row.active,
-                )
-                .child(assistant_icon(row.icon))
-                .children(badge(status))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if let Some(session) = &session {
-                        this.activate(session.clone(), window, cx);
-                    }
-                })),
-            );
-        }
         let automations = self.automation_rows(cx);
         let skills_sync = self.skills_sync_session(cx);
-        if any_assistants && (!automations.is_empty() || skills_sync.is_some()) {
-            list = list.child(
-                div()
-                    .w(px(design::CONTROL))
-                    .h(px(1.))
-                    .my_1()
-                    .bg(theme.sidebar_border),
-            );
-        }
         for row in automations {
             let tooltip = row.tooltip();
             let session = row.session;
@@ -1082,7 +884,7 @@ impl Workspace {
             .when(!active, |d| {
                 d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
             })
-            // As wide as an assistant's picture, so the names line up.
+            // As wide as a picture, so the names line up.
             .child(
                 div()
                     .w(px(24.))
@@ -1476,7 +1278,7 @@ impl Workspace {
         }
     }
 
-    /// An assistant's or automation's context menu: Flag or Unflag while it
+    /// An automation's context menu: Flag or Unflag while it
     /// has a session, then `settings_label`, which opens its settings.
     fn settings_row_menu(
         &self,

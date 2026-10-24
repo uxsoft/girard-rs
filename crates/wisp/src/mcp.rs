@@ -169,24 +169,14 @@ impl McpChecks {
     }
 }
 
-/// The user saved, toggled, or removed a server, as opposed to a reload from disk.
-pub struct McpSaved;
-
-impl EventEmitter<McpSaved> for McpHub {}
-
 pub struct McpHub {
     path: PathBuf,
-    namespace: String,
-    /// The namespace secrets were kept under before a rename; values found
-    /// only there are moved to `namespace` when read.
-    legacy_namespace: Option<String>,
     servers: Vec<McpServerConfig>,
     /// Loaded keychain values by server id; an error if they couldn't be read.
     values: HashMap<String, Result<Values, String>>,
     /// Whether the startup keychain read has finished.
     loaded: bool,
     revision: u64,
-    load_generation: u64,
     checks: Entity<McpChecks>,
     /// Where OAuth servers' sign-ins live: [`mcp_oauth::proxy`], except
     /// in tests.
@@ -195,36 +185,23 @@ pub struct McpHub {
 
 impl McpHub {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        Self::scoped(store::data_dir().join("mcp.json"), String::new(), None, cx)
-    }
-
-    pub fn scoped(
-        path: PathBuf,
-        namespace: String,
-        legacy_namespace: Option<String>,
-        cx: &mut Context<Self>,
-    ) -> Self {
+        let path = store::data_dir().join("mcp.json");
         let servers = std::fs::read(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<McpFile>(&bytes).ok())
             .unwrap_or_default()
             .servers;
         let ids = load_list(&servers);
-        let load_namespace = namespace.clone();
-        let load_legacy = legacy_namespace.clone();
         cx.spawn(async move |this, cx| {
             let (values, grants) = cx
                 .background_executor()
                 .spawn(async move {
                     // Finds out whether secrets will survive a reboot.
                     secrets::probe();
-                    load_all(&load_namespace, load_legacy.as_deref(), ids)
+                    load_all(ids)
                 })
                 .await;
             this.update(cx, |this, cx| {
-                if this.load_generation != 0 {
-                    return;
-                }
                 this.values.extend(values);
                 this.sign_in_loaded(grants);
                 this.loaded = true;
@@ -248,13 +225,10 @@ impl McpHub {
         .detach();
         Self {
             path,
-            namespace,
-            legacy_namespace,
             servers,
             values: HashMap::new(),
             loaded: false,
             revision: 0,
-            load_generation: 0,
             checks: cx.new(|_| McpChecks::default()),
             oauth,
         }
@@ -266,46 +240,6 @@ impl McpHub {
 
     pub fn revision(&self) -> u64 {
         self.revision
-    }
-
-    pub fn reload(&mut self, file: McpFile, cx: &mut Context<Self>) {
-        if self.servers == file.servers {
-            return;
-        }
-        self.servers = file.servers;
-        self.revision += 1;
-        self.load_generation += 1;
-        let generation = self.load_generation;
-        self.values
-            .retain(|id, _| self.servers.iter().any(|s| &s.id == id));
-        let servers = &self.servers;
-        self.checks.update(cx, |c, _| {
-            c.results
-                .retain(|id, _| servers.iter().any(|s| &s.id == id))
-        });
-        let ids = load_list(&self.servers);
-        let namespace = self.namespace.clone();
-        let legacy = self.legacy_namespace.clone();
-        self.loaded = false;
-        cx.spawn(async move |this, cx| {
-            let (values, grants) = cx
-                .background_executor()
-                .spawn(async move { load_all(&namespace, legacy.as_deref(), ids) })
-                .await;
-            this.update(cx, |this, cx| {
-                if this.load_generation != generation {
-                    return;
-                }
-                this.values = values;
-                this.sign_in_loaded(grants);
-                this.loaded = true;
-                this.revision += 1;
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-        cx.notify();
     }
 
     pub fn servers(&self) -> &[McpServerConfig] {
@@ -341,24 +275,18 @@ impl McpHub {
         }
     }
 
-    /// Server `id`'s id as its keychain entries and the proxy know it.
-    fn scoped_key(&self, id: &str) -> String {
-        scoped_id(&self.namespace, id)
-    }
-
     /// Whether the user is signed in to OAuth server `id`.
     pub fn signed_in(&self, id: &str) -> bool {
         self.server(id)
-            .is_some_and(|s| self.oauth.signed_in(&self.scoped_key(id), &s.url))
+            .is_some_and(|s| self.oauth.signed_in(id, &s.url))
     }
 
     /// Hands the sign-ins read from the keychain to the proxy.
     fn sign_in_loaded(&self, grants: Vec<(String, mcp_oauth::Grant)>) {
         for (id, grant) in grants {
             if let Some(s) = self.server(&id).filter(|s| s.oauth) {
-                let scoped = self.scoped_key(&id);
-                let service = secret_service(&scoped);
-                self.oauth.set(&scoped, &s.url, Some(service), grant);
+                let service = secret_service(&id);
+                self.oauth.set(&id, &s.url, Some(service), grant);
             }
         }
     }
@@ -375,8 +303,7 @@ impl McpHub {
             )));
         }
         let id = id.to_string();
-        let scoped = self.scoped_key(&id);
-        let service = secret_service(&scoped);
+        let service = secret_service(&id);
         let client_name = server
             .oauth_client_name
             .clone()
@@ -401,11 +328,10 @@ impl McpHub {
                 );
                 let turned_on = !current.oauth;
                 current.oauth = true;
-                this.oauth.set(&scoped, &server.url, Some(service), grant);
+                this.oauth.set(&id, &server.url, Some(service), grant);
                 this.revision += 1;
                 if turned_on {
                     this.write()?;
-                    cx.emit(McpSaved);
                 }
                 cx.notify();
                 this.recheck(&id, cx);
@@ -416,9 +342,8 @@ impl McpHub {
 
     /// Forgets the sign-in to server `id`; it stays an OAuth server.
     pub fn sign_out(&mut self, id: &str, cx: &mut Context<Self>) {
-        let scoped = self.scoped_key(id);
-        self.oauth.clear(&scoped);
-        let service = secret_service(&scoped);
+        self.oauth.clear(id);
+        let service = secret_service(id);
         cx.background_executor()
             .spawn(async move {
                 if let Err(err) = mcp_oauth::clear_grant(&service) {
@@ -498,22 +423,20 @@ impl McpHub {
                 env: values,
             },
             McpKind::Http if s.oauth => {
-                let (url, secret) = self.oauth.route(&self.scoped_key(&s.id), &s.url).map_err(
-                    |miss| match miss {
-                        mcp_oauth::Miss::SignedOut => McpSkip {
-                            note: format!(
-                                "MCP server {} left out: you aren't signed in to it.",
-                                s.name
-                            ),
-                            sign_in: Some(s.id.clone()),
-                        },
-                        mcp_oauth::Miss::NotRunning => McpSkip::note(format!(
-                            "MCP server {} left out: Wisp's local server for OAuth sign-ins \
-isn't running.",
+                let (url, secret) = self.oauth.route(&s.id, &s.url).map_err(|miss| match miss {
+                    mcp_oauth::Miss::SignedOut => McpSkip {
+                        note: format!(
+                            "MCP server {} left out: you aren't signed in to it.",
                             s.name
-                        )),
+                        ),
+                        sign_in: Some(s.id.clone()),
                     },
-                )?;
+                    mcp_oauth::Miss::NotRunning => McpSkip::note(format!(
+                        "MCP server {} left out: Wisp's local server for OAuth sign-ins \
+isn't running.",
+                        s.name
+                    )),
+                })?;
                 // The proxy sets the server's own Authorization.
                 values.retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
                 values.push(("Authorization".into(), format!("Bearer {secret}")));
@@ -649,10 +572,9 @@ isn't running.",
         let sign_out = self
             .server(&id)
             .is_some_and(|old| old.oauth && (!config.oauth || old.url != config.url));
-        let namespace = self.namespace.clone();
         cx.spawn(async move |this, cx| {
             let secret = values.clone();
-            let secret_id = scoped_id(&namespace, &id);
+            let secret_id = id.clone();
             cx.background_executor()
                 .spawn(async move { save_values(&secret_id, &secret) })
                 .await?;
@@ -668,7 +590,6 @@ isn't running.",
                 this.revision += 1;
                 cx.notify();
                 this.write()?;
-                cx.emit(McpSaved);
                 Ok(())
             })?
         })
@@ -678,39 +599,31 @@ isn't running.",
         if let Some(s) = self.servers.iter_mut().find(|s| s.id == id) {
             s.enabled = enabled;
             self.revision += 1;
-            match self.write() {
-                Ok(()) => cx.emit(McpSaved),
-                Err(err) => tracing::warn!("{err:#}"),
+            if let Err(err) = self.write() {
+                tracing::warn!("{err:#}");
             }
             cx.notify();
         }
     }
 
     pub fn remove(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.oauth.clear(&self.scoped_key(id));
+        self.oauth.clear(id);
         self.servers.retain(|s| s.id != id);
         self.values.remove(id);
         self.checks.update(cx, |c, _| c.results.remove(id));
         self.revision += 1;
-        match self.write() {
-            Ok(()) => cx.emit(McpSaved),
-            Err(err) => tracing::warn!("{err:#}"),
+        if let Err(err) = self.write() {
+            tracing::warn!("{err:#}");
         }
-        let ids: Vec<String> = std::iter::once(&self.namespace)
-            .chain(&self.legacy_namespace)
-            .map(|namespace| scoped_id(namespace, id))
-            .collect();
+        let service = secret_service(id);
         cx.background_executor()
             .spawn(async move {
-                for id in ids {
-                    let service = secret_service(&id);
-                    let cleared = [
-                        secrets::clear(&service, SECRET_ACCOUNT),
-                        mcp_oauth::clear_grant(&service),
-                    ];
-                    for err in cleared.into_iter().filter_map(Result::err) {
-                        tracing::warn!("{err:#}");
-                    }
+                let cleared = [
+                    secrets::clear(&service, SECRET_ACCOUNT),
+                    mcp_oauth::clear_grant(&service),
+                ];
+                for err in cleared.into_iter().filter_map(Result::err) {
+                    tracing::warn!("{err:#}");
                 }
             })
             .detach();
@@ -745,14 +658,6 @@ isn't running.",
             .map(|n| format!("{slug}-{n}"))
             .find(|id| !taken(id))
             .expect("unbounded")
-    }
-}
-
-fn scoped_id(namespace: &str, id: &str) -> String {
-    if namespace.is_empty() {
-        id.to_string()
-    } else {
-        format!("{namespace}.{id}")
     }
 }
 
@@ -808,8 +713,6 @@ fn load_list(servers: &[McpServerConfig]) -> Vec<(String, bool)> {
 /// use OAuth. Blocks on the keychain.
 #[allow(clippy::type_complexity)]
 fn load_all(
-    namespace: &str,
-    legacy: Option<&str>,
     servers: Vec<(String, bool)>,
 ) -> (
     HashMap<String, Result<Values, String>>,
@@ -819,45 +722,16 @@ fn load_all(
     let mut grants = Vec::new();
     for (id, oauth) in servers {
         if oauth {
-            match load_grant_scoped(namespace, legacy, &id) {
+            match mcp_oauth::load_grant(&secret_service(&id)) {
                 Ok(Some(grant)) => grants.push((id.clone(), grant)),
                 Ok(None) => {}
                 Err(err) => tracing::warn!("{err:#}"),
             }
         }
-        let loaded = load_scoped(namespace, legacy, &id).map_err(|e| format!("{e:#}"));
+        let loaded = load_values(&id).map_err(|e| format!("{e:#}"));
         values.insert(id, loaded);
     }
     (values, grants)
-}
-
-/// Server `id`'s sign-in under `namespace`, moved there from `legacy` if
-/// only found there.
-fn load_grant_scoped(
-    namespace: &str,
-    legacy: Option<&str>,
-    id: &str,
-) -> Result<Option<mcp_oauth::Grant>> {
-    let service = secret_service(&scoped_id(namespace, id));
-    if let Some(grant) = mcp_oauth::load_grant(&service)? {
-        return Ok(Some(grant));
-    }
-    let Some(legacy) = legacy else {
-        return Ok(None);
-    };
-    let old = secret_service(&scoped_id(legacy, id));
-    let Some(grant) = mcp_oauth::load_grant(&old)? else {
-        return Ok(None);
-    };
-    match mcp_oauth::save_grant(&service, &grant) {
-        Ok(()) => {
-            if let Err(err) = mcp_oauth::clear_grant(&old) {
-                tracing::warn!("{err:#}");
-            }
-        }
-        Err(err) => tracing::warn!("{err:#}"),
-    }
-    Ok(Some(grant))
 }
 
 fn load_values(id: &str) -> Result<Values> {
@@ -865,34 +739,6 @@ fn load_values(id: &str) -> Result<Values> {
         Some(json) => serde_json::from_str(&json).context("Unreadable keychain entry"),
         None => Ok(Values::new()),
     }
-}
-
-/// Server `id`'s values under `namespace`. Values found only under `legacy`
-/// are moved to `namespace`.
-fn load_scoped(namespace: &str, legacy: Option<&str>, id: &str) -> Result<Values> {
-    let new_id = scoped_id(namespace, id);
-    let values = load_values(&new_id)?;
-    let Some(legacy) = legacy.filter(|_| values.is_empty()) else {
-        return Ok(values);
-    };
-    let old_id = scoped_id(legacy, id);
-    let old = match load_values(&old_id) {
-        Ok(old) if !old.is_empty() => old,
-        Ok(_) => return Ok(values),
-        Err(err) => {
-            tracing::warn!("{err:#}");
-            return Ok(values);
-        }
-    };
-    match save_values(&new_id, &old) {
-        Ok(()) => {
-            if let Err(err) = secrets::clear(&secret_service(&old_id), SECRET_ACCOUNT) {
-                tracing::warn!("{err:#}");
-            }
-        }
-        Err(err) => tracing::warn!("{err:#}"),
-    }
-    Ok(old)
 }
 
 fn save_values(id: &str, values: &Values) -> Result<()> {
@@ -910,7 +756,7 @@ fn save_values(id: &str, values: &Values) -> Result<()> {
 mod tests {
     use super::{
         McpCheck, McpChecks, McpFile, McpHub, McpKind, McpServerConfig, SIGN_IN_NEEDED, Values,
-        scoped_id, validate_file,
+        validate_file,
     };
     use agent_core::McpTransport;
     use gpui_kit::{AppContext as _, TestAppContext};
@@ -934,28 +780,23 @@ mod tests {
     fn hub(servers: Vec<McpServerConfig>, cx: &mut TestAppContext) -> McpHub {
         McpHub {
             path: PathBuf::new(),
-            namespace: String::new(),
-            legacy_namespace: None,
             servers,
             values: HashMap::new(),
             loaded: true,
             revision: 0,
-            load_generation: 0,
             checks: cx.new(|_| McpChecks::default()),
             oauth: Arc::new(crate::mcp_oauth::Proxy::new()),
         }
     }
 
     #[gpui_kit::test]
-    fn own_disabled_server_excludes_inherited_server(cx: &mut TestAppContext) {
+    fn excluded_and_disabled_servers_are_left_out(cx: &mut TestAppContext) {
         let global = hub(vec![server("docs", true), server("search", true)], cx);
-        let own = hub(vec![server("docs", false)], cx);
-        let excluded = own.servers.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
-        let (inherited, skipped) = global.resolved_excluding(&excluded);
+        let (kept, skipped) = global.resolved_excluding(&["docs".to_string()]);
         assert!(skipped.is_empty());
-        assert_eq!(inherited.len(), 1);
-        assert_eq!(inherited[0].name, "search");
-        assert!(own.resolved().0.is_empty());
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].name, "search");
+        assert!(hub(vec![server("docs", false)], cx).resolved().0.is_empty());
     }
 
     #[gpui_kit::test]
@@ -1055,7 +896,7 @@ mod tests {
     }
 
     #[test]
-    fn validates_portable_definition_and_separates_secret_namespaces() {
+    fn validates_portable_definition() {
         let file = McpFile {
             servers: vec![server("docs", true), server("docs", false)],
         };
@@ -1075,11 +916,6 @@ mod tests {
             )
             .is_err()
         );
-        assert_ne!(
-            scoped_id("assistant.a", "docs"),
-            scoped_id("assistant.b", "docs")
-        );
-        assert_eq!(scoped_id("", "docs"), "docs");
     }
 
     #[test]

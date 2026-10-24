@@ -191,18 +191,12 @@ with cancel_wakeup first."
             let Some(session) = self.session_by_id(&session_id, cx) else {
                 continue;
             };
-            let assistant = session.read(cx).record.assistant_id.is_some();
-            // Wait out merges and assistant syncs rather than queue the call
-            // in memory only.
-            if session.read(cx).read_only() || (assistant && self.assistant_waiting(&session, cx)) {
+            // Wait out merges rather than queue the call in memory only.
+            if session.read(cx).read_only() {
                 continue;
             }
             let body = wakeups::wakeup_body(&due, now);
-            let result = if assistant {
-                self.deliver_to_assistant(&session, Sender::Wakeup, &body, cx)
-            } else {
-                self.deliver_peer_message(&session, Sender::Wakeup, &body, cx)
-            };
+            let result = self.deliver_peer_message(&session, Sender::Wakeup, &body, cx);
             match result {
                 Ok(_) => {
                     let ids: HashSet<&str> = due.iter().map(|w| w.id.as_str()).collect();
@@ -281,14 +275,5 @@ will keep trying."
                 .dropdown_menu(menu)
                 .into_any_element(),
         )
-    }
-
-    /// The next wake-up call of a session, for tooltips.
-    pub(super) fn next_wakeup_label(&self, session_id: &str, cx: &App) -> Option<String> {
-        self.wakeups
-            .read(cx)
-            .for_session(session_id)
-            .first()
-            .map(|w| format!("wakes {}", wakeups::format_local(w.due_at)))
     }
 }

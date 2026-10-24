@@ -19,7 +19,6 @@ const SECTION_LIMIT: usize = 25;
 pub(crate) enum PaletteAction {
     OpenSettings,
     NewTicket { project: String },
-    NewAssistant,
     NewAutomation,
     RunAutomation { id: String },
     OpenCanvasTool(CanvasTool),
@@ -73,7 +72,6 @@ impl Target {
             Self::Action(action) => match action {
                 PaletteAction::OpenSettings => "action:open-settings".into(),
                 PaletteAction::NewTicket { project } => format!("action:new-ticket:{project}"),
-                PaletteAction::NewAssistant => "action:new-assistant".into(),
                 PaletteAction::NewAutomation => "action:new-automation".into(),
                 PaletteAction::RunAutomation { id } => format!("action:run-automation:{id}"),
                 PaletteAction::OpenCanvasTool(tool) => {
@@ -321,7 +319,7 @@ mod tests {
                 "New ticket",
             ),
             action(PaletteAction::OpenSettings, "Open settings"),
-            Entry::new(Target::Session("s1".into()), "Release notes", "Assistant"),
+            Entry::new(Target::Session("s1".into()), "Release notes", "Automation"),
             Entry::new(
                 Target::Ticket("t1".into()),
                 "Fix the login bug",

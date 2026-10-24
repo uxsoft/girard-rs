@@ -1,6 +1,5 @@
-//! Answers the MCP Servers tools. Project sessions manage the servers every
-//! session gets; assistants manage their own and only see the inherited
-//! ones. Every change, secret value and sign-in waits for the user in a
+//! Answers the MCP Servers tools, through which project sessions manage the
+//! servers every session gets. Every change, secret value and sign-in waits for the user in a
 //! card in the caller's chat; the agent learns the outcome and secret names,
 //! never the values or tokens.
 
@@ -25,9 +24,6 @@ pub(super) enum PeerReply {
 /// An MCP request waiting for the user's answer.
 pub(super) struct PendingMcp {
     session: WeakEntity<Session>,
-    hub: Entity<McpHub>,
-    /// Whether the change reaches every session rather than one assistant.
-    global: bool,
     change: PlannedChange,
     reply: oneshot::Sender<Result<Value, String>>,
 }
@@ -61,15 +57,6 @@ enum NewId {
     Given,
 }
 
-/// The servers a caller manages.
-struct McpScope {
-    hub: Entity<McpHub>,
-    /// The assistant's name, for an assistant's own servers.
-    assistant: Option<String>,
-    /// The global servers an assistant inherits but can't change.
-    inherited: Option<Entity<McpHub>>,
-}
-
 impl Workspace {
     pub(super) fn mcp_call(
         &mut self,
@@ -77,46 +64,22 @@ impl Workspace {
         call: McpCall,
         cx: &mut Context<Self>,
     ) -> PeerReply {
-        let scope = match self.mcp_scope(caller, cx) {
-            Ok(scope) => scope,
-            Err(err) => return PeerReply::Now(Err(err)),
-        };
+        let hub = self.mcp.read(cx);
         let request = match call {
-            McpCall::List => return PeerReply::Now(Ok(list(&scope, cx))),
-            McpCall::Test { id } => return self.test_mcp(&scope, &id, cx),
-            McpCall::Create { id, change } => create_request(&scope, id, change, cx),
-            McpCall::Update { id, change } => update_request(&scope, &id, change, cx),
-            McpCall::Delete { id, reason } => delete_request(&scope, &id, reason, cx),
+            McpCall::List => return PeerReply::Now(Ok(list(hub))),
+            McpCall::Test { id } => return test_mcp(hub, &id),
+            McpCall::Create { id, change } => create_request(hub, id, change),
+            McpCall::Update { id, change } => update_request(hub, &id, change),
+            McpCall::Delete { id, reason } => delete_request(hub, &id, reason),
             McpCall::RequestSecrets { id, names, reason } => {
-                secrets_request(&scope, &id, names, reason, cx)
+                secrets_request(hub, &id, names, reason)
             }
-            McpCall::RequestSignIn { id, reason } => sign_in_request(&scope, &id, reason, cx),
+            McpCall::RequestSignIn { id, reason } => sign_in_request(hub, &id, reason),
         };
         match request {
-            Ok((view, change)) => self.ask_user(caller, &scope, view, change, cx),
+            Ok((view, change)) => self.ask_user(caller, view, change, cx),
             Err(err) => PeerReply::Now(Err(err)),
         }
-    }
-
-    fn mcp_scope(&self, caller: &Entity<Session>, cx: &App) -> Result<McpScope, String> {
-        let session = caller.read(cx);
-        let Some(id) = &session.record.assistant_id else {
-            return Ok(McpScope {
-                hub: self.mcp.clone(),
-                assistant: None,
-                inherited: None,
-            });
-        };
-        let entry = self
-            .assistants
-            .read(cx)
-            .entry_for(id)
-            .ok_or("Your assistant is no longer registered in Wisp.")?;
-        Ok(McpScope {
-            hub: entry.mcp.clone(),
-            assistant: Some(self.assistant_name(session, cx)),
-            inherited: Some(self.mcp.clone()),
-        })
     }
 
     /// Shows the request's card and answers once the user has, or the
@@ -124,7 +87,6 @@ impl Workspace {
     fn ask_user(
         &mut self,
         caller: &Entity<Session>,
-        scope: &McpScope,
         view: McpRequestView,
         change: PlannedChange,
         cx: &mut Context<Self>,
@@ -136,8 +98,6 @@ impl Workspace {
             request_id.clone(),
             PendingMcp {
                 session: caller.downgrade(),
-                hub: scope.hub.clone(),
-                global: scope.assistant.is_none(),
                 change,
                 reply,
             },
@@ -203,11 +163,10 @@ impl Workspace {
         };
         let PendingMcp {
             session,
-            hub,
-            global,
             change,
             reply,
         } = pending;
+        let hub = self.mcp.clone();
         let secrets = matches!(
             change,
             PlannedChange::Secrets { .. } | PlannedChange::SignIn { .. }
@@ -220,12 +179,6 @@ impl Workspace {
         let mut values: BTreeMap<String, String> = values.into_iter().collect();
         let (id, draft, enable) = match change {
             PlannedChange::SignIn { id } => {
-                // An assistant may sign in to a global server it inherits.
-                let hub = if hub.read(cx).server(&id).is_some() {
-                    hub
-                } else {
-                    self.mcp.clone()
-                };
                 let task = self.mcp_sign_in(session, hub, id.clone(), cx);
                 cx.spawn(async move |_, _| {
                     let answer = match task.await {
@@ -244,7 +197,7 @@ impl Workspace {
             }
             PlannedChange::Delete { id } => {
                 hub.update(cx, |h, cx| h.remove(&id, cx));
-                self.mcp_changed(&session, global, cx);
+                mcp_changed(&session, cx);
                 reply
                     .send(Ok(json!({
                         "status": "approved",
@@ -298,7 +251,7 @@ impl Workspace {
         let task = hub.update(cx, |h, cx| h.save(Some(id.clone()), draft, cx));
         cx.spawn(async move |this, cx| {
             let saved = task.await;
-            this.update(cx, |this, cx| {
+            this.update(cx, |_, cx| {
                 if let Err(err) = &saved {
                     if let Some(session) = session.upgrade() {
                         session.update(cx, |s, cx| {
@@ -313,7 +266,7 @@ impl Workspace {
                 if let Some(enabled) = enable {
                     hub.update(cx, |h, cx| h.set_enabled(&id, enabled, cx));
                 }
-                this.mcp_changed(&session, global, cx);
+                mcp_changed(&session, cx);
                 let (set, missing) = secret_names(hub.read(cx), &id);
                 let mut answer = json!({
                     "status": if secrets { "saved" } else { "approved" },
@@ -343,15 +296,11 @@ tools reach you from your next turn."
         id: &str,
         cx: &mut Context<Self>,
     ) {
-        let hub = match self.mcp_scope(session, cx) {
-            Ok(scope) => find(&scope, id, cx).map(|(hub, _)| hub),
-            Err(_) => None,
-        };
-        let Some(hub) = hub else {
+        if self.mcp.read(cx).server(id).is_none() {
             session.update(cx, |s, cx| s.info(no_such_server(id), cx));
             return;
-        };
-        self.mcp_sign_in(session.downgrade(), hub, id.to_string(), cx)
+        }
+        self.mcp_sign_in(session.downgrade(), self.mcp.clone(), id.to_string(), cx)
             .detach();
     }
 
@@ -388,71 +337,53 @@ tools reach you from your next turn."
             result
         })
     }
+}
 
-    /// Restarts the caller's harness after its turn, so it loads the
-    /// change. Assistants restart on their own when their servers change.
-    fn mcp_changed(&self, session: &WeakEntity<Session>, global: bool, cx: &mut Context<Self>) {
-        if !global {
-            return;
-        }
-        if let Some(session) = session.upgrade() {
-            session.update(cx, |s, cx| s.configuration_changed(cx));
-        }
-    }
-
-    fn test_mcp(&self, scope: &McpScope, id: &str, cx: &App) -> PeerReply {
-        let hub = match find(scope, id, cx) {
-            Some((hub, _)) => hub,
-            None => return PeerReply::Now(Err(no_such_server(id))),
-        };
-        if !hub.read(cx).ready() {
-            return PeerReply::Now(Err(
-                "Its secret values are still loading from the keychain. Try again shortly.".into(),
-            ));
-        }
-        if hub.read(cx).server(id).is_some_and(|s| s.oauth) && !hub.read(cx).signed_in(id) {
-            return PeerReply::Now(Ok(json!({
-                "ok": false,
-                "error": "Nobody is signed in to it. Ask the user with request_mcp_sign_in.",
-            })));
-        }
-        let (_, missing) = secret_names(hub.read(cx), id);
-        if !missing.is_empty() {
-            return PeerReply::Now(Ok(json!({
-                "ok": false,
-                "error": format!(
-                    "It has no value for {}. Ask the user with request_mcp_secrets.",
-                    missing.join(", ")
-                ),
-            })));
-        }
-        let server = match hub.read(cx).resolve_one(id) {
-            Ok(server) => server,
-            Err(why) => {
-                return PeerReply::Now(Ok(json!({
-                    "ok": false,
-                    "error": why,
-                })));
-            }
-        };
-        let probe = crate::runtime::rt().spawn(crate::mcp_probe::report(server));
-        PeerReply::Later(
-            async move { probe.await.map_err(|err| format!("The test failed: {err}")) }.boxed(),
-        )
+/// Restarts the caller's harness after its turn, so it loads the change.
+fn mcp_changed(session: &WeakEntity<Session>, cx: &mut App) {
+    if let Some(session) = session.upgrade() {
+        session.update(cx, |s, cx| s.configuration_changed(cx));
     }
 }
 
-/// The hub holding server `id` and whether the caller may change it.
-fn find(scope: &McpScope, id: &str, cx: &App) -> Option<(Entity<McpHub>, bool)> {
-    if scope.hub.read(cx).server(id).is_some() {
-        return Some((scope.hub.clone(), true));
+fn test_mcp(hub: &McpHub, id: &str) -> PeerReply {
+    if hub.server(id).is_none() {
+        return PeerReply::Now(Err(no_such_server(id)));
     }
-    let inherited = scope.inherited.as_ref()?;
-    inherited
-        .read(cx)
-        .server(id)
-        .is_some()
-        .then(|| (inherited.clone(), false))
+    if !hub.ready() {
+        return PeerReply::Now(Err(
+            "Its secret values are still loading from the keychain. Try again shortly.".into(),
+        ));
+    }
+    if hub.server(id).is_some_and(|s| s.oauth) && !hub.signed_in(id) {
+        return PeerReply::Now(Ok(json!({
+            "ok": false,
+            "error": "Nobody is signed in to it. Ask the user with request_mcp_sign_in.",
+        })));
+    }
+    let (_, missing) = secret_names(hub, id);
+    if !missing.is_empty() {
+        return PeerReply::Now(Ok(json!({
+            "ok": false,
+            "error": format!(
+                "It has no value for {}. Ask the user with request_mcp_secrets.",
+                missing.join(", ")
+            ),
+        })));
+    }
+    let server = match hub.resolve_one(id) {
+        Ok(server) => server,
+        Err(why) => {
+            return PeerReply::Now(Ok(json!({
+                "ok": false,
+                "error": why,
+            })));
+        }
+    };
+    let probe = crate::runtime::rt().spawn(crate::mcp_probe::report(server));
+    PeerReply::Later(
+        async move { probe.await.map_err(|err| format!("The test failed: {err}")) }.boxed(),
+    )
 }
 
 fn no_such_server(id: &str) -> String {
@@ -472,32 +403,11 @@ fn secret_names(hub: &McpHub, id: &str) -> (Vec<String>, Vec<String>) {
         .partition(|name| stored.contains(name))
 }
 
-fn list(scope: &McpScope, cx: &App) -> Value {
-    let own = scope.hub.read(cx);
-    let source = if scope.assistant.is_some() {
-        "assistant"
-    } else {
-        "global"
-    };
-    let mut servers: Vec<Value> = own
-        .servers()
-        .iter()
-        .map(|s| server_entry(s, own, source, true))
-        .collect();
-    if let Some(inherited) = &scope.inherited {
-        let inherited = inherited.read(cx);
-        servers.extend(
-            inherited
-                .servers()
-                .iter()
-                .filter(|s| own.server(&s.id).is_none())
-                .map(|s| server_entry(s, inherited, "inherited", false)),
-        );
-    }
-    Value::Array(servers)
+fn list(hub: &McpHub) -> Value {
+    Value::Array(hub.servers().iter().map(|s| server_entry(s, hub)).collect())
 }
 
-fn server_entry(s: &McpServerConfig, hub: &McpHub, source: &str, editable: bool) -> Value {
+fn server_entry(s: &McpServerConfig, hub: &McpHub) -> Value {
     let stored = hub.stored_names(&s.id);
     let secrets: Vec<Value> = s
         .value_names
@@ -515,8 +425,6 @@ fn server_entry(s: &McpServerConfig, hub: &McpHub, source: &str, editable: bool)
         "enabled": s.enabled,
         "kind": kind_name(s.kind),
         "secrets": secrets,
-        "source": source,
-        "editable": editable,
     });
     if s.oauth {
         entry["oauth"] = true.into();
@@ -531,11 +439,6 @@ fn server_entry(s: &McpServerConfig, hub: &McpHub, source: &str, editable: bool)
     }
     if let Some(problem) = hub.problem(&s.id) {
         entry["problem"] = problem.into();
-    }
-    if !editable {
-        entry["note"] = "Inherited from Wisp's global servers. Create one with the same id to \
-override it for you."
-            .into();
     }
     entry
 }
@@ -598,7 +501,6 @@ fn validate(hub: &McpHub, config: &McpServerConfig) -> Result<(), String> {
 }
 
 fn view(
-    scope: &McpScope,
     action: McpAction,
     config: &McpServerConfig,
     secrets: Vec<String>,
@@ -607,7 +509,6 @@ fn view(
 ) -> McpRequestView {
     McpRequestView {
         action,
-        assistant: scope.assistant.clone(),
         id: config.id.clone(),
         name: config.name.clone(),
         kind: config.kind,
@@ -622,8 +523,7 @@ fn view(
 
 type Request = Result<(McpRequestView, PlannedChange), String>;
 
-fn create_request(scope: &McpScope, id: Option<String>, change: McpChange, cx: &App) -> Request {
-    let hub = scope.hub.read(cx);
+fn create_request(hub: &McpHub, id: Option<String>, change: McpChange) -> Request {
     let blank = McpServerConfig {
         id: String::new(),
         name: String::new(),
@@ -654,7 +554,6 @@ fn create_request(scope: &McpScope, id: Option<String>, change: McpChange, cx: &
     };
     validate(hub, &config)?;
     let view = view(
-        scope,
         McpAction::Create,
         &config,
         config.value_names.clone(),
@@ -670,32 +569,24 @@ fn create_request(scope: &McpScope, id: Option<String>, change: McpChange, cx: &
     ))
 }
 
-/// The editable server `id`, or why it can't be changed.
-fn editable<'a>(scope: &McpScope, id: &str, cx: &'a App) -> Result<&'a McpServerConfig, String> {
-    match find(scope, id, cx) {
-        Some((_, false)) => Err(format!(
-            "{id} is one of Wisp's global servers, which assistants can't change. Create a \
-server with the same id to override it for you."
-        )),
-        Some((hub, true)) if !hub.read(cx).ready() => {
-            Err("Its secret values are still loading from the keychain. Try again shortly.".into())
-        }
-        Some(_) => scope
-            .hub
-            .read(cx)
-            .server(id)
-            .ok_or_else(|| no_such_server(id)),
-        None => Err(no_such_server(id)),
+/// Server `id`, when it can be changed.
+fn editable<'a>(hub: &'a McpHub, id: &str) -> Result<&'a McpServerConfig, String> {
+    let config = hub.server(id).ok_or_else(|| no_such_server(id))?;
+    if !hub.ready() {
+        return Err(
+            "Its secret values are still loading from the keychain. Try again shortly.".into(),
+        );
     }
+    Ok(config)
 }
 
-fn update_request(scope: &McpScope, id: &str, change: McpChange, cx: &App) -> Request {
-    let current = editable(scope, id, cx)?.clone();
+fn update_request(hub: &McpHub, id: &str, change: McpChange) -> Request {
+    let current = editable(hub, id)?.clone();
     let config = apply(current.clone(), &change);
     if config == current {
         return Err("That wouldn't change anything.".into());
     }
-    validate(scope.hub.read(cx), &config)?;
+    validate(hub, &config)?;
     let new_secrets: Vec<String> = config
         .value_names
         .iter()
@@ -703,7 +594,6 @@ fn update_request(scope: &McpScope, id: &str, change: McpChange, cx: &App) -> Re
         .cloned()
         .collect();
     let mut view = view(
-        scope,
         McpAction::Update,
         &config,
         new_secrets,
@@ -761,27 +651,14 @@ fn changes(before: &McpServerConfig, after: &McpServerConfig) -> Vec<FieldChange
     .collect()
 }
 
-fn delete_request(scope: &McpScope, id: &str, reason: Option<String>, cx: &App) -> Request {
-    let config = editable(scope, id, cx)?.clone();
-    let view = view(
-        scope,
-        McpAction::Delete,
-        &config,
-        Vec::new(),
-        Vec::new(),
-        reason,
-    );
+fn delete_request(hub: &McpHub, id: &str, reason: Option<String>) -> Request {
+    let config = editable(hub, id)?.clone();
+    let view = view(McpAction::Delete, &config, Vec::new(), Vec::new(), reason);
     Ok((view, PlannedChange::Delete { id: config.id }))
 }
 
-fn secrets_request(
-    scope: &McpScope,
-    id: &str,
-    names: Vec<String>,
-    reason: Option<String>,
-    cx: &App,
-) -> Request {
-    let config = editable(scope, id, cx)?.clone();
+fn secrets_request(hub: &McpHub, id: &str, names: Vec<String>, reason: Option<String>) -> Request {
+    let config = editable(hub, id)?.clone();
     if config.value_names.is_empty() {
         return Err(format!(
             "{id} has no secret names. Add them with update_mcp_server's secret_names first."
@@ -799,20 +676,13 @@ with update_mcp_server.",
         }
         names
     };
-    let stored = scope.hub.read(cx).stored_names(id).unwrap_or_default();
+    let stored = hub.stored_names(id).unwrap_or_default();
     let stored = names
         .iter()
         .filter(|n| stored.contains(n))
         .cloned()
         .collect();
-    let view = view(
-        scope,
-        McpAction::Secrets,
-        &config,
-        names.clone(),
-        stored,
-        reason,
-    );
+    let view = view(McpAction::Secrets, &config, names.clone(), stored, reason);
     Ok((
         view,
         PlannedChange::Secrets {
@@ -822,15 +692,8 @@ with update_mcp_server.",
     ))
 }
 
-fn sign_in_request(scope: &McpScope, id: &str, reason: Option<String>, cx: &App) -> Request {
-    let config = match find(scope, id, cx) {
-        Some((hub, _)) => hub
-            .read(cx)
-            .server(id)
-            .cloned()
-            .ok_or_else(|| no_such_server(id))?,
-        None => return Err(no_such_server(id)),
-    };
+fn sign_in_request(hub: &McpHub, id: &str, reason: Option<String>) -> Request {
+    let config = hub.server(id).cloned().ok_or_else(|| no_such_server(id))?;
     if config.kind != McpKind::Http {
         return Err(format!(
             "{id} is a local command; only remote (http) servers sign in with OAuth."
@@ -841,14 +704,7 @@ fn sign_in_request(scope: &McpScope, id: &str, reason: Option<String>, cx: &App)
             "{id} doesn't sign in with OAuth. Turn it on with update_mcp_server's oauth first."
         ));
     }
-    let view = view(
-        scope,
-        McpAction::SignIn,
-        &config,
-        Vec::new(),
-        Vec::new(),
-        reason,
-    );
+    let view = view(McpAction::SignIn, &config, Vec::new(), Vec::new(), reason);
     Ok((view, PlannedChange::SignIn { id: config.id }))
 }
 

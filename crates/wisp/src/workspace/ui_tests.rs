@@ -1,9 +1,5 @@
 use super::Workspace;
-use crate::{
-    assets::Assets,
-    assistant_settings::{AssistantChat, AssistantSettings},
-    design,
-};
+use crate::{assets::Assets, design};
 use gpui_kit::component::{Theme, ThemeMode, WindowExt as _};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, HeadlessAppContext, ParentElement as _, px, size};
@@ -223,14 +219,16 @@ fn effort_ui_preview() {
     }
 }
 
-/// Run against an isolated, seeded data directory; never touch real app data.
+/// The sidebar with a project, the footer's appearance toggle, and
+/// Settings' General and Shortcuts tabs, at two sizes in both appearances.
 #[test]
-#[ignore = "requires Vulkan and WISP_DATA_DIR with an isolated assistant fixture"]
-fn assistant_ui_preview() {
-    let data = PathBuf::from(std::env::var("WISP_DATA_DIR").expect("Set isolated WISP_DATA_DIR"));
-    assert!(data.to_string_lossy().contains("target/assistant-ui-test"));
-    crate::assistants::seed_preview(&data).unwrap();
-    let mut project = crate::store::ProjectRecord::new("Wisp".into(), data.join("checkout"));
+#[ignore = "requires Vulkan; writes isolated screenshots under target/workspace-ui-test"]
+fn workspace_ui_preview() {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = crate::store::TestDataDir::new(temp.path().join("data"));
+    let checkout = temp.path().join("checkout");
+    std::fs::create_dir_all(&checkout).unwrap();
+    let mut project = crate::store::ProjectRecord::new("Wisp".into(), checkout);
     project.id = "preview-project".into();
     crate::store::save_projects(std::slice::from_ref(&project)).unwrap();
     for (ix, title) in [
@@ -249,7 +247,12 @@ fn assistant_ui_preview() {
         session.project_orchestrator = ix == 0;
         crate::store::save_session(&session).unwrap();
     }
-    let output = data.join("screenshots");
+    project.orchestrator_session_id = Some("preview-project-session-0".into());
+    crate::store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let mut settings = crate::store::Settings::default();
+    settings.active_session = Some("preview-project-session-1".into());
+    crate::store::save_settings(&settings).unwrap();
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/workspace-ui-test");
     std::fs::create_dir_all(&output).unwrap();
     for (width, height) in [(1240., 820.), (760., 480.)] {
         for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
@@ -315,7 +318,7 @@ fn assistant_ui_preview() {
                 .unwrap();
             cx.capture_screenshot(handle.into())
                 .unwrap()
-                .save(output.join(format!("assistants-{appearance}-{width}.png")))
+                .save(output.join(format!("workspace-{appearance}-{width}.png")))
                 .unwrap();
             cx.update_window(handle.into(), |_, window, cx| {
                 workspace.update(cx, |w, cx| {
@@ -385,59 +388,6 @@ fn assistant_ui_preview() {
             }
             cx.update_window(handle.into(), |_, window, cx| window.close_dialog(cx))
                 .unwrap();
-            let settings = cx
-                .update_window(handle.into(), |_, window, cx| {
-                    workspace.update(cx, |w, cx| {
-                        let record = w
-                            .assistants
-                            .read(cx)
-                            .entries
-                            .first()
-                            .expect("Seed an assistant fixture")
-                            .record
-                            .clone();
-                        let session = w.session_by_id(&record.session_id, cx);
-                        cx.new(|cx| {
-                            AssistantSettings::new(
-                                w.assistants.clone(),
-                                w.mcp.clone(),
-                                w.wakeups.clone(),
-                                session.map(|session| AssistantChat {
-                                    session,
-                                    providers: w.hub.clone(),
-                                }),
-                                record.id,
-                                window,
-                                cx,
-                            )
-                        })
-                    })
-                })
-                .unwrap();
-            cx.update_window(handle.into(), |_, window, cx| {
-                let settings = settings.clone();
-                window.open_dialog(cx, move |d, _, _| {
-                    d.title("Assistant settings")
-                        .w(px(720.))
-                        .child(settings.clone())
-                });
-            })
-            .unwrap();
-            for tab in 0..7 {
-                cx.update_window(handle.into(), |_, window, cx| {
-                    settings.update(cx, |s, cx| s.preview_tab(tab, window, cx));
-                    window.render_frame(cx);
-                })
-                .unwrap();
-                cx.run_until_parked();
-                cx.advance_clock(Duration::from_millis(250));
-                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                    .unwrap();
-                cx.capture_screenshot(handle.into())
-                    .unwrap()
-                    .save(output.join(format!("settings-{tab}-{appearance}-{width}.png")))
-                    .unwrap();
-            }
         }
     }
 }
@@ -445,7 +395,7 @@ fn assistant_ui_preview() {
 #[test]
 #[ignore = "requires Vulkan; writes isolated screenshots under target/wisp-tools-ui-test"]
 fn wisp_tools_ui_preview() {
-    use crate::{local_server::Scope, settings_dialog::SettingsDialog, store, wisp_tools};
+    use crate::{settings_dialog::SettingsDialog, store, wisp_tools};
     let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/wisp-tools-ui-test");
     std::fs::create_dir_all(&output).unwrap();
     let temp = tempfile::tempdir().unwrap();
@@ -491,37 +441,28 @@ fn wisp_tools_ui_preview() {
             // A tool's switch turns off only that tool.
             window.click("tool-send_message", cx);
             assert!(!wisp_tools::enabled("send_message", cx));
-            assert!(wisp_tools::any_enabled(Scope::Project, cx));
+            assert!(wisp_tools::any_enabled(cx));
             // The group switch turns off its tools without collapsing it.
             window.click(("tool-group", 0usize), cx);
             assert!(!wisp_tools::enabled("intercom", cx));
             assert!(settings.read(cx).tools_open_contains(0));
-            // The other group's tools stay on.
-            assert!(wisp_tools::any_enabled(Scope::Project, cx));
+            // The other groups' tools stay on.
+            assert!(wisp_tools::any_enabled(cx));
             window.click(("tool-group", 1usize), cx);
-            // The canvas still serves project sessions.
-            assert!(wisp_tools::any_enabled(Scope::Project, cx));
-            // Assistant Intercom turns off apart from the project groups.
-            assert!(wisp_tools::any_enabled(Scope::Assistants, cx));
             window.click(("tool-group", 2usize), cx);
-            assert!(wisp_tools::any_enabled(Scope::Assistants, cx));
-            // The canvas serves both, like the groups below the fold.
-            window.click(("tool-group", 3usize), cx);
-            assert!(wisp_tools::any_enabled(Scope::Assistants, cx));
+            // Like the groups below the fold.
+            assert!(wisp_tools::any_enabled(cx));
             let below = ["search", "skills", "wakeups", "mcp"];
             for id in below {
                 wisp_tools::set_enabled(id, false, window, cx);
             }
-            assert!(!wisp_tools::any_enabled(Scope::Project, cx));
-            assert!(!wisp_tools::any_enabled(Scope::Assistants, cx));
+            assert!(!wisp_tools::any_enabled(cx));
             for id in below {
                 wisp_tools::set_enabled(id, true, window, cx);
             }
-            window.click(("tool-group", 3usize), cx);
             window.click(("tool-group", 2usize), cx);
             window.click(("tool-group", 1usize), cx);
             assert!(wisp_tools::enabled("tickets", cx));
-            assert!(wisp_tools::enabled("assistant_intercom", cx));
             assert!(wisp_tools::enabled("canvas", cx));
             assert!(wisp_tools::enabled("mcp", cx));
             window.render_frame(cx);

@@ -43,17 +43,10 @@ fn swap_draft(
     to.and_then(|to| drafts.remove(to)).unwrap_or_default()
 }
 
-/// How much of an assistant's recent chat a new harness conversation gets.
-const ASSISTANT_HANDOFF_CHARS: usize = 40_000;
-
 /// The chat's messages as text, for a harness conversation that can't resume
-/// the earlier one. With `max_chars`, only the newest whole messages that fit
-/// (or the end of the newest one, if it alone is longer).
-fn previous_conversation<'a>(
-    items: impl IntoIterator<Item = &'a store::ChatItem>,
-    max_chars: Option<usize>,
-) -> String {
-    let messages: Vec<String> = items
+/// the earlier one.
+fn previous_conversation<'a>(items: impl IntoIterator<Item = &'a store::ChatItem>) -> String {
+    items
         .into_iter()
         .filter_map(|i| match i {
             store::ChatItem::User {
@@ -67,36 +60,8 @@ fn previous_conversation<'a>(
             store::ChatItem::Assistant { text, .. } => Some(format!("Assistant: {text}")),
             _ => None,
         })
-        .collect();
-    let Some(max) = max_chars else {
-        return messages.join("\n\n");
-    };
-    let mut kept: Vec<&str> = Vec::new();
-    let mut len = 0;
-    for message in messages.iter().rev() {
-        let size = message.chars().count() + 2;
-        if len + size > max {
-            if kept.is_empty() {
-                let skip = message.chars().count().saturating_sub(max);
-                let start = message.char_indices().nth(skip).map_or(0, |(i, _)| i);
-                kept.push(&message[start..]);
-            }
-            break;
-        }
-        len += size;
-        kept.push(message);
-    }
-    let omitted = kept.len() < messages.len()
-        || kept
-            .first()
-            .is_some_and(|k| k.len() < messages.last().map_or(0, String::len));
-    kept.reverse();
-    let text = kept.join("\n\n");
-    if omitted {
-        format!("[Earlier messages omitted]\n\n{text}")
-    } else {
-        text
-    }
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 impl Workspace {
@@ -161,12 +126,7 @@ impl Workspace {
         // The agent preset limiting the session's tools, MCP servers and
         // skills, and isolating it in a container.
         let mut container = None;
-        let agent = match r
-            .setup
-            .agent
-            .as_deref()
-            .filter(|_| r.assistant_id.is_none())
-        {
+        let agent = match r.setup.agent.as_deref() {
             Some(id) => {
                 let preset = crate::agents::try_hub(cx)
                     .and_then(|hub| hub.read(cx).get(id).cloned())
@@ -191,9 +151,9 @@ impl Workspace {
             }
             None => None,
         };
-        // The global skills the session may use: an assistant's own pick, or
-        // the agent preset's (`None` allows them all).
-        let mut allowed_skills = agent.as_ref().and_then(|a| a.skills.clone());
+        // The global skills the session may use: the agent preset's (`None`
+        // allows them all).
+        let allowed_skills = agent.as_ref().and_then(|a| a.skills.clone());
         let mut ctx = self.hub.read(cx).spawn_context(
             r.setup.harness,
             &r.setup.provider,
@@ -211,39 +171,7 @@ impl Workspace {
             ctx.env.push(("CLAUDE_CODE_OAUTH_TOKEN".into(), token));
         }
         ctx.container = container;
-        if let Some(id) = &r.assistant_id {
-            let assistant = self
-                .assistants
-                .read(cx)
-                .entry_for(id)
-                .ok_or("Assistant is no longer registered.")?;
-            if assistant.syncing {
-                return Err("Repository sync is in progress. Send again when it finishes.".into());
-            }
-            if !assistant.mcp.read(cx).ready() || !self.mcp.read(cx).ready() {
-                return Err(
-                    "MCP secret values are still loading. Send again when they are ready.".into(),
-                );
-            }
-            let snapshot = assistant.snapshot.as_ref().ok_or_else(|| {
-                assistant
-                    .error
-                    .clone()
-                    .unwrap_or("Assistant configuration is loading.".into())
-            })?;
-            let excluded = snapshot
-                .mcp
-                .servers
-                .iter()
-                .map(|s| s.id.clone())
-                .collect::<Vec<_>>();
-            (ctx.mcp_servers, ctx.mcp_skipped) = self.mcp.read(cx).resolved_excluding(&excluded);
-            let (own, skipped) = assistant.mcp.read(cx).resolved();
-            ctx.mcp_servers.extend(own);
-            ctx.mcp_skipped.extend(skipped);
-            ctx.agent_context = Some(snapshot.context.clone());
-            allowed_skills = snapshot.config.skills.clone();
-        } else if let Some(agent) = &agent {
+        if let Some(agent) = &agent {
             let excluded = match &agent.mcp_servers {
                 Some(allowed) => self
                     .mcp
@@ -263,24 +191,17 @@ impl Workspace {
         if let Some(peers) = &self.peers {
             peers.set_session_tools(&r.id, agent_tools.cloned());
         }
-        // A reviewer only reads the ticket's worktree; it gets no Wisp tools.
-        let scope = if r.review_of.is_some() {
-            None
-        } else if r.assistant_id.is_some() {
-            Some(crate::local_server::Scope::Assistants)
-        } else {
-            r.project_id
-                .as_ref()
-                .map(|_| crate::local_server::Scope::Project)
-        };
-        if let Some(scope) = scope
-            && crate::wisp_tools::any_enabled_for(scope, agent_tools, cx)
+        // Project sessions get Wisp's tools. A reviewer only reads the
+        // ticket's worktree, so it gets none.
+        let wisp_tools = r.review_of.is_none() && r.project_id.is_some();
+        if wisp_tools
+            && crate::wisp_tools::any_enabled_for(agent_tools, cx)
             && let Some(peers) = &self.peers
         {
-            ctx.mcp_servers.push(peers.mcp_server(&r.id, scope));
+            ctx.mcp_servers.push(peers.mcp_server(&r.id));
         }
-        // Chrome DevTools in the canvas browser of the session's scope.
-        if scope.is_some()
+        // Chrome DevTools in the canvas browser of the session's project.
+        if wisp_tools
             && crate::wisp_tools::enabled(crate::local_server::BROWSER_GROUP, cx)
             && crate::local_server::agent_allows(agent_tools, crate::local_server::BROWSER_GROUP)
             && let Some(peers) = &self.peers
@@ -323,15 +244,7 @@ impl Workspace {
             ctx.agent_context = Some(format!(
                 "{}\nPrevious conversation (historical context):\n{}",
                 ctx.agent_context.unwrap_or_default(),
-                previous_conversation(&*r.items.peek(), None)
-            ));
-        } else if r.assistant_id.is_some() && r.harness_session_id.is_none() && r.started() {
-            // A new harness conversation (after a harness switch, or when the
-            // old one couldn't resume) continues from the recent chat.
-            ctx.agent_context = Some(format!(
-                "{}\nPrevious conversation (historical context):\n{}",
-                ctx.agent_context.unwrap_or_default(),
-                previous_conversation(&*r.items.peek(), Some(ASSISTANT_HANDOFF_CHARS))
+                previous_conversation(&*r.items.peek())
             ));
         }
         Ok(ctx)
@@ -368,17 +281,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.fill_missing_model(cx);
-        let ctx = self.spawn_context(session, cx);
-        // An assistant still syncing or loading takes the message once it can.
-        let waiting = ctx.is_err()
-            && session.read(cx).record.assistant_id.is_some()
-            && self.assistant_waiting(session, cx);
-        if let Err(err) = &ctx
-            && !waiting
-        {
-            window.push_notification(err.clone(), cx);
-            return;
-        }
+        let ctx = match self.spawn_context(session, cx) {
+            Ok(ctx) => ctx,
+            Err(err) => {
+                window.push_notification(err, cx);
+                return;
+            }
+        };
         self.composer
             .update(cx, |c, cx| c.set_value("", window, cx));
         let message = QueuedMessage {
@@ -386,13 +295,7 @@ impl Workspace {
             presentation: None,
             attachments: std::mem::take(&mut self.composer_attachments),
         };
-        let Ok(ctx) = ctx else {
-            self.queue_for_assistant(session, message, cx);
-            return;
-        };
-        self.mark_assistant_busy(session, true, cx);
         session.update(cx, |s, cx| s.send(message, &ctx, cx));
-        self.mark_assistant_busy(session, session.read(cx).is_busy(), cx);
     }
 
     /// Sends `text` to `session` on the app's behalf, leaving the composer
@@ -405,9 +308,7 @@ impl Workspace {
     ) -> Result<(), String> {
         self.fill_missing_model(cx);
         let ctx = self.spawn_context(session, cx)?;
-        self.mark_assistant_busy(session, true, cx);
         session.update(cx, |s, cx| s.send(text, &ctx, cx));
-        self.mark_assistant_busy(session, session.read(cx).is_busy(), cx);
         Ok(())
     }
 
@@ -417,11 +318,7 @@ impl Workspace {
             return;
         };
         match self.spawn_context(&session, cx) {
-            Ok(ctx) => {
-                self.mark_assistant_busy(&session, true, cx);
-                session.update(cx, |s, cx| s.steer(ix, &ctx, cx));
-                self.mark_assistant_busy(&session, session.read(cx).is_busy(), cx);
-            }
+            Ok(ctx) => session.update(cx, |s, cx| s.steer(ix, &ctx, cx)),
             Err(err) => window.push_notification(err, cx),
         }
     }
@@ -452,52 +349,12 @@ impl Workspace {
         });
     }
 
-    /// A quiet "Syncing repository…" line while an assistant's repository
-    /// syncs: during startup and requested syncs, or while messages wait on it.
-    pub(super) fn render_sync_notice(
-        &self,
-        session: &Entity<Session>,
-        theme: &Theme,
-        cx: &App,
-    ) -> Option<AnyElement> {
-        let s = session.read(cx);
-        let entry = self
-            .assistants
-            .read(cx)
-            .entry_for(s.record.assistant_id.as_deref()?)?;
-        let queued = if s.is_busy() { 0 } else { s.queue.len() };
-        if !entry.syncing || (!entry.remote_sync && queued == 0) {
-            return None;
-        }
-        let label = match queued {
-            0 => "Syncing repository…".to_string(),
-            1 => "Syncing repository… · your message will send when it finishes".to_string(),
-            n => format!("Syncing repository… · {n} messages will send when it finishes"),
-        };
-        Some(
-            h_flex()
-                .px_3()
-                .gap_2()
-                .items_center()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(gpui_kit::component::spinner::Spinner::new().xsmall())
-                .child(div().flex_1().min_w_0().truncate().child(label))
-                .into_any_element(),
-        )
-    }
-
     pub(super) fn render_queue(
         &self,
         queue: &[QueuedMessage],
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        // Nothing to steer into while the assistant waits on its repository.
-        let waiting = self
-            .active
-            .as_ref()
-            .is_some_and(|s| self.assistant_waiting(s, cx));
         queue
             .iter()
             .enumerate()
@@ -555,21 +412,19 @@ impl Workspace {
                     .child(
                         h_flex()
                             .gap_1()
-                            .when(!waiting, |row| {
-                                row.child(
-                                    crate::design::compact_button(SharedString::from(format!(
-                                        "steer-{ix}"
-                                    )))
-                                    .icon(Icon::new(Lucide::CornerDownRight))
-                                    .label("Steer")
-                                    .xsmall()
-                                    .primary()
-                                    .tooltip("Send now, into the running turn")
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.steer_queued(ix, window, cx)
-                                    })),
-                                )
-                            })
+                            .child(
+                                crate::design::compact_button(SharedString::from(format!(
+                                    "steer-{ix}"
+                                )))
+                                .icon(Icon::new(Lucide::CornerDownRight))
+                                .label("Steer")
+                                .xsmall()
+                                .primary()
+                                .tooltip("Send now, into the running turn")
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| this.steer_queued(ix, window, cx),
+                                )),
+                            )
                             .child(
                                 crate::design::compact_button(SharedString::from(format!(
                                     "edit-{ix}"
@@ -613,14 +468,6 @@ impl Workspace {
         let r = &session.read(cx).record;
         let lead = if r.ticket == Some(crate::session::TicketPhase::Planning) {
             "Answer or refine the plan".to_string()
-        } else if let Some(name) = r
-            .assistant_id
-            .as_deref()
-            .and_then(|id| self.assistants.read(cx).entry_for(id))
-            .and_then(|e| e.snapshot.as_ref())
-            .map(|s| s.config.name.clone())
-        {
-            format!("Message {name}")
         } else {
             format!("Ask {}", r.setup.harness.label())
         };
@@ -921,26 +768,8 @@ mod tests {
     fn previous_conversation_lists_messages() {
         let items = [user("Hi"), assistant("Hello"), user("Bye")];
         assert_eq!(
-            previous_conversation(&items, None),
+            previous_conversation(&items),
             "User: Hi\n\nAssistant: Hello\n\nUser: Bye"
-        );
-        assert_eq!(
-            previous_conversation(&items, Some(1000)),
-            "User: Hi\n\nAssistant: Hello\n\nUser: Bye"
-        );
-    }
-
-    #[test]
-    fn capped_previous_conversation_keeps_the_newest_whole_messages() {
-        let items = [user("first message"), assistant("second"), user("third")];
-        // "Assistant: second" and "User: third", each with a separator.
-        assert_eq!(
-            previous_conversation(&items, Some(32)),
-            "[Earlier messages omitted]\n\nAssistant: second\n\nUser: third"
-        );
-        assert_eq!(
-            previous_conversation(&[user("abcdefgh")], Some(4)),
-            "[Earlier messages omitted]\n\nefgh"
         );
     }
 }

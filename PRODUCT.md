@@ -6,7 +6,7 @@ product
 
 ## Users
 
-Developers running coding agents through Claude Code, Codex, and Copilot CLI on desktop. They work across project folders and maintain persistent assistants with their own repository-backed identity and memory.
+Developers running coding agents through Claude Code, Codex, and Copilot CLI on desktop. They work across project folders, with agent presets that fix a harness, model and the tools each agent may use.
 
 ## Product Purpose
 
