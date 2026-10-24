@@ -607,6 +607,14 @@ fn agents_ui_preview() {
                 .save(output.join(format!("{name}-{appearance}.png")))
                 .unwrap();
         };
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("review-agent").label(), Some("Not set"));
+            crate::code_review::set(Some(id.clone()), window, cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("review-agent").label(), Some("Code Reviewer"));
+        })
+        .unwrap();
         shoot(&mut cx, "agents");
         let edit = gpui_kit::SharedString::from(format!("agent-edit-{id}"));
         cx.update_window(handle.into(), |_, window, cx| {
@@ -645,6 +653,10 @@ fn agents_ui_preview() {
         let mut restored = saved.clone();
         restored.skills = Some(["triage".to_string()].into());
         agents::update(&id, restored, agents::IconChange::Keep).unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            crate::code_review::set(None, window, cx)
+        })
+        .unwrap();
     }
 }
 

@@ -1,5 +1,5 @@
 //! The dropdown that picks a model wherever one is chosen: the composer, the
-//! ticket form and Settings' Code Review. Pinned models sit at the top; every
+//! ticket form and the agent form. Pinned models sit at the top; every
 //! model is under More models, by provider.
 
 use std::rc::Rc;

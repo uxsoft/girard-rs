@@ -1,5 +1,5 @@
 //! The dropdown that picks a coding agent, with its logo, wherever one is
-//! chosen: the composer, the ticket form and Settings' Code Review.
+//! chosen: the composer, the ticket form and the agent form.
 
 use std::rc::Rc;
 
@@ -15,7 +15,6 @@ use gpui_kit::*;
 use crate::{assets::harness_icon, harnesses, provider_hub::ProviderHub};
 
 type OnSelect = Rc<dyn Fn(HarnessKind, &mut Window, &mut App)>;
-type OnUnset = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// A button labelled with the selected harness that lists every harness,
 /// saying why the unusable ones can't be picked.
@@ -28,7 +27,6 @@ pub struct HarnessPicker {
     ghost: bool,
     disabled: bool,
     tooltip: Option<SharedString>,
-    unset: Option<(SharedString, OnUnset)>,
     on_select: Option<OnSelect>,
 }
 
@@ -49,7 +47,6 @@ impl HarnessPicker {
             ghost: false,
             disabled: false,
             tooltip: None,
-            unset: None,
             on_select: None,
         }
     }
@@ -70,16 +67,6 @@ impl HarnessPicker {
         self
     }
 
-    /// Offers a first entry, `label`, that clears the choice.
-    pub fn unset(
-        mut self,
-        label: impl Into<SharedString>,
-        f: impl Fn(&mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.unset = Some((label.into(), Rc::new(f)));
-        self
-    }
-
     pub fn on_select(mut self, f: impl Fn(HarnessKind, &mut Window, &mut App) + 'static) -> Self {
         self.on_select = Some(Rc::new(f));
         self
@@ -95,14 +82,9 @@ impl RenderOnce for HarnessPicker {
             ghost,
             disabled,
             tooltip,
-            unset,
             on_select,
         } = self;
-        let label: SharedString = match (selected, &unset) {
-            (Some(kind), _) => kind.label().into(),
-            (None, Some((label, _))) => label.clone(),
-            (None, None) => "Agent".into(),
-        };
+        let label: SharedString = selected.map_or("Agent", HarnessKind::label).into();
         crate::design::button(id)
             .small()
             .map(|b| if ghost { b.ghost() } else { b.secondary() })
@@ -114,14 +96,6 @@ impl RenderOnce for HarnessPicker {
             .dropdown_menu(move |mut menu, _, _| {
                 // Keep the logos; the check goes on the right.
                 menu = menu.check_side(Side::Right);
-                if let Some((label, on_unset)) = &unset {
-                    let on_unset = on_unset.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(label.clone())
-                            .checked(selected.is_none())
-                            .on_click(move |_, window, cx| on_unset(window, cx)),
-                    );
-                }
                 for (kind, title, enabled) in &choices {
                     let (kind, on_select) = (*kind, on_select.clone());
                     menu = menu.item(

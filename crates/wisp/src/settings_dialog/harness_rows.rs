@@ -1,9 +1,8 @@
 use super::*;
-use crate::{assets::harness_icon, harness_picker::HarnessPicker, model_picker::ModelPicker};
+use crate::assets::harness_icon;
 
 impl SettingsDialog {
     pub(super) fn render_harnesses(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let code_review = self.render_code_review(theme, cx);
         let hub = self.hub.read(cx);
         let rows = HarnessKind::ALL.into_iter().map(|kind| {
             let binary = harnesses::binary(kind);
@@ -103,125 +102,6 @@ impl SettingsDialog {
                     ),
             )
             .children(rows)
-            .child(code_review)
-            .into_any_element()
-    }
-
-    /// The harness, model and effort that review tickets in Code Review.
-    fn render_code_review(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        use crate::code_review::{self, Reviewer};
-        use gpui_kit::component::{
-            Side,
-            menu::{DropdownMenu as _, PopupMenuItem},
-        };
-        let current = code_review::reviewer(cx);
-        let hub = self.hub.read(cx);
-        let this = cx.entity().downgrade();
-        let selected = current.as_ref().map(|r| r.harness);
-        let harness_button = HarnessPicker::new("review-harness", selected, hub)
-            .unset("Not set", {
-                let this = this.clone();
-                move |window, cx| {
-                    code_review::set(None, window, cx);
-                    this.update(cx, |_, cx| cx.notify()).ok();
-                }
-            })
-            .on_select({
-                let (this, hub) = (this.clone(), self.hub.clone());
-                move |kind, window, cx| {
-                    if let Some(choice) = hub.read(cx).default_choice(kind, None, None) {
-                        code_review::set(
-                            Some(Reviewer {
-                                harness: kind,
-                                provider: choice.provider_id,
-                                model: choice.model.id,
-                                effort: None,
-                            }),
-                            window,
-                            cx,
-                        );
-                    }
-                    this.update(cx, |_, cx| cx.notify()).ok();
-                }
-            });
-        let mut pickers = vec![harness_button.into_any_element()];
-        if let Some(reviewer) = current {
-            let models = hub.models_for(reviewer.harness);
-            let model_button = ModelPicker::new(
-                "review-model",
-                models,
-                &reviewer.provider,
-                Some(&reviewer.model),
-            )
-            .max_w(px(240.))
-            .on_select({
-                let (this, reviewer) = (this.clone(), reviewer.clone());
-                move |c, window, cx| {
-                    let chosen = Reviewer {
-                        provider: c.provider_id.clone(),
-                        model: c.model.id.clone(),
-                        effort: None,
-                        ..reviewer.clone()
-                    };
-                    code_review::set(Some(chosen), window, cx);
-                    this.update(cx, |_, cx| cx.notify()).ok();
-                }
-            });
-            pickers.push(model_button.into_any_element());
-            if let Some(caps) = hub
-                .effort_capabilities(reviewer.harness, &reviewer.provider, Some(&reviewer.model))
-                .filter(|c| !c.levels.is_empty())
-            {
-                let label = reviewer
-                    .effort
-                    .as_deref()
-                    .map(|e| caps.label(e))
-                    .unwrap_or_else(|| "Default".into());
-                let levels: Vec<(Option<String>, String)> =
-                    std::iter::once((None, "Default".into()))
-                        .chain(
-                            caps.levels
-                                .iter()
-                                .map(|l| (Some(l.id.clone()), l.label.clone())),
-                        )
-                        .collect();
-                pickers.push(
-                    crate::design::button("review-effort")
-                        .secondary()
-                        .small()
-                        .label(format!("Effort: {label}"))
-                        .dropdown_caret(true)
-                        .dropdown_menu(move |mut menu, _, _| {
-                            menu = menu.check_side(Side::Right);
-                            for (id, label) in &levels {
-                                let this = this.clone();
-                                let chosen = Reviewer {
-                                    effort: id.clone(),
-                                    ..reviewer.clone()
-                                };
-                                menu = menu.item(
-                                    PopupMenuItem::new(label.clone())
-                                        .checked(*id == reviewer.effort)
-                                        .on_click(move |_, window, cx| {
-                                            code_review::set(Some(chosen.clone()), window, cx);
-                                            this.update(cx, |_, cx| cx.notify()).ok();
-                                        }),
-                                );
-                            }
-                            menu
-                        })
-                        .into_any_element(),
-                );
-            }
-        }
-        v_flex()
-            .gap_2()
-            .pt_4()
-            .child(div().text_sm().font_medium().child("Code review"))
-            .child(div().text_sm().text_color(theme.muted_foreground).child(
-                "Reviews a ticket's changes when it moves to Code Review.",
-            ))
-            .child(h_flex().gap_2().flex_wrap().children(pickers))
             .into_any_element()
     }
 }
