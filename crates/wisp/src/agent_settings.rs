@@ -484,10 +484,15 @@ impl AgentSettings {
 
     /// The agent that reviews tickets in Code Review.
     fn render_code_review(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let picker = AgentPicker::new("review-agent", code_review::agent_id(cx), self.hub.read(cx))
-            .none_label("Not set")
-            .tooltip("Code review agent")
-            .on_select(code_review::set);
+        let picker = AgentPicker::new(
+            "review-agent",
+            code_review::agent_id(cx),
+            Some(&self.hub),
+            cx,
+        )
+        .none_label("Not set")
+        .tooltip("Code review agent")
+        .on_select(code_review::set);
         v_flex()
             .gap_2()
             .pb_4()

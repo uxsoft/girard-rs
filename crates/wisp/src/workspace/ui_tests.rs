@@ -887,7 +887,8 @@ fn agent_composer_preview() {
         };
         cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
-            assert_eq!(window.find("agent-picker").label(), Some("No agent"));
+            // Without an agent, the picker shows the custom model.
+            assert_eq!(window.find("agent-picker").label(), Some("Basic model"));
             // The icon survives the start-up migrations.
             let icon = agents::hub(cx)
                 .read(cx)
@@ -897,12 +898,22 @@ fn agent_composer_preview() {
                 .clone();
             assert!(icon.is_some_and(|p| p.is_file()));
             window.click("agent-picker", cx);
+            window.render_frame(cx);
+            // The agents by name, a separator, then Custom, which opens
+            // Provider ▸ Model ▸ Harness.
+            window.within("popup-menu").hover(3usize, cx);
+            window.render_frame(cx);
+            for _ in 0..3 {
+                window.press("right", cx);
+            }
         })
         .unwrap();
         shoot(&mut cx, "composer-agent-menu");
         cx.update_window(handle.into(), |_, window, cx| {
-            // "No agent", then the agents by name.
-            window.within("popup-menu").click(1usize, cx);
+            // Back to Custom, then up past Planner to the first agent.
+            for key in ["left", "left", "left", "up", "up", "enter"] {
+                window.press(key, cx);
+            }
         })
         .unwrap();
         cx.run_until_parked();
@@ -915,8 +926,8 @@ fn agent_composer_preview() {
             });
             window.render_frame(cx);
             assert_eq!(window.find("agent-picker").label(), Some("Code Reviewer"));
-            // The agent locks the model: its menu doesn't open.
-            window.click("model-picker", cx);
+            // The agent locks the effort: its menu doesn't open.
+            window.click("effort-picker", cx);
             window.render_frame(cx);
             assert!(window.try_find("popup-menu").is_none());
         })
