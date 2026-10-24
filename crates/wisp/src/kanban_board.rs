@@ -1399,7 +1399,7 @@ mod tests {
         assert!(model.drop_blocked(&drag, Stage::CodeReview).is_none());
         assert!(model.drop_blocked(&drag, Stage::Merge).is_none());
         let card = Arc::make_mut(&mut model.columns[Stage::InProgress.index()][0]);
-        card.move_blocked = Some("Choose a code review model".into());
+        card.move_blocked = Some("Choose a code review agent".into());
         assert!(model.drop_blocked(&drag, Stage::CodeReview).is_some());
         assert!(model.drop_blocked(&drag, Stage::Merge).is_none());
         let card = Arc::make_mut(&mut model.columns[Stage::InProgress.index()][0]);

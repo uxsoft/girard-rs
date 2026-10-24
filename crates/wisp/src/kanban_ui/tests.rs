@@ -844,7 +844,7 @@ fn kanban_ui_preview() {
 #[::core::prelude::v1::test]
 #[ignore = "requires Vulkan"]
 fn code_review_moves_and_findings() {
-    use crate::code_review::{CodeReviewPrefs, Reviewer};
+    use crate::code_review::CodeReviewPrefs;
     use crate::kanban::{Review, ReviewStatus};
     let temp = tempfile::tempdir().unwrap();
     let _data = store::TestDataDir::new(temp.path().join("data"));
@@ -866,6 +866,22 @@ fn code_review_moves_and_findings() {
     record.id = ticket.session_id.clone();
     store::save_session(&record).unwrap();
     ticket.save().unwrap();
+    // The reviewing agent runs the ticket's own harness and model.
+    let reviewer = crate::agents::create(
+        crate::agents::AgentConfig {
+            name: "Reviewer".into(),
+            harness: HarnessKind::Codex,
+            provider: "chatgpt".into(),
+            model: "gpt-5.4".into(),
+            effort: None,
+            wisp_tools: None,
+            mcp_servers: None,
+            skills: None,
+            container: None,
+        },
+        None,
+    )
+    .unwrap();
     let mut cx = HeadlessAppContext::with_platform(
         Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
         Arc::new(crate::assets::Assets),
@@ -895,22 +911,28 @@ fn code_review_moves_and_findings() {
             };
             assert_eq!(
                 reason(w, Stage::CodeReview, cx).as_deref(),
-                Some("Choose a code review model in Settings → Harnesses")
+                Some("Choose a code review agent in Settings → Agents")
             );
             // Skipping the review is always possible.
             assert_eq!(reason(w, Stage::Merge, cx), None);
+            cx.set_global(CodeReviewPrefs {
+                agent: Some("gone".into()),
+                reviewer: None,
+            });
+            assert_eq!(
+                reason(w, Stage::CodeReview, cx).as_deref(),
+                Some("The code review agent no longer exists; pick another in Settings → Agents")
+            );
             // A reviewer may use the ticket's own harness and model.
             cx.set_global(CodeReviewPrefs {
-                reviewer: Some(Reviewer {
-                    harness: HarnessKind::Codex,
-                    provider: "chatgpt".into(),
-                    model: "gpt-5.4".into(),
-                    effort: None,
-                }),
+                agent: Some(reviewer.clone()),
+                reviewer: None,
             });
-            assert_ne!(
-                reason(w, Stage::CodeReview, cx).as_deref(),
-                Some("Choose a code review model in Settings → Harnesses")
+            let blocked = reason(w, Stage::CodeReview, cx);
+            assert!(
+                !blocked.as_deref().is_some_and(|r| r.contains("code review agent in")
+                    || r.starts_with("The code review agent no longer")),
+                "{blocked:?}"
             );
 
             // The reviewer stays out of the project's session list.
