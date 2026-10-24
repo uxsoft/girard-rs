@@ -1,5 +1,6 @@
 //! Retained, virtualized board presentation. Workflow mutations live in Workspace.
 use super::*;
+use crate::agent_picker::{self, AgentPicker, ButtonIcon, CustomPick};
 use crate::workspace::canvas_panel::canvas_toggle_button;
 use gpui_kit::component::popover::PopoverState;
 use std::{cell::Cell, rc::Rc};
@@ -69,6 +70,19 @@ pub(super) struct CardPresentation {
     pub usage: Option<crate::token_usage::UsageLine>,
     /// Its pull request's number and address.
     pub pull_request: Option<(u64, String)>,
+    /// Who runs it; `None` for tickets run elsewhere.
+    pub agent: Option<CardAgent>,
+}
+
+/// What the card's agent picker shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct CardAgent {
+    pub agent: Option<String>,
+    pub custom: CustomPick,
+    pub label: SharedString,
+    pub icon: ButtonIcon,
+    /// In To Do and idle, so the picker can change it.
+    pub editable: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -183,6 +197,9 @@ fn card_surface(
         } else {
             theme.border
         })
+        .when_some(card.agent.as_ref(), |d, agent| {
+            d.child(agent_row(&card.id, agent, workspace.clone(), cx))
+        })
         .child(
             h_flex()
                 .items_start()
@@ -204,12 +221,14 @@ fn card_surface(
                 })
                 .child(card.activity.render(&card.id, cx)),
         )
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(card.metadata.clone()),
-        )
+        .when(!card.metadata.is_empty(), |d| {
+            d.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(card.metadata.clone()),
+            )
+        })
         .when_some(card.usage.as_ref(), |d, usage| {
             d.child(usage.label(SharedString::from(format!("ticket-usage-{}", card.id)), cx))
         })
@@ -386,6 +405,66 @@ fn card_surface(
             .children(delete),
     );
     surface
+}
+
+/// The card's agent picker, or in other stages and the drag preview, its
+/// button alone.
+fn agent_row(
+    card_id: &str,
+    agent: &CardAgent,
+    workspace: Option<WeakEntity<Workspace>>,
+    cx: &App,
+) -> impl IntoElement {
+    let id = SharedString::from(format!("ticket-agent-{card_id}"));
+    let live = workspace
+        .filter(|_| agent.editable)
+        .and_then(|weak| Some((weak.upgrade()?, weak)));
+    let picker = match live {
+        Some((entity, weak)) => {
+            let ticket = card_id.to_string();
+            AgentPicker::new(
+                id,
+                agent.agent.clone(),
+                crate::agents::try_hub(cx).as_ref(),
+                cx,
+            )
+            .custom(entity.read(cx).hub.clone(), agent.custom.clone())
+            .ghost()
+            .on_select({
+                let (weak, ticket) = (weak.clone(), ticket.clone());
+                move |id, window, cx| {
+                    weak.update(cx, |this, cx| {
+                        this.set_ticket_agent(&ticket, AgentChoice::Agent(id), window, cx)
+                    })
+                    .ok();
+                }
+            })
+            .on_custom(move |pick, window, cx| {
+                weak.update(cx, |this, cx| {
+                    this.set_ticket_agent(&ticket, AgentChoice::Custom(pick.clone()), window, cx)
+                })
+                .ok();
+            })
+            .into_any_element()
+        }
+        // The drag preview looks like the live picker.
+        None => agent_picker::button(id, agent.label.clone(), agent.icon.clone())
+            .ghost()
+            .dropdown_caret(agent.editable)
+            .disabled(!agent.editable)
+            .when(!agent.editable, |b| {
+                b.tooltip("Change the agent while the ticket is in To Do")
+            })
+            .into_any_element(),
+    };
+    // Keep the picker from arming a drag; the rest of the row still can.
+    h_flex().child(
+        div()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .child(picker),
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1352,6 +1431,7 @@ mod tests {
             flagged: false,
             usage: None,
             pull_request: None,
+            agent: None,
         })
     }
 
@@ -1399,7 +1479,7 @@ mod tests {
         assert!(model.drop_blocked(&drag, Stage::CodeReview).is_none());
         assert!(model.drop_blocked(&drag, Stage::Merge).is_none());
         let card = Arc::make_mut(&mut model.columns[Stage::InProgress.index()][0]);
-        card.move_blocked = Some("Choose a code review model".into());
+        card.move_blocked = Some("Choose a code review agent".into());
         assert!(model.drop_blocked(&drag, Stage::CodeReview).is_some());
         assert!(model.drop_blocked(&drag, Stage::Merge).is_none());
         let card = Arc::make_mut(&mut model.columns[Stage::InProgress.index()][0]);

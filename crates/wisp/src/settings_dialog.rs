@@ -1,6 +1,7 @@
 //! The settings dialog: providers to sign in to, the installed harnesses, MCP
 //! servers, global skills, the tools Wisp itself gives agents, agent
-//! presets, and general preferences (appearance and the terminal font).
+//! presets, the sandboxes agents run in, and general preferences
+//! (appearance and the terminal font).
 
 use std::collections::HashSet;
 
@@ -27,13 +28,14 @@ use crate::{
     provider_hub::{self, ProviderHub, ProviderStatus},
 };
 
-const TABS: [&str; 8] = [
+const TABS: [&str; 9] = [
     "Providers",
     "Harnesses",
     "MCP servers",
     "Skills",
     "Wisp tools",
     "Agents",
+    "Sandboxes",
     "General",
     "Shortcuts",
 ];
@@ -68,6 +70,7 @@ pub struct SettingsDialog {
     mcp: Entity<McpSettings>,
     skills: Entity<crate::skill_settings::SkillSettings>,
     agents: Entity<crate::agent_settings::AgentSettings>,
+    sandboxes: Entity<crate::sandbox_settings::SandboxSettings>,
     tab: usize,
     form: Option<EndpointForm>,
     bedrock: Option<BedrockForm>,
@@ -84,7 +87,7 @@ pub struct SettingsDialog {
 impl SettingsDialog {
     #[cfg(test)]
     pub(crate) fn preview_general(&mut self) {
-        self.tab = 6;
+        self.tab = 7;
     }
 
     #[cfg(test)]
@@ -95,6 +98,11 @@ impl SettingsDialog {
     #[cfg(test)]
     pub(crate) fn preview_agents(&mut self) {
         self.tab = 5;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preview_sandboxes(&mut self) {
+        self.tab = 6;
     }
 
     #[cfg(test)]
@@ -110,7 +118,7 @@ impl SettingsDialog {
 
     #[cfg(test)]
     pub(crate) fn preview_shortcuts(&mut self, query: &str, window: &mut Window, cx: &mut App) {
-        self.tab = 7;
+        self.tab = 8;
         let query = query.to_owned();
         self.shortcut_search
             .update(cx, |input, cx| input.set_value(query, window, cx));
@@ -140,6 +148,7 @@ impl SettingsDialog {
         Self {
             hub,
             agents,
+            sandboxes: cx.new(crate::sandbox_settings::SandboxSettings::new),
             mcp: cx.new(|cx| McpSettings::new(mcp, cx)),
             skills: cx.new(|cx| crate::skill_settings::SkillSettings::new(window, cx)),
             tab,
@@ -286,7 +295,8 @@ impl Render for SettingsDialog {
             3 => self.skills.clone().into_any_element(),
             4 => self.render_wisp_tools(&theme, cx),
             5 => self.agents.clone().into_any_element(),
-            6 => self.render_general(&theme, cx),
+            6 => self.sandboxes.clone().into_any_element(),
+            7 => self.render_general(&theme, cx),
             _ => self.render_shortcuts(&theme, cx),
         };
         // Fills a dialog resized taller or shorter; otherwise as tall as its

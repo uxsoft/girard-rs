@@ -13,7 +13,7 @@ const COLLAPSED_LINES: usize = 12;
 
 pub(super) struct PrepRow {
     pub status: SetupStatus,
-    pub agent: String,
+    pub sandbox: String,
     pub phase: ContainerPhase,
     pub output: String,
     pub error: Option<String>,
@@ -44,22 +44,22 @@ pub(super) fn render(
     let (icon, title) = match (status, row.phase) {
         (SetupStatus::Running, ContainerPhase::Building) => (
             None,
-            format!("Building the container image for {}", row.agent),
+            format!("Building the “{}” sandbox image", row.sandbox),
         ),
         (SetupStatus::Running, ContainerPhase::Starting) => {
-            (None, format!("Starting {}'s container", row.agent))
+            (None, format!("Starting the “{}” sandbox", row.sandbox))
         }
         (SetupStatus::Done, _) => (
             Some(Icon::new(IconName::CircleCheck).text_color(theme.success)),
-            format!("{}'s container is running", row.agent),
+            format!("The “{}” sandbox is running", row.sandbox),
         ),
         (_, ContainerPhase::Building) => (
             Some(Icon::new(Lucide::CircleX).text_color(theme.danger)),
-            format!("Couldn't build {}'s container image", row.agent),
+            format!("Couldn't build the “{}” sandbox image", row.sandbox),
         ),
         _ => (
             Some(Icon::new(Lucide::CircleX).text_color(theme.danger)),
-            format!("{}'s container didn't start", row.agent),
+            format!("The “{}” sandbox didn't start", row.sandbox),
         ),
     };
     let since = row
