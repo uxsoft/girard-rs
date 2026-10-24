@@ -1,0 +1,629 @@
+//! The "Marketplace" settings tab: ready-made MCP servers from the
+//! marketplace repository, added in a click or after entering their keys.
+
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, IconName, Sizable as _, Theme,
+    button::ButtonVariants as _,
+    h_flex,
+    input::{Input, InputEvent, InputState},
+    spinner::Spinner,
+    v_flex,
+};
+use gpui_kit::component::{Disableable as _, StyledExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::marketplace::{self, Entry};
+use crate::mcp::{McpHub, McpKind};
+
+/// A server was added; Settings shows it under MCP servers.
+pub enum MarketplaceEvent {
+    Added,
+}
+
+/// Where the clone stands against the marketplace repository.
+enum SyncState {
+    /// Not synced since the tab was opened.
+    Idle,
+    Syncing,
+    Synced,
+    Failed(String),
+}
+
+/// Adding a server: the values it asks for, by `Entry::inputs` and
+/// `Entry::secrets` order.
+struct AddForm {
+    id: String,
+    inputs: Vec<Entity<InputState>>,
+    secrets: Vec<Entity<InputState>>,
+    error: Option<String>,
+    saving: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+pub struct MarketplaceSettings {
+    hub: Entity<McpHub>,
+    entries: Vec<Entry>,
+    sync: SyncState,
+    search: Entity<InputState>,
+    form: Option<AddForm>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<MarketplaceEvent> for MarketplaceSettings {}
+
+impl MarketplaceSettings {
+    pub fn new(hub: Entity<McpHub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search servers"));
+        let searched = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+            if let InputEvent::Change = event {
+                cx.notify();
+            }
+        });
+        // Added servers show as added.
+        let observe = cx.observe(&hub, |_, _, cx| cx.notify());
+        Self {
+            hub,
+            entries: Vec::new(),
+            sync: SyncState::Idle,
+            search,
+            form: None,
+            _subscriptions: vec![searched, observe],
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preview(
+        &mut self,
+        entries: Vec<Entry>,
+        open: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.entries = entries;
+        self.sync = SyncState::Synced;
+        if let Some(entry) = open.and_then(|id| self.entries.iter().find(|e| e.id == id)) {
+            let entry = entry.clone();
+            self.open_form(&entry, window, cx);
+        }
+    }
+
+    /// Shows the cached clone, then syncs it with the repository and shows
+    /// that; `force` syncs even when it was synced a moment ago.
+    fn refresh(&mut self, force: bool, cx: &mut Context<Self>) {
+        if matches!(self.sync, SyncState::Syncing) {
+            return;
+        }
+        self.sync = SyncState::Syncing;
+        cx.spawn(async move |this, cx| {
+            let dir = marketplace::dir();
+            if this.read_with(cx, |this, _| this.entries.is_empty())? {
+                let cached = cx
+                    .background_executor()
+                    .spawn({
+                        let dir = dir.clone();
+                        async move { marketplace::load(&dir) }
+                    })
+                    .await;
+                this.update(cx, |this, cx| {
+                    this.entries = cached;
+                    cx.notify();
+                })?;
+            }
+            let synced = cx
+                .background_executor()
+                .spawn(
+                    async move { marketplace::sync(&dir, force).map(|_| marketplace::load(&dir)) },
+                )
+                .await;
+            this.update(cx, |this, cx| {
+                match synced {
+                    Ok(entries) => {
+                        this.entries = entries;
+                        this.sync = SyncState::Synced;
+                    }
+                    Err(err) => this.sync = SyncState::Failed(format!("{err:#}")),
+                }
+                cx.notify();
+            })
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn open_form(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
+        let input =
+            |placeholder: &str, masked: bool, window: &mut Window, cx: &mut Context<Self>| {
+                let placeholder = placeholder.to_string();
+                cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(placeholder)
+                        .masked(masked)
+                })
+            };
+        let inputs: Vec<_> = entry
+            .inputs
+            .iter()
+            .map(|i| input(&i.placeholder, false, window, cx))
+            .collect();
+        let secrets: Vec<_> = entry
+            .secrets
+            .iter()
+            .map(|s| {
+                // The env var or header it becomes.
+                input(&s.name, true, window, cx)
+            })
+            .collect();
+        let subscriptions = inputs
+            .iter()
+            .chain(&secrets)
+            .map(|state| {
+                cx.subscribe_in(state, window, |this, _, event, window, cx| match event {
+                    InputEvent::Change => {
+                        if let Some(form) = &mut this.form
+                            && form.error.take().is_some()
+                        {
+                            cx.notify();
+                        }
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        if let Some(id) = this.form.as_ref().map(|f| f.id.clone()) {
+                            this.add(id, window, cx);
+                        }
+                    }
+                    _ => {}
+                })
+            })
+            .collect();
+        if let Some(first) = inputs.first().or(secrets.first()) {
+            first.update(cx, |i, cx| i.focus(window, cx));
+        }
+        self.form = Some(AddForm {
+            id: entry.id.clone(),
+            inputs,
+            secrets,
+            error: None,
+            saving: false,
+            _subscriptions: subscriptions,
+        });
+        cx.notify();
+    }
+
+    /// Adds server `id`; one that asks for values opens its form first.
+    fn add(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.entries.iter().find(|e| e.id == id).cloned() else {
+            return;
+        };
+        if self.form.as_ref().map(|f| &f.id) != Some(&id) {
+            self.open_form(&entry, window, cx);
+            if entry.needs_form() {
+                return;
+            }
+        }
+        let Some(form) = &mut self.form else {
+            return;
+        };
+        if form.saving {
+            return;
+        }
+        let values = |states: &[Entity<InputState>]| {
+            states
+                .iter()
+                .map(|s| s.read(cx).value().to_string())
+                .collect::<Vec<_>>()
+        };
+        let draft = match marketplace::draft(&entry, &values(&form.inputs), &values(&form.secrets))
+        {
+            Ok(draft) => draft,
+            Err(err) => {
+                form.error = Some(err);
+                cx.notify();
+                return;
+            }
+        };
+        form.saving = true;
+        let task = self.hub.update(cx, |hub, cx| hub.save(Some(id), draft, cx));
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => {
+                        this.form = None;
+                        cx.emit(MarketplaceEvent::Added);
+                    }
+                    Err(err) => {
+                        if let Some(form) = &mut this.form {
+                            form.saving = false;
+                            form.error = Some(format!("{err:#}"));
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    // MARK: Rendering
+
+    fn render_entry(
+        &self,
+        entry: &Entry,
+        added: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let form = self.form.as_ref().filter(|f| f.id == entry.id);
+        let saving = form.is_some_and(|f| f.saving);
+        let open = form.is_some() && entry.needs_form();
+        let btn = |suffix: &str| SharedString::from(format!("market-{suffix}-{}", entry.id));
+        let mut badges = vec![match entry.kind {
+            McpKind::Stdio => "Local",
+            McpKind::Http => "Remote",
+        }];
+        if entry.oauth {
+            badges.push("OAuth sign-in");
+        }
+        if entry.secrets.iter().any(|s| !s.optional) {
+            badges.push("Needs a key");
+        }
+        let icon = match &entry.icon {
+            Some(path) => img(path.clone())
+                .size(px(32.))
+                .flex_shrink_0()
+                .into_any_element(),
+            None => div()
+                .size(px(32.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(theme.radius)
+                .bg(theme.muted)
+                .child(
+                    Icon::new(match entry.kind {
+                        McpKind::Stdio => Lucide::SquareTerminal,
+                        McpKind::Http => Lucide::Globe,
+                    })
+                    .text_color(theme.muted_foreground),
+                )
+                .into_any_element(),
+        };
+        let homepage = entry.homepage.clone();
+        let add_id = entry.id.clone();
+        let action = if added {
+            crate::design::compact_button(btn("added"))
+                .icon(IconName::Check)
+                .label("Added")
+                .xsmall()
+                .ghost()
+                .disabled(true)
+        } else if open {
+            // The form's own button adds it.
+            crate::design::compact_button(btn("cancel"))
+                .label("Cancel")
+                .xsmall()
+                .ghost()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.form = None;
+                    cx.notify();
+                }))
+        } else {
+            crate::design::compact_button(btn("add"))
+                .icon(IconName::Plus)
+                .label("Add")
+                .xsmall()
+                .primary()
+                .loading(saving)
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.add(add_id.clone(), window, cx)),
+                )
+        };
+        v_flex()
+            .gap_3()
+            .p_3()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(if open { theme.ring } else { theme.border })
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_start()
+                    .child(icon)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .flex_wrap()
+                                    .child(
+                                        div().font_semibold().text_sm().child(entry.name.clone()),
+                                    )
+                                    .children(badges.into_iter().map(|b| pill(b, theme))),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground)
+                                    .whitespace_normal()
+                                    .child(entry.description.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_color(theme.muted_foreground)
+                                    .truncate()
+                                    .child(entry.summary()),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .when(!homepage.is_empty(), |d| {
+                                d.child(
+                                    crate::design::compact_button(btn("docs"))
+                                        .icon(IconName::ExternalLink)
+                                        .xsmall()
+                                        .ghost()
+                                        .tooltip("Open its documentation")
+                                        .on_click(move |_, _, _| {
+                                            crate::launch::open_url(&homepage)
+                                        }),
+                                )
+                            })
+                            .child(action),
+                    ),
+            )
+            .when_some(form.filter(|_| open), |d, form| {
+                d.child(self.render_form(entry, form, theme, cx))
+            })
+            .when_some(
+                form.filter(|_| !open).and_then(|f| f.error.clone()),
+                |d, err| d.child(div().text_xs().text_color(theme.danger).child(err)),
+            )
+            .into_any_element()
+    }
+
+    fn render_form(
+        &self,
+        entry: &Entry,
+        form: &AddForm,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let field = |label: String,
+                     note: Option<&'static str>,
+                     description: &str,
+                     input: AnyElement,
+                     link: Option<(SharedString, String)>| {
+            v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().text_sm().font_medium().child(label))
+                        .when_some(note, |d, note| {
+                            d.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(note),
+                            )
+                        })
+                        .child(div().flex_1())
+                        .when_some(link, |d, (id, url)| {
+                            d.child(
+                                crate::design::compact_button(id)
+                                    .icon(IconName::ExternalLink)
+                                    .label("Get a key")
+                                    .xsmall()
+                                    .ghost()
+                                    .on_click(move |_, _, _| crate::launch::open_url(&url)),
+                            )
+                        }),
+                )
+                .when(!description.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .whitespace_normal()
+                            .child(description.to_string()),
+                    )
+                })
+                .child(input)
+        };
+        let inputs = entry.inputs.iter().zip(&form.inputs).map(|(input, state)| {
+            field(
+                input.label.clone(),
+                None,
+                &input.description,
+                Input::new(state)
+                    .small()
+                    .h(px(crate::design::CONTROL))
+                    .into_any_element(),
+                None,
+            )
+        });
+        let secrets =
+            entry
+                .secrets
+                .iter()
+                .zip(&form.secrets)
+                .enumerate()
+                .map(|(ix, (secret, state))| {
+                    let link = (!secret.link.is_empty()).then(|| {
+                        (
+                            SharedString::from(format!("market-key-{}-{ix}", entry.id)),
+                            secret.link.clone(),
+                        )
+                    });
+                    field(
+                        secret.label.clone(),
+                        secret.optional.then_some("Optional"),
+                        &secret.description,
+                        Input::new(state)
+                            .small()
+                            .h(px(crate::design::CONTROL))
+                            .mask_toggle()
+                            .into_any_element(),
+                        link,
+                    )
+                });
+        let add_id = entry.id.clone();
+        v_flex()
+            .gap_3()
+            .pt_3()
+            .border_t_1()
+            .border_color(theme.border)
+            .children(inputs)
+            .children(secrets)
+            .when(!entry.secrets.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("Keys are kept in the system keychain."),
+                )
+            })
+            .when_some(form.error.clone(), |d, err| {
+                d.child(div().text_xs().text_color(theme.danger).child(err))
+            })
+            .child(
+                h_flex().justify_end().child(
+                    crate::design::button(SharedString::from(format!("market-save-{}", entry.id)))
+                        .label("Add server")
+                        .small()
+                        .primary()
+                        .loading(form.saving)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.add(add_id.clone(), window, cx)
+                        })),
+                ),
+            )
+            .into_any_element()
+    }
+}
+
+fn pill(text: &'static str, theme: &Theme) -> Div {
+    div()
+        .text_xs()
+        .px_1()
+        .flex_shrink_0()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.border)
+        .text_color(theme.muted_foreground)
+        .child(text)
+}
+
+impl Render for MarketplaceSettings {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Synced when the tab is first shown, not when Settings opens.
+        if matches!(self.sync, SyncState::Idle) {
+            cx.defer_in(window, |this, _, cx| this.refresh(false, cx));
+        }
+        let theme = cx.theme().clone();
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        let entries: Vec<Entry> = self
+            .entries
+            .iter()
+            .filter(|e| {
+                query.is_empty()
+                    || [&e.name, &e.description, &e.id]
+                        .iter()
+                        .any(|text| text.to_lowercase().contains(&query))
+            })
+            .cloned()
+            .collect();
+        let syncing = matches!(self.sync, SyncState::Syncing);
+        let header = h_flex()
+            .gap_3()
+            .items_start()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .whitespace_normal()
+                    .child(
+                        "Ready-made MCP servers from the Wisp Marketplace. Adding one puts it \
+                         under MCP servers, where Wisp checks it and you can sign in to it.",
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .flex_shrink_0()
+                    .child(
+                        crate::design::compact_button("market-suggest")
+                            .icon(IconName::ExternalLink)
+                            .label("Suggest a server")
+                            .xsmall()
+                            .ghost()
+                            .on_click(|_, _, _| crate::launch::open_url(marketplace::PAGE_URL)),
+                    )
+                    .child(
+                        crate::design::compact_button("market-refresh")
+                            .icon(IconName::RefreshCw)
+                            .xsmall()
+                            .ghost()
+                            .tooltip("Check for new servers")
+                            .loading(syncing)
+                            .disabled(syncing)
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh(true, cx))),
+                    ),
+            );
+        let mut list = v_flex().gap_2().child(header).child(
+            Input::new(&self.search)
+                .small()
+                .h(px(crate::design::CONTROL))
+                .prefix(Icon::new(IconName::Search).text_color(theme.muted_foreground))
+                .cleanable(true),
+        );
+        if let SyncState::Failed(err) = &self.sync {
+            list = list.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.danger)
+                    .whitespace_normal()
+                    .child(format!("Couldn't update the marketplace · {err}")),
+            );
+        }
+        if self.entries.is_empty() && syncing {
+            list = list.child(
+                h_flex()
+                    .gap_1p5()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(Spinner::new().xsmall())
+                    .child("Loading the marketplace…"),
+            );
+        } else if entries.is_empty() && !self.entries.is_empty() {
+            list = list.child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("No servers match “{query}”.")),
+            );
+        }
+        let hub = self.hub.read(cx);
+        let added: Vec<bool> = entries
+            .iter()
+            .map(|e| hub.server(&e.id).is_some())
+            .collect();
+        for (entry, added) in entries.iter().zip(added) {
+            list = list.child(self.render_entry(entry, added, &theme, cx));
+        }
+        list
+    }
+}

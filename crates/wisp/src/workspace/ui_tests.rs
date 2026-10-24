@@ -3399,3 +3399,117 @@ fn container_card_preview() {
             .unwrap();
     }
 }
+
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/marketplace-ui-test"]
+fn marketplace_ui_preview() {
+    use crate::{marketplace, settings_dialog::SettingsDialog, store};
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/marketplace-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    // A local marketplace: one server added in a click, one asking for a
+    // key, one for a path, and one signing in with OAuth.
+    let fixture = temp.path().join("marketplace");
+    let tile = |color: &str, glyph: &str| {
+        format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="5.5" fill="#{color}"/><g fill="#fff">{glyph}</g></svg>"##
+        )
+    };
+    let servers = [
+        (
+            "playwright",
+            r#"{"name":"Playwright","description":"Drive a real browser: open pages, click, fill in forms and read page snapshots.","homepage":"https://github.com/microsoft/playwright-mcp","kind":"stdio","command":"npx","args":["-y","@playwright/mcp@latest"]}"#,
+            tile("2EAD33", r#"<path d="M8 5.5v13l10.5-6.5z"/>"#),
+        ),
+        (
+            "brave-search",
+            r#"{"name":"Brave Search","description":"Web, news, image and local search with the Brave Search API.","homepage":"https://github.com/brave/brave-search-mcp-server","kind":"stdio","command":"npx","args":["-y","@brave/brave-search-mcp-server"],"secrets":[{"name":"BRAVE_API_KEY","label":"API key","description":"A Brave Search API key. The free plan is enough to start.","link":"https://api-dashboard.search.brave.com/app/keys"}]}"#,
+            tile("FB542B", r#"<circle cx="12" cy="12" r="6"/>"#),
+        ),
+        (
+            "sqlite",
+            r#"{"name":"SQLite","description":"Query and change a local SQLite database file.","kind":"stdio","command":"uvx","args":["mcp-server-sqlite","--db-path","{db_path}"],"inputs":[{"id":"db_path","label":"Database file","placeholder":"/home/me/data/app.db","description":"The full path of the .db file."}]}"#,
+            tile(
+                "003B57",
+                r#"<rect x="7" y="6" width="10" height="12" rx="2"/>"#,
+            ),
+        ),
+        (
+            "linear",
+            r#"{"name":"Linear","description":"Find, create and update Linear issues, projects and comments.","homepage":"https://linear.app/docs/mcp","kind":"http","url":"https://mcp.linear.app/mcp","oauth":true}"#,
+            tile(
+                "5E6AD2",
+                r#"<path d="M6 13l5 5H8a2 2 0 0 1-2-2zM6 9l9 9h-2L6 11zM8 6l10 10v-2L10 6z"/>"#,
+            ),
+        ),
+    ];
+    for (id, json, icon) in &servers {
+        let folder = fixture.join("mcp").join(id);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("mcp.json"), json).unwrap();
+        std::fs::write(folder.join("icon.svg"), icon).unwrap();
+    }
+    let entries = marketplace::load(&fixture);
+    assert_eq!(entries.len(), servers.len());
+    assert!(entries.iter().all(|e| e.icon.is_some()));
+    // `MARKETPLACE_URL` shows a real marketplace instead, to check its icons.
+    let entries = match std::env::var("MARKETPLACE_URL") {
+        Ok(url) => {
+            let clone = temp.path().join("real");
+            crate::git::git(
+                temp.path(),
+                &["clone", "--depth", "1", &url, clone.to_str().unwrap()],
+            )
+            .unwrap();
+            marketplace::load(&clone)
+        }
+        Err(_) => entries,
+    };
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            crate::wisp_tools::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(900.), px(900.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        let shown = entries.clone();
+        cx.update_window(handle.into(), |_, window, cx| {
+            let dialog = workspace.update(cx, |w, cx| {
+                cx.new(|cx| SettingsDialog::new(w.hub.clone(), w.mcp.clone(), window, cx))
+            });
+            dialog.update(cx, |s, cx| {
+                s.preview_marketplace(shown, Some("brave-search"), window, cx)
+            });
+            window.open_dialog(cx, move |d, _, _| {
+                d.title("Settings").w(px(760.)).child(dialog.clone())
+            });
+        })
+        .unwrap();
+        for _ in 0..4 {
+            cx.advance_clock(Duration::from_millis(250));
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        }
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("marketplace-{appearance}.png")))
+            .unwrap();
+    }
+}

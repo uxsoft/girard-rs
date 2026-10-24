@@ -4,8 +4,8 @@
 
 use std::time::{Duration, Instant};
 
-use super::*;
 use super::kanban_ui::SyncPresentation;
+use super::*;
 use crate::kanban::{
     Stage, Ticket,
     issues::{self, Issue, Repo},
