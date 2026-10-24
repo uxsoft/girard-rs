@@ -70,6 +70,10 @@ pub fn podman_path() -> Option<PathBuf> {
     if !SUPPORTED {
         return None;
     }
+    // Tests use podman only when asked to (`WISP_TEST_PODMAN=1`).
+    if cfg!(test) && std::env::var_os("WISP_TEST_PODMAN").is_none() {
+        return None;
+    }
     agent_core::find_tool("podman", "WISP_PODMAN_PATH")
 }
 

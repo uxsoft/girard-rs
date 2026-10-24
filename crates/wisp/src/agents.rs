@@ -409,6 +409,36 @@ pub fn apply(
     Ok(())
 }
 
+/// The container session `record` runs in for agent `agent`.
+pub fn container_spec(
+    agent: &Agent,
+    settings: &ContainerConfig,
+    record: &store::SessionRecord,
+) -> Result<crate::containers::ContainerSpec, String> {
+    if let Some(reason) = crate::containers::unsupported_reason() {
+        return Err(format!("“{}” runs in a container. {reason}", agent.name()));
+    }
+    let dockerfile = agent
+        .dockerfile
+        .clone()
+        .filter(|d| !d.trim().is_empty())
+        .ok_or_else(|| {
+            format!(
+                "“{}” runs in a container but has no Dockerfile. Add one in Settings → Agents.",
+                agent.name()
+            )
+        })?;
+    Ok(crate::containers::ContainerSpec {
+        agent_id: agent.id.clone(),
+        agent_name: agent.name().to_string(),
+        dockerfile,
+        runtime: settings.runtime,
+        harness: record.setup.harness,
+        session_id: record.id.clone(),
+        cwd: record.cwd.clone(),
+    })
+}
+
 pub fn harness_mismatch(config: &AgentConfig, session: HarnessKind) -> String {
     format!(
         "“{}” now runs {}, but this session runs {}. Pick another agent or none.",

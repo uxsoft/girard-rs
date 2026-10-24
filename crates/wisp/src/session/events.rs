@@ -556,6 +556,11 @@ in again; the session restarts to load it."
         self.process = None;
         self.turn_start = None;
         self._events = None;
+        // The container may have gone with it: the next start checks.
+        if std::mem::take(&mut self.process_in_container) {
+            let id = self.record.id.clone();
+            crate::containers::sessions::hub(cx).update(cx, |hub, _| hub.forget(&id));
+        }
         // Its reply will never come.
         if self.context == ContextState::Loading {
             self.context = ContextState::Unavailable;

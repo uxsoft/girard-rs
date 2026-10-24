@@ -150,17 +150,36 @@ impl ContainerHub {
         rx
     }
 
-    /// Removes session `session_id`'s container, when it is deleted or done.
-    pub fn remove(&mut self, session_id: &str) {
+    /// Stops trusting that session `session_id`'s container runs: the next
+    /// [`Self::ensure_running`] asks podman.
+    pub fn forget(&mut self, session_id: &str) {
         self.running.remove(session_id);
-        let Some(podman) = self.podman.clone() else {
-            return;
-        };
-        let name = container_name(session_id);
-        runtime::rt().spawn_blocking(move || {
-            let _ = podman_output(&podman, &["rm", "-f", "-t", "0", &name]);
-        });
     }
+
+    /// Records `spec`'s container as running, without podman.
+    #[cfg(test)]
+    pub fn mark_running(&mut self, spec: &ContainerSpec, exec: ContainerExec) {
+        self.running.insert(
+            spec.session_id.clone(),
+            Started {
+                hash: spec.hash(),
+                exec,
+            },
+        );
+    }
+}
+
+/// Removes session `session_id`'s container, if it has one, when the
+/// session is deleted.
+#[cfg_attr(test, allow(dead_code))]
+pub fn remove_container(session_id: &str) {
+    let Some(podman) = super::podman_path() else {
+        return;
+    };
+    let name = container_name(session_id);
+    runtime::rt().spawn_blocking(move || {
+        let _ = podman_output(&podman, &["rm", "-f", "-t", "0", &name]);
+    });
 }
 
 /// Starts `spec`'s container unless it already runs its image.

@@ -38,6 +38,8 @@ pub struct SpawnContext {
     pub mcp_servers: Vec<McpServer>,
     /// MCP servers left out, shown in the transcript when the harness starts.
     pub mcp_skipped: Vec<McpSkip>,
+    /// The container the harness runs in, when the session's agent has one.
+    pub container: Option<crate::containers::ContainerSpec>,
     /// Repository-backed identity, instructions, skill and memory discovery.
     pub agent_context: Option<String>,
 }
@@ -100,6 +102,9 @@ pub enum SessionEvent {
     UsageChanged,
     /// The user asked for something from a worktree setup card.
     WorktreeSetup(SetupAction),
+    /// The session's container runs (or should be prepared again): send
+    /// the message held for it.
+    ContainerReady,
 }
 
 /// Where a ticket's session is in the ticket's workflow: what the session
@@ -129,6 +134,7 @@ pub struct SessionSummary {
     assistant_id: Option<String>,
     workflow_blocked: bool,
     workflow_running: bool,
+    preparing_container: bool,
     read_only: bool,
     deletion_idle: bool,
     queue: Vec<QueuedMessage>,
@@ -283,6 +289,10 @@ pub struct Session {
     /// Token use is being counted; `true` inside when it must be counted
     /// again once that finishes.
     usage_refresh: Option<bool>,
+    /// A message held back until the session's container runs.
+    container_wait: Option<container::ContainerWait>,
+    /// The running harness is in the session's container.
+    process_in_container: bool,
 }
 
 impl EventEmitter<SessionEvent> for Session {}
@@ -369,6 +379,8 @@ impl Session {
             change_deferred: false,
             events_generation: 0,
             usage_refresh: None,
+            container_wait: None,
+            process_in_container: false,
         };
         session.plan_ui = session.plan_ui_state();
         // Sessions predating token totals count theirs once.
@@ -400,6 +412,7 @@ impl Session {
             assistant_id: r.assistant_id.clone(),
             workflow_blocked: r.workflow_blocked,
             workflow_running: self.workflow_running,
+            preparing_container: self.container_preparing_now(),
             read_only: self.read_only(),
             deletion_idle: self.deletion_idle(),
             queue: self.queue.clone(),
@@ -922,6 +935,8 @@ pub fn pretty_json(v: &Value) -> String {
 
 #[cfg(test)]
 mod agent_tests;
+mod container;
+pub use container::ContainerAction;
 mod decisions;
 mod events;
 mod lifecycle;
