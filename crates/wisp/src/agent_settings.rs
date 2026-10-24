@@ -1,6 +1,6 @@
 //! The "Agents" settings tab: presets of a harness, model and effort that
 //! limit a session's Wisp tools, MCP servers and skills, with a form to add
-//! or edit one.
+//! or edit one, and the agent that reviews tickets in Code Review.
 
 use std::{collections::BTreeSet, path::PathBuf};
 
@@ -20,10 +20,11 @@ use gpui_kit::*;
 mod isolation;
 
 use crate::{
-    agent_picker::agent_icon,
+    agent_picker::{AgentPicker, agent_icon},
     agents::{self, Agent, AgentConfig, AgentHub, Icon, IconChange},
     allow_list::Item,
     code_editor::{self, CodeEditor, CodeEditorEvent},
+    code_review,
     containers::{self, ContainerConfig, ContainerRuntime, images},
     harness_picker::HarnessPicker,
     harnesses,
@@ -146,6 +147,7 @@ impl AgentSettings {
             cx.observe(&providers, |_, _, cx| cx.notify()),
             cx.observe(&mcp, |_, _, cx| cx.notify()),
             cx.observe(&images, |_, _, cx| cx.notify()),
+            cx.observe_global::<code_review::CodeReviewPrefs>(|_, cx| cx.notify()),
         ];
         Self {
             hub,
@@ -478,6 +480,28 @@ impl AgentSettings {
             None => "Default effort".into(),
         };
         format!("{} · {model} · {effort}", config.harness.label())
+    }
+
+    /// The agent that reviews tickets in Code Review.
+    fn render_code_review(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let picker = AgentPicker::new("review-agent", code_review::agent_id(cx), self.hub.read(cx))
+            .none_label("Not set")
+            .tooltip("Code review agent")
+            .on_select(code_review::set);
+        v_flex()
+            .gap_2()
+            .pb_4()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(div().text_sm().font_medium().child("Code review"))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("Reviews a ticket's changes when it moves to Code Review."),
+            )
+            .child(h_flex().child(picker))
+            .into_any_element()
     }
 
     fn render_agent(
@@ -908,6 +932,7 @@ impl Render for AgentSettings {
         let form = self.form.take();
         let mut list = v_flex()
             .gap_2()
+            .child(self.render_code_review(&theme, cx))
             .child(
                 div()
                     .text_sm()
