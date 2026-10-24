@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
-use crate::local_server::{DisabledTools, Scope, TOOL_GROUPS, enabled_tools};
+use crate::local_server::{DisabledTools, TOOL_GROUPS, enabled_tools};
 
 const FILE: &str = "wisp_tools.json";
 
@@ -61,16 +61,16 @@ pub fn enabled(id: &str, cx: &App) -> bool {
     !disabled(cx).contains(id)
 }
 
-/// Whether any tool of `scope` is on, so its sessions get the server.
+/// Whether any tool is on, so project sessions get the server.
 #[cfg(test)]
-pub fn any_enabled(scope: Scope, cx: &App) -> bool {
-    any_enabled_for(scope, None, cx)
+pub fn any_enabled(cx: &App) -> bool {
+    any_enabled_for(None, cx)
 }
 
-/// Whether any tool of `scope` is on and allowed by an agent's `allowed`
-/// list (`None` for no agent).
-pub fn any_enabled_for(scope: Scope, allowed: Option<&BTreeSet<String>>, cx: &App) -> bool {
-    enabled_tools(&disabled(cx), scope)
+/// Whether any tool is on and allowed by an agent's `allowed` list (`None`
+/// for no agent).
+pub fn any_enabled_for(allowed: Option<&BTreeSet<String>>, cx: &App) -> bool {
+    enabled_tools(&disabled(cx))
         .into_iter()
         .any(|tool| crate::local_server::agent_allows(allowed, tool))
 }

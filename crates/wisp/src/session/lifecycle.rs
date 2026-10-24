@@ -334,9 +334,7 @@ impl Session {
         cx.notify();
     }
 
-    /// Switches to another harness. Only assistants can switch once the
-    /// conversation started: the new harness starts a new conversation
-    /// (Wisp gives its first turn the recent chat) after the current turn.
+    /// Switches to another harness, until the conversation has started.
     pub fn set_harness(
         &mut self,
         harness: agent_core::HarnessKind,
@@ -346,8 +344,7 @@ impl Session {
         if self.record.setup.harness == harness || self.read_only() {
             return;
         }
-        let started = self.record.started();
-        if started && self.record.assistant_id.is_none() {
+        if self.record.started() {
             return;
         }
         if self.busy {
@@ -357,17 +354,6 @@ impl Session {
         }
         self.record.setup.harness = harness;
         self.record.setup.mode = mode;
-        if started {
-            // Different CLIs cannot share a harness conversation ID.
-            self.record.harness_session_id = None;
-            self.notice(
-                NoticeKind::Info,
-                format!(
-                    "Switched to {}. It starts a new conversation with the recent chat as context.",
-                    harness.label()
-                ),
-            );
-        }
         self.commands.clear();
         self.save();
         cx.emit(SessionEvent::ModeChanged);

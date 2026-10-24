@@ -81,19 +81,17 @@ pub(super) fn canvas_toggle_button(open: bool) -> Button {
         .tooltip_with_action(label, &crate::ToggleCanvas, None)
 }
 
-/// Whose canvas tabs a session's tools open in: its project's, else its
-/// assistant's or its own.
+/// Whose canvas tabs a session's tools open in: its project's, else its own.
 pub(super) fn session_canvas_scope(record: &SessionRecord) -> String {
-    match (&record.project_id, &record.assistant_id) {
-        (Some(project), _) => project.clone(),
-        (None, Some(assistant)) => format!("assistant:{assistant}"),
-        (None, None) => format!("session:{}", record.id),
+    match &record.project_id {
+        Some(project) => project.clone(),
+        None => format!("session:{}", record.id),
     }
 }
 
 impl Workspace {
     /// Whose tabs the canvas shows: the visible board's or session's project,
-    /// else the assistant or session itself.
+    /// else the session itself.
     pub(super) fn canvas_scope(&self, cx: &App) -> Option<String> {
         if let Some(id) = self.canvas_board() {
             return Some(id.clone());
@@ -387,9 +385,6 @@ impl Workspace {
         cx: &App,
     ) -> Option<crate::containers::ContainerSpec> {
         let r = &session.read(cx).record;
-        if r.assistant_id.is_some() {
-            return None;
-        }
         let agent = crate::agents::try_hub(cx)?
             .read(cx)
             .get(r.setup.agent.as_deref()?)?
@@ -630,7 +625,7 @@ impl Workspace {
         crate::canvas::browser::hub::hub(cx).update(cx, |hub, cx| hub.open(scope, url, owner, cx))
     }
 
-    /// Forgets the canvas tabs of a removed project, assistant or session,
+    /// Forgets the canvas tabs of a removed project or session,
     /// and its browser with its profile.
     pub(super) fn forget_canvas_tabs(&mut self, scope: &str, cx: &mut App) {
         if self.settings.canvas_tabs.remove(scope).is_some() {

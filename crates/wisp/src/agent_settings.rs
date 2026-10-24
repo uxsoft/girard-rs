@@ -27,7 +27,7 @@ use crate::{
     containers::{self, ContainerConfig, ContainerRuntime, images},
     harness_picker::HarnessPicker,
     harnesses,
-    local_server::{Scope, TOOL_GROUPS},
+    local_server::TOOL_GROUPS,
     mcp::McpHub,
     model_picker::ModelPicker,
     provider_hub::ProviderHub,
@@ -99,12 +99,6 @@ fn tool_ids(group: &crate::local_server::ToolGroup) -> Vec<String> {
     } else {
         group.tools.iter().map(|t| t.name.to_string()).collect()
     }
-}
-
-fn project_groups() -> impl Iterator<Item = &'static crate::local_server::ToolGroup> {
-    TOOL_GROUPS
-        .iter()
-        .filter(|g| g.scopes.contains(&Scope::Project))
 }
 
 /// "All Wisp tools", "No Wisp tools", "1 Wisp tool", "3 Wisp tools".
@@ -344,7 +338,7 @@ impl AgentSettings {
     /// Every id `section` can list, for turning "All" off.
     fn all_ids(&self, section: Section, cx: &App) -> BTreeSet<String> {
         match section {
-            Section::Tools => project_groups().flat_map(tool_ids).collect(),
+            Section::Tools => TOOL_GROUPS.iter().flat_map(tool_ids).collect(),
             Section::Mcp => self
                 .mcp
                 .read(cx)
@@ -728,7 +722,8 @@ impl AgentSettings {
         });
         let effort = self.render_effort(form, cx);
 
-        let tool_items = project_groups()
+        let tool_items = TOOL_GROUPS
+            .iter()
             .flat_map(|group| {
                 let group_note =
                     (!crate::wisp_tools::enabled(group.id, cx)).then_some("Off in Wisp tools");

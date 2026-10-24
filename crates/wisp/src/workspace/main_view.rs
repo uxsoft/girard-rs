@@ -76,18 +76,10 @@ impl Workspace {
                 .gap_3()
                 .text_color(theme.muted_foreground)
                 .child(app_logo(px(80.)))
-                .child("Create an assistant or project to start chatting")
+                .child("Create a project to start chatting")
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(
-                            crate::design::button("empty-assistant")
-                                .label("New assistant")
-                                .secondary()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_assistant_picker(window, cx)
-                                })),
-                        )
                         .child(
                             crate::design::button("empty-folder")
                                 .primary()
@@ -138,9 +130,8 @@ impl Workspace {
         let busy = s.is_busy();
         let queue = s.queue.clone();
         let status = s.status();
-        let assistant_id = s.record.assistant_id.clone();
         let automation_id = s.record.automation_id.clone();
-        let title = self.session_title(s, cx);
+        let title = s.record.title.clone();
         let cwd = s.record.cwd.clone();
         let path = super::display_path(&cwd);
         let location = match s
@@ -218,18 +209,6 @@ impl Workspace {
                     ),
             )
             .when(ticket.is_none(), |header| header.children(status_badge))
-            .when_some(assistant_id, |d, id| {
-                d.child(
-                    crate::design::button("assistant-config")
-                        .icon(IconName::Settings)
-                        .small()
-                        .ghost()
-                        .tooltip("Assistant settings")
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_assistant_settings(id.clone(), window, cx)
-                        })),
-                )
-            })
             .when_some(automation_id, |d, id| {
                 let run_id = id.clone();
                 d.child(
@@ -300,7 +279,6 @@ impl Workspace {
         let completion = self
             .completion(cx)
             .map(|c| self.render_completion(c, &theme, cx));
-        let sync_notice = self.render_sync_notice(&session, &theme, cx);
         let todos = self.render_todos(&session, &theme, cx);
         let queued = self.render_queue(&queue, &theme, cx);
         let has_draft = !self.composer.read(cx).value().trim().is_empty()
@@ -319,7 +297,6 @@ impl Workspace {
                     .w_full()
                     .max_w(px(crate::design::CONTENT_WIDTH))
                     .gap_2()
-                    .children(sync_notice)
                     .children(todos)
                     .children(queued)
                     .child(

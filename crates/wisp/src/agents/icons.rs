@@ -1,4 +1,11 @@
-use super::*;
+//! Renders SVG icons safely to cached PNGs.
+use std::{
+    collections::hash_map::DefaultHasher,
+    hash::{Hash, Hasher},
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context as _, Result, ensure};
 
 /// No script execution, local-file loading, network resources, or embedded images.
 pub fn render_icon(bytes: &[u8]) -> Result<Vec<u8>> {
@@ -30,6 +37,7 @@ pub fn render_icon(bytes: &[u8]) -> Result<Vec<u8>> {
     pixmap.encode_png().context("Encoding SVG preview")
 }
 
+/// Renders `bytes` to a PNG under `cache`, named by its content.
 pub(crate) fn cache_icon(bytes: &[u8], cache: &Path) -> Result<PathBuf> {
     let mut hash = DefaultHasher::new();
     bytes.hash(&mut hash);

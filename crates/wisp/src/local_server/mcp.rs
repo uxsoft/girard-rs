@@ -12,8 +12,8 @@ use futures::channel::oneshot;
 use serde_json::{Value, json};
 
 use super::{
-    AppState, BROWSER_GROUP, DisabledTools, PROTOCOL_VERSIONS, SERVER_NAME, Scope, TOOL_GROUPS,
-    ToolCall, ToolRequest, ToolSender, agent_allows, browser_tools_on, enabled_now,
+    AppState, BROWSER_GROUP, DisabledTools, PROTOCOL_VERSIONS, SERVER_NAME, TOOL_GROUPS, ToolCall,
+    ToolRequest, ToolSender, agent_allows, browser_tools_on, enabled_now,
     tools::{Tool, instructions, tool},
 };
 
@@ -22,27 +22,8 @@ pub(super) async fn not_allowed() -> StatusCode {
 }
 
 pub(super) async fn project_mcp(
-    state: State<Arc<AppState>>,
-    session_id: Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    mcp(state, session_id, Scope::Project, headers, body).await
-}
-
-pub(super) async fn assistant_mcp(
-    state: State<Arc<AppState>>,
-    session_id: Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    mcp(state, session_id, Scope::Assistants, headers, body).await
-}
-
-async fn mcp(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
-    scope: Scope,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -74,7 +55,6 @@ async fn mcp(
         handle_session_rpc(
             message,
             &session_id,
-            scope,
             &state.tx,
             &state.disabled,
             allowed.as_ref(),
@@ -101,26 +81,23 @@ async fn mcp(
 pub async fn handle_rpc(
     message: Value,
     caller: &str,
-    scope: Scope,
     tx: &ToolSender,
     disabled: &DisabledTools,
 ) -> Option<Value> {
-    handle_session_rpc(message, caller, scope, tx, disabled, None).await
+    handle_session_rpc(message, caller, tx, disabled, None).await
 }
 
-/// Answers one JSON-RPC message from session `caller` through the tools of
-/// `scope` that settings turn on and its agent's `allowed` list lets
-/// through; `None` for notifications and responses, which get no reply.
+/// Answers one JSON-RPC message from session `caller` through the tools
+/// that settings turn on and its agent's `allowed` list lets through; `None` for notifications and responses, which get no reply.
 pub async fn handle_session_rpc(
     message: Value,
     caller: &str,
-    scope: Scope,
     tx: &ToolSender,
     disabled: &DisabledTools,
     allowed: Option<&BTreeSet<String>>,
 ) -> Option<Value> {
     let enabled = || -> Vec<&'static str> {
-        enabled_now(disabled, scope)
+        enabled_now(disabled)
             .into_iter()
             .filter(|tool| agent_allows(allowed, tool))
             .collect()
@@ -162,14 +139,14 @@ pub async fn handle_session_rpc(
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
             let group = TOOL_GROUPS.iter().find(|g| g.has(name));
             let outcome = match (group, tool(name)) {
-                (Some(group), Some(tool)) if group.scopes.contains(&scope) => {
-                    if !enabled_now(disabled, scope).contains(&name) {
+                (Some(_), Some(tool)) => {
+                    if !enabled_now(disabled).contains(&name) {
                         Err("This tool is turned off in Wisp settings.".into())
                     } else if !agent_allows(allowed, name) {
                         Err("This session's agent doesn't allow this tool.".into())
                     } else {
                         match (tool.parse)(&args) {
-                            Ok(call) => request(caller, scope, call, tx).await,
+                            Ok(call) => request(caller, call, tx).await,
                             Err(e) => Err(e),
                         }
                     }
@@ -182,16 +159,10 @@ pub async fn handle_session_rpc(
     })
 }
 
-async fn request(
-    caller: &str,
-    scope: Scope,
-    call: ToolCall,
-    tx: &ToolSender,
-) -> Result<Value, String> {
+async fn request(caller: &str, call: ToolCall, tx: &ToolSender) -> Result<Value, String> {
     let (reply, response) = oneshot::channel();
     tx.unbounded_send(ToolRequest {
         caller: caller.to_string(),
-        scope,
         call,
         reply,
     })
