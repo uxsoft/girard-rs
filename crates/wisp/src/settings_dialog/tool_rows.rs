@@ -130,8 +130,8 @@ impl SettingsDialog {
         v_flex()
             .gap_2()
             .child(div().text_sm().text_color(theme.muted_foreground).child(
-                "Tools Wisp gives the agents in your projects and your assistants. Changes apply to \
-                 new sessions; turned-off tools are refused right away.",
+                "Tools Wisp gives the agents in your projects. Changes apply to new sessions; \
+                 turned-off tools are refused right away.",
             ))
             .child(accordion)
             .into_any_element()

@@ -62,6 +62,7 @@ impl Session {
         self.dispatch(text, spawn, cx);
     }
 
+    #[cfg(test)]
     pub fn can_continue_queue(&self) -> bool {
         self.queue_ready
             && !self.busy
@@ -101,14 +102,6 @@ impl Session {
             return self.dispatch(text, spawn, cx);
         }
         self.steer_running(ix, cx);
-    }
-
-    /// Queues `message` to be sent once the session can start a turn; the
-    /// workspace sends it then (see `Workspace::refresh_assistants`).
-    pub fn enqueue(&mut self, message: QueuedMessage, cx: &mut Context<Self>) {
-        self.queue.push(message);
-        self.queue_ready = true;
-        self.changed(cx);
     }
 
     /// Delivers a message from another session (or Wisp) right away: steered
@@ -276,8 +269,7 @@ impl Session {
             self.changed(cx);
             return;
         }
-        if self.record.assistant_id.is_none()
-            && !self.record.project_orchestrator
+        if !self.record.project_orchestrator
             && self.record.ticket.is_none()
             && self
                 .record

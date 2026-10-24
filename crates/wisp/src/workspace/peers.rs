@@ -1,6 +1,6 @@
 //! Answers the session messaging server: which sessions share a project,
-//! and delivering messages between them. Assistants are answered in
-//! `peer_assistants`, the MCP Servers tools in `peer_mcp`.
+//! and delivering messages between them. The MCP Servers tools are answered
+//! in `peer_mcp`.
 
 use futures::StreamExt as _;
 use serde_json::{Value, json};
@@ -9,7 +9,7 @@ use super::peer_mcp::PeerReply;
 use super::*;
 use crate::{
     kanban::{self, Stage},
-    local_server::{self, LocalServer, Scope, Sender, ToolCall, ToolRequest},
+    local_server::{self, LocalServer, Sender, ToolCall, ToolRequest},
     session::{Delivery, QueuedMessage},
     store::{ChatItem, ChatPresentation},
 };
@@ -28,13 +28,12 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             while let Some(ToolRequest {
                 caller,
-                scope,
                 call,
                 reply,
             }) = rx.next().await
             {
                 let result = this
-                    .update(cx, |this, cx| this.peer_call(&caller, scope, call, cx))
+                    .update(cx, |this, cx| this.peer_call(&caller, call, cx))
                     .unwrap_or_else(|_| PeerReply::Now(Err("Wisp is closing.".into())));
                 match result {
                     PeerReply::Now(result) => {
@@ -64,23 +63,10 @@ impl Workspace {
         Some(server)
     }
 
-    fn peer_call(
-        &mut self,
-        caller: &str,
-        scope: Scope,
-        call: ToolCall,
-        cx: &mut Context<Self>,
-    ) -> PeerReply {
+    fn peer_call(&mut self, caller: &str, call: ToolCall, cx: &mut Context<Self>) -> PeerReply {
         let Some(caller_session) = self.session_by_id(caller, cx) else {
             return PeerReply::Now(Err("Your session is no longer open in Wisp.".into()));
         };
-        let assistant = caller_session.read(cx).record.assistant_id.is_some();
-        match (scope, assistant) {
-            (Scope::Assistants, true) | (Scope::Project, false) => {}
-            _ => {
-                return PeerReply::Now(Err("This tool is not available to your session.".into()));
-            }
-        }
         match call {
             ToolCall::Mcp(call) => self.mcp_call(&caller_session, call, cx),
             ToolCall::WebSearch { query, max_results } => {
@@ -90,7 +76,7 @@ impl Workspace {
                     max_results,
                 ))
             }
-            call => PeerReply::Now(self.peer_call_now(&caller_session, caller, scope, call, cx)),
+            call => PeerReply::Now(self.peer_call_now(&caller_session, caller, call, cx)),
         }
     }
 
@@ -98,7 +84,6 @@ impl Workspace {
         &mut self,
         caller_session: &Entity<Session>,
         caller: &str,
-        scope: Scope,
         call: ToolCall,
         cx: &mut Context<Self>,
     ) -> Result<Value, String> {
@@ -106,7 +91,7 @@ impl Workspace {
             ToolCall::ScheduleWakeup { .. }
             | ToolCall::ListWakeups
             | ToolCall::CancelWakeup { .. } => self.wakeup_call(caller_session, call, cx),
-            // Projects and assistants each have a canvas of their own.
+            // Each project has a canvas of its own.
             ToolCall::OpenMarkdown { path } => {
                 let caller_record = &caller_session.read(cx).record;
                 let path = markdown_file(&path, &caller_record.cwd)?;
@@ -183,9 +168,6 @@ impl Workspace {
                     "enabled": enabled,
                 }))
             }
-            ToolCall::List | ToolCall::Send { .. } if scope == Scope::Assistants => {
-                self.assistant_call(caller_session, call, cx)
-            }
             ToolCall::List | ToolCall::Send { .. } => {
                 self.intercom_call(caller_session, caller, call, cx)
             }
@@ -203,19 +185,15 @@ impl Workspace {
     }
 
     /// Agent Intercom: the other sessions of the caller's project.
-    /// Lets the session that created skill `name` use it: its assistant's or
-    /// agent's narrowed list of skills gains it, until the user turns it off.
+    /// Lets the session that created skill `name` use it: its agent's
+    /// narrowed list of skills gains it, until the user turns it off.
     fn allow_created_skill(
         &mut self,
         caller_session: &Entity<Session>,
         name: &str,
         cx: &mut Context<Self>,
     ) {
-        let record = &caller_session.read(cx).record;
-        if let Some(id) = record.assistant_id.clone() {
-            self.assistants
-                .update(cx, |hub, cx| hub.allow_skill(&id, name.to_string(), cx));
-        } else if let Some(id) = record.setup.agent.clone()
+        if let Some(id) = caller_session.read(cx).record.setup.agent.clone()
             && let Err(error) = crate::agents::change(cx, || crate::agents::allow_skill(&id, name))
         {
             tracing::warn!("Cannot allow skill {name} for agent {id}: {error:#}");
@@ -256,10 +234,9 @@ impl Workspace {
         message: &str,
         cx: &mut Context<Self>,
     ) -> Result<Value, String> {
-        let (caller, assistants) = match from {
-            Sender::Session { id, .. } => (id, false),
-            Sender::Assistant { id, .. } => (id, true),
-            Sender::Wisp | Sender::Wakeup | Sender::Automation { .. } => ("", false),
+        let caller = match from {
+            Sender::Session { id, .. } => id,
+            Sender::Wisp | Sender::Wakeup | Sender::Automation { .. } => "",
         };
         let targets: Vec<(String, Option<Entity<Session>>)> = if to.iter().any(|id| id == "all") {
             peers
@@ -275,24 +252,14 @@ impl Workspace {
                 .collect()
         };
         if targets.is_empty() {
-            return Err(if assistants {
-                "There are no other assistants."
-            } else {
-                "There are no other sessions in this project."
-            }
-            .into());
+            return Err("There are no other sessions in this project.".into());
         }
         let results = targets
             .into_iter()
             .map(|(id, session)| {
                 let result = match session {
-                    Some(session) if assistants => {
-                        self.deliver_to_assistant(&session, from, message, cx)
-                    }
                     Some(session) => self.deliver_peer_message(&session, from, message, cx),
-                    None if id == caller && assistants => Err("That is you.".into()),
                     None if id == caller => Err("That is your own session.".into()),
-                    None if assistants => Err("No such assistant.".into()),
                     None => Err("No such session in this project.".into()),
                 };
                 match result {

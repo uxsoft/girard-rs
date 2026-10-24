@@ -25,8 +25,7 @@ const CONFIG: &str = "config.json";
 const DOCKERFILE: &str = "Dockerfile";
 /// Largest Dockerfile, in bytes.
 pub const MAX_DOCKERFILE_BYTES: usize = 256 * 1024;
-/// Not `agent-icons`: that was the assistants' icon cache before they were
-/// renamed, and the migration removes it on every start.
+/// Not `agent-icons`, which older versions used for another icon cache.
 const ICON_CACHE: &str = "agent-preset-icons";
 /// Longest agent name, in characters.
 pub const MAX_NAME_CHARS: usize = 64;
@@ -134,7 +133,7 @@ impl Icon {
     pub fn preview(&self) -> Result<PathBuf> {
         let cache = store::data_dir().join(ICON_CACHE);
         match self.kind {
-            IconKind::Svg => crate::assistants::cache_icon(&self.bytes, &cache),
+            IconKind::Svg => icons::cache_icon(&self.bytes, &cache),
             IconKind::Png => cache_png(&self.bytes, &cache),
         }
     }
@@ -253,8 +252,8 @@ pub fn load() -> Vec<Agent> {
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|e| {
             let id = e.file_name().to_string_lossy().into_owned();
-            // Folders without a config aren't agents: assistant checkouts
-            // left from before assistants moved out of `agents/`.
+            // Folders without a config aren't agents: older versions kept
+            // other checkouts in `agents/`.
             (valid_id(&id) && e.path().join(CONFIG).exists()).then(|| read_agent(id, &e.path()))
         })
         .collect();
@@ -554,5 +553,6 @@ pub fn change<T>(cx: &mut App, change: impl FnOnce() -> Result<T>) -> Result<T> 
     result
 }
 
+mod icons;
 #[cfg(test)]
 mod tests;

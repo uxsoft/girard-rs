@@ -1,6 +1,6 @@
 //! Keeping a folder's Git repository in step with its `origin`: commit local
-//! work, rebase onto the remote branch and push. Shared by assistant
-//! repositories and the global skills.
+//! work, rebase onto the remote branch and push. Keeps the global skills in
+//! sync.
 
 use std::{
     collections::hash_map::DefaultHasher,

@@ -140,9 +140,33 @@ pub(crate) fn set_remote(remote: Option<String>) -> Result<()> {
     write_saved(&saved)
 }
 
+/// `relative` under `root`, refusing absolute paths, `..` and symlinks.
+fn safe_file(root: &Path, relative: &str) -> Result<PathBuf> {
+    let relative = Path::new(relative);
+    ensure!(!relative.as_os_str().is_empty(), "Choose a file name.");
+    ensure!(
+        relative
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_))),
+        "Use a relative file path without '..'."
+    );
+    let mut path = root.to_path_buf();
+    for component in relative.components() {
+        path.push(component);
+        if let Ok(meta) = std::fs::symlink_metadata(&path) {
+            ensure!(
+                !meta.file_type().is_symlink(),
+                "Skill files cannot be symlinks: {}",
+                path.display()
+            );
+        }
+    }
+    Ok(path)
+}
+
 fn skill_file(name: &str) -> Result<PathBuf> {
     validate_name(name)?;
-    crate::assistants::safe_file(&dir(), &format!("{name}/{SKILL_FILE}"))
+    safe_file(&dir(), &format!("{name}/{SKILL_FILE}"))
 }
 
 /// Whether there is a skill named `name`.
@@ -270,7 +294,7 @@ pub fn save_files(name: &str, files: &BTreeMap<String, Option<String>>) -> Resul
             Path::new(&relative).components().count() <= MAX_SUPPORT_DEPTH,
             "{relative} is nested too deeply."
         );
-        let path = crate::assistants::safe_file(&folder, &relative)?;
+        let path = safe_file(&folder, &relative)?;
         if let Some(text) = text {
             ensure!(
                 text.len() <= MAX_SUPPORT_FILE_BYTES,
@@ -732,9 +756,25 @@ pub fn change<T>(cx: &mut App, change: impl FnOnce() -> Result<T>) -> Result<T> 
 mod tests {
     use super::{
         BTreeMap, BTreeSet, allowed_skills, context_block, delete, dir, disabled, exists, get,
-        load, parse, rename, render, save, save_files, set_enabled, store, validate_name,
-        with_context,
+        load, parse, rename, render, safe_file, save, save_files, set_enabled, store,
+        validate_name, with_context,
     };
+
+    #[test]
+    fn safe_file_stays_under_its_root() {
+        let temp = tempfile::tempdir().unwrap();
+        assert!(safe_file(temp.path(), "a/b.md").is_ok());
+        assert!(safe_file(temp.path(), "../outside.md").is_err());
+        assert!(safe_file(temp.path(), "/outside.md").is_err());
+        assert!(safe_file(temp.path(), "").is_err());
+        #[cfg(unix)]
+        {
+            let outside = temp.path().join("outside.md");
+            std::fs::write(&outside, "untouched").unwrap();
+            std::os::unix::fs::symlink(&outside, temp.path().join("linked.md")).unwrap();
+            assert!(safe_file(temp.path(), "linked.md").is_err());
+        }
+    }
 
     #[test]
     fn front_matter_round_trips() {

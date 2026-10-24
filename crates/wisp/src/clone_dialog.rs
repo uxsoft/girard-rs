@@ -134,7 +134,6 @@ pub struct CloneDialog {
     /// Lowercase `owner/repo` of listed repositories already in place.
     cloned: HashSet<String>,
     parent: PathBuf,
-    assistant: bool,
     /// The latest git progress line while cloning.
     cloning: Option<String>,
     /// Where the running clone writes, removed if it's cancelled.
@@ -213,7 +212,6 @@ impl CloneDialog {
             row_children: Vec::new(),
             cloned: HashSet::new(),
             parent,
-            assistant: false,
             cloning: None,
             cloning_dest: None,
             clone_task: None,
@@ -222,12 +220,6 @@ impl CloneDialog {
             _tasks: vec![load],
             _subscriptions: subscriptions,
         }
-    }
-
-    pub fn for_assistant(parent: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut dialog = Self::new(parent, window, cx);
-        dialog.assistant = true;
-        dialog
     }
 
     fn load_repos(&mut self, account: Account, cx: &mut Context<Self>) {
@@ -253,16 +245,7 @@ impl CloneDialog {
 
     /// Where `target` is cloned to.
     fn dest_for(&self, target: &CloneTarget) -> PathBuf {
-        if self.assistant {
-            // Include the remote URL in the folder key: owner/repo names can collide.
-            use std::hash::{Hash as _, Hasher as _};
-            let mut hash = std::collections::hash_map::DefaultHasher::new();
-            target.url.hash(&mut hash);
-            self.parent
-                .join(format!("{}-{:016x}", target.name, hash.finish()))
-        } else {
-            self.parent.join(&target.name)
-        }
+        self.parent.join(&target.name)
     }
 
     fn refresh_cloned(&mut self) {
@@ -999,7 +982,7 @@ impl Render for CloneDialog {
                             .label("Change…")
                             .xsmall()
                             .secondary()
-                            .disabled(busy || self.assistant)
+                            .disabled(busy)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.choose_parent(window, cx)),
                             ),

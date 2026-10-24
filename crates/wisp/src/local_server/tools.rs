@@ -5,8 +5,7 @@
 use serde_json::{Value, json};
 
 use super::{
-    MAX_DESCRIPTION_CHARS, MAX_MESSAGE_CHARS, MAX_PATH_CHARS, MAX_TITLE_CHARS, Scope, ToolCall,
-    mcp_tools,
+    MAX_DESCRIPTION_CHARS, MAX_MESSAGE_CHARS, MAX_PATH_CHARS, MAX_TITLE_CHARS, ToolCall, mcp_tools,
 };
 use crate::kanban::Stage;
 
@@ -37,8 +36,6 @@ pub struct ToolGroup {
     pub id: &'static str,
     pub name: &'static str,
     pub description: &'static str,
-    /// The sessions the tools are offered to.
-    pub scopes: &'static [Scope],
     pub tools: &'static [Tool],
     /// What the server's instructions say about the group, given its tools
     /// that are on.
@@ -57,12 +54,11 @@ pub const BROWSER_GROUP: &str = "browser";
 /// The web search group, whose settings also pick the search provider.
 pub const SEARCH_GROUP: &str = "search";
 
-pub const TOOL_GROUPS: [ToolGroup; 9] = [
+pub const TOOL_GROUPS: [ToolGroup; 8] = [
     ToolGroup {
         id: "intercom",
         name: "Agent Intercom",
         description: "Let agents see the other sessions in their project and message them.",
-        scopes: &[Scope::Project],
         tools: &[
             Tool {
                 name: "list_sessions",
@@ -78,25 +74,16 @@ pub const TOOL_GROUPS: [ToolGroup; 9] = [
     injected into a running turn (or interrupting it), or starting a turn if the session is \
     idle. Use session ids from list_sessions, or \"all\" for every listed session.",
                 schema: || send_schema("Session ids, or [\"all\"]."),
-                parse: |args| parse_send(args, "session"),
+                parse: parse_send,
             },
         ],
-        instructions: |tools| {
-            intercom_instructions(
-                tools,
-                ("list_sessions", "send_message"),
-                "Wisp runs other agent sessions in this project alongside you.",
-                "see what they are working on",
-                "the session",
-            )
-        },
+        instructions: intercom_instructions,
     },
     ToolGroup {
         id: "tickets",
         name: "Kanban Tickets",
         description: "Let agents see their project's Kanban board and add or edit To Do tickets. \
 Moving tickets stays with you.",
-        scopes: &[Scope::Project],
         tools: &[
             Tool {
                 name: "list_tickets",
@@ -185,43 +172,10 @@ Moving tickets stays with you.",
         },
     },
     ToolGroup {
-        id: "assistant_intercom",
-        name: "Assistant Intercom",
-        description: "Let assistants see each other and message one another.",
-        scopes: &[Scope::Assistants],
-        tools: &[
-            Tool {
-                name: "list_assistants",
-                description: "List the other Wisp assistants: their id, name, status, repository folder, a \
-    summary of their instructions and their latest request.",
-                schema: no_arguments,
-                parse: |_| Ok(ToolCall::List),
-            },
-            Tool {
-                name: "send_assistant_message",
-                description: "Send a message to other Wisp assistants. It is delivered immediately: injected \
-    into a running turn (or interrupting it), or starting a turn if the assistant is idle. Use \
-    assistant ids from list_assistants, or \"all\" for every listed assistant.",
-                schema: || send_schema("Assistant ids, or [\"all\"]."),
-                parse: |args| parse_send(args, "assistant"),
-            },
-        ],
-        instructions: |tools| {
-            intercom_instructions(
-                tools,
-                ("list_assistants", "send_assistant_message"),
-                "Wisp runs other persistent assistants alongside you.",
-                "see who they are and what they are doing",
-                "the assistant",
-            )
-        },
-    },
-    ToolGroup {
         id: "canvas",
         name: "Canvas",
-        description: "Let agents and assistants show Markdown files they wrote in the canvas \
+        description: "Let agents show Markdown files they wrote in the canvas \
 viewer.",
-        scopes: &[Scope::Project, Scope::Assistants],
         tools: &[Tool {
             name: "open_markdown",
             description: "Show a Markdown file in Wisp's canvas viewer, next to the conversation. It renders \
@@ -257,10 +211,9 @@ plan or document, in Wisp's canvas next to the conversation."
     ToolGroup {
         id: BROWSER_GROUP,
         name: "Browser",
-        description: "Give agents and assistants Chrome DevTools (chrome-devtools-mcp, needs \
+        description: "Give agents Chrome DevTools (chrome-devtools-mcp, needs \
 Node.js) in Wisp's built-in browser. Pages they open show in the canvas; they only see the tabs \
 they opened.",
-        scopes: &[Scope::Project, Scope::Assistants],
         tools: &[],
         // Said by `instructions` when the browser tools are on.
         instructions: |_| None,
@@ -268,10 +221,9 @@ they opened.",
     ToolGroup {
         id: SEARCH_GROUP,
         name: "Web Search",
-        description: "Let agents and assistants search the web through DuckDuckGo or Serper \
+        description: "Let agents search the web through DuckDuckGo or Serper \
 (Google). Sessions on GitHub Copilot or an OpenAI-compatible endpoint rely on it, since their \
 harness's own web search doesn't work there.",
-        scopes: &[Scope::Project, Scope::Assistants],
         tools: &[Tool {
             name: "web_search",
             description: "Search the web. Returns titles, URLs and snippets of the top results; read \
@@ -317,9 +269,8 @@ harness's own web search doesn't work there.",
     ToolGroup {
         id: "skills",
         name: "Global Skills",
-        description: "Let agents and assistants list the global skills and create or update \
+        description: "Let agents list the global skills and create or update \
 them and their supporting files. Deleting skills stays with you.",
-        scopes: &[Scope::Project, Scope::Assistants],
         tools: &[
             Tool {
                 name: "list_skills",
@@ -384,9 +335,8 @@ folder; a skill you create is yours to use.",
     ToolGroup {
         id: "wakeups",
         name: "Wake-up Calls",
-        description: "Let agents and assistants schedule a message to themselves for later, to \
+        description: "Let agents schedule a message to themselves for later, to \
 continue work after waiting — for example until a new hire appears in HR systems.",
-        scopes: &[Scope::Project, Scope::Assistants],
         tools: &[
             Tool {
                 name: "schedule_wakeup",
@@ -472,7 +422,6 @@ closed arrives when it starts again. It is now {} in the user's time zone.",
         name: "MCP Servers",
         description: "Let agents add, change, remove and test MCP servers, and ask you for \
 secret values. Every change needs your approval; agents never see secret values.",
-        scopes: &[Scope::Project, Scope::Assistants],
         tools: mcp_tools::TOOLS,
         instructions: |tools| (!tools.is_empty()).then(|| mcp_tools::INSTRUCTIONS.into()),
     },
@@ -509,27 +458,24 @@ user can see and use them. You only see pages you opened.",
         .join(" ")
 }
 
-/// The intercom groups' instructions: `intro`, then how to list (`what`)
-/// and message (reaching `whom`) with the `(list, send)` tools that are on.
-fn intercom_instructions(
-    tools: &[&str],
-    (list_tool, send_tool): (&str, &str),
-    intro: &str,
-    what: &str,
-    whom: &str,
-) -> Option<String> {
-    let list = tools.contains(&list_tool);
-    let send = tools.contains(&send_tool);
-    let reach = format!("a message reaches {whom} immediately, interrupting its turn if needed.");
-    let text = match (list, send) {
-        (true, true) => {
-            format!(" Use {list_tool} to {what} and {send_tool} to message them; {reach}")
-        }
-        (true, false) => format!(" Use {list_tool} to {what}."),
-        (false, true) => format!(" Use {send_tool} to message them; {reach}"),
+/// The intercom group's instructions for its tools that are on.
+fn intercom_instructions(tools: &[&str]) -> Option<String> {
+    let reach = "a message reaches the session immediately, interrupting its turn if needed.";
+    let text = match (
+        tools.contains(&"list_sessions"),
+        tools.contains(&"send_message"),
+    ) {
+        (true, true) => format!(
+            "Use list_sessions to see what they are working on and send_message to message \
+them; {reach}"
+        ),
+        (true, false) => "Use list_sessions to see what they are working on.".into(),
+        (false, true) => format!("Use send_message to message them; {reach}"),
         (false, false) => return None,
     };
-    Some(format!("{intro}{text}"))
+    Some(format!(
+        "Wisp runs other agent sessions in this project alongside you. {text}"
+    ))
 }
 
 /// "a, b and c" of the uses of `tools` that are on; `None` when none is.
@@ -569,8 +515,8 @@ fn send_schema(to: &str) -> Value {
     })
 }
 
-/// A message to the sessions or assistants (`whom`) that `to` names.
-fn parse_send(args: &Value, whom: &str) -> Result<ToolCall, String> {
+/// A message to the sessions that `to` names.
+fn parse_send(args: &Value) -> Result<ToolCall, String> {
     let to = match args.get("to") {
         Some(Value::String(id)) => vec![id.clone()],
         Some(Value::Array(ids)) => ids
@@ -580,7 +526,7 @@ fn parse_send(args: &Value, whom: &str) -> Result<ToolCall, String> {
         _ => Vec::new(),
     };
     if to.is_empty() {
-        return Err(format!("`to` needs at least one {whom} id, or \"all\"."));
+        return Err("`to` needs at least one session id, or \"all\".".into());
     }
     let message = args
         .get("message")

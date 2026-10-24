@@ -89,8 +89,8 @@ fn effort_changes_wait_for_turn_and_survive_queue_resume_and_stages(cx: &mut Tes
 use super::{ContextState, Session, SessionEvent, SpawnContext};
 use crate::store::{self, AgentSetup, ChatItem, ProjectRecord, SessionRecord, TestDataDir};
 use agent_core::{
-    AgentProcess, Binding, Event, EventStream, Harness, HarnessKind, McpServer, McpTransport,
-    ModeInfo, PermissionDecision, ResultInfo, SpawnRequest, Usage,
+    AgentProcess, Binding, Event, EventStream, Harness, HarnessKind, ModeInfo, PermissionDecision,
+    ResultInfo, SpawnRequest, Usage,
 };
 use gpui_kit::{AppContext as _, TestAppContext};
 use std::{
@@ -580,94 +580,6 @@ fn kanban_plan_gate_and_read_only_sessions(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn persistent_assistant_context_resume_and_clear_work_for_every_harness(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let _data = TestDataDir::new(temp.path().join("data"));
-    for kind in HarnessKind::ALL {
-        let observed = Arc::new(Mutex::new(Observed::default()));
-        let project = ProjectRecord::new("Archivist".into(), temp.path().into());
-        let mut record = SessionRecord::new(
-            &project,
-            AgentSetup {
-                agent: None,
-                effort: None,
-                harness: kind,
-                provider: "test".into(),
-                model: Some("model".into()),
-                mode: "test".into(),
-            },
-        );
-        record.project_id = None;
-        record.assistant_id = Some("assistant".into());
-        record.title = "Archivist".into();
-        record.harness_session_id = Some("existing-conversation".into());
-        let session = cx.new(|cx| Session::new(record, cx));
-        let spawn = SpawnContext { effort: None, harness: Arc::new(FakeHarness(kind, observed.clone())), binding: Binding::Native, env: Vec::new(),
-            mcp_servers: vec![McpServer { name: "docs".into(), transport: McpTransport::Stdio { command: "docs".into(), args: Vec::new(), env: Vec::new() }, tool_timeout_secs: None }],
-            mcp_skipped: Vec::new(),
-            container: None, agent_context: Some("Name: Archivist\nInstructions: Check dates\nSkills: skills/research/SKILL.md\nMemory: memory/index.md".into()) };
-        session.update(cx, |s, cx| {
-            s.send("Remember my preference", &spawn, cx);
-            s.queue.push("Next task".into());
-            s.configuration_changed(cx);
-            s.handle_event(result(false), cx);
-        });
-        {
-            let seen = observed.lock().unwrap();
-            assert_eq!(seen.requests[0].cwd, temp.path());
-            assert_eq!(
-                seen.requests[0].resume.as_deref(),
-                Some("existing-conversation")
-            );
-            assert_eq!(seen.requests[0].mcp_servers[0].name, "docs");
-            assert!(seen.messages[0].contains("skills/research/SKILL.md"));
-            assert!(seen.messages[0].contains("memory/index.md"));
-            assert!(seen.messages[0].ends_with("User request:\nRemember my preference"));
-            assert_eq!(seen.kills, 1);
-        }
-        session.update(cx, |s, cx| {
-            assert!(s.can_continue_queue());
-            assert_eq!(s.record.title, "Archivist");
-            s.send_queued(&spawn, cx);
-            s.handle_event(result(false), cx);
-            s.handle_event(Event::ConversationReset, cx);
-            assert!(
-                !s.record
-                    .items
-                    .iter()
-                    .any(|i| matches!(i, ChatItem::User { .. }))
-            );
-            assert!(matches!(
-                s.record.items.last(),
-                Some(ChatItem::Notice { text, .. }) if text == "Conversation cleared"
-            ));
-            s.send("/compact", &spawn, cx);
-            s.handle_event(result(false), cx);
-        });
-        assert_eq!(
-            observed.lock().unwrap().messages.last().unwrap(),
-            "/compact"
-        );
-        let restored = store::load_sessions()
-            .into_iter()
-            .find(|r| r.setup.harness == kind)
-            .unwrap();
-        assert_eq!(restored.assistant_id.as_deref(), Some("assistant"));
-        assert!(
-            !restored
-                .items
-                .iter()
-                .any(|i| matches!(i, ChatItem::User { text, .. } if text != "/compact"))
-        );
-        assert_eq!(
-            restored.harness_session_id.as_deref(),
-            Some("existing-conversation")
-        );
-        session.update(cx, |s, cx| s.stop(cx));
-    }
-}
-
-#[gpui_kit::test]
 fn clearing_a_ticket_session_keeps_its_transcript(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let _data = TestDataDir::new(temp.path().into());
@@ -688,50 +600,6 @@ fn clearing_a_ticket_session_keeps_its_transcript(cx: &mut TestAppContext) {
                 .iter()
                 .any(|i| matches!(i, ChatItem::User { text, .. } if text == "Implement it"))
         );
-    });
-}
-
-#[gpui_kit::test]
-fn failed_or_stopped_turn_does_not_automatically_resume_assistant_queue(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let _data = TestDataDir::new(temp.path().into());
-    let project = ProjectRecord::new("Assistant".into(), temp.path().into());
-    let mut record = SessionRecord::new(&project, AgentSetup::default());
-    record.assistant_id = Some("assistant".into());
-    let session = cx.new(|cx| Session::new(record, cx));
-    session.update(cx, |s, cx| {
-        s.busy = true;
-        s.queue.push("Pending task".into());
-        s.handle_event(result(true), cx);
-        assert!(!s.can_continue_queue());
-        s.queue_ready = true;
-        s.stop(cx);
-        assert!(!s.can_continue_queue());
-    });
-}
-
-#[gpui_kit::test]
-fn enqueued_messages_wait_for_the_workspace_to_send_them(cx: &mut TestAppContext) {
-    use crate::{session::QueuedMessage, store::ChatPresentation};
-    let temp = tempfile::tempdir().unwrap();
-    let _data = TestDataDir::new(temp.path().into());
-    let project = ProjectRecord::new("Assistant".into(), temp.path().into());
-    let mut record = SessionRecord::new(&project, AgentSetup::default());
-    record.assistant_id = Some("assistant".into());
-    let session = cx.new(|cx| Session::new(record, cx));
-    session.update(cx, |s, cx| {
-        assert!(!s.can_continue_queue());
-        s.enqueue(
-            QueuedMessage {
-                text: "[Wisp message from assistant \"A\" (id a)]\nHello".into(),
-                presentation: Some(ChatPresentation::SessionMessage { from: "A".into() }),
-                attachments: Vec::new(),
-            },
-            cx,
-        );
-        assert!(!s.is_busy());
-        assert_eq!(s.queue.len(), 1);
-        assert!(s.can_continue_queue());
     });
 }
 
@@ -1635,80 +1503,6 @@ fn fake_spawn(kind: HarnessKind, observed: &Arc<Mutex<Observed>>) -> SpawnContex
         container: None,
         agent_context: None,
     }
-}
-
-#[gpui_kit::test]
-fn assistants_switch_harness_after_the_turn_into_a_new_conversation(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let _data = TestDataDir::new(temp.path().join("data"));
-    let project = ProjectRecord::new("Project".into(), temp.path().into());
-    let (old, new) = (
-        Arc::new(Mutex::new(Observed::default())),
-        Arc::new(Mutex::new(Observed::default())),
-    );
-    let claude = fake_spawn(HarnessKind::ClaudeCode, &old);
-    let codex = fake_spawn(HarnessKind::Codex, &new);
-    let mut record = SessionRecord::new(
-        &project,
-        AgentSetup {
-            harness: HarnessKind::ClaudeCode,
-            ..Default::default()
-        },
-    );
-    record.assistant_id = Some("assistant".into());
-    let session = cx.new(|cx| Session::new(record, cx));
-    session.update(cx, |s, cx| {
-        s.send("Hello", &claude, cx);
-        s.handle_event(init("claude-conversation"), cx);
-        assert_eq!(
-            s.record.harness_session_id.as_deref(),
-            Some("claude-conversation")
-        );
-
-        // Mid-turn, the switch shows at once but leaves the old process alone.
-        s.set_harness(HarnessKind::Codex, "test".into(), cx);
-        let provider = s.record.setup.provider.clone();
-        s.set_model(provider, "codex-model".into(), cx);
-        s.set_mode("other".into(), cx);
-        assert_eq!(s.record.setup.harness, HarnessKind::Codex);
-        assert!(s.record.harness_session_id.is_none());
-        assert_eq!(old.lock().unwrap().kills, 0);
-        assert!(old.lock().unwrap().controls.is_empty());
-        assert!(s.record.items.iter().any(|i| matches!(
-            i,
-            ChatItem::Notice { text, .. } if text.starts_with("Switched to Codex")
-        )));
-        // The old CLI's conversation can't be resumed by the new one.
-        s.handle_event(init("claude-conversation"), cx);
-        assert!(s.record.harness_session_id.is_none());
-        assert_eq!(s.record.setup.mode, "other");
-
-        s.handle_event(result(false), cx);
-        assert_eq!(old.lock().unwrap().kills, 1);
-        assert!(s.record.items.iter().any(|i| matches!(
-            i,
-            ChatItem::Result {
-                harness: Some(HarnessKind::ClaudeCode),
-                ..
-            }
-        )));
-
-        s.send("Next", &codex, cx);
-        let request = new.lock().unwrap().requests.last().cloned().unwrap();
-        assert!(request.resume.is_none());
-        assert_eq!(request.model.as_deref(), Some("codex-model"));
-        s.handle_event(init("codex-conversation"), cx);
-        assert_eq!(
-            s.record.harness_session_id.as_deref(),
-            Some("codex-conversation")
-        );
-        s.handle_event(result(false), cx);
-
-        // Idle, the switch ends the process right away.
-        s.set_harness(HarnessKind::ClaudeCode, "test".into(), cx);
-        assert_eq!(new.lock().unwrap().kills, 1);
-        assert!(s.record.harness_session_id.is_none());
-    });
 }
 
 #[gpui_kit::test]

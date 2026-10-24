@@ -1,6 +1,6 @@
 //! A checklist of what something may use, with an "All" switch: the Wisp
-//! tools, MCP servers and skills an agent preset allows, or the global skills
-//! an assistant uses. `None` allows everything, including what is added later.
+//! tools, MCP servers and skills an agent preset allows. `None` allows
+//! everything, including what is added later.
 
 use std::collections::BTreeSet;
 

@@ -108,7 +108,7 @@ impl Workspace {
     }
 
     /// Switches `session` to `kind` with its preferred mode and model. Only
-    /// sessions that haven't started, and assistants, can switch.
+    /// sessions that haven't started can switch.
     pub(super) fn set_session_harness(
         &mut self,
         session: &Entity<Session>,
@@ -117,11 +117,7 @@ impl Workspace {
     ) {
         let (locked, provider, model) = {
             let r = &session.read(cx).record;
-            (
-                r.started() && r.assistant_id.is_none(),
-                r.setup.provider.clone(),
-                r.setup.model.clone(),
-            )
+            (r.started(), r.setup.provider.clone(), r.setup.model.clone())
         };
         if !locked {
             let mode = self.mode_for(kind);
@@ -137,7 +133,6 @@ impl Workspace {
             });
         }
         self.revalidate_effort_of(session, cx);
-        self.remember_assistant_defaults(session, cx);
         cx.notify();
     }
 
@@ -162,7 +157,6 @@ impl Workspace {
         let (provider, model) = (key.provider.to_string(), key.model.to_string());
         session.update(cx, |s, cx| s.set_model(provider, model, cx));
         self.revalidate_effort_of(session, cx);
-        self.remember_assistant_defaults(session, cx);
         cx.notify();
     }
 
@@ -243,12 +237,9 @@ impl Workspace {
         }
     }
 
-    /// Whether `session` can have an agent: assistants have their own
-    /// configuration, and reviewers get no tools.
+    /// Whether `session` can have an agent: reviewers get no tools.
     pub(super) fn takes_agent(session: &Session) -> bool {
-        session.record.assistant_id.is_none()
-            && session.record.review_of.is_none()
-            && !session.read_only()
+        session.record.review_of.is_none() && !session.read_only()
     }
 
     /// Gives `session` agent `id`'s harness (before the session starts),
@@ -365,7 +356,6 @@ impl Workspace {
         self.save_settings();
         if let Some(session) = self.active.clone() {
             session.update(cx, |s, cx| s.set_mode(mode, cx));
-            self.remember_assistant_defaults(&session, cx);
         }
         cx.notify();
     }

@@ -262,9 +262,10 @@ pub struct SessionRecord {
     /// Owning project. Ticket sessions use a worktree; Orchestrator uses the project path.
     #[serde(default)]
     pub project_id: Option<String>,
-    /// Persistent assistant ownership; assistant transcripts remain local.
-    #[serde(default, alias = "agent_id")]
-    pub assistant_id: Option<String>,
+    /// The assistant that owned the chat, from before assistants became
+    /// projects. Read only by [`crate::assistant_migration`], never saved.
+    #[serde(default, rename = "assistant_id", alias = "agent_id", skip_serializing)]
+    pub legacy_assistant_id: Option<String>,
     /// The automation whose runs this session collects; such sessions are
     /// listed under Automations, not their project.
     #[serde(default)]
@@ -345,7 +346,7 @@ impl SessionRecord {
             flagged: false,
             cwd: project.path.clone(),
             project_id: Some(project.id.clone()),
-            assistant_id: None,
+            legacy_assistant_id: None,
             automation_id: None,
             skills_sync: false,
             review_of: None,
@@ -444,8 +445,7 @@ pub fn assign_projects(
 ) -> Vec<usize> {
     let mut changed = Vec::new();
     for (ix, session) in sessions.iter_mut().enumerate() {
-        if session.assistant_id.is_some() || session.automation_id.is_some() || session.skills_sync
-        {
+        if session.automation_id.is_some() || session.skills_sync {
             continue;
         }
         let known = session
@@ -471,8 +471,7 @@ pub fn assign_projects(
 }
 
 impl SessionRecord {
-    /// Whether the conversation has started (only assistants can change
-    /// harness then).
+    /// Whether the conversation has started, which fixes its harness.
     pub fn started(&self) -> bool {
         self.harness_session_id.is_some() || self.items.flags().has_user
     }
@@ -518,8 +517,8 @@ pub struct Settings {
     /// Dragged canvas width; `None` is the default.
     #[serde(default)]
     pub canvas_width: Option<f32>,
-    /// Open canvas tabs by scope: a project id, or `assistant:`/`session:` ids
-    /// outside a project.
+    /// Open canvas tabs by scope: a project id, or `session:` ids outside a
+    /// project.
     #[serde(default)]
     pub canvas_tabs: HashMap<String, crate::canvas::CanvasTabs>,
     /// The most recent slash-command list per harness, shown until the
@@ -915,6 +914,19 @@ pub fn delete_session(id: &str) -> Result<()> {
     finished
         .recv()
         .unwrap_or_else(|_| Err(anyhow::anyhow!("The session writer stopped")))
+}
+
+/// Moves session `id`'s file into `dir` and drops its meta file. Only for
+/// startup, before anything saves the session.
+pub fn archive_session(id: &str, dir: &Path) -> Result<()> {
+    let path = session_path(id);
+    std::fs::remove_file(meta_path(&path)).ok();
+    if !path.exists() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir)?;
+    std::fs::rename(&path, dir.join(format!("{id}.json")))
+        .with_context(|| format!("archiving {}", path.display()))
 }
 
 enum WriteOp {
@@ -1713,27 +1725,21 @@ mod tests {
     }
 
     #[test]
-    fn assistant_sessions_remain_independent_of_projects() {
-        let mut assistant = session("/r/assistant", None);
-        assistant.assistant_id = Some("assistant-1".into());
-        let mut records = vec![assistant];
-        let mut projects = Vec::new();
-        assert!(assign_projects(&mut projects, &mut records).is_empty());
-        assert!(projects.is_empty());
-        assert!(records[0].project_id.is_none());
-        let restored: SessionRecord =
-            serde_json::from_slice(&serde_json::to_vec(&records[0]).unwrap()).unwrap();
-        assert_eq!(restored.assistant_id.as_deref(), Some("assistant-1"));
-    }
-
-    #[test]
-    fn sessions_saved_before_the_assistant_rename_keep_their_assistant() {
+    fn legacy_assistant_ids_load_but_are_not_saved() {
         let mut json = serde_json::to_value(session("/r/assistant", None)).unwrap();
+        let map = json.as_object_mut().unwrap();
+        assert!(map.get("assistant_id").is_none());
+        map.insert("assistant_id".into(), "assistant-1".into());
+        let restored: SessionRecord = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(restored.legacy_assistant_id.as_deref(), Some("assistant-1"));
+        let saved = serde_json::to_value(&restored).unwrap();
+        assert!(saved.get("assistant_id").is_none());
+        // Sessions from before assistants were renamed from agents.
         let map = json.as_object_mut().unwrap();
         map.remove("assistant_id");
         map.insert("agent_id".into(), "old-agent".into());
         let restored: SessionRecord = serde_json::from_value(json).unwrap();
-        assert_eq!(restored.assistant_id.as_deref(), Some("old-agent"));
+        assert_eq!(restored.legacy_assistant_id.as_deref(), Some("old-agent"));
     }
 
     #[test]

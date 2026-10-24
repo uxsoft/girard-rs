@@ -49,10 +49,6 @@ pub struct FieldChange {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct McpRequestView {
     pub action: McpAction,
-    /// The assistant whose own servers change; `None` for the servers of
-    /// every Wisp session.
-    #[serde(default)]
-    pub assistant: Option<String>,
     pub id: String,
     pub name: String,
     pub kind: McpKind,
@@ -85,13 +81,6 @@ impl McpRequestView {
             McpAction::Delete => format!("Remove MCP server {}?", self.name),
             McpAction::Secrets => format!("Enter secrets for {}", self.name),
             McpAction::SignIn => format!("Sign in to {}?", self.name),
-        }
-    }
-
-    fn scope(&self) -> String {
-        match &self.assistant {
-            Some(name) => format!("Only for assistant {name}"),
-            None => "For every Wisp session".into(),
         }
     }
 }
@@ -254,11 +243,9 @@ impl Render for McpCard {
                     cx,
                 ))
         });
-        let mut body = card(&theme, pending).child(header).child(muted(format!(
-            "{} · id {}",
-            view.scope(),
-            view.id
-        )));
+        let mut body = card(&theme, pending)
+            .child(header)
+            .child(muted(format!("For every Wisp session · id {}", view.id)));
         if view.changes.is_empty() || view.action != McpAction::Update {
             body = body.child(muted(kind.into())).child(mono_block(
                 SharedString::from(format!("mcp-target-{key}")),
@@ -367,7 +354,6 @@ mod tests {
     fn request_view_round_trips_without_values() {
         let view = McpRequestView {
             action: McpAction::Update,
-            assistant: Some("Archivist".into()),
             id: "github".into(),
             name: "GitHub".into(),
             kind: McpKind::Stdio,
@@ -389,6 +375,5 @@ mod tests {
             view
         );
         assert_eq!(view.title(), "Change MCP server GitHub?");
-        assert_eq!(view.scope(), "Only for assistant Archivist");
     }
 }

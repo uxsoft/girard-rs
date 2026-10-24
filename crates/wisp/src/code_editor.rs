@@ -251,20 +251,6 @@ impl CodeEditor {
         self.original = self.text(cx);
         cx.notify();
     }
-
-    pub fn set_language(&mut self, language: Option<&str>, cx: &mut Context<Self>) {
-        let language = language.unwrap_or("text").to_string();
-        self.state
-            .update(cx, |state, cx| state.set_highlighter(language, cx));
-    }
-
-    /// Greys the editor out and refuses input, e.g. while its text saves.
-    pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
-        if self.disabled != disabled {
-            self.disabled = disabled;
-            cx.notify();
-        }
-    }
 }
 
 impl Render for CodeEditor {
