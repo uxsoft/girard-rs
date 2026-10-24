@@ -31,8 +31,6 @@ mod kanban_ui;
 
 use crate::{
     assets::{app_logo, harness_icon},
-    assistant_settings::{AssistantChat, AssistantSettings, AssistantSettingsEvent},
-    assistants::{self, AssistantConfig, AssistantEvent, AssistantHub, AssistantRecord},
     chat,
     clone_dialog::{CloneDialog, CloneDialogEvent},
     commands::{self, Query},
@@ -127,11 +125,8 @@ impl Completion {
 pub struct Workspace {
     hub: Entity<ProviderHub>,
     mcp: Entity<McpHub>,
-    assistants: Entity<AssistantHub>,
-    assistant_revisions: HashMap<String, (u64, u64, u64)>,
     /// The global MCP revision project sessions' processes were last restarted for.
     mcp_revision: u64,
-    pending_assistant_defaults: HashMap<String, AgentSetup>,
     /// Plan usage popovers of the sidebar's provider logos.
     usage_panels: HashMap<String, Entity<UsagePanel>>,
     /// The context window popover of the active session.
@@ -192,7 +187,7 @@ pub struct Workspace {
     /// Pages opened for browser tabs not drawn yet, by tab id: their scope
     /// and page.
     browser_targets: HashMap<String, (String, Entity<gpui_web::WebView>)>,
-    /// Lets project sessions and assistants list and message their peers.
+    /// Lets project sessions list and message their peers.
     peers: Option<crate::local_server::LocalServer>,
     /// Wake-up calls sessions scheduled for themselves.
     wakeups: Entity<crate::wakeups::WakeupStore>,
@@ -217,7 +212,6 @@ impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = cx.new(ProviderHub::new);
         let mcp = cx.new(McpHub::new);
-        let assistants = cx.new(AssistantHub::new);
         let wakeup_store = cx.new(crate::wakeups::WakeupStore::new);
         let automation_store = cx.new(crate::automations::AutomationStore::new);
         let composer = cx.new(|cx| {
@@ -229,24 +223,10 @@ impl Workspace {
         let browser_hub = crate::canvas::browser::hub::hub(cx);
         let skill_hub = crate::skills::hub(cx);
         let mut subs = vec![
-            cx.observe_in(&mcp, window, |this, _, window, cx| {
+            cx.observe(&mcp, |this, _, cx| {
                 this.refresh_project_mcp(cx);
-                this.refresh_assistants(window, cx);
                 cx.notify();
             }),
-            cx.observe_in(&assistants, window, |this, _, window, cx| {
-                this.refresh_assistants(window, cx);
-                cx.notify();
-            }),
-            cx.subscribe_in(
-                &assistants,
-                window,
-                |this, _, event: &AssistantEvent, window, cx| match event {
-                    AssistantEvent::Conflict { id, branch } => {
-                        this.resolve_assistant_conflict(id, branch, window, cx)
-                    }
-                },
-            ),
             cx.subscribe_in(
                 &skill_hub,
                 window,
@@ -257,11 +237,8 @@ impl Workspace {
                 },
             ),
             // Blocks inside the callback: GPUI only waits 200 ms for the returned future.
-            cx.on_app_quit(|this, cx| {
+            cx.on_app_quit(|_, cx| {
                 store::flush_session_saves();
-                this.assistants
-                    .read(cx)
-                    .sync_on_quit(std::time::Duration::from_secs(10));
                 crate::skills::hub(cx)
                     .read(cx)
                     .sync_on_quit(std::time::Duration::from_secs(10));
@@ -390,10 +367,7 @@ impl Workspace {
         let this = Self {
             hub,
             mcp,
-            assistants,
-            assistant_revisions: HashMap::new(),
             mcp_revision: 0,
-            pending_assistant_defaults: HashMap::new(),
             usage_panels: HashMap::new(),
             context_panel: None,
             projects,
@@ -518,14 +492,7 @@ impl Workspace {
                 let before = this.session_summaries.insert(session.entity_id(), summary);
                 this.show_first_todos(before.as_ref(), &session, cx);
                 this.sync_ticket_effort(&session, cx);
-                let (id, busy, status) = {
-                    let s = session.read(cx);
-                    (s.record.assistant_id.clone(), s.is_busy(), s.status())
-                };
-                if let Some(id) = id {
-                    this.assistants
-                        .update(cx, |h, cx| h.set_busy(&id, busy, cx));
-                }
+                let status = session.read(cx).status();
                 let previous = std::mem::replace(&mut last_status, status);
                 if let Some(alert) = crate::notifications::alert(previous, status) {
                     this.notify_status(alert, &session, window, cx);
@@ -561,11 +528,6 @@ impl Workspace {
                             this.review_turn_finished(session, window, cx);
                         }
                         this.ticket_turn_finished(session, window, cx);
-                        // Repository sync waits until the assistant has been idle a while.
-                        if let Some(id) = session.read(cx).record.assistant_id.clone() {
-                            this.assistants
-                                .update(cx, |h, cx| h.set_busy(&id, false, cx));
-                        }
                         // The skills chat may have finished a rebase: sync again.
                         if session.read(cx).record.skills_sync {
                             crate::skills::hub(cx).update(cx, |h, cx| h.refresh(cx));
@@ -604,40 +566,32 @@ impl Workspace {
                         this.setup_action(session, *action, window, cx)
                     }
                     SessionEvent::ContainerReady => match this.spawn_context(session, cx) {
-                        Ok(ctx) => {
-                            this.mark_assistant_busy(session, true, cx);
-                            session.update(cx, |s, cx| s.continue_after_container(&ctx, cx));
-                            this.mark_assistant_busy(session, session.read(cx).is_busy(), cx);
-                        }
+                        Ok(ctx) => session.update(cx, |s, cx| s.continue_after_container(&ctx, cx)),
                         Err(err) => window.push_notification(err, cx),
                     },
                     SessionEvent::SendQueued => match this.spawn_context(session, cx) {
-                        Ok(ctx) => {
-                            this.mark_assistant_busy(session, true, cx);
-                            session.update(cx, |s, cx| s.send_queued(&ctx, cx));
-                            this.mark_assistant_busy(session, session.read(cx).is_busy(), cx);
-                        }
-                        Err(err) => {
-                            if session.read(cx).record.assistant_id.is_none() {
-                                window.push_notification(err, cx);
-                            }
-                        }
+                        Ok(ctx) => session.update(cx, |s, cx| s.send_queued(&ctx, cx)),
+                        Err(err) => window.push_notification(err, cx),
                     },
                 },
             ),
         ]
     }
 
-    /// The session's name in the header: its assistant's, else its title.
-    pub(super) fn session_title(&self, session: &Session, cx: &App) -> String {
-        session
-            .record
-            .assistant_id
-            .as_ref()
-            .and_then(|id| self.assistants.read(cx).entry_for(id))
-            .and_then(|e| e.snapshot.as_ref())
-            .map(|s| s.config.name.clone())
-            .unwrap_or_else(|| session.record.title.clone())
+    /// Restarts running sessions (after their turn, if busy) when the global
+    /// MCP servers change. Sessions without a process pick the change up on
+    /// start.
+    fn refresh_project_mcp(&mut self, cx: &mut Context<Self>) {
+        let revision = self.mcp.read(cx).revision();
+        if revision == self.mcp_revision {
+            return;
+        }
+        self.mcp_revision = revision;
+        for session in &self.sessions {
+            if session.read(cx).has_process() {
+                session.update(cx, |s, cx| s.configuration_changed(cx));
+            }
+        }
     }
 
     /// A desktop notification for `alert`, unless the session is in view in
@@ -660,12 +614,8 @@ impl Workspace {
         if s.read_only() {
             return;
         }
-        let (title, body) = crate::notifications::message(
-            alert,
-            &self.session_title(s, cx),
-            &s.record.items,
-            s.error(),
-        );
+        let (title, body) =
+            crate::notifications::message(alert, &s.record.title, &s.record.items, s.error());
         crate::notifications::show(title, body);
     }
 
@@ -848,9 +798,6 @@ impl Workspace {
     }
 }
 
-mod assistant_integration;
-#[cfg(all(test, target_os = "linux"))]
-mod assistant_ui_tests;
 mod attachments;
 mod automations;
 mod canvas_panel;
@@ -868,6 +815,8 @@ mod resize_band;
 mod selection;
 mod sidebar;
 mod skills_sync;
+#[cfg(all(test, target_os = "linux"))]
+mod ui_tests;
 
 mod initialization;
 mod issue_sync;
@@ -878,7 +827,6 @@ mod completion;
 
 mod pickers;
 
-mod peer_assistants;
 mod peer_browser;
 mod peer_mcp;
 mod peer_tickets;

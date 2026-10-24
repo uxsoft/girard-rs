@@ -1,8 +1,7 @@
 //! A loopback MCP server through which agents see the other sessions of
-//! their project, message them, and work with the project's Kanban tickets,
-//! through which assistants see and message each other, and through which
-//! both show files in the canvas, keep Wisp's global skills, schedule
-//! wake-up calls and manage MCP servers. It also carries the DevTools
+//! their project, message them, work with the project's Kanban tickets,
+//! show files in the canvas, keep Wisp's global skills, schedule wake-up
+//! calls and manage MCP servers. It also carries the DevTools
 //! connections of the agents' browser tools to the canvas browser, and
 //! their requests to OAuth MCP servers ([`crate::mcp_oauth`]).
 //! Each session reaches it at its own URL,
@@ -57,15 +56,6 @@ pub const DECISION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 
 pub(crate) const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
-/// Which sessions a set of tools is for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Scope {
-    /// Sessions of a project: Orchestrator, tickets and chats.
-    Project,
-    /// Persistent assistants, outside any project.
-    Assistants,
-}
-
 /// The chrome-devtools-mcp release agents get.
 pub const CHROME_DEVTOOLS_MCP: &str = "chrome-devtools-mcp@1.10.1";
 /// The browser tools' server name, as agents see it in tool names.
@@ -75,18 +65,18 @@ pub const BROWSER_SERVER_NAME: &str = "browser";
 /// server. A tool is offered when neither it nor its group is in the set.
 pub type DisabledTools = Arc<RwLock<BTreeSet<String>>>;
 
-/// The tools of `scope` that `disabled` leaves on, in [`TOOL_GROUPS`] order.
-pub fn enabled_tools(disabled: &BTreeSet<String>, scope: Scope) -> Vec<&'static str> {
+/// The tools that `disabled` leaves on, in [`TOOL_GROUPS`] order.
+pub fn enabled_tools(disabled: &BTreeSet<String>) -> Vec<&'static str> {
     TOOL_GROUPS
         .iter()
-        .filter(|g| g.scopes.contains(&scope) && !disabled.contains(g.id))
+        .filter(|g| !disabled.contains(g.id))
         .flat_map(|g| g.tools.iter().map(|t| t.name))
         .filter(|tool| !disabled.contains(*tool))
         .collect()
 }
 
-fn enabled_now(disabled: &DisabledTools, scope: Scope) -> Vec<&'static str> {
-    enabled_tools(&disabled.read().unwrap_or_else(|e| e.into_inner()), scope)
+fn enabled_now(disabled: &DisabledTools) -> Vec<&'static str> {
+    enabled_tools(&disabled.read().unwrap_or_else(|e| e.into_inner()))
 }
 
 /// The tools each session's agent allows, by session id: tool names, and
@@ -169,8 +159,6 @@ pub enum ToolCall {
 pub struct ToolRequest {
     /// The calling session's id.
     pub caller: String,
-    /// Whose tools the call came through.
-    pub scope: Scope,
     pub call: ToolCall,
     pub reply: oneshot::Sender<Result<Value, String>>,
 }
@@ -297,17 +285,12 @@ impl LocalServer {
         }
     }
 
-    /// The MCP server handed to session `session_id`'s harness, offering
-    /// the tools of `scope`.
-    pub fn mcp_server(&self, session_id: &str, scope: Scope) -> McpServer {
-        let path = match scope {
-            Scope::Project => "mcp",
-            Scope::Assistants => "mcp/assistant",
-        };
+    /// The MCP server handed to session `session_id`'s harness.
+    pub fn mcp_server(&self, session_id: &str) -> McpServer {
         McpServer {
             name: SERVER_NAME.into(),
             transport: McpTransport::Http {
-                url: format!("{}/{path}/{session_id}", self.base_url),
+                url: format!("{}/mcp/{session_id}", self.base_url),
                 headers: vec![("Authorization".into(), format!("Bearer {}", self.secret))],
             },
             tool_timeout_secs: Some(TOOL_TIMEOUT_SECS),
@@ -340,12 +323,6 @@ fn router(
                 .get(mcp::not_allowed)
                 .delete(mcp::not_allowed),
         )
-        .route(
-            "/mcp/assistant/{session_id}",
-            post(mcp::assistant_mcp)
-                .get(mcp::not_allowed)
-                .delete(mcp::not_allowed),
-        )
         .route("/cdp/{session_id}", get(cdp::cdp_socket))
         .with_state(Arc::new(AppState {
             secret,
@@ -364,10 +341,6 @@ pub enum Sender<'a> {
         name: &'a str,
         id: &'a str,
     },
-    Assistant {
-        name: &'a str,
-        id: &'a str,
-    },
     Wisp,
     /// A wake-up call the receiving session scheduled itself.
     Wakeup,
@@ -381,9 +354,7 @@ impl Sender<'_> {
     /// The sender's name, as the chat shows it.
     pub fn name(&self) -> &str {
         match self {
-            Sender::Session { name, .. }
-            | Sender::Assistant { name, .. }
-            | Sender::Automation { name } => name,
+            Sender::Session { name, .. } | Sender::Automation { name } => name,
             Sender::Wisp => "Wisp",
             Sender::Wakeup => "Wake-up call",
         }
@@ -396,10 +367,6 @@ pub fn message_header(from: Sender) -> String {
         Sender::Session { name, id } => format!(
             "[Wisp message from session \"{name}\" (id {id}). Reply with the {SERVER_NAME} \
 send_message tool if a response is needed.]"
-        ),
-        Sender::Assistant { name, id } => format!(
-            "[Wisp message from assistant \"{name}\" (id {id}). Reply with the {SERVER_NAME} \
-send_assistant_message tool if a response is needed.]"
         ),
         Sender::Wisp => "[Wisp message from Wisp]".into(),
         Sender::Wakeup => "[Wisp message from your scheduled wake-up call]".into(),

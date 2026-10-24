@@ -298,7 +298,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn profiles_are_named_after_their_scope() {
-        let dir = profile_dir("assistant:abc/../x");
-        assert_eq!(dir.file_name().unwrap(), "scope-assistant_abc____x");
+        let dir = profile_dir("session:abc/../x");
+        assert_eq!(dir.file_name().unwrap(), "scope-session_abc____x");
     }
 }

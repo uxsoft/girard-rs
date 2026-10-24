@@ -243,7 +243,7 @@ fn fields(new: bool) -> Value {
         properties["id"] = json!({
             "type": "string",
             "description": "Optional id: letters, digits, '-' or '_'. Wisp picks one from the \
-        name when left out. An assistant giving a global server's id overrides that server for itself.",
+        name when left out.",
         });
     } else {
         properties["id"] = id_schema();

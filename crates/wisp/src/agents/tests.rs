@@ -81,7 +81,7 @@ fn creates_updates_and_deletes() {
     assert_eq!(first.icon_error, None);
 
     // Renaming keeps the folder; a PNG replaces the SVG.
-    let png = Icon::from_bytes(crate::assistants::render_icon(SVG.as_bytes()).unwrap()).unwrap();
+    let png = Icon::from_bytes(super::icons::render_icon(SVG.as_bytes()).unwrap()).unwrap();
     assert_eq!(png.kind, IconKind::Png);
     update("code-reviewer", config("Reviewer"), IconChange::Set(png)).unwrap();
     assert!(!dir().join("code-reviewer/icon.svg").exists());
@@ -137,7 +137,7 @@ fn validates_icons() {
     let tmp = tempfile::tempdir().unwrap();
     let _dir = store::TestDataDir::new(tmp.path().into());
     assert!(Icon::from_bytes(b"not an image".to_vec()).is_err());
-    let mut png = crate::assistants::render_icon(SVG.as_bytes()).unwrap();
+    let mut png = super::icons::render_icon(SVG.as_bytes()).unwrap();
     assert!(Icon::from_bytes(png.clone()).is_ok());
     png.truncate(12);
     assert!(Icon::from_bytes(png).is_err());
@@ -186,4 +186,16 @@ fn applies_to_setups() {
     setup.mode = "custom".into();
     apply("coder", &config, &mut setup, true).unwrap();
     assert_eq!(setup.mode, "custom");
+}
+
+#[test]
+fn svg_does_not_load_external_or_embedded_images() {
+    use super::icons::render_icon;
+    let external = r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><image href="/etc/passwd" width="64" height="64"/></svg>"#;
+    let empty = r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"/>"#;
+    assert_eq!(
+        render_icon(external.as_bytes()).unwrap(),
+        render_icon(empty.as_bytes()).unwrap()
+    );
+    assert!(render_icon(b"not SVG").is_err());
 }

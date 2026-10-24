@@ -1,4 +1,4 @@
-//! Restore persisted projects, assistants, tickets, and transcripts before creating views.
+//! Restore persisted projects, tickets, and transcripts before creating views.
 use super::*;
 pub(super) struct Restored {
     pub settings: Settings,
@@ -16,53 +16,22 @@ pub(super) fn restore() -> Restored {
     let mut projects = store::load_projects();
     let (mut records, load_stats) =
         store::load_sessions_measured(store::Load::Only(settings.active_session.as_deref()));
-    let migrated = assistants::migrate_legacy(&mut settings, &mut records);
-    for &ix in &migrated.sessions {
-        if let Err(err) = store::save_session(&records[ix]) {
+    let migrated = crate::assistant_migration::migrate(&mut settings, &mut projects, &mut records);
+    for record in records.iter().filter(|r| migrated.sessions.contains(&r.id)) {
+        if let Err(err) = store::save_session(record) {
             tracing::warn!("{err:#}");
         }
+    }
+    if migrated.projects
+        && let Err(err) = store::save_projects(&projects)
+    {
+        tracing::warn!("{err:#}");
     }
     if migrated.settings
         && let Err(err) = store::save_settings(&settings)
     {
         tracing::warn!("{err:#}");
     }
-    let registry = assistants::load_registry();
-    for assistant in registry.iter().filter(|a| !a.removed) {
-        if !records.iter().any(|r| r.id == assistant.session_id) {
-            let project =
-                ProjectRecord::new(store::folder_name(&assistant.path), assistant.path.clone());
-            let mut recovered = SessionRecord::new(
-                &project,
-                AgentSetup {
-                    agent: None,
-                    effort: None,
-                    harness: settings.last_harness.unwrap_or_default(),
-                    provider: settings
-                        .last_provider
-                        .clone()
-                        .unwrap_or_else(|| providers::COPILOT_ID.into()),
-                    model: settings.last_model.clone(),
-                    mode: String::new(),
-                },
-            );
-            recovered.id = assistant.session_id.clone();
-            recovered.project_id = None;
-            recovered.assistant_id = Some(assistant.id.clone());
-            recovered.setup.mode = harnesses::get(recovered.setup.harness).default_mode();
-            recovered.title = project.name;
-            if let Err(e) = store::save_session(&recovered) {
-                tracing::warn!("Cannot recover assistant chat: {e:#}");
-            }
-            records.push(recovered);
-        }
-    }
-    // Removed assistants retain their transcript without appearing as orphan projects.
-    records.retain(|r| {
-        r.assistant_id
-            .as_ref()
-            .is_none_or(|id| registry.iter().any(|a| &a.id == id && !a.removed))
-    });
     restore_automation_sessions(&settings, &projects, &mut records);
     let changed = store::assign_projects(&mut projects, &mut records);
     if !changed.is_empty() {

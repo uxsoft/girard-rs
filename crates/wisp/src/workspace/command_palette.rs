@@ -53,7 +53,6 @@ fn target_icon(target: &Target) -> Icon {
         Target::Action(action) => match action {
             PaletteAction::OpenSettings => Icon::new(IconName::Settings),
             PaletteAction::NewTicket { .. } => Icon::new(Lucide::Plus),
-            PaletteAction::NewAssistant => Icon::new(Lucide::Bot),
             PaletteAction::NewAutomation => Icon::new(Lucide::CalendarClock),
             PaletteAction::RunAutomation { .. } => Icon::new(Lucide::Play),
             PaletteAction::OpenCanvasTool(tool) => tool.icon(),
@@ -252,7 +251,6 @@ impl Workspace {
                 &format!("New ticket in {}", project.name),
             ));
         }
-        entries.push(action(PaletteAction::NewAssistant, "New assistant"));
         entries.push(action(PaletteAction::NewAutomation, "New automation"));
         let mut automations: Vec<_> = self.automations.read(cx).all().to_vec();
         automations.sort_by_cached_key(|a| a.name.to_lowercase());
@@ -320,9 +318,7 @@ impl Workspace {
                 continue;
             }
             let project = s.record.project_id.as_deref().map(project_name);
-            let detail = if s.record.assistant_id.is_some() {
-                "Assistant".to_string()
-            } else if s.record.automation_id.is_some() {
+            let detail = if s.record.automation_id.is_some() {
                 "Automation".to_string()
             } else if s.record.skills_sync {
                 "Skills sync".to_string()
@@ -336,7 +332,7 @@ impl Workspace {
             };
             entries.push(Entry::new(
                 Target::Session(s.id().to_string()),
-                self.session_title(s, cx),
+                s.record.title.clone(),
                 detail,
             ));
         }
@@ -389,7 +385,6 @@ impl Workspace {
                         self.edit_ticket(&project, None, window, cx);
                     }
                 }
-                PaletteAction::NewAssistant => self.open_assistant_picker(window, cx),
                 PaletteAction::NewAutomation => self.open_automation_dialog(None, window, cx),
                 PaletteAction::RunAutomation { id } => self.run_automation_now(&id, window, cx),
                 PaletteAction::OpenCanvasTool(tool) => {

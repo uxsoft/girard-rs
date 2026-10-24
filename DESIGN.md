@@ -159,12 +159,11 @@ tint, is too faint to tell on from off.
       in place of the age
     - error: danger dot
     - idle: nothing
-  - Assistant rows use the same marks and the same **Review** badge.
+  - Automation rows use the same marks and the same **Review** badge.
   - Flags mark sessions to come back to: a 12px Lucide flag in `accent_text` after the title (tooltip
-    "Flagged") on session, Orchestrator, assistant and automation rows, and in a Kanban card's
+    "Flagged") on session, Orchestrator and automation rows, and in a Kanban card's
     title row. Flagging leaves the row where it is. Right-click a row or card for **Flag** /
-    **Unflag**, then its own action: Delete for sessions and cards, settings for assistants and
-    automations. A ticket keeps the flag, so it shows on the card and its session alike.
+    **Unflag**, then its own action: Delete for sessions and cards, settings for automations. A ticket keeps the flag, so it shows on the card and its session alike.
   - A collapsed project shows its sessions' most urgent status at the trailing edge: the
     ring with an **n Review** badge when any wait for you, else the error dot or spinner.
     The Kanban and actions buttons replace it on hover.
@@ -214,7 +213,7 @@ tint, is too faint to tell on from off.
   - Pickers are ghost buttons, and Send sits at the right.
 - **Dialogs.** Drag the title to move one. Drag its right edge, bottom edge or bottom-right
   corner to resize it, down to 320×160px and up to the window less its margin; the left edge
-  stays put. Settings and Assistant settings stretch their content to the new height. The
+  stays put. Settings stretches its content to the new height. The
   size lasts until the dialog closes. Alerts move but don't resize.
 - **Popovers and menus.** `popover.background`, a 1px border, 11px corners and one soft shadow.
 - **Notices.** Tinted with the status color (8% fill, 50% border), with 7px corners.
