@@ -1,0 +1,217 @@
+use std::path::{Path, PathBuf};
+
+use super::*;
+
+fn spec() -> ContainerSpec {
+    ContainerSpec {
+        agent_id: "dev".into(),
+        agent_name: "Dev".into(),
+        dockerfile: "FROM alpine\n".into(),
+        runtime: ContainerRuntime::Container,
+        harness: HarnessKind::ClaudeCode,
+        session_id: "s1".into(),
+        cwd: PathBuf::from("/data/worktrees/p/t"),
+    }
+}
+
+#[::core::prelude::v1::test]
+fn names_images_by_their_dockerfile() {
+    let a = image_tag("dev", "FROM alpine\n");
+    assert_eq!(a, image_tag("dev", "FROM alpine\n"));
+    assert_ne!(a, image_tag("dev", "FROM debian\n"));
+    assert_ne!(a, image_tag("other", "FROM alpine\n"));
+    assert!(a.starts_with("localhost/wisp-agent-dev:"));
+    assert_eq!(a.rsplit(':').next().unwrap().len(), 16);
+    assert_eq!(spec().image(), a);
+    assert_eq!(spec().name(), "wisp-s1");
+}
+
+#[::core::prelude::v1::test]
+fn finds_harness_config_folders() {
+    let home = Path::new("/home/u");
+    let none = |_: &str| None;
+    assert_eq!(
+        harness_config_dir(HarnessKind::ClaudeCode, home, none),
+        (home.join(".claude"), Some("CLAUDE_CONFIG_DIR"))
+    );
+    assert_eq!(
+        harness_config_dir(HarnessKind::Codex, home, |name| {
+            (name == "CODEX_HOME").then(|| "/cfg/codex".to_string())
+        }),
+        (PathBuf::from("/cfg/codex"), Some("CODEX_HOME"))
+    );
+    assert_eq!(
+        harness_config_dir(HarnessKind::CopilotCli, home, none).0,
+        home.join(".copilot")
+    );
+}
+
+#[::core::prelude::v1::test]
+fn mounts_the_session_folder_and_its_main_checkout() {
+    let home = Path::new("/home/u");
+    let spec = spec();
+    let mounts = mounts(
+        &spec,
+        home,
+        Some(Path::new("/repos/p/.git")),
+        &home.join(".claude"),
+    );
+    assert_eq!(mounts[0], Mount::rw(spec.cwd.clone()));
+    assert!(mounts.contains(&Mount::rw(PathBuf::from("/repos/p/.git"))));
+    assert!(mounts.contains(&Mount::ro(crate::store::runtime_dir())));
+    assert!(mounts.contains(&Mount::rw(home.join(".claude"))));
+    // A checkout's own git folder is inside its folder already.
+    let own = super::mounts(
+        &spec,
+        home,
+        Some(&spec.cwd.join(".git")),
+        &home.join(".claude"),
+    );
+    assert!(!own.iter().any(|m| m.path.ends_with(".git")));
+}
+
+#[::core::prelude::v1::test]
+fn starts_containers_idle_on_the_host_network() {
+    let home = Path::new("/home/u");
+    let mounts = [
+        Mount::rw(PathBuf::from("/w")),
+        Mount::ro(PathBuf::from("/r")),
+    ];
+    let env = [(
+        "CLAUDE_CONFIG_DIR".to_string(),
+        "/home/u/.claude".to_string(),
+    )];
+    let args = run_args(&spec(), home, &mounts, &env);
+    let joined = args.join(" ");
+    assert!(joined.starts_with("run -d --name wisp-s1 --label dev.uxsoft.wisp.session=s1"));
+    for part in [
+        "--userns=keep-id",
+        "--network=host",
+        "--init",
+        "-e HOME=/home/u",
+        "-v wisp-home-dev:/home/u",
+        "-e CLAUDE_CONFIG_DIR=/home/u/.claude",
+        "-v /w:/w",
+        "-v /r:/r:ro",
+        "-w /data/worktrees/p/t",
+    ] {
+        assert!(joined.contains(part), "{part} in {joined}");
+    }
+    assert!(joined.ends_with(&format!("--entrypoint sleep {} infinity", spec().image())));
+    assert!(!joined.contains("krun"));
+    let vm = ContainerSpec {
+        runtime: ContainerRuntime::MicroVm,
+        ..spec()
+    };
+    assert!(
+        run_args(&vm, home, &mounts, &env)
+            .join(" ")
+            .contains("--runtime krun")
+    );
+}
+
+#[::core::prelude::v1::test]
+fn container_settings_are_optional_in_agent_configs() {
+    let config: ContainerConfig = serde_json::from_str("{}").unwrap();
+    assert_eq!(config.runtime, ContainerRuntime::Container);
+    let vm: ContainerConfig = serde_json::from_str(r#"{"runtime":"micro_vm"}"#).unwrap();
+    assert_eq!(vm.runtime, ContainerRuntime::MicroVm);
+}
+
+/// Against a real podman (`WISP_TEST_PODMAN=1`): builds a small image the
+/// way Wisp does, starts a session container, runs a command in it at the
+/// session's folder, and stops a process in it through its exec guard.
+#[::core::prelude::v1::test]
+#[ignore = "needs podman and network; run with WISP_TEST_PODMAN=1"]
+fn podman_runs_sessions_in_containers() {
+    let Some(podman) = podman_path() else {
+        panic!("set WISP_TEST_PODMAN=1 with podman installed");
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let _data = crate::store::TestDataDir::new(temp.path().join("data"));
+    let work = temp.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let spec = ContainerSpec {
+        agent_id: "wisp-itest".into(),
+        agent_name: "Test".into(),
+        dockerfile: "FROM docker.io/library/alpine:latest\nRUN apk add --no-cache bash\n".into(),
+        runtime: ContainerRuntime::Container,
+        harness: HarnessKind::ClaudeCode,
+        session_id: format!("itest-{}", std::process::id()),
+        cwd: work.clone(),
+    };
+    let rt = crate::runtime::rt();
+    let log = rt
+        .block_on(images::build_for_test(
+            &podman,
+            &spec.agent_id,
+            &spec.dockerfile,
+        ))
+        .unwrap();
+    assert!(
+        log.contains("Built localhost/wisp-agent-wisp-itest"),
+        "{log}"
+    );
+    let started = std::time::Instant::now();
+    let exec = sessions::start_blocking(&spec).unwrap();
+    eprintln!("container started in {:?}", started.elapsed());
+    // Starting again reuses the running container.
+    assert_eq!(sessions::start_blocking(&spec).unwrap(), exec);
+
+    let mut cmd = tokio::process::Command::new("sh");
+    cmd.args(["-c", "pwd; echo \"$GREETING\"; touch made-inside; id -u"])
+        .current_dir(&work)
+        .env("GREETING", "hello from the container");
+    let (mut cmd, guard) = exec.wrap(cmd, false);
+    let output = rt.block_on(async move { cmd.output().await }).unwrap();
+    drop(guard);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines[0], work.display().to_string(), "{stdout}");
+    assert_eq!(lines[1], "hello from the container");
+    // Files it writes are the user's on the host.
+    assert!(work.join("made-inside").is_file());
+    assert_eq!(
+        lines[2],
+        String::from_utf8_lossy(
+            &std::process::Command::new("id")
+                .arg("-u")
+                .output()
+                .unwrap()
+                .stdout
+        )
+        .trim()
+    );
+    // The home folder outside the mounts is the container's own.
+    let mut ls = tokio::process::Command::new("sh");
+    ls.args(["-c", "ls -A \"$HOME\""]);
+    let (mut ls, guard) = exec.wrap(ls, false);
+    let listing = rt.block_on(async move { ls.output().await }).unwrap();
+    drop(guard);
+    let listing = String::from_utf8_lossy(&listing.stdout);
+    assert!(
+        !listing.contains("Repos") && !listing.contains("Documents"),
+        "{listing}"
+    );
+
+    // A process ended through its guard is gone inside the container.
+    let mut sleep = tokio::process::Command::new("sleep");
+    sleep.arg("300");
+    let (sleep, guard) = exec.wrap(sleep, false);
+    let mut child = sleep.into_std().spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    drop(guard);
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let ps = podman_output(&podman, &["exec", &exec.container, "ps"]).unwrap();
+    assert!(!ps.contains("sleep 300"), "{ps}");
+    let _ = child.kill();
+    let _ = child.wait();
+
+    sessions::remove_container(&spec.session_id);
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let _ = podman_output(&podman, &["image", "rm", "-f", &spec.image()]);
+    let _ = podman_output(
+        &podman,
+        &["volume", "rm", "-f", &home_volume(&spec.agent_id)],
+    );
+}

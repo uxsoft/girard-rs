@@ -606,6 +606,7 @@ fn agents_ui_preview() {
         wisp_tools: Some(["list_sessions".to_string(), "browser".to_string()].into()),
         mcp_servers: None,
         skills: Some(["triage".to_string()].into()),
+        container: None,
     };
     let icon = agents::Icon::from_bytes(svg.as_bytes().to_vec()).unwrap();
     let id = agents::create(config, Some(icon)).unwrap();
@@ -618,6 +619,7 @@ fn agents_ui_preview() {
         wisp_tools: None,
         mcp_servers: None,
         skills: None,
+        container: None,
     };
     agents::create(plain, None).unwrap();
     for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
@@ -855,6 +857,7 @@ fn agent_composer_preview() {
             wisp_tools: Some(["list_sessions".to_string()].into()),
             mcp_servers: Some(Default::default()),
             skills: None,
+            container: None,
         },
         Some(agents::Icon::from_bytes(svg.as_bytes().to_vec()).unwrap()),
     )
@@ -869,6 +872,7 @@ fn agent_composer_preview() {
             wisp_tools: None,
             mcp_servers: None,
             skills: None,
+            container: None,
         },
         None,
     )
@@ -989,6 +993,7 @@ fn agent_composer_preview() {
                 wisp_tools: Some(["list_sessions".to_string()].into()),
                 mcp_servers: Some(Default::default()),
                 skills: None,
+                container: None,
             },
             Some(agents::Icon::from_bytes(svg.as_bytes().to_vec()).unwrap()),
         )
@@ -3089,5 +3094,323 @@ fn palette_ui_preview() {
             );
         });
         shot(&mut cx, "palette-todo-form");
+    }
+}
+
+/// Settings → Agents with container agents: a build running with its log,
+/// a ready image, and the form's Isolation section with the Dockerfile in
+/// the code editor, in both appearances.
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/container-ui-test"]
+fn container_ui_preview() {
+    use crate::containers::{
+        ContainerConfig, ContainerRuntime,
+        images::{self, ImageInfo, ImageStatus},
+        templates,
+    };
+    use crate::{agents, settings_dialog::SettingsDialog, store};
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/container-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let agent = |name: &str, harness, runtime| agents::AgentConfig {
+        name: name.into(),
+        harness,
+        provider: "claude".into(),
+        model: "opus".into(),
+        effort: None,
+        wisp_tools: None,
+        mcp_servers: None,
+        skills: None,
+        container: Some(ContainerConfig { runtime }),
+    };
+    let sandboxed = agents::create(
+        agent(
+            "Sandboxed",
+            agent_core::HarnessKind::ClaudeCode,
+            ContainerRuntime::Container,
+        ),
+        None,
+    )
+    .unwrap();
+    let vm = agents::create(
+        agent(
+            "Isolated VM",
+            agent_core::HarnessKind::Codex,
+            ContainerRuntime::MicroVm,
+        ),
+        None,
+    )
+    .unwrap();
+    let claude_file = templates::default_dockerfile(agent_core::HarnessKind::ClaudeCode);
+    let codex_file = templates::default_dockerfile(agent_core::HarnessKind::Codex);
+    agents::set_dockerfile(&sandboxed, Some(&claude_file)).unwrap();
+    agents::set_dockerfile(&vm, Some(&codex_file)).unwrap();
+    let log = "$ podman build --pull=missing -t localhost/wisp-agent-sandboxed:0f3a…\n\
+STEP 1/4: FROM docker.io/library/node:22-bookworm-slim\n\
+STEP 2/4: RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git\n\
+Get:1 http://deb.debian.org/debian bookworm InRelease [151 kB]\n\
+Get:2 http://deb.debian.org/debian bookworm/main amd64 Packages [8792 kB]\n\
+Fetched 9198 kB in 2s (4120 kB/s)\n\
+Setting up git (1:2.39.5-0+deb12u2) ...\n\
+STEP 3/4: RUN npm install -g @anthropic-ai/claude-code && npm cache clean --force\n\
+added 3 packages in 6s\n";
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            crate::code_editor::init(cx);
+            crate::wisp_tools::init(cx);
+            Theme::change(mode, None, cx);
+            design::match_syntax_theme(cx);
+            images::hub(cx).update(cx, |hub, _| {
+                hub.preview(
+                    &sandboxed,
+                    &claude_file,
+                    ImageStatus::Building {
+                        started: std::time::Instant::now() - Duration::from_secs(42),
+                    },
+                    log,
+                );
+                hub.preview(
+                    &vm,
+                    &codex_file,
+                    ImageStatus::Ready(ImageInfo {
+                        created: chrono::Local::now().timestamp() - 600,
+                        size: 812 * 1024 * 1024,
+                    }),
+                    "Built.\n",
+                );
+            });
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(900.), px(1000.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            let dialog = workspace.update(cx, |w, cx| {
+                cx.new(|cx| SettingsDialog::new(w.hub.clone(), w.mcp.clone(), window, cx))
+            });
+            dialog.update(cx, |s, _| s.preview_agents());
+            window.open_dialog(cx, move |d, _, _| {
+                d.title("Settings").w(px(760.)).child(dialog.clone())
+            });
+        })
+        .unwrap();
+        let shoot = |cx: &mut HeadlessAppContext, name: &str| {
+            for _ in 0..4 {
+                cx.advance_clock(Duration::from_millis(250));
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        };
+        shoot(&mut cx, "agents");
+        let edit = gpui_kit::SharedString::from(format!("agent-edit-{sandboxed}"));
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(edit.clone(), cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        shoot(&mut cx, "agent-form");
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.scroll(
+                "agent-container",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-900.))),
+                cx,
+            );
+            window.render_frame(cx);
+            window.click("agent-build-log", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        shoot(&mut cx, "agent-isolation");
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.scroll(
+                "agent-build-log",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-900.))),
+                cx,
+            );
+            window.render_frame(cx);
+        })
+        .unwrap();
+        shoot(&mut cx, "agent-isolation-bottom");
+    }
+}
+
+/// A code file in the canvas's Editor tab: highlighted, then edited (the
+/// tab marks it unsaved), then changed on disk under the edits.
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/editor-ui-test"]
+fn editor_preview() {
+    use crate::{session::Session, store};
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/editor-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Editor preview".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let file = temp.path().join("Dockerfile");
+    let text =
+        crate::containers::templates::default_dockerfile(agent_core::HarnessKind::ClaudeCode);
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        std::fs::write(&file, &text).unwrap();
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            crate::code_editor::init(cx);
+            Theme::change(mode, None, cx);
+            design::match_syntax_theme(cx);
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(1400.), px(900.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                view.update(cx, |w, cx| {
+                    let record = store::SessionRecord::new(&project, store::AgentSetup::default());
+                    let session = cx.new(|cx| Session::new(record, cx));
+                    w.sessions.push(session.clone());
+                    w.active = Some(session);
+                    w.settings.active_board = None;
+                    w.settings.canvas_width = Some(760.);
+                });
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        let settle = |cx: &mut HeadlessAppContext| {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.advance_clock(Duration::from_millis(1100));
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+        };
+        cx.update_window(handle.into(), |_, _, cx| {
+            workspace.update(cx, |w, cx| {
+                assert!(w.open_markdown(project.id.clone(), file.clone(), cx));
+                let tabs = &w.settings.canvas_tabs[&project.id].tabs;
+                assert_eq!(tabs[0].tool, crate::canvas::CanvasTool::Editor);
+            });
+        })
+        .unwrap();
+        settle(&mut cx);
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("editor-{appearance}.png")))
+            .unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            let editor = workspace
+                .read(cx)
+                .file_editors
+                .values()
+                .next()
+                .unwrap()
+                .clone();
+            editor.update(cx, |editor, cx| {
+                editor.preview_edit(
+                    &format!("{text}\n# Tools the agent needs\nRUN npm install -g pnpm\n"),
+                    window,
+                    cx,
+                )
+            });
+        })
+        .unwrap();
+        settle(&mut cx);
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("editor-unsaved-{appearance}.png")))
+            .unwrap();
+        std::fs::write(&file, format!("{text}\nRUN echo changed by the agent\n")).unwrap();
+        settle(&mut cx);
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("editor-conflict-{appearance}.png")))
+            .unwrap();
+    }
+}
+
+/// A session's container cards: a failed build with its log and Retry, and
+/// a finished one, in both appearances.
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/container-card-test"]
+fn container_card_preview() {
+    use crate::session::Session;
+    use crate::store::{
+        AgentSetup, ChatItem, ContainerPhase, ProjectRecord, SessionRecord, SetupStatus,
+    };
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/container-card-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = crate::store::TestDataDir::new(temp.path().join("data"));
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let handle = cx
+            .open_window(size(px(760.), px(620.)), |window, cx| {
+                let project = ProjectRecord::new("Test".into(), temp.path().into());
+                let mut record = SessionRecord::new(&project, AgentSetup::default());
+                let started = chrono::Utc::now() - chrono::Duration::seconds(95);
+                record.items.push(ChatItem::ContainerPrep {
+                    status: SetupStatus::Done,
+                    agent: "Sandboxed".into(),
+                    phase: ContainerPhase::Starting,
+                    output: "STEP 1/4: FROM docker.io/library/node:22-bookworm-slim\nBuilt localhost/wisp-agent-sandboxed:0f3a.\n".into(),
+                    error: None,
+                    started_at: started,
+                    finished_at: Some(started + chrono::Duration::seconds(48)),
+                });
+                record.items.push(ChatItem::ContainerPrep {
+                    status: SetupStatus::Failed,
+                    agent: "Sandboxed".into(),
+                    phase: ContainerPhase::Building,
+                    output: "STEP 3/4: RUN npm install -g @anthropic-ai/claude-code\nnpm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/@anthropic-ai%2fclaude-cod\n".into(),
+                    error: Some("podman build failed with exit code 1".into()),
+                    started_at: started + chrono::Duration::seconds(60),
+                    finished_at: Some(started + chrono::Duration::seconds(80)),
+                });
+                let view = cx.new(|cx| Session::new(record, cx));
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.advance_clock(Duration::from_millis(250));
+        cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("cards-{appearance}.png")))
+            .unwrap();
     }
 }

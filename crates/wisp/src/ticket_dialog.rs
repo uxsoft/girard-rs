@@ -459,6 +459,7 @@ mod tests {
             wisp_tools: None,
             mcp_servers: None,
             skills: None,
+            container: None,
         };
         let id = agents::create(config, None).unwrap();
         cx.update(agents::init);

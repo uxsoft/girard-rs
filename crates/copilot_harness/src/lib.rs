@@ -65,9 +65,12 @@ impl Harness for CopilotHarness {
     }
 
     fn spawn(&self, req: SpawnRequest) -> Result<(Box<dyn AgentProcess>, EventStream)> {
-        let binary = HarnessKind::CopilotCli.locate()?;
+        let binary = match &req.container {
+            Some(_) => HarnessKind::CopilotCli.spec().binary.into(),
+            None => HarnessKind::CopilotCli.locate()?,
+        };
         let cmd = launch_command(binary, &req)?;
-        let (rpc, incoming) = RpcClient::spawn(cmd)?;
+        let (rpc, incoming) = RpcClient::spawn_in(cmd, req.container.as_ref())?;
         let (events_tx, events_rx) = fmpsc::unbounded();
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let driver = Driver {

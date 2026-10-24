@@ -107,6 +107,18 @@ fn apply(window: Option<&mut Window>, cx: &mut App) {
         Appearance::Light => Theme::change(ThemeMode::Light, window, cx),
         Appearance::Dark => Theme::change(ThemeMode::Dark, window, cx),
     }
+    match_syntax_theme(cx);
+}
+
+/// Gives code editors syntax colors made for the appearance: the Wisp
+/// themes have none of their own, which would leave dark mode with light
+/// editors.
+pub fn match_syntax_theme(cx: &mut App) {
+    let fitting = crate::code_editor::highlight_theme(cx);
+    let theme = Theme::global_mut(cx);
+    if !std::sync::Arc::ptr_eq(&theme.highlight_theme, &fitting) {
+        theme.highlight_theme = fitting;
+    }
 }
 
 pub fn set_appearance(value: Appearance, window: &mut Window, cx: &mut App) {

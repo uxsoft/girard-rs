@@ -3,13 +3,15 @@
 
 use std::collections::HashSet;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::input::Rope;
-use gpui_kit::component::highlighter::{HighlightTheme, LanguageRegistry, SyntaxHighlighter};
+use gpui_kit::component::highlighter::{HighlightTheme, SyntaxHighlighter};
+
+use crate::code_editor::{highlight_theme, language_for_path as language};
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, StyledExt as _, button::ButtonVariants as _, h_flex, v_flex,
 };
@@ -523,20 +525,6 @@ impl Render for DiffViewer {
     }
 }
 
-/// The theme's syntax colors, or the default ones for its appearance when
-/// they were made for the other one (a theme without its own keeps the
-/// light defaults).
-fn highlight_theme(cx: &App) -> Arc<HighlightTheme> {
-    let theme = cx.theme();
-    if theme.highlight_theme.appearance.is_dark() == theme.is_dark() {
-        theme.highlight_theme.clone()
-    } else if theme.is_dark() {
-        HighlightTheme::default_dark()
-    } else {
-        HighlightTheme::default_light()
-    }
-}
-
 /// The rows of `prepared` with `collapsed` files folded, and the widest one.
 fn rows(prepared: &Prepared, collapsed: &HashSet<String>) -> (Vec<Row>, Option<usize>) {
     let mut rows = Vec::new();
@@ -639,25 +627,6 @@ fn style_lines(diff: &FileDiff, theme: &HighlightTheme) -> Vec<Vec<StyledLine>> 
             .collect();
     }
     lines
-}
-
-/// The highlighter language for `path`: its extension, else its name
-/// (`Makefile`); `None` when there's no grammar for it.
-fn language(path: &str) -> Option<String> {
-    let path = Path::new(path);
-    let candidates = [
-        path.extension().and_then(|e| e.to_str()),
-        path.file_name().and_then(|n| n.to_str()),
-    ];
-    candidates
-        .into_iter()
-        .flatten()
-        .map(str::to_ascii_lowercase)
-        .find(|name| {
-            LanguageRegistry::singleton()
-                .language(name)
-                .is_some_and(|config| config.name.as_ref() != "text")
-        })
 }
 
 fn expand_tabs(text: &str) -> String {

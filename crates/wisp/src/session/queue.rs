@@ -39,7 +39,7 @@ impl Session {
         if self.read_only() {
             return;
         }
-        if self.busy || self.workflow_running {
+        if self.busy || self.workflow_running || self.preparing_container() {
             if self.record.ticket == Some(TicketPhase::Planning) {
                 self.record.final_plan = None;
                 if let Some(ix) = self.record.items.iter().rposition(|i| {
@@ -63,13 +63,21 @@ impl Session {
     }
 
     pub fn can_continue_queue(&self) -> bool {
-        self.queue_ready && !self.busy && !self.workflow_running && !self.queue.is_empty()
+        self.queue_ready
+            && !self.busy
+            && !self.workflow_running
+            && !self.preparing_container()
+            && !self.queue.is_empty()
     }
 
     /// Sends the next queued message.
     pub fn send_queued(&mut self, spawn: &SpawnContext, cx: &mut Context<Self>) {
         self.ensure_transcript(cx);
-        if !self.busy && !self.workflow_running && !self.queue.is_empty() {
+        if !self.busy
+            && !self.workflow_running
+            && !self.preparing_container()
+            && !self.queue.is_empty()
+        {
             let text = self.queue.remove(0);
             self.dispatch(text, spawn, cx);
         }
@@ -116,7 +124,7 @@ impl Session {
         if self.read_only() {
             return Err("The session is locked.".into());
         }
-        if self.workflow_running {
+        if self.workflow_running || self.preparing_container() {
             self.queue.push(message);
             self.changed(cx);
             return Ok(Delivery::Queued);
@@ -248,6 +256,17 @@ impl Session {
             for i in pending {
                 self.respond_plan(i, None, cx);
             }
+        }
+        if self.process.is_none()
+            && let Some(spec) = &spawn.container
+            && Self::running_container(spec, cx).is_none()
+        {
+            let message = QueuedMessage {
+                text,
+                presentation,
+                attachments,
+            };
+            return self.wait_for_container(message, implementation, spec, None, cx);
         }
         if let Err(err) = self.ensure_started(spawn, cx) {
             self.notice(

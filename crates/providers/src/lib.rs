@@ -10,6 +10,7 @@ pub mod api_cost;
 mod bedrock;
 mod chatgpt;
 mod claude;
+pub use claude::subscription_access_token;
 mod copilot;
 mod openai;
 mod registry;

@@ -23,6 +23,7 @@ fn effort_changes_wait_for_turn_and_survive_queue_resume_and_stages(cx: &mut Tes
             env: vec![],
             mcp_servers: vec![],
             mcp_skipped: vec![],
+            container: None,
             agent_context: None,
         };
         let session = cx.new(|cx| Session::new(record, cx));
@@ -191,6 +192,7 @@ fn ticket_approval_tracks_latest_plan_and_restores_generated_messages(cx: &mut T
         env: vec![],
         mcp_servers: vec![],
         mcp_skipped: vec![],
+        container: None,
         agent_context: None,
     };
     let mut record = SessionRecord::new(&project, AgentSetup::default());
@@ -356,6 +358,7 @@ fn merge_messages_preserve_payloads_and_tag_only_successful_new_responses(cx: &m
             env: vec![],
             mcp_servers: vec![],
             mcp_skipped: vec![],
+            container: None,
             agent_context: None,
         };
         let session = cx.new(|cx| Session::new(record, cx));
@@ -454,6 +457,7 @@ fn kanban_plan_gate_and_read_only_sessions(cx: &mut TestAppContext) {
             env: vec![],
             mcp_servers: vec![],
             mcp_skipped: vec![],
+            container: None,
             agent_context: Some(crate::kanban::PLAN_INSTRUCTIONS.into()),
         };
         let session = cx.new(|cx| Session::new(record, cx));
@@ -600,7 +604,8 @@ fn persistent_assistant_context_resume_and_clear_work_for_every_harness(cx: &mut
         let session = cx.new(|cx| Session::new(record, cx));
         let spawn = SpawnContext { effort: None, harness: Arc::new(FakeHarness(kind, observed.clone())), binding: Binding::Native, env: Vec::new(),
             mcp_servers: vec![McpServer { name: "docs".into(), transport: McpTransport::Stdio { command: "docs".into(), args: Vec::new(), env: Vec::new() }, tool_timeout_secs: None }],
-            mcp_skipped: Vec::new(), agent_context: Some("Name: Archivist\nInstructions: Check dates\nSkills: skills/research/SKILL.md\nMemory: memory/index.md".into()) };
+            mcp_skipped: Vec::new(),
+            container: None, agent_context: Some("Name: Archivist\nInstructions: Check dates\nSkills: skills/research/SKILL.md\nMemory: memory/index.md".into()) };
         session.update(cx, |s, cx| {
             s.send("Remember my preference", &spawn, cx);
             s.queue.push("Next task".into());
@@ -777,6 +782,7 @@ fn restart_reconnects_mcp_and_reports_each_failure_once_per_process(cx: &mut Tes
         env: vec![],
         mcp_servers: vec![],
         mcp_skipped: vec![],
+        container: None,
         agent_context: None,
     };
     let mut record = SessionRecord::new(&project, AgentSetup::default());
@@ -837,6 +843,7 @@ fn stop_kills_a_harness_that_ignores_the_interrupt(cx: &mut TestAppContext) {
         env: vec![],
         mcp_servers: vec![],
         mcp_skipped: vec![],
+        container: None,
         agent_context: None,
     };
     let mut record = SessionRecord::new(&project, AgentSetup::default());
@@ -909,6 +916,7 @@ fn approving_a_native_plan_leaves_plan_mode_before_resuming(cx: &mut TestAppCont
             env: vec![],
             mcp_servers: vec![],
             mcp_skipped: vec![],
+            container: None,
             agent_context: None,
         };
         let mut record = SessionRecord::new(
@@ -1000,6 +1008,7 @@ fn peer_messages_start_turns_steer_or_interrupt_and_respect_locks(cx: &mut TestA
         env: vec![],
         mcp_servers: vec![],
         mcp_skipped: vec![],
+        container: None,
         agent_context: None,
     };
     let message = |text: &str| QueuedMessage {
@@ -1095,6 +1104,7 @@ fn attachments_reach_the_harness_and_the_transcript(cx: &mut TestAppContext) {
         env: vec![],
         mcp_servers: vec![],
         mcp_skipped: vec![],
+        container: None,
         agent_context: None,
     };
     let attachments = vec![
@@ -1158,6 +1168,7 @@ fn working_row_tracks_activity_tokens_and_turn_end(cx: &mut TestAppContext) {
         env: vec![],
         mcp_servers: vec![],
         mcp_skipped: vec![],
+        container: None,
         agent_context: None,
     };
     let record = SessionRecord::new(&project, AgentSetup::default());
@@ -1308,6 +1319,7 @@ fn recovery_session(
         env: vec![],
         mcp_servers: vec![],
         mcp_skipped: vec![],
+        container: None,
         agent_context: None,
     };
     let project = ProjectRecord::new("Project".into(), temp.path().into());
@@ -1620,6 +1632,7 @@ fn fake_spawn(kind: HarnessKind, observed: &Arc<Mutex<Observed>>) -> SpawnContex
         env: vec![],
         mcp_servers: vec![],
         mcp_skipped: vec![],
+        container: None,
         agent_context: None,
     }
 }
@@ -1738,6 +1751,7 @@ fn turns_record_their_time_split_and_skip_subagent_launchers(cx: &mut TestAppCon
         env: vec![],
         mcp_servers: vec![],
         mcp_skipped: vec![],
+        container: None,
         agent_context: None,
     };
     let session =
@@ -1950,4 +1964,63 @@ fn batched_events_end_as_events_handled_one_by_one(cx: &mut TestAppContext) {
     for batch in [1, 3, 7, 256] {
         assert_eq!(run(cx, batch), one_by_one, "batches of {batch}");
     }
+}
+
+#[gpui_kit::test]
+fn container_agents_wait_for_their_container_and_never_run_on_the_host(cx: &mut TestAppContext) {
+    use crate::containers::{ContainerRuntime, ContainerSpec};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let project = ProjectRecord::new("Project".into(), temp.path().into());
+    let record = SessionRecord::new(&project, AgentSetup::default());
+    let spec = ContainerSpec {
+        agent_id: "dev".into(),
+        agent_name: "Dev".into(),
+        dockerfile: "FROM alpine\n".into(),
+        runtime: ContainerRuntime::Container,
+        harness: record.setup.harness,
+        session_id: record.id.clone(),
+        cwd: record.cwd.clone(),
+    };
+    let mut spawn = fake_spawn(record.setup.harness, &observed);
+    spawn.container = Some(spec.clone());
+    let session = cx.new(|cx| Session::new(record, cx));
+    session.update(cx, |s, cx| {
+        s.send("Hello", &spawn, cx);
+        assert!(s.preparing_container());
+        assert!(observed.lock().unwrap().requests.is_empty());
+        // More messages wait behind the held one.
+        s.send("And this", &spawn, cx);
+        assert_eq!(s.queue.len(), 1);
+    });
+    // Without podman the image can't be built: the card says so and the
+    // message stays held, never sent to a harness on the host.
+    cx.run_until_parked();
+    session.update(cx, |s, cx| {
+        assert!(s.preparing_container());
+        assert!(!s.container_preparing_now());
+        assert!(observed.lock().unwrap().requests.is_empty());
+        let card = s.last_container_item().expect("a container card");
+        match s.record.items.get(card) {
+            Some(ChatItem::ContainerPrep { status, error, .. }) => {
+                assert_eq!(*status, crate::store::SetupStatus::Failed);
+                assert!(error.as_deref().unwrap_or_default().contains("Podman"));
+            }
+            other => panic!("{other:?}"),
+        }
+        // Once the container runs, the held message goes to the harness in it.
+        let exec = agent_core::container::ContainerExec {
+            podman: "/usr/bin/podman".into(),
+            container: spec.name(),
+        };
+        crate::containers::sessions::hub(cx)
+            .update(cx, |hub, _| hub.mark_running(&spec, exec.clone()));
+        s.continue_after_container(&spawn, cx);
+        assert!(!s.preparing_container());
+        let requests = observed.lock().unwrap().requests.clone();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].container.as_ref(), Some(&exec));
+        s.handle_event(result(false), cx);
+    });
 }

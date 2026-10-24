@@ -19,8 +19,8 @@ use tokio::{
 };
 
 use agent_core::{
-    Attachment, Event, McpServer, McpTransport, PermissionDecision, secret_var, unique_keys,
-    with_files_note,
+    Attachment, Event, McpServer, McpTransport, PermissionDecision, container::ContainerExec,
+    secret_var, unique_keys, with_files_note,
 };
 
 use crate::parse::{Parsed, context_usage, parse_line};
@@ -114,6 +114,9 @@ pub struct SpawnOptions {
     /// Passed with `--mcp-config`; secret values go through the environment.
     pub mcp_servers: Vec<McpServer>,
     pub extra_args: Vec<String>,
+    /// Runs Claude Code in this container; `claude_path` is then the name
+    /// it has on the image's `PATH`.
+    pub container: Option<ContainerExec>,
 }
 
 enum Outgoing {
@@ -268,6 +271,23 @@ impl ClaudeProcess {
             cmd.env("MCP_TOOL_TIMEOUT", ms.to_string());
         }
 
+        // A container gets the settings' environment as its own too: it
+        // starts from the image's, and a sign-in token has to be there
+        // before the settings are read.
+        if opts.container.is_some() {
+            cmd.envs(&opts.settings_env);
+        }
+        let (mut cmd, guard) = match &opts.container {
+            Some(container) => {
+                let (cmd, guard) = container.wrap(cmd, false);
+                (cmd, Some(guard))
+            }
+            None => (cmd, None),
+        };
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
         let mut child = cmd
             .spawn()
             .with_context(|| format!("spawning {}", opts.claude_path.display()))?;
@@ -330,6 +350,8 @@ impl ClaudeProcess {
         });
 
         tokio::spawn(async move {
+            // Ends the process inside its container once it is done with.
+            let _guard = guard;
             let status = loop {
                 tokio::select! {
                     msg = rx.recv() => match msg {

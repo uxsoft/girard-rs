@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::git::git_stdout;
+use agent_core::container::ContainerExec;
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use std::ffi::OsString;
 use std::io::Read as _;
@@ -262,8 +263,10 @@ pub enum ScriptEnd {
     TimedOut,
 }
 
-/// Runs `script` in the ticket's worktree with `sh -e`, passing what it
-/// prints to `output` as it comes. `cancel` stops it.
+/// Runs `script` in the ticket's worktree with `sh -e`, in the container
+/// `exec` names when its agent has one, passing what it prints to `output`
+/// as it comes. `cancel` stops it.
+#[allow(clippy::too_many_arguments)]
 pub fn run_script(
     project: &ProjectRecord,
     ticket: &Ticket,
@@ -272,8 +275,14 @@ pub fn run_script(
     output: &mut dyn FnMut(&str),
     cancel: &AtomicBool,
     timeout: Option<Duration>,
+    exec: Option<&ContainerExec>,
 ) -> Result<ScriptEnd> {
-    let mut command = Command::new(shell()?);
+    // The container's own shell, else the host's.
+    let sh = match exec {
+        Some(_) => PathBuf::from("sh"),
+        None => shell()?,
+    };
+    let mut command = Command::new(sh);
     command.arg("-e");
     match script {
         Script::Inline(script) => command.arg("-c").arg(script),
@@ -281,7 +290,15 @@ pub fn run_script(
     };
     command
         .current_dir(&ticket.worktree)
-        .envs(env(project, ticket, hook))
+        .envs(env(project, ticket, hook));
+    // Kills the script inside its container when it is stopped.
+    let mut _guard = None;
+    if let Some(exec) = exec {
+        let (wrapped, guard) = exec.wrap(command.into(), false);
+        command = wrapped.into_std();
+        _guard = Some(guard);
+    }
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -483,6 +500,7 @@ pub fn run_setup(
     ticket: &Ticket,
     output: &mut dyn FnMut(&str),
     cancel: &AtomicBool,
+    exec: Option<&ContainerExec>,
 ) -> SetupEnd {
     let failed = |error: anyhow::Error| SetupEnd {
         exit: None,
@@ -497,7 +515,16 @@ pub fn run_setup(
             error: None,
         };
     };
-    match run_script(project, ticket, Hook::Setup, &script, output, cancel, None) {
+    match run_script(
+        project,
+        ticket,
+        Hook::Setup,
+        &script,
+        output,
+        cancel,
+        None,
+        exec,
+    ) {
         Ok(ScriptEnd::Exited {
             success: true,
             code,
@@ -534,6 +561,15 @@ pub fn run_teardown(project: &ProjectRecord, ticket: &Ticket) -> Result<()> {
     let Some(script) = resolve(project, &ticket.worktree, Hook::Teardown) else {
         return Ok(());
     };
+    // A container agent's teardown runs in its session's container.
+    let exec = match crate::agents::ticket_container(ticket) {
+        Some(spec) => Some(
+            spec.map_err(anyhow::Error::msg)
+                .and_then(|spec| crate::containers::sessions::start_blocking(&spec))
+                .map_err(|error| anyhow::anyhow!("{TEARDOWN_FAILED}: {error:#}"))?,
+        ),
+        None => None,
+    };
     let mut tail = OutputTail::default();
     let end = run_script(
         project,
@@ -543,6 +579,7 @@ pub fn run_teardown(project: &ProjectRecord, ticket: &Ticket) -> Result<()> {
         &mut |chunk| tail.push(chunk),
         &AtomicBool::new(false),
         Some(TEARDOWN_TIMEOUT),
+        exec.as_ref(),
     )
     .map_err(|error| anyhow::anyhow!("{TEARDOWN_FAILED}: {error:#}"))?;
     let reason = match end {

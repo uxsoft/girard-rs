@@ -81,23 +81,46 @@ impl Workspace {
                 cancel: cancel.clone(),
             },
         );
-        let (output, mut chunks) = futures::channel::mpsc::unbounded::<String>();
-        let (done, end) = futures::channel::oneshot::channel::<SetupEnd>();
-        // Setups take minutes; they get a thread rather than an executor's.
-        std::thread::spawn(move || {
-            let end = hooks::run_setup(
-                &project,
-                &ticket,
-                &mut |chunk| {
-                    let _ = output.unbounded_send(chunk.to_string());
-                },
-                &cancel,
-            );
-            let _ = done.send(end);
-        });
+        let container = self.ticket_container_spec(&ticket, cx);
         let id = id.to_string();
         cx.spawn_in(window, async move |this, cx| {
             let mut tail = OutputTail::default();
+            // A container agent's setup runs in its session's container.
+            let exec = match container {
+                None => None,
+                Some(spec) => {
+                    match prepare_container(spec, &session, ix, &mut tail, &cancel, cx).await {
+                        Ok(exec) => Some(exec),
+                        Err(error) => {
+                            let end = SetupEnd {
+                                exit: None,
+                                error: Some(format!("{}: {error}", hooks::SETUP_FAILED)),
+                            };
+                            tail.push(&format!("{error}\n"));
+                            this.update_in(cx, |this, window, cx| {
+                                this.worktree_setup_finished(&id, ix, &tail.text, end, window, cx)
+                            })
+                            .ok();
+                            return;
+                        }
+                    }
+                }
+            };
+            let (output, mut chunks) = futures::channel::mpsc::unbounded::<String>();
+            let (done, end) = futures::channel::oneshot::channel::<SetupEnd>();
+            // Setups take minutes; they get a thread rather than an executor's.
+            std::thread::spawn(move || {
+                let end = hooks::run_setup(
+                    &project,
+                    &ticket,
+                    &mut |chunk| {
+                        let _ = output.unbounded_send(chunk.to_string());
+                    },
+                    &cancel,
+                    exec.as_ref(),
+                );
+                let _ = done.send(end);
+            });
             let mut saved = Instant::now();
             while let Some(chunk) = chunks.next().await {
                 tail.push(&chunk);
@@ -124,6 +147,25 @@ impl Workspace {
         })
         .detach();
         cx.notify();
+    }
+
+    /// The container ticket `ticket`'s session runs in, when its agent has
+    /// one.
+    fn ticket_container_spec(
+        &self,
+        ticket: &crate::kanban::Ticket,
+        cx: &App,
+    ) -> Option<Result<crate::containers::ContainerSpec, String>> {
+        let id = ticket.setup.agent.as_deref()?;
+        let agent = crate::agents::try_hub(cx)?.read(cx).get(id)?.clone();
+        let settings = agent.config.as_ref().ok()?.container.clone()?;
+        Some(crate::agents::container_spec(
+            &agent,
+            &settings,
+            ticket.setup.harness,
+            &ticket.session_id,
+            &ticket.worktree,
+        ))
     }
 
     fn worktree_setup_finished(
@@ -374,6 +416,70 @@ pub(in crate::workspace) fn interrupt_setups(
             tracing::warn!("Cannot save interrupted worktree setup: {e:#}");
         }
     }
+}
+
+/// Builds the image and starts the container `spec` names for a worktree's
+/// setup, showing the build in setup card `ix`.
+async fn prepare_container(
+    spec: Result<crate::containers::ContainerSpec, String>,
+    session: &Entity<crate::session::Session>,
+    ix: usize,
+    tail: &mut OutputTail,
+    cancel: &AtomicBool,
+    cx: &mut AsyncWindowContext,
+) -> Result<agent_core::container::ContainerExec, String> {
+    use crate::containers::{images, sessions};
+    use futures::FutureExt as _;
+    let spec = spec?;
+    tail.push(&format!("Preparing {}'s container…\n", spec.agent_name));
+    session.update(cx, |s, cx| s.set_setup_output(ix, &tail.text, false, cx));
+    let built = cx.update(|_, cx| {
+        images::hub(cx).update(cx, |hub, cx| {
+            hub.ensure_built(&spec.agent_id, &spec.dockerfile, spec.runtime, cx)
+        })
+    });
+    let built = built.map_err(|_| "Wisp is closing.".to_string())?;
+    let start = tail.text.clone();
+    let mut built = built.fuse();
+    let built = loop {
+        let mut tick = cx
+            .background_executor()
+            .timer(Duration::from_millis(250))
+            .fuse();
+        futures::select_biased! {
+            result = built => break result,
+            _ = tick => {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("stopped".into());
+                }
+                let log = cx.update(|_, cx| {
+                    images::hub(cx)
+                        .read(cx)
+                        .build_of(&spec.agent_id, &spec.dockerfile)
+                        .map(|b| b.log.text.clone())
+                });
+                if let Ok(Some(log)) = log {
+                    *tail = OutputTail::default();
+                    tail.push(&start);
+                    tail.push(&log);
+                    session.update(cx, |s, cx| s.set_setup_output(ix, &tail.text, false, cx));
+                }
+            }
+        }
+    };
+    built.unwrap_or_else(|_| Err("The image build stopped.".into()))?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("stopped".into());
+    }
+    let started = cx
+        .update(|_, cx| sessions::hub(cx).update(cx, |hub, cx| hub.ensure_running(&spec, cx)))
+        .map_err(|_| "Wisp is closing.".to_string())?;
+    let exec = started
+        .await
+        .unwrap_or_else(|_| Err("The container didn't start.".into()))?;
+    tail.push("The container runs; setup continues in it.\n");
+    session.update(cx, |s, cx| s.set_setup_output(ix, &tail.text, false, cx));
+    Ok(exec)
 }
 
 #[cfg(test)]
