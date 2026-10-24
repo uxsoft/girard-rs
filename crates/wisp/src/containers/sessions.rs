@@ -249,7 +249,7 @@ impl ContainerHub {
 /// Builds `spec`'s image when it is missing, then starts its container.
 pub fn prepare(spec: ContainerSpec, cx: &mut App) -> Task<Result<ContainerExec, String>> {
     let built = super::images::hub(cx).update(cx, |hub, cx| {
-        hub.ensure_built(&spec.agent_id, &spec.dockerfile, spec.runtime, cx)
+        hub.ensure_built(&spec.sandbox_id, &spec.dockerfile, spec.runtime, cx)
     });
     cx.spawn(async move |cx| {
         built
@@ -282,8 +282,8 @@ pub fn start_blocking(spec: &ContainerSpec) -> Result<ContainerExec> {
     let image = spec.image();
     if podman_output(&podman, &["image", "exists", &image]).is_err() {
         anyhow::bail!(
-            "{}'s container image isn't built. Build it in Settings → Agents.",
-            spec.agent_name
+            "The “{}” sandbox image isn't built. Build it in Settings → Sandboxes.",
+            spec.sandbox_name
         );
     }
     start(&podman, spec)

@@ -64,7 +64,7 @@ impl Session {
         let building = !matches!(
             images::hub(cx)
                 .read(cx)
-                .status(&spec.agent_id, &spec.dockerfile),
+                .status(&spec.sandbox_id, &spec.dockerfile),
             images::ImageStatus::Ready(_)
         );
         let phase = if building {
@@ -79,7 +79,7 @@ impl Session {
         } else if building {
             card = Some(self.push(ChatItem::ContainerPrep {
                 status: SetupStatus::Running,
-                agent: spec.agent_name.clone(),
+                sandbox: spec.sandbox_name.clone(),
                 phase,
                 output: String::new(),
                 error: None,
@@ -137,7 +137,7 @@ impl Session {
         };
         let log = images::hub(cx)
             .read(cx)
-            .build_of(&wait.spec.agent_id, &wait.spec.dockerfile)
+            .build_of(&wait.spec.sandbox_id, &wait.spec.dockerfile)
             .map(|build| build.log.text.clone());
         if let Some(log) = log
             && let Some(ChatItem::ContainerPrep { output, .. }) = self.record.items.get_mut(ix)
@@ -166,7 +166,7 @@ impl Session {
         };
         wait.task = None;
         let card = wait.card;
-        let agent = wait.spec.agent_name.clone();
+        let sandbox = wait.spec.sandbox_name.clone();
         match result {
             Ok(()) => {
                 if let Some(ix) = card {
@@ -178,7 +178,7 @@ impl Session {
                 let ix = card.unwrap_or_else(|| {
                     self.push(ChatItem::ContainerPrep {
                         status: SetupStatus::Running,
-                        agent,
+                        sandbox,
                         phase: ContainerPhase::Starting,
                         output: String::new(),
                         error: None,
@@ -241,14 +241,14 @@ impl Session {
                 let Some(wait) = &mut self.container_wait else {
                     return;
                 };
-                let agent = wait.spec.agent_id.clone();
+                let sandbox = wait.spec.sandbox_id.clone();
                 // A build ends through its waiters; a start just stops.
                 let building = images::hub(cx)
                     .read(cx)
-                    .build_of(&wait.spec.agent_id, &wait.spec.dockerfile)
+                    .build_of(&wait.spec.sandbox_id, &wait.spec.dockerfile)
                     .is_some_and(|b| b.status.is_busy());
                 if building {
-                    images::hub(cx).update(cx, |hub, cx| hub.cancel(&agent, cx));
+                    images::hub(cx).update(cx, |hub, cx| hub.cancel(&sandbox, cx));
                 } else {
                     self.container_prepared(Err("Stopped.".into()), cx);
                 }
@@ -281,7 +281,7 @@ async fn prepare(
 ) -> Result<(), String> {
     let built = cx.update(|cx| {
         images::hub(cx).update(cx, |hub, cx| {
-            hub.ensure_built(&spec.agent_id, &spec.dockerfile, spec.runtime, cx)
+            hub.ensure_built(&spec.sandbox_id, &spec.dockerfile, spec.runtime, cx)
         })
     });
     let mut built = built.fuse();

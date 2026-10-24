@@ -49,6 +49,8 @@ mod question_card;
 mod review_card;
 mod rich_copy;
 mod runtime;
+mod sandbox_settings;
+mod sandboxes;
 mod search_tool;
 mod send_button;
 mod session;
@@ -337,6 +339,8 @@ fn main() {
             wisp_tools::init(cx);
             search_tool::init(cx);
             skills::init(cx);
+            sandboxes::migrate();
+            sandboxes::init(cx);
             agents::init(cx);
             code_editor::init(cx);
             containers::images::init(cx);

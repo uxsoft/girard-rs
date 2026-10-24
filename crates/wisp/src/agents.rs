@@ -1,10 +1,9 @@
 //! Agents: named presets of a harness, model and effort that also limit the
 //! Wisp tools, MCP servers and skills a session gets, and can isolate it in
-//! a container. Each one is a folder `agents/<id>/` in Wisp's data directory
-//! holding `config.json`, an optional `icon.svg` or `icon.png`, and the
-//! `Dockerfile` of its container. The folder name is a slug of the name
-//! the agent was created with and never changes, so sessions stay linked
-//! through renames.
+//! a [sandbox](crate::sandboxes). Each one is a folder `agents/<id>/` in
+//! Wisp's data directory holding `config.json` and an optional `icon.svg` or
+//! `icon.png`. The folder name is a slug of the name the agent was created
+//! with and never changes, so sessions stay linked through renames.
 
 use std::{
     collections::{BTreeSet, hash_map::DefaultHasher},
@@ -17,14 +16,11 @@ use anyhow::{Context as _, Result, bail, ensure};
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
-use crate::containers::ContainerConfig;
+use crate::sandboxes::Sandbox;
 use crate::store::{self, AgentSetup};
 
 const DIR: &str = "agents";
 const CONFIG: &str = "config.json";
-const DOCKERFILE: &str = "Dockerfile";
-/// Largest Dockerfile, in bytes.
-pub const MAX_DOCKERFILE_BYTES: usize = 256 * 1024;
 /// Not `agent-icons`, which older versions used for another icon cache.
 const ICON_CACHE: &str = "agent-preset-icons";
 /// Longest agent name, in characters.
@@ -53,9 +49,10 @@ pub struct AgentConfig {
     /// Global skill names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skills: Option<BTreeSet<String>>,
-    /// Runs the agent's sessions in a container built from its Dockerfile.
+    /// The id of the sandbox whose image the agent's sessions each run a
+    /// container of; `None` runs them on this computer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub container: Option<ContainerConfig>,
+    pub sandbox: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -67,8 +64,6 @@ pub struct Agent {
     /// A PNG to show, cached outside the folder.
     pub icon: Option<PathBuf>,
     pub icon_error: Option<String>,
-    /// The container's Dockerfile, when there is one.
-    pub dockerfile: Option<String>,
 }
 
 impl Agent {
@@ -180,6 +175,11 @@ pub fn dir() -> PathBuf {
 /// A folder name for `name`: lowercase letters and digits, other runs of
 /// characters turned into single dashes.
 pub fn slug(name: &str) -> String {
+    slug_or(name, "agent")
+}
+
+/// [`slug`], with `fallback` for names without letters or digits.
+pub fn slug_or(name: &str, fallback: &str) -> String {
     let mut slug = String::new();
     for c in name.chars() {
         if c.is_ascii_alphanumeric() {
@@ -190,14 +190,15 @@ pub fn slug(name: &str) -> String {
     }
     let slug = slug.trim_end_matches('-');
     if slug.is_empty() {
-        "agent".into()
+        fallback.into()
     } else {
         slug.into()
     }
 }
 
-/// Whether `id` can be an agent folder: what [`slug`] makes, possibly with a suffix.
-fn valid_id(id: &str) -> bool {
+/// Whether `id` can be an agent or sandbox folder: what [`slug`] makes,
+/// possibly with a suffix.
+pub fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && !id.starts_with('-')
         && id
@@ -232,13 +233,11 @@ fn read_agent(id: String, path: &Path) -> Agent {
         }
         break;
     }
-    let dockerfile = std::fs::read_to_string(path.join(DOCKERFILE)).ok();
     Agent {
         id,
         config,
         icon,
         icon_error,
-        dockerfile,
     }
 }
 
@@ -339,29 +338,6 @@ pub fn update(id: &str, mut config: AgentConfig, icon: IconChange) -> Result<()>
     write_icon(&folder, &icon)
 }
 
-/// Writes agent `id`'s Dockerfile, or removes it with `None`.
-pub fn set_dockerfile(id: &str, dockerfile: Option<&str>) -> Result<()> {
-    let path = folder(id)?.join(DOCKERFILE);
-    match dockerfile {
-        Some(text) => {
-            ensure!(
-                !text.trim().is_empty(),
-                "Write a Dockerfile for the container."
-            );
-            ensure!(
-                text.len() <= MAX_DOCKERFILE_BYTES,
-                "Dockerfiles are limited to {} KiB.",
-                MAX_DOCKERFILE_BYTES / 1024
-            );
-            store::write_atomic(&path, text.as_bytes())
-        }
-        None if path.exists() => {
-            std::fs::remove_file(&path).with_context(|| format!("Removing {DOCKERFILE}"))
-        }
-        None => Ok(()),
-    }
-}
-
 /// Lets agent `id` use skill `name`, when its list of skills is narrowed;
 /// true when the list changed.
 pub fn allow_skill(id: &str, name: &str) -> Result<bool> {
@@ -412,32 +388,58 @@ pub fn apply(
 }
 
 /// The container session `session_id`, in folder `cwd`, runs `harness` in
-/// for agent `agent`.
+/// for agent `agent`: one of its own, from the image of the agent's
+/// sandbox. `None` when the agent has no sandbox.
 pub fn container_spec(
     agent: &Agent,
-    settings: &ContainerConfig,
+    sandboxes: &[Sandbox],
+    harness: HarnessKind,
+    session_id: &str,
+    cwd: &Path,
+) -> Option<Result<crate::containers::ContainerSpec, String>> {
+    let sandbox_id = agent.config.as_ref().ok()?.sandbox.as_deref()?;
+    Some(sandbox_spec(
+        agent, sandbox_id, sandboxes, harness, session_id, cwd,
+    ))
+}
+
+fn sandbox_spec(
+    agent: &Agent,
+    sandbox_id: &str,
+    sandboxes: &[Sandbox],
     harness: HarnessKind,
     session_id: &str,
     cwd: &Path,
 ) -> Result<crate::containers::ContainerSpec, String> {
     if let Some(reason) = crate::containers::unsupported_reason() {
-        return Err(format!("“{}” runs in a container. {reason}", agent.name()));
+        return Err(format!("“{}” runs in a sandbox. {reason}", agent.name()));
     }
-    let dockerfile = agent
+    let sandbox = sandboxes.iter().find(|s| s.id == sandbox_id);
+    let Some((sandbox, config)) =
+        sandbox.and_then(|s| s.config.as_ref().ok().map(|config| (s, config)))
+    else {
+        return Err(format!(
+            "“{}” runs in the sandbox “{sandbox_id}”, which no longer exists. Pick another in \
+             Settings → Agents.",
+            agent.name()
+        ));
+    };
+    let dockerfile = sandbox
         .dockerfile
         .clone()
         .filter(|d| !d.trim().is_empty())
         .ok_or_else(|| {
             format!(
-                "“{}” runs in a container but has no Dockerfile. Add one in Settings → Agents.",
-                agent.name()
+                "The sandbox “{}” has no Dockerfile. Add one in Settings → Sandboxes.",
+                config.name
             )
         })?;
     Ok(crate::containers::ContainerSpec {
         agent_id: agent.id.clone(),
-        agent_name: agent.name().to_string(),
+        sandbox_id: sandbox.id.clone(),
+        sandbox_name: config.name.clone(),
         dockerfile,
-        runtime: settings.runtime,
+        runtime: config.runtime,
         harness,
         session_id: session_id.to_string(),
         cwd: cwd.to_path_buf(),
@@ -445,20 +447,19 @@ pub fn container_spec(
 }
 
 /// The container ticket `ticket`'s session runs in, read from disk for work
-/// off the UI thread; `None` when its agent has none.
+/// off the UI thread; `None` when its agent has no sandbox.
 pub fn ticket_container(
     ticket: &crate::kanban::Ticket,
 ) -> Option<Result<crate::containers::ContainerSpec, String>> {
     let id = ticket.setup.agent.as_deref()?;
     let agent = load().into_iter().find(|a| a.id == id)?;
-    let settings = agent.config.as_ref().ok()?.container.clone()?;
-    Some(container_spec(
+    container_spec(
         &agent,
-        &settings,
+        &crate::sandboxes::load(),
         ticket.setup.harness,
         &ticket.session_id,
         &ticket.worktree,
-    ))
+    )
 }
 
 pub fn harness_mismatch(config: &AgentConfig, session: HarnessKind) -> String {

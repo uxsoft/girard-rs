@@ -152,7 +152,7 @@ fn numbers_taken_names_and_attaches_only_matching_harnesses() {
         wisp_tools: None,
         mcp_servers: None,
         skills: None,
-        container: None,
+        sandbox: None,
     };
     agents::create(existing, None).unwrap();
     // The chat moved to Codex after assistant.json named Claude Code.
