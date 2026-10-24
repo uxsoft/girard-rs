@@ -32,6 +32,8 @@ mod kanban;
 mod launch;
 mod local_server;
 mod markdown;
+mod marketplace;
+mod marketplace_settings;
 mod mcp;
 mod mcp_card;
 mod mcp_oauth;
