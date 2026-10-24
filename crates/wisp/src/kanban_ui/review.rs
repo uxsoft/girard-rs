@@ -1,6 +1,6 @@
-//! The Code Review stage: a separate reviewer session reviews the ticket's
-//! changes once, and its findings become a checklist in the ticket's chat for
-//! the user to send to the ticket's agent.
+//! The Code Review stage: a reviewer session, run as the code review agent,
+//! reviews the ticket's changes once, and its findings become a checklist in
+//! the ticket's chat for the user to send to the ticket's agent.
 use super::*;
 use crate::{
     code_review,
@@ -35,13 +35,14 @@ impl Workspace {
 
     /// Why a code review can't start now, if anything.
     pub(in crate::workspace) fn review_block_reason(&self, cx: &App) -> Option<&'static str> {
-        let Some(reviewer) = code_review::reviewer(cx) else {
-            return Some("Choose a code review model in Settings → Harnesses");
+        let reviewer = match code_review::reviewer(cx) {
+            Ok(reviewer) => reviewer,
+            Err(reason) => return Some(reason),
         };
-        if harnesses::binary(reviewer.harness).is_none()
-            || !self.hub.read(cx).harness_usable(reviewer.harness)
+        if harnesses::binary(reviewer.harness()).is_none()
+            || !self.hub.read(cx).harness_usable(reviewer.harness())
         {
-            Some("The code review harness can't run; check Settings → Harnesses")
+            Some("The code review agent's harness can't run; check Settings → Harnesses")
         } else {
             None
         }
@@ -73,7 +74,7 @@ impl Workspace {
             window.push_notification(reason, cx);
             return;
         }
-        let (Some(reviewer), Some(project)) = (
+        let (Ok(reviewer), Some(project)) = (
             code_review::reviewer(cx),
             self.project(&ticket.project_id).cloned(),
         ) else {
@@ -480,7 +481,13 @@ impl Workspace {
     }
 }
 
-/// Whether a reviewer is between turns with nothing pending.
+/// Whether a reviewer is between turns with nothing pending, and not waiting
+/// for its agent's container.
 pub(super) fn reviewer_idle(reviewer: Option<&Session>) -> bool {
-    reviewer.is_none_or(|s| !s.is_busy() && s.status() != Status::NeedsInput && s.queue.is_empty())
+    reviewer.is_none_or(|s| {
+        !s.is_busy()
+            && s.status() != Status::NeedsInput
+            && s.queue.is_empty()
+            && !s.preparing_container()
+    })
 }
