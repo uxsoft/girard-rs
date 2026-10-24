@@ -82,7 +82,7 @@ impl Workspace {
         let probing = self.launch_probes.contains(session.read(cx).id());
         let session = session.clone();
         crate::design::button("launch-dev")
-            .icon(Lucide::Rocket)
+            .icon(Lucide::Play)
             .small()
             .ghost()
             .disabled(probing)
