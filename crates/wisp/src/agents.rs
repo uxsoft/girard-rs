@@ -409,11 +409,14 @@ pub fn apply(
     Ok(())
 }
 
-/// The container session `record` runs in for agent `agent`.
+/// The container session `session_id`, in folder `cwd`, runs `harness` in
+/// for agent `agent`.
 pub fn container_spec(
     agent: &Agent,
     settings: &ContainerConfig,
-    record: &store::SessionRecord,
+    harness: HarnessKind,
+    session_id: &str,
+    cwd: &Path,
 ) -> Result<crate::containers::ContainerSpec, String> {
     if let Some(reason) = crate::containers::unsupported_reason() {
         return Err(format!("“{}” runs in a container. {reason}", agent.name()));
@@ -433,10 +436,27 @@ pub fn container_spec(
         agent_name: agent.name().to_string(),
         dockerfile,
         runtime: settings.runtime,
-        harness: record.setup.harness,
-        session_id: record.id.clone(),
-        cwd: record.cwd.clone(),
+        harness,
+        session_id: session_id.to_string(),
+        cwd: cwd.to_path_buf(),
     })
+}
+
+/// The container ticket `ticket`'s session runs in, read from disk for work
+/// off the UI thread; `None` when its agent has none.
+pub fn ticket_container(
+    ticket: &crate::kanban::Ticket,
+) -> Option<Result<crate::containers::ContainerSpec, String>> {
+    let id = ticket.setup.agent.as_deref()?;
+    let agent = load().into_iter().find(|a| a.id == id)?;
+    let settings = agent.config.as_ref().ok()?.container.clone()?;
+    Some(container_spec(
+        &agent,
+        &settings,
+        ticket.setup.harness,
+        &ticket.session_id,
+        &ticket.worktree,
+    ))
 }
 
 pub fn harness_mismatch(config: &AgentConfig, session: HarnessKind) -> String {

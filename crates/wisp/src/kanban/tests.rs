@@ -1012,6 +1012,7 @@ mod worktree_hooks {
             &t,
             &mut |c| output.push_str(c),
             &AtomicBool::new(false),
+            None,
         );
         assert_eq!(
             end,
@@ -1045,6 +1046,7 @@ mod worktree_hooks {
             &t,
             &mut |c| output.push_str(c),
             &AtomicBool::new(false),
+            None,
         );
         assert_eq!(end.exit, Some(1));
         assert!(end.error.unwrap().starts_with(hooks::SETUP_FAILED));
@@ -1052,7 +1054,7 @@ mod worktree_hooks {
         assert!(output.contains("before") && !output.contains("after"));
         r.project.worktree.setup = "sleep 30".into();
         let started = std::time::Instant::now();
-        let end = hooks::run_setup(&r.project, &t, &mut |_| {}, &AtomicBool::new(true));
+        let end = hooks::run_setup(&r.project, &t, &mut |_| {}, &AtomicBool::new(true), None);
         assert_eq!(end.error.as_deref(), Some("Worktree setup failed: stopped"));
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }

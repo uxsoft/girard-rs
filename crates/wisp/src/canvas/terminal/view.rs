@@ -14,7 +14,7 @@ use alacritty_terminal::term::{TermMode, point_to_viewport};
 use alacritty_terminal::vte::ansi::CursorShape;
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
-use gpui_kit::component::{ActiveTheme as _, input, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, input, v_flex};
 use gpui_kit::*;
 
 use super::colors::{self, Palette};
@@ -45,6 +45,10 @@ struct Layout {
 
 pub struct TerminalView {
     core: Result<TerminalCore, String>,
+    /// What the tab shows while its container starts.
+    starting: Option<SharedString>,
+    /// Ends the shell inside its container with the tab.
+    _guard: Option<agent_core::container::ExecGuard>,
     focus_handle: FocusHandle,
     palette: Palette,
     layout: Option<Layout>,
@@ -81,8 +85,18 @@ impl TerminalView {
                 (Err(format!("{err:#}")), Task::ready(()))
             }
         };
+        Self::with_core(core, events, cx)
+    }
+
+    fn with_core(
+        core: Result<TerminalCore, String>,
+        events: Task<()>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
             core,
+            starting: None,
+            _guard: None,
             focus_handle: cx.focus_handle(),
             palette: theme_palette(cx),
             layout: None,
@@ -94,6 +108,67 @@ impl TerminalView {
             mouse_position: None,
             _events: events,
             _font: cx.observe_global::<font::TerminalFont>(|_, cx| cx.notify()),
+        }
+    }
+
+    /// Starts a login shell in `cwd` inside the container `prepare` starts,
+    /// for a session whose agent has one; `agent` names it meanwhile.
+    pub fn in_container(
+        cwd: &Path,
+        agent: &str,
+        prepare: Task<Result<agent_core::container::ContainerExec, String>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::with_core(Err(String::new()), Task::ready(()), cx);
+        this.starting = Some(format!("Starting {agent}'s container…").into());
+        let cwd = cwd.to_path_buf();
+        this._events = cx.spawn(async move |this, cx| {
+            let exec = prepare.await;
+            this.update(cx, |this, cx| {
+                this.starting = None;
+                match exec {
+                    Ok(exec) => this.start_in(&cwd, &exec, cx),
+                    Err(err) => this.core = Err(err),
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+        this
+    }
+
+    /// Runs the shell in `exec`'s container.
+    fn start_in(
+        &mut self,
+        cwd: &Path,
+        exec: &agent_core::container::ContainerExec,
+        cx: &mut Context<Self>,
+    ) {
+        let mut shell = tokio::process::Command::new("sh");
+        shell
+            .args(["-c", r#"exec "$(command -v bash || command -v sh)" -l"#])
+            .current_dir(cwd);
+        // The terminal sets these on the podman client.
+        for name in ["TERM", "COLORTERM", "TERM_PROGRAM"] {
+            shell.env(name, "");
+        }
+        let (wrapped, guard) = exec.wrap(shell, true);
+        let std = wrapped.as_std();
+        let program = std.get_program().to_string_lossy().into_owned();
+        let args = std
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        match TerminalCore::spawn(cwd, Some(super::Shell::new(program, args)), TerminalSize::default()) {
+            Ok((core, rx)) => {
+                self.core = Ok(core);
+                self._events = Self::pump(rx, cx);
+                self._guard = Some(guard);
+            }
+            Err(err) => {
+                tracing::warn!("container terminal in {}: {err:#}", cwd.display());
+                self.core = Err(format!("{err:#}"));
+            }
         }
     }
 
@@ -530,6 +605,23 @@ impl Render for TerminalView {
             .min_h_0()
             .overflow_hidden()
             .bg(self.palette.background);
+        if let Some(starting) = &self.starting {
+            let theme = cx.theme();
+            return root
+                .child(
+                    v_flex()
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .p_4()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(gpui_kit::component::spinner::Spinner::new().small())
+                        .child(starting.clone()),
+                )
+                .into_any_element();
+        }
         if let Err(err) = &self.core {
             let theme = cx.theme();
             return root

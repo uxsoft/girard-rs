@@ -75,8 +75,8 @@ impl ContainerExec {
         if let Some(dir) = std.get_current_dir() {
             exec.arg("-w").arg(dir);
         }
-        exec.arg("-e").arg("WISP_EXEC_PID_FILE");
-        exec.env("WISP_EXEC_PID_FILE", &pid_file);
+        // Not a secret: it may show on the command line.
+        exec.arg("-e").arg(format!("WISP_EXEC_PID_FILE={pid_file}"));
         for (key, value) in std.get_envs() {
             if let Some(value) = value {
                 exec.arg("-e").arg(key);
@@ -144,7 +144,7 @@ mod tests {
                 "-w",
                 "/work/tree",
                 "-e",
-                "WISP_EXEC_PID_FILE",
+                &format!("WISP_EXEC_PID_FILE={}", guard.pid_file),
                 "-e",
                 "ANTHROPIC_AUTH_TOKEN",
                 "wisp-s1",

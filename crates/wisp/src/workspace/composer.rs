@@ -179,7 +179,13 @@ impl Workspace {
                     return Err(crate::agents::harness_mismatch(&config, r.setup.harness));
                 }
                 if let Some(settings) = &config.container {
-                    container = Some(crate::agents::container_spec(&preset, settings, r)?);
+                    container = Some(crate::agents::container_spec(
+                        &preset,
+                        settings,
+                        r.setup.harness,
+                        &r.id,
+                        &r.cwd,
+                    )?);
                 }
                 Some(config)
             }
