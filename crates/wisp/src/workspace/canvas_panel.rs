@@ -354,9 +354,9 @@ impl Workspace {
             .and_then(|session| self.session_container(&session, cx));
         let view = match container {
             Some(spec) => {
-                let agent = spec.agent_name.clone();
+                let sandbox = spec.sandbox_name.clone();
                 let prepare = crate::containers::sessions::prepare(spec, cx);
-                cx.new(|cx| TerminalView::in_container(&cwd, &agent, prepare, cx))
+                cx.new(|cx| TerminalView::in_container(&cwd, &sandbox, prepare, cx))
             }
             None => cx.new(|cx| TerminalView::new(&cwd, cx)),
         };
@@ -378,7 +378,7 @@ impl Workspace {
         view
     }
 
-    /// The container `session` runs in, when its agent has one.
+    /// The container `session` runs in, when its agent has a sandbox.
     fn session_container(
         &self,
         session: &Entity<Session>,
@@ -389,8 +389,14 @@ impl Workspace {
             .read(cx)
             .get(r.setup.agent.as_deref()?)?
             .clone();
-        let settings = agent.config.as_ref().ok()?.container.clone()?;
-        crate::agents::container_spec(&agent, &settings, r.setup.harness, &r.id, &r.cwd).ok()
+        crate::agents::container_spec(
+            &agent,
+            &crate::sandboxes::current(cx),
+            r.setup.harness,
+            &r.id,
+            &r.cwd,
+        )?
+        .ok()
     }
 
     /// The explorer of Files tab `id`, showing `dir`.

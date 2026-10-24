@@ -1,5 +1,5 @@
-//! Agents' container images: which are built, and the builds Wisp runs one
-//! at a time, ahead of the sessions that need them. An image is named by
+//! Sandboxes' container images: which are built, and the builds Wisp runs
+//! one at a time, ahead of the sessions that need them. An image is named by
 //! its Dockerfile's content, so a build is never stale and editing a
 //! Dockerfile back finds the image built earlier.
 
@@ -15,7 +15,7 @@ use futures::channel::{mpsc, oneshot};
 use gpui_kit::*;
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 
-use super::{AGENT_LABEL, ContainerRuntime, HASH_LABEL, dockerfile_hash, image_tag};
+use super::{AGENT_LABEL, ContainerRuntime, HASH_LABEL, SANDBOX_LABEL, dockerfile_hash, image_tag};
 use crate::kanban::hooks::OutputTail;
 use crate::runtime;
 
@@ -27,7 +27,7 @@ pub struct ImageInfo {
     pub size: u64,
 }
 
-/// Where an agent's image for one Dockerfile stands.
+/// Where a sandbox's image for one Dockerfile stands.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ImageStatus {
     /// Podman hasn't been asked yet.
@@ -48,7 +48,7 @@ impl ImageStatus {
     }
 }
 
-/// The latest build of an agent's image.
+/// The latest build of a sandbox's image.
 #[derive(Clone, Debug)]
 pub struct Build {
     pub hash: String,
@@ -58,14 +58,14 @@ pub struct Build {
 }
 
 struct Job {
-    agent_id: String,
+    sandbox_id: String,
     dockerfile: String,
     runtime: ContainerRuntime,
     no_cache: bool,
 }
 
 struct Running {
-    agent_id: String,
+    sandbox_id: String,
     tag: String,
     _task: Task<()>,
 }
@@ -124,15 +124,15 @@ pub fn hub(cx: &mut App) -> Entity<ImageHub> {
 }
 
 impl ImageHub {
-    /// Where the image for agent `agent_id`'s `dockerfile` stands.
-    pub fn status(&self, agent_id: &str, dockerfile: &str) -> ImageStatus {
+    /// Where the image for sandbox `sandbox_id`'s `dockerfile` stands.
+    pub fn status(&self, sandbox_id: &str, dockerfile: &str) -> ImageStatus {
         let hash = dockerfile_hash(dockerfile);
-        if let Some(build) = self.builds.get(agent_id).filter(|b| b.hash == hash)
+        if let Some(build) = self.builds.get(sandbox_id).filter(|b| b.hash == hash)
             && !matches!(build.status, ImageStatus::Ready(_))
         {
             return build.status.clone();
         }
-        if let Some(info) = self.images.get(&image_tag(agent_id, dockerfile)) {
+        if let Some(info) = self.images.get(&image_tag(sandbox_id, dockerfile)) {
             return ImageStatus::Ready(*info);
         }
         if self.refreshed || self.podman.is_none() {
@@ -142,24 +142,24 @@ impl ImageHub {
         }
     }
 
-    /// Agent `agent_id`'s latest build, when it was of `dockerfile`.
-    pub fn build_of(&self, agent_id: &str, dockerfile: &str) -> Option<&Build> {
+    /// Sandbox `sandbox_id`'s latest build, when it was of `dockerfile`.
+    pub fn build_of(&self, sandbox_id: &str, dockerfile: &str) -> Option<&Build> {
         let hash = dockerfile_hash(dockerfile);
-        self.builds.get(agent_id).filter(|b| b.hash == hash)
+        self.builds.get(sandbox_id).filter(|b| b.hash == hash)
     }
 
-    /// Shows agent `agent_id`'s image for `dockerfile` as `status`, with
+    /// Shows sandbox `sandbox_id`'s image for `dockerfile` as `status`, with
     /// `log`, for previews.
     #[cfg(test)]
-    pub fn preview(&mut self, agent_id: &str, dockerfile: &str, status: ImageStatus, log: &str) {
+    pub fn preview(&mut self, sandbox_id: &str, dockerfile: &str, status: ImageStatus, log: &str) {
         let mut tail = OutputTail::default();
         tail.push(log);
         if let ImageStatus::Ready(info) = status {
-            self.images.insert(image_tag(agent_id, dockerfile), info);
+            self.images.insert(image_tag(sandbox_id, dockerfile), info);
         }
         self.refreshed = true;
         self.builds.insert(
-            agent_id.to_string(),
+            sandbox_id.to_string(),
             Build {
                 hash: dockerfile_hash(dockerfile),
                 status,
@@ -169,12 +169,12 @@ impl ImageHub {
         );
     }
 
-    /// Queues a build of `dockerfile` for agent `agent_id`, unless one is
+    /// Queues a build of `dockerfile` for sandbox `sandbox_id`, unless one is
     /// queued or running already. `no_cache` rebuilds every layer, e.g. for
     /// a newer CLI.
     pub fn build(
         &mut self,
-        agent_id: &str,
+        sandbox_id: &str,
         dockerfile: &str,
         runtime: ContainerRuntime,
         no_cache: bool,
@@ -183,22 +183,22 @@ impl ImageHub {
         let hash = dockerfile_hash(dockerfile);
         if self
             .builds
-            .get(agent_id)
+            .get(sandbox_id)
             .is_some_and(|b| b.hash == hash && b.status.is_busy())
         {
             return;
         }
         // A newer Dockerfile replaces one still waiting its turn.
-        self.queue.retain(|job| job.agent_id != agent_id);
+        self.queue.retain(|job| job.sandbox_id != sandbox_id);
         if self
             .running
             .as_ref()
-            .is_some_and(|r| r.agent_id == agent_id)
+            .is_some_and(|r| r.sandbox_id == sandbox_id)
         {
-            self.cancel(agent_id, cx);
+            self.cancel(sandbox_id, cx);
         }
         self.builds.insert(
-            agent_id.to_string(),
+            sandbox_id.to_string(),
             Build {
                 hash,
                 status: ImageStatus::Queued,
@@ -207,7 +207,7 @@ impl ImageHub {
             },
         );
         self.queue.push_back(Job {
-            agent_id: agent_id.to_string(),
+            sandbox_id: sandbox_id.to_string(),
             dockerfile: dockerfile.to_string(),
             runtime,
             no_cache,
@@ -216,43 +216,43 @@ impl ImageHub {
         cx.notify();
     }
 
-    /// Resolves once agent `agent_id`'s image for `dockerfile` exists,
+    /// Resolves once sandbox `sandbox_id`'s image for `dockerfile` exists,
     /// building it if nothing else is.
     pub fn ensure_built(
         &mut self,
-        agent_id: &str,
+        sandbox_id: &str,
         dockerfile: &str,
         runtime: ContainerRuntime,
         cx: &mut Context<Self>,
     ) -> oneshot::Receiver<Result<(), String>> {
         let (tx, rx) = oneshot::channel();
-        let tag = image_tag(agent_id, dockerfile);
+        let tag = image_tag(sandbox_id, dockerfile);
         if self.images.contains_key(&tag) {
             let _ = tx.send(Ok(()));
             return rx;
         }
         self.waiters.entry(tag).or_default().push(tx);
-        if !self.status(agent_id, dockerfile).is_busy() {
-            self.build(agent_id, dockerfile, runtime, false, cx);
+        if !self.status(sandbox_id, dockerfile).is_busy() {
+            self.build(sandbox_id, dockerfile, runtime, false, cx);
         }
         rx
     }
 
-    /// Stops agent `agent_id`'s build, queued or running.
-    pub fn cancel(&mut self, agent_id: &str, cx: &mut Context<Self>) {
+    /// Stops sandbox `sandbox_id`'s build, queued or running.
+    pub fn cancel(&mut self, sandbox_id: &str, cx: &mut Context<Self>) {
         let before = self.queue.len();
-        self.queue.retain(|job| job.agent_id != agent_id);
+        self.queue.retain(|job| job.sandbox_id != sandbox_id);
         let mut cancelled_tag = None;
         if before != self.queue.len() {
             cancelled_tag = self
                 .builds
-                .get(agent_id)
-                .map(|b| format!("{}:{}", super::image_repository(agent_id), b.hash));
+                .get(sandbox_id)
+                .map(|b| format!("{}:{}", super::image_repository(sandbox_id), b.hash));
         }
         if self
             .running
             .as_ref()
-            .is_some_and(|r| r.agent_id == agent_id)
+            .is_some_and(|r| r.sandbox_id == sandbox_id)
         {
             // Dropping the task kills `podman build`.
             cancelled_tag = self.running.take().map(|r| r.tag);
@@ -260,7 +260,7 @@ impl ImageHub {
         let Some(tag) = cancelled_tag else {
             return;
         };
-        if let Some(build) = self.builds.get_mut(agent_id) {
+        if let Some(build) = self.builds.get_mut(sandbox_id) {
             build.status = ImageStatus::Cancelled;
             build.log.push("\nCancelled.\n");
             build.finished_at = Some(Local::now());
@@ -271,7 +271,7 @@ impl ImageHub {
     }
 
     /// Asks podman which images exist; `startup` then queues builds for
-    /// container agents whose image is missing.
+    /// sandboxes whose image is missing, and removes older versions' images.
     pub fn refresh(&mut self, startup: bool, cx: &mut Context<Self>) {
         let Some(podman) = self.podman.clone() else {
             return;
@@ -281,11 +281,12 @@ impl ImageHub {
             this.update(cx, |this, cx| {
                 match listed {
                     Ok(images) => this.images = images,
-                    Err(err) => tracing::warn!("listing agent images: {err:#}"),
+                    Err(err) => tracing::warn!("listing sandbox images: {err:#}"),
                 }
                 this.refreshed = true;
                 if startup {
                     this.build_missing(cx);
+                    this.remove_agent_images();
                 }
                 cx.notify();
             })
@@ -293,20 +294,19 @@ impl ImageHub {
         }));
     }
 
-    /// Queues builds for every container agent without its image.
+    /// Queues builds for every sandbox without its image.
     fn build_missing(&mut self, cx: &mut Context<Self>) {
-        let Some(agents) = crate::agents::try_hub(cx) else {
+        let Some(sandboxes) = crate::sandboxes::try_hub(cx) else {
             return;
         };
-        let missing: Vec<_> = agents
+        let missing: Vec<_> = sandboxes
             .read(cx)
-            .agents()
+            .sandboxes()
             .iter()
-            .filter_map(|agent| {
-                let config = agent.config.as_ref().ok()?;
-                let container = config.container.as_ref()?;
-                let dockerfile = agent.dockerfile.clone()?;
-                Some((agent.id.clone(), dockerfile, container.runtime))
+            .filter_map(|sandbox| {
+                let config = sandbox.config.as_ref().ok()?;
+                let dockerfile = sandbox.dockerfile.clone()?;
+                Some((sandbox.id.clone(), dockerfile, config.runtime))
             })
             .filter(|(id, dockerfile, _)| self.status(id, dockerfile) == ImageStatus::NotBuilt)
             .collect();
@@ -315,29 +315,52 @@ impl ImageHub {
         }
     }
 
-    /// Removes agent `agent_id`'s images and home volume, when it is
-    /// deleted.
-    pub fn remove_agent(&mut self, agent_id: &str, cx: &mut Context<Self>) {
-        self.cancel(agent_id, cx);
-        self.builds.remove(agent_id);
+    /// Removes sandbox `sandbox_id`'s images, when it is deleted.
+    pub fn remove_sandbox(&mut self, sandbox_id: &str, cx: &mut Context<Self>) {
+        self.cancel(sandbox_id, cx);
+        self.builds.remove(sandbox_id);
         let Some(podman) = self.podman.clone() else {
             return;
         };
-        let repository = super::image_repository(agent_id);
+        let repository = super::image_repository(sandbox_id);
         self.images
             .retain(|tag, _| !tag.starts_with(&format!("{repository}:")));
-        let label = format!("{AGENT_LABEL}={agent_id}");
-        let volume = super::home_volume(agent_id);
+        let filter = format!("label={SANDBOX_LABEL}={sandbox_id}");
         runtime::rt().spawn_blocking(move || {
-            let filter = format!("label={label}");
             if let Ok(ids) = super::podman_output(&podman, &["images", "-q", "--filter", &filter]) {
                 for id in ids.split_whitespace() {
                     let _ = super::podman_output(&podman, &["image", "rm", "-f", id]);
                 }
             }
-            let _ = super::podman_output(&podman, &["volume", "rm", "-f", &volume]);
         });
         cx.notify();
+    }
+
+    /// Removes sandbox `sandbox_id`'s home volume, when it is deleted.
+    pub fn remove_home(&self, sandbox_id: &str) {
+        let Some(podman) = self.podman.clone() else {
+            return;
+        };
+        let volume = super::home_volume(sandbox_id);
+        runtime::rt().spawn_blocking(move || {
+            let _ = super::podman_output(&podman, &["volume", "rm", "-f", &volume]);
+        });
+    }
+
+    /// Removes the images older versions built per agent, before agents
+    /// shared sandboxes; one a container still runs stays.
+    fn remove_agent_images(&self) {
+        let Some(podman) = self.podman.clone() else {
+            return;
+        };
+        runtime::rt().spawn_blocking(move || {
+            let filter = format!("label={AGENT_LABEL}");
+            if let Ok(ids) = super::podman_output(&podman, &["images", "-q", "--filter", &filter]) {
+                for id in ids.split_whitespace() {
+                    let _ = super::podman_output(&podman, &["image", "rm", id]);
+                }
+            }
+        });
     }
 
     /// Starts the next queued build when none is running.
@@ -349,23 +372,23 @@ impl ImageHub {
             return;
         };
         let Some(podman) = self.podman.clone() else {
-            let tag = image_tag(&job.agent_id, &job.dockerfile);
+            let tag = image_tag(&job.sandbox_id, &job.dockerfile);
             self.finished(
-                &job.agent_id,
+                &job.sandbox_id,
                 &tag,
                 Err("Podman isn't installed.".into()),
                 cx,
             );
             return;
         };
-        let tag = image_tag(&job.agent_id, &job.dockerfile);
-        if let Some(build) = self.builds.get_mut(&job.agent_id) {
+        let tag = image_tag(&job.sandbox_id, &job.dockerfile);
+        if let Some(build) = self.builds.get_mut(&job.sandbox_id) {
             build.status = ImageStatus::Building {
                 started: Instant::now(),
             };
         }
-        let agent_id = job.agent_id.clone();
-        let running_agent = agent_id.clone();
+        let sandbox_id = job.sandbox_id.clone();
+        let running_sandbox = sandbox_id.clone();
         let task_tag = tag.clone();
         let task = cx.spawn(async move |this, cx| {
             let (tx, mut rx) = mpsc::unbounded::<String>();
@@ -374,7 +397,7 @@ impl ImageHub {
             let forward = async {
                 while let Some(chunk) = rx.next().await {
                     let pushed = this.update(cx, |this, cx| {
-                        if let Some(build) = this.builds.get_mut(&agent_id) {
+                        if let Some(build) = this.builds.get_mut(&sandbox_id) {
                             build.log.push(&chunk);
                             cx.notify();
                         }
@@ -388,12 +411,12 @@ impl ImageHub {
             this.update(cx, |this, cx| {
                 this.running = None;
                 let result = result.map_err(|e| format!("{e:#}"));
-                this.finished(&agent_id, &task_tag, result, cx);
+                this.finished(&sandbox_id, &task_tag, result, cx);
             })
             .ok();
         });
         self.running = Some(Running {
-            agent_id: running_agent,
+            sandbox_id: running_sandbox,
             tag,
             _task: task,
         });
@@ -402,12 +425,12 @@ impl ImageHub {
 
     fn finished(
         &mut self,
-        agent_id: &str,
+        sandbox_id: &str,
         tag: &str,
         result: Result<(), String>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(build) = self.builds.get_mut(agent_id) {
+        if let Some(build) = self.builds.get_mut(sandbox_id) {
             build.finished_at = Some(Local::now());
             build.status = match &result {
                 Ok(()) => ImageStatus::Ready(ImageInfo {
@@ -428,7 +451,7 @@ impl ImageHub {
                     size: 0,
                 },
             );
-            // Older builds of this agent were pruned; podman knows sizes.
+            // Older builds of this sandbox were pruned; podman knows sizes.
             let repository = tag
                 .rsplit_once(':')
                 .map_or(tag, |(repo, _)| repo)
@@ -449,13 +472,13 @@ impl ImageHub {
     }
 }
 
-/// The agent images podman has, by tag.
+/// The sandbox images podman has, by tag.
 async fn list_images(podman: &Path) -> Result<HashMap<String, ImageInfo>> {
     let output = tokio::process::Command::new(podman)
         .args([
             "images",
             "--filter",
-            &format!("label={AGENT_LABEL}"),
+            &format!("label={SANDBOX_LABEL}"),
             "--format",
             "json",
         ])
@@ -499,9 +522,9 @@ impl Drop for ContextDir {
 
 /// Builds `job`'s image, sending podman's output to `log`; then starts it
 /// once, so the first session doesn't pay for setting up its storage, and
-/// removes the agent's older images.
+/// removes the sandbox's older images.
 async fn build_image(podman: &Path, job: &Job, log: mpsc::UnboundedSender<String>) -> Result<()> {
-    let tag = image_tag(&job.agent_id, &job.dockerfile);
+    let tag = image_tag(&job.sandbox_id, &job.dockerfile);
     let exists = tokio::process::Command::new(podman)
         .args(["image", "exists", &tag])
         .stdin(Stdio::null())
@@ -523,7 +546,7 @@ async fn build_image(podman: &Path, job: &Job, log: mpsc::UnboundedSender<String
         "-t".into(),
         tag.clone(),
         "--label".into(),
-        format!("{AGENT_LABEL}={}", job.agent_id),
+        format!("{SANDBOX_LABEL}={}", job.sandbox_id),
         "--label".into(),
         format!("{HASH_LABEL}={}", dockerfile_hash(&job.dockerfile)),
         "-f".into(),
@@ -555,8 +578,8 @@ async fn build_image(podman: &Path, job: &Job, log: mpsc::UnboundedSender<String
             }
         );
     }
-    // Older images of this agent: in use by a running session, they stay.
-    let filter = format!("label={AGENT_LABEL}={}", job.agent_id);
+    // Older images of this sandbox: in use by a running session, they stay.
+    let filter = format!("label={SANDBOX_LABEL}={}", job.sandbox_id);
     if let Ok(output) = tokio::process::Command::new(podman)
         .args([
             "images",
@@ -619,17 +642,17 @@ pub(crate) async fn run_logged(
     Ok(status.context("Waiting for podman")?.code())
 }
 
-/// Builds `dockerfile` for agent `agent_id` the way the hub does, for tests
+/// Builds `dockerfile` for sandbox `sandbox_id` the way the hub does, for tests
 /// against a real podman.
 #[cfg(test)]
 pub(crate) async fn build_for_test(
     podman: &Path,
-    agent_id: &str,
+    sandbox_id: &str,
     dockerfile: &str,
 ) -> Result<String> {
     let (tx, mut rx) = mpsc::unbounded();
     let job = Job {
-        agent_id: agent_id.into(),
+        sandbox_id: sandbox_id.into(),
         dockerfile: dockerfile.into(),
         runtime: ContainerRuntime::Container,
         no_cache: false,
@@ -649,12 +672,12 @@ mod tests {
     #[::core::prelude::v1::test]
     fn parses_podman_image_lists() {
         let json = br#"[
-            {"Id": "a", "Names": ["localhost/wisp-agent-dev:0123456789abcdef"], "Created": 1700000000, "Size": 12345},
+            {"Id": "a", "Names": ["localhost/wisp-sandbox-dev:0123456789abcdef"], "Created": 1700000000, "Size": 12345},
             {"Id": "b", "Created": 1, "Size": 2}
         ]"#;
         let images = parse_images(json);
         assert_eq!(
-            images.get("localhost/wisp-agent-dev:0123456789abcdef"),
+            images.get("localhost/wisp-sandbox-dev:0123456789abcdef"),
             Some(&ImageInfo {
                 created: 1_700_000_000,
                 size: 12345

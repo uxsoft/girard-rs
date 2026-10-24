@@ -47,7 +47,7 @@ impl LegacyReviewer {
             wisp_tools: None,
             mcp_servers: None,
             skills: None,
-            container: None,
+            sandbox: None,
         }
     }
 

@@ -379,7 +379,7 @@ pub fn render_item(
     match item {
         ChatItem::ContainerPrep {
             status,
-            agent,
+            sandbox,
             phase,
             output,
             error,
@@ -390,7 +390,7 @@ pub fn render_item(
             ix,
             container_prep::PrepRow {
                 status,
-                agent,
+                sandbox,
                 phase,
                 output,
                 error,

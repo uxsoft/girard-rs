@@ -38,7 +38,7 @@ impl Workspace {
         };
         match destination {
             Stage::Planning => {
-                // An agent's container has its own CLI.
+                // An agent's sandbox has its own CLI.
                 let containerized = ticket
                     .setup
                     .agent
@@ -47,7 +47,7 @@ impl Workspace {
                         crate::agents::try_hub(cx)?
                             .read(cx)
                             .config(id)
-                            .map(|c| c.container.is_some())
+                            .map(|c| c.sandbox.is_some())
                     })
                     .unwrap_or(false);
                 if !self.hub.read(cx).harness_usable(ticket.setup.harness)

@@ -173,8 +173,9 @@ pub enum ChatItem {
     /// runs in, before its first message goes out.
     ContainerPrep {
         status: SetupStatus,
-        /// The agent's name.
-        agent: String,
+        /// The sandbox's name; older versions saved the agent's.
+        #[serde(alias = "agent")]
+        sandbox: String,
         phase: ContainerPhase,
         /// The build's output tail.
         output: String,

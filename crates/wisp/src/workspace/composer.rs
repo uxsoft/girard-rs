@@ -124,7 +124,7 @@ impl Workspace {
             });
         }
         // The agent preset limiting the session's tools, MCP servers and
-        // skills, and isolating it in a container.
+        // skills, and isolating it in its sandbox's container.
         let mut container = None;
         let agent = match r.setup.agent.as_deref() {
             Some(id) => {
@@ -138,15 +138,14 @@ impl Workspace {
                 if config.harness != r.setup.harness {
                     return Err(crate::agents::harness_mismatch(&config, r.setup.harness));
                 }
-                if let Some(settings) = &config.container {
-                    container = Some(crate::agents::container_spec(
-                        &preset,
-                        settings,
-                        r.setup.harness,
-                        &r.id,
-                        &r.cwd,
-                    )?);
-                }
+                container = crate::agents::container_spec(
+                    &preset,
+                    &crate::sandboxes::current(cx),
+                    r.setup.harness,
+                    &r.id,
+                    &r.cwd,
+                )
+                .transpose()?;
                 Some(config)
             }
             None => None,

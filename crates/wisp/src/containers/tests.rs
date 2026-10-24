@@ -5,7 +5,8 @@ use super::*;
 fn spec() -> ContainerSpec {
     ContainerSpec {
         agent_id: "dev".into(),
-        agent_name: "Dev".into(),
+        sandbox_id: "node".into(),
+        sandbox_name: "Node".into(),
         dockerfile: "FROM alpine\n".into(),
         runtime: ContainerRuntime::Container,
         harness: HarnessKind::ClaudeCode,
@@ -16,14 +17,30 @@ fn spec() -> ContainerSpec {
 
 #[::core::prelude::v1::test]
 fn names_images_by_their_dockerfile() {
-    let a = image_tag("dev", "FROM alpine\n");
-    assert_eq!(a, image_tag("dev", "FROM alpine\n"));
-    assert_ne!(a, image_tag("dev", "FROM debian\n"));
+    let a = image_tag("node", "FROM alpine\n");
+    assert_eq!(a, image_tag("node", "FROM alpine\n"));
+    assert_ne!(a, image_tag("node", "FROM debian\n"));
     assert_ne!(a, image_tag("other", "FROM alpine\n"));
-    assert!(a.starts_with("localhost/wisp-agent-dev:"));
+    assert!(a.starts_with("localhost/wisp-sandbox-node:"));
     assert_eq!(a.rsplit(':').next().unwrap().len(), 16);
     assert_eq!(spec().image(), a);
     assert_eq!(spec().name(), "wisp-s1");
+}
+
+#[::core::prelude::v1::test]
+fn agents_share_a_sandbox_image_but_not_containers_or_homes() {
+    let other = ContainerSpec {
+        agent_id: "reviewer".into(),
+        session_id: "s2".into(),
+        ..spec()
+    };
+    assert_eq!(other.image(), spec().image());
+    assert_ne!(other.name(), spec().name());
+    let home = Path::new("/home/u");
+    let joined = run_args(&other, home, &[], &[]).join(" ");
+    assert!(joined.contains("-v wisp-home-reviewer:/home/u"), "{joined}");
+    assert!(joined.contains("--label dev.uxsoft.wisp.agent=reviewer"));
+    assert!(joined.contains("--label dev.uxsoft.wisp.sandbox=node"));
 }
 
 #[::core::prelude::v1::test]
@@ -111,10 +128,12 @@ fn starts_containers_idle_on_the_host_network() {
 }
 
 #[::core::prelude::v1::test]
-fn container_settings_are_optional_in_agent_configs() {
-    let config: ContainerConfig = serde_json::from_str("{}").unwrap();
+fn runtimes_are_optional_in_sandbox_configs() {
+    let config: crate::sandboxes::SandboxConfig =
+        serde_json::from_str(r#"{"name":"Node"}"#).unwrap();
     assert_eq!(config.runtime, ContainerRuntime::Container);
-    let vm: ContainerConfig = serde_json::from_str(r#"{"runtime":"micro_vm"}"#).unwrap();
+    let vm: crate::sandboxes::SandboxConfig =
+        serde_json::from_str(r#"{"name":"VM","runtime":"micro_vm"}"#).unwrap();
     assert_eq!(vm.runtime, ContainerRuntime::MicroVm);
 }
 
@@ -133,7 +152,8 @@ fn podman_runs_sessions_in_containers() {
     std::fs::create_dir_all(&work).unwrap();
     let spec = ContainerSpec {
         agent_id: "wisp-itest".into(),
-        agent_name: "Test".into(),
+        sandbox_id: "wisp-itest".into(),
+        sandbox_name: "Test".into(),
         dockerfile: "FROM docker.io/library/alpine:latest\nRUN apk add --no-cache bash\n".into(),
         runtime: ContainerRuntime::Container,
         harness: HarnessKind::ClaudeCode,
@@ -144,12 +164,12 @@ fn podman_runs_sessions_in_containers() {
     let log = rt
         .block_on(images::build_for_test(
             &podman,
-            &spec.agent_id,
+            &spec.sandbox_id,
             &spec.dockerfile,
         ))
         .unwrap();
     assert!(
-        log.contains("Built localhost/wisp-agent-wisp-itest"),
+        log.contains("Built localhost/wisp-sandbox-wisp-itest"),
         "{log}"
     );
     let started = std::time::Instant::now();
