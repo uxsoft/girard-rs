@@ -110,6 +110,13 @@ impl Session {
             spawn.harness.kind().label(),
             self.harness_label()
         );
+        let container = match &spawn.container {
+            Some(spec) => Some(
+                Self::running_container(spec, cx)
+                    .ok_or_else(|| anyhow::anyhow!("the agent's container isn't running"))?,
+            ),
+            None => None,
+        };
         let req = SpawnRequest {
             effort: self.record.setup.effort.clone(),
             default_effort: spawn.effort.as_ref().and_then(|c| c.default.clone()),
@@ -121,6 +128,7 @@ impl Session {
             runtime_dir: store::runtime_dir(),
             env: spawn.env.clone(),
             mcp_servers: spawn.mcp_servers.clone(),
+            container,
         };
         for skip in &spawn.mcp_skipped {
             match &skip.sign_in {
@@ -141,6 +149,7 @@ impl Session {
             spawn.harness.spawn(req)?
         };
         self.process = Some(process);
+        self.process_in_container = spawn.container.is_some();
         self.process_effort = process_effort;
         self.process_provider = self.record.setup.provider.clone();
         self.process_harness = self.record.setup.harness;
@@ -273,7 +282,11 @@ impl Session {
     }
 
     pub fn deletion_idle(&self) -> bool {
-        !self.busy && !self.has_pending() && self.queue.is_empty() && !self.workflow_running
+        !self.busy
+            && !self.has_pending()
+            && self.queue.is_empty()
+            && !self.workflow_running
+            && !self.container_preparing_now()
     }
 
     /// Detach callbacks before deleting persistence so late events cannot recreate it.

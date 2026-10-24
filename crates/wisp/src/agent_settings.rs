@@ -17,10 +17,14 @@ use gpui_kit::component::{Disableable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+mod isolation;
+
 use crate::{
     agent_picker::agent_icon,
     agents::{self, Agent, AgentConfig, AgentHub, Icon, IconChange},
     allow_list::Item,
+    code_editor::{self, CodeEditor, CodeEditorEvent},
+    containers::{self, ContainerConfig, ContainerRuntime, images},
     harness_picker::HarnessPicker,
     harnesses,
     local_server::{Scope, TOOL_GROUPS},
@@ -54,6 +58,11 @@ struct AgentForm {
     icon: IconChange,
     /// The icon shown in the form: the chosen one, or the saved one.
     icon_preview: Option<PathBuf>,
+    /// How the agent is isolated; `None` runs it on this computer.
+    container: Option<ContainerRuntime>,
+    dockerfile: Entity<CodeEditor>,
+    /// The image build's log is open.
+    show_log: bool,
     error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
@@ -76,6 +85,9 @@ pub struct AgentSettings {
     /// The agent whose Delete button was pressed once and awaits confirmation.
     confirm_delete: Option<String>,
     error: Option<String>,
+    /// Podman, which isolating agents needs, and whether it runs MicroVMs.
+    podman: Option<PathBuf>,
+    krun: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -132,10 +144,14 @@ impl AgentSettings {
         let hub = agents::hub(cx);
         // Agent folders may have been edited since the hub last looked.
         hub.update(cx, |hub, cx| hub.reload(cx));
+        let images = images::hub(cx);
+        // Images may have been built or removed outside Wisp.
+        images.update(cx, |images, cx| images.refresh(false, cx));
         let subscriptions = vec![
             cx.observe(&hub, |_, _, cx| cx.notify()),
             cx.observe(&providers, |_, _, cx| cx.notify()),
             cx.observe(&mcp, |_, _, cx| cx.notify()),
+            cx.observe(&images, |_, _, cx| cx.notify()),
         ];
         Self {
             hub,
@@ -144,6 +160,8 @@ impl AgentSettings {
             form: None,
             confirm_delete: None,
             error: None,
+            podman: containers::podman_path(),
+            krun: containers::krun_available(),
             _subscriptions: subscriptions,
         }
     }
@@ -159,14 +177,40 @@ impl AgentSettings {
                 .placeholder("Code Reviewer")
                 .default_value(config.as_ref().map(|c| c.name.clone()).unwrap_or_default())
         });
-        let subscriptions = vec![cx.subscribe(&name, |this, _, e: &InputEvent, cx| {
-            if let InputEvent::Change = e
-                && let Some(form) = &mut this.form
-                && form.error.take().is_some()
-            {
-                cx.notify();
-            }
-        })];
+        let harness = config.as_ref().map(|c| c.harness);
+        let dockerfile_text = existing
+            .as_ref()
+            .and_then(|a| a.dockerfile.clone())
+            .unwrap_or_else(|| {
+                containers::templates::default_dockerfile(harness.unwrap_or_default())
+            });
+        let dockerfile = cx.new(|cx| {
+            CodeEditor::new(
+                dockerfile_text,
+                code_editor::Options::language(code_editor::DOCKERFILE).lines(16),
+                window,
+                cx,
+            )
+        });
+        let subscriptions = vec![
+            cx.subscribe(&name, |this, _, e: &InputEvent, cx| {
+                if let InputEvent::Change = e
+                    && let Some(form) = &mut this.form
+                    && form.error.take().is_some()
+                {
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&dockerfile, |this, _, e: &CodeEditorEvent, cx| match e {
+                CodeEditorEvent::Changed => {
+                    if let Some(form) = &mut this.form {
+                        form.error = None;
+                    }
+                    cx.notify();
+                }
+                CodeEditorEvent::Save => this.save(cx),
+            }),
+        ];
         let form = match config {
             Some(config) => AgentForm {
                 editing: id,
@@ -180,6 +224,9 @@ impl AgentSettings {
                 skills: config.skills,
                 icon: IconChange::Keep,
                 icon_preview: existing.and_then(|a| a.icon),
+                container: config.container.map(|c| c.runtime),
+                dockerfile,
+                show_log: false,
                 error: None,
                 _subscriptions: subscriptions,
             },
@@ -190,6 +237,8 @@ impl AgentSettings {
                     .find(|&h| harnesses::binary(h).is_some() && providers.harness_usable(h))
                     .unwrap_or_default();
                 let choice = providers.default_choice(harness, None, None);
+                let template = containers::templates::default_dockerfile(harness);
+                dockerfile.update(cx, |editor, cx| editor.set_text(template, window, cx));
                 AgentForm {
                     editing: None,
                     name,
@@ -205,6 +254,9 @@ impl AgentSettings {
                     skills: None,
                     icon: IconChange::Keep,
                     icon_preview: None,
+                    container: None,
+                    dockerfile,
+                    show_log: false,
                     error: None,
                     _subscriptions: subscriptions,
                 }
@@ -223,7 +275,22 @@ impl AgentSettings {
         }
     }
 
-    fn select_harness(&mut self, harness: HarnessKind, cx: &mut Context<Self>) {
+    fn select_harness(
+        &mut self,
+        harness: HarnessKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // An untouched template follows the harness.
+        if let Some(form) = &self.form
+            && form.harness != harness
+            && form.dockerfile.read(cx).text(cx)
+                == containers::templates::default_dockerfile(form.harness)
+        {
+            let template = containers::templates::default_dockerfile(harness);
+            form.dockerfile
+                .update(cx, |editor, cx| editor.replace_text(template, window, cx));
+        }
         let choice = self.providers.read(cx).default_choice(harness, None, None);
         self.update_form(cx, |form| {
             if form.harness == harness {
@@ -329,21 +396,59 @@ impl AgentSettings {
             wisp_tools: form.wisp_tools.clone(),
             mcp_servers: form.mcp_servers.clone(),
             skills: form.skills.clone(),
+            container: form.container.map(|runtime| ContainerConfig { runtime }),
         };
+        let runtime = form.container;
+        let dockerfile = form.dockerfile.read(cx).text(cx);
+        if runtime.is_some() && dockerfile.trim().is_empty() {
+            if let Some(form) = &mut self.form {
+                form.error = Some("Write a Dockerfile for the container.".into());
+            }
+            cx.notify();
+            return;
+        }
         let (editing, icon) = (form.editing.clone(), form.icon.clone());
-        let result = agents::change(cx, || match &editing {
-            Some(id) => agents::update(id, config, icon),
-            None => agents::create(
-                config,
-                match icon {
-                    IconChange::Set(icon) => Some(icon),
-                    _ => None,
-                },
-            )
-            .map(|_| ()),
+        let result = agents::change(cx, || {
+            let id = match &editing {
+                Some(id) => {
+                    agents::update(id, config, icon)?;
+                    id.clone()
+                }
+                None => agents::create(
+                    config,
+                    match icon {
+                        IconChange::Set(icon) => Some(icon),
+                        _ => None,
+                    },
+                )?,
+            };
+            // Kept when the container is turned off, for turning it back on.
+            if runtime.is_some() {
+                agents::set_dockerfile(&id, Some(&dockerfile))?;
+            }
+            Ok(id)
         });
         match result {
-            Ok(()) => self.form = None,
+            Ok(id) => {
+                self.form = None;
+                // Built ahead, so the agent's first session starts at once.
+                if let Some(runtime) = runtime
+                    && self.podman.is_some()
+                {
+                    images::hub(cx).update(cx, |hub, cx| {
+                        let status = hub.status(&id, &dockerfile);
+                        if matches!(
+                            status,
+                            images::ImageStatus::NotBuilt
+                                | images::ImageStatus::Unknown
+                                | images::ImageStatus::Failed(_)
+                                | images::ImageStatus::Cancelled
+                        ) {
+                            hub.build(&id, &dockerfile, runtime, false, cx);
+                        }
+                    });
+                }
+            }
             Err(err) => {
                 if let Some(form) = &mut self.form {
                     form.error = Some(format!("{err:#}"));
@@ -406,7 +511,8 @@ impl AgentSettings {
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(limits(config)),
-                ),
+                )
+                .children(self.render_card_container(agent, busy, theme, cx)),
             Err(err) => v_flex().child(div().text_xs().text_color(theme.danger).child(err.clone())),
         };
         h_flex()
@@ -468,6 +574,10 @@ impl AgentSettings {
                                 if this.confirm_delete.as_deref() == Some(delete.as_str()) {
                                     this.confirm_delete = None;
                                     let result = agents::change(cx, || agents::delete(&delete));
+                                    if result.is_ok() {
+                                        images::hub(cx)
+                                            .update(cx, |hub, cx| hub.remove_agent(&delete, cx));
+                                    }
                                     this.report(result, cx);
                                 } else {
                                     this.confirm_delete = Some(delete.clone());
@@ -575,8 +685,8 @@ impl AgentSettings {
             .tooltip("Harness")
             .on_select({
                 let weak = weak.clone();
-                move |kind, _, cx| {
-                    weak.update(cx, |this, cx| this.select_harness(kind, cx))
+                move |kind, window, cx| {
+                    weak.update(cx, |this, cx| this.select_harness(kind, window, cx))
                         .ok();
                 }
             });
@@ -732,6 +842,7 @@ impl AgentSettings {
                         .children(effort),
                 ),
             )
+            .child(self.render_isolation(form, theme, cx))
             .child(self.render_section(
                 Section::Tools,
                 "Wisp tools",

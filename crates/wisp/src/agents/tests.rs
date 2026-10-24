@@ -19,6 +19,7 @@ fn config(name: &str) -> AgentConfig {
         wisp_tools: None,
         mcp_servers: Some(BTreeSet::from(["github".to_string()])),
         skills: Some(BTreeSet::new()),
+        container: None,
     }
 }
 

@@ -174,6 +174,10 @@ pub struct Workspace {
     todos_expanded: HashSet<String>,
     /// Markdown viewers of open canvas tabs, by tab id.
     markdown_viewers: HashMap<String, Entity<crate::canvas::markdown_viewer::MarkdownViewer>>,
+    /// Editors of open Editor tabs, by tab id.
+    file_editors: HashMap<String, Entity<crate::canvas::file_editor::FileEditor>>,
+    /// Close requests from Markdown and Editor tabs, by tab id.
+    canvas_file_events: HashMap<String, Subscription>,
     diff_viewers: HashMap<String, Entity<crate::canvas::diff_viewer::DiffViewer>>,
     /// File explorers of open Files tabs, by tab id.
     file_explorers: HashMap<String, canvas_panel::ExplorerTab>,
@@ -422,6 +426,8 @@ impl Workspace {
             completion_scroll: ScrollHandle::new(),
             todos_expanded: HashSet::new(),
             markdown_viewers: HashMap::new(),
+            file_editors: HashMap::new(),
+            canvas_file_events: HashMap::new(),
             diff_viewers: HashMap::new(),
             file_explorers: HashMap::new(),
             terminals: HashMap::new(),
@@ -597,6 +603,14 @@ impl Workspace {
                     SessionEvent::WorktreeSetup(action) => {
                         this.setup_action(session, *action, window, cx)
                     }
+                    SessionEvent::ContainerReady => match this.spawn_context(session, cx) {
+                        Ok(ctx) => {
+                            this.mark_assistant_busy(session, true, cx);
+                            session.update(cx, |s, cx| s.continue_after_container(&ctx, cx));
+                            this.mark_assistant_busy(session, session.read(cx).is_busy(), cx);
+                        }
+                        Err(err) => window.push_notification(err, cx),
+                    },
                     SessionEvent::SendQueued => match this.spawn_context(session, cx) {
                         Ok(ctx) => {
                             this.mark_assistant_busy(session, true, cx);

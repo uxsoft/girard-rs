@@ -11,6 +11,7 @@ use std::{
     },
 };
 
+use crate::container::{ContainerExec, ExecGuard};
 use crate::{AgentProcess, Attachment, Event, PermissionDecision};
 use anyhow::{Context as _, Result, anyhow};
 use serde_json::{Value, json};
@@ -62,12 +63,29 @@ pub struct RpcClient {
     pending: Pending,
     next_id: AtomicU64,
     child: Arc<Mutex<Option<Child>>>,
+    /// Ends the process inside its container, when it runs in one.
+    guard: Mutex<Option<ExecGuard>>,
 }
 
 impl RpcClient {
     /// Spawns `cmd` (stdio is configured here) and starts the reader/writer
     /// tasks. Incoming notifications and requests arrive on the receiver.
-    pub fn spawn(mut cmd: Command) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<Incoming>)> {
+    pub fn spawn(cmd: Command) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<Incoming>)> {
+        Self::spawn_in(cmd, None)
+    }
+
+    /// [`Self::spawn`], inside `container` when there is one.
+    pub fn spawn_in(
+        cmd: Command,
+        container: Option<&ContainerExec>,
+    ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<Incoming>)> {
+        let (mut cmd, guard) = match container {
+            Some(container) => {
+                let (cmd, guard) = container.wrap(cmd, false);
+                (cmd, Some(guard))
+            }
+            None => (cmd, None),
+        };
         cmd.stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -193,6 +211,7 @@ impl RpcClient {
                 pending,
                 next_id: AtomicU64::new(1),
                 child,
+                guard: Mutex::new(guard),
             }),
             in_rx,
         ))
@@ -269,6 +288,10 @@ impl RpcClient {
         {
             let _ = child.start_kill();
         }
+        self.guard
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
     }
 }
 

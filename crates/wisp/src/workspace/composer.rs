@@ -158,7 +158,9 @@ impl Workspace {
                 _ => format!("Pick a model {} can use.", r.setup.harness.label()),
             });
         }
-        // The agent preset limiting the session's tools, MCP servers and skills.
+        // The agent preset limiting the session's tools, MCP servers and
+        // skills, and isolating it in a container.
+        let mut container = None;
         let agent = match r
             .setup
             .agent
@@ -166,11 +168,24 @@ impl Workspace {
             .filter(|_| r.assistant_id.is_none())
         {
             Some(id) => {
-                let config = crate::agents::try_hub(cx)
-                    .and_then(|hub| hub.read(cx).config(id).cloned())
+                let preset = crate::agents::try_hub(cx)
+                    .and_then(|hub| hub.read(cx).get(id).cloned())
                     .ok_or_else(|| crate::agents::missing(id))?;
+                let config = preset
+                    .config
+                    .clone()
+                    .map_err(|_| crate::agents::missing(id))?;
                 if config.harness != r.setup.harness {
                     return Err(crate::agents::harness_mismatch(&config, r.setup.harness));
+                }
+                if let Some(settings) = &config.container {
+                    container = Some(crate::agents::container_spec(
+                        &preset,
+                        settings,
+                        r.setup.harness,
+                        &r.id,
+                        &r.cwd,
+                    )?);
                 }
                 Some(config)
             }
@@ -183,7 +198,19 @@ impl Workspace {
             r.setup.harness,
             &r.setup.provider,
             r.setup.model.as_deref(),
+            container.is_some(),
         )?;
+        // A container can't read the Keychain, where macOS keeps Claude
+        // Code's sign-in.
+        if cfg!(target_os = "macos")
+            && container.is_some()
+            && r.setup.harness == agent_core::HarnessKind::ClaudeCode
+            && matches!(ctx.binding, agent_core::Binding::Native)
+            && let Some(token) = providers::subscription_access_token()
+        {
+            ctx.env.push(("CLAUDE_CODE_OAUTH_TOKEN".into(), token));
+        }
+        ctx.container = container;
         if let Some(id) = &r.assistant_id {
             let assistant = self
                 .assistants

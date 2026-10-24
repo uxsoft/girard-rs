@@ -16,6 +16,7 @@ use crate::canvas::{
         view::{BrowserView, BrowserViewEvent, Open},
     },
     diff_viewer::DiffViewer,
+    file_editor::{FileEditor, FileEditorEvent},
     file_explorer::{FileExplorer, FileExplorerEvent},
     markdown_viewer::MarkdownViewer,
     terminal::view::{TerminalEvent, TerminalView},
@@ -241,12 +242,64 @@ impl Workspace {
         let Some(cwd) = self.canvas_cwd(cx).or_else(dirs::home_dir) else {
             return;
         };
+        // A session whose agent runs in a container gets its shell there.
+        let owner = self
+            .active
+            .as_ref()
+            .filter(|_| self.canvas_board().is_none())
+            .filter(|session| self.session_container(session, cx).is_some())
+            .map(|session| session.read(cx).record.id.clone());
         let mut id = None;
-        self.update_canvas_tabs(cx, |tabs| id = Some(tabs.add_terminal(cwd.clone())));
+        self.update_canvas_tabs(cx, |tabs| {
+            let tab = tabs.add_terminal(cwd.clone());
+            if let Some(t) = tabs.tabs.iter_mut().find(|t| t.id == tab) {
+                t.owner = owner;
+            }
+            id = Some(tab);
+        });
         if let Some(id) = id {
             let view = self.terminal_view(&id, Some(&cwd), cx);
             window.focus(&view.focus_handle(cx), cx);
         }
+    }
+
+    /// Whether tab `id` holds unsaved edits.
+    fn canvas_tab_dirty(&self, id: &str, cx: &App) -> bool {
+        self.file_editors
+            .get(id)
+            .is_some_and(|editor| editor.read(cx).is_dirty(cx))
+            || self
+                .markdown_viewers
+                .get(id)
+                .is_some_and(|viewer| viewer.read(cx).is_dirty(cx))
+    }
+
+    /// Closes tab `id`, after asking about unsaved edits when it has some.
+    fn request_close_canvas_tab(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(editor) = self.file_editors.get(id).cloned() {
+            self.update_canvas_tabs(cx, |tabs| tabs.select(id));
+            editor.update(cx, |editor, cx| editor.request_close(cx));
+        } else if let Some(viewer) = self.markdown_viewers.get(id).cloned() {
+            self.update_canvas_tabs(cx, |tabs| tabs.select(id));
+            viewer.update(cx, |viewer, cx| viewer.request_close(cx));
+        } else {
+            self.close_canvas_tab(id, cx);
+        }
+    }
+
+    /// Closes tab `id` when its view says it may close.
+    fn watch_close_requests<V: EventEmitter<FileEditorEvent>>(
+        &mut self,
+        id: &str,
+        view: &Entity<V>,
+        cx: &mut Context<Self>,
+    ) {
+        let tab = id.to_string();
+        let events = cx.subscribe(view, move |this, _, event: &FileEditorEvent, cx| {
+            let FileEditorEvent::Close = event;
+            this.close_canvas_tab(&tab, cx);
+        });
+        self.canvas_file_events.insert(id.to_string(), events);
     }
 
     /// Closes tab `id` in whichever scope has it, shown or not.
@@ -286,7 +339,29 @@ impl Workspace {
             .map(Path::to_path_buf)
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("/"));
-        let view = cx.new(|cx| TerminalView::new(&cwd, cx));
+        let owner = self
+            .settings
+            .canvas_tabs
+            .values()
+            .flat_map(|tabs| &tabs.tabs)
+            .find(|tab| tab.id == id)
+            .and_then(|tab| tab.owner.clone());
+        let container = owner
+            .and_then(|owner| {
+                self.sessions
+                    .iter()
+                    .find(|s| s.read(cx).record.id == owner)
+                    .cloned()
+            })
+            .and_then(|session| self.session_container(&session, cx));
+        let view = match container {
+            Some(spec) => {
+                let agent = spec.agent_name.clone();
+                let prepare = crate::containers::sessions::prepare(spec, cx);
+                cx.new(|cx| TerminalView::in_container(&cwd, &agent, prepare, cx))
+            }
+            None => cx.new(|cx| TerminalView::new(&cwd, cx)),
+        };
         let tab = id.to_string();
         let events = cx.subscribe(
             &view,
@@ -303,6 +378,24 @@ impl Workspace {
             },
         );
         view
+    }
+
+    /// The container `session` runs in, when its agent has one.
+    fn session_container(
+        &self,
+        session: &Entity<Session>,
+        cx: &App,
+    ) -> Option<crate::containers::ContainerSpec> {
+        let r = &session.read(cx).record;
+        if r.assistant_id.is_some() {
+            return None;
+        }
+        let agent = crate::agents::try_hub(cx)?
+            .read(cx)
+            .get(r.setup.agent.as_deref()?)?
+            .clone();
+        let settings = agent.config.as_ref().ok()?.container.clone()?;
+        crate::agents::container_spec(&agent, &settings, r.setup.harness, &r.id, &r.cwd).ok()
     }
 
     /// The explorer of Files tab `id`, showing `dir`.
@@ -324,7 +417,7 @@ impl Workspace {
                 FileExplorerEvent::Open(path) => {
                     let path = path.clone();
                     this.update_canvas_tabs(cx, |tabs| {
-                        tabs.open_file(CanvasTool::Markdown, path);
+                        tabs.open_file(canvas::tool_for_file(&path), path);
                     });
                 }
                 FileExplorerEvent::Attach(path) => {
@@ -369,7 +462,7 @@ impl Workspace {
             .canvas_tabs
             .values_mut()
             .flat_map(|tabs| tabs.tabs.iter_mut())
-            .filter(|tab| tab.tool == CanvasTool::Markdown)
+            .filter(|tab| matches!(tab.tool, CanvasTool::Markdown | CanvasTool::Editor))
         {
             let Some(rest) = tab.path.as_deref().and_then(|p| p.strip_prefix(from).ok()) else {
                 continue;
@@ -384,8 +477,12 @@ impl Workspace {
         if moved.is_empty() {
             return;
         }
-        // Their viewers reload from the new path.
-        self.markdown_viewers.retain(|id, _| !moved.contains(id));
+        // Their viewers reload from the new path; unsaved edits stay with
+        // an editor until it is closed.
+        self.markdown_viewers
+            .retain(|id, viewer| !moved.contains(id) || viewer.read(cx).is_dirty(cx));
+        self.file_editors
+            .retain(|id, editor| !moved.contains(id) || editor.read(cx).is_dirty(cx));
         self.save_settings();
         cx.notify();
     }
@@ -556,7 +653,7 @@ impl Workspace {
             .canvas_tabs
             .entry(scope.clone())
             .or_default()
-            .open_file(CanvasTool::Markdown, path);
+            .open_file(canvas::tool_for_file(&path), path);
         let visible = self.canvas_scope(cx).as_deref() == Some(scope.as_str());
         if visible {
             self.settings.canvas_open = true;
@@ -603,6 +700,8 @@ impl Workspace {
                 .any(|t| t.tabs.iter().any(|tab| &tab.id == id))
         };
         self.markdown_viewers.retain(|id, _| open(id));
+        self.file_editors.retain(|id, _| open(id));
+        self.canvas_file_events.retain(|id, _| open(id));
         self.diff_viewers.retain(|id, _| open(id));
         self.file_explorers.retain(|id, _| open(id));
         self.terminals.retain(|id, _| open(id));
@@ -637,12 +736,28 @@ impl Workspace {
     ) -> AnyElement {
         match (&tab.tool, &tab.path) {
             (CanvasTool::Markdown, Some(path)) => {
-                let viewer = self
-                    .markdown_viewers
-                    .entry(tab.id.clone())
-                    .or_insert_with(|| cx.new(|cx| MarkdownViewer::new(path.clone(), cx)))
-                    .clone();
+                let viewer = match self.markdown_viewers.get(&tab.id) {
+                    Some(viewer) => viewer.clone(),
+                    None => {
+                        let viewer = cx.new(|cx| MarkdownViewer::new(path.clone(), cx));
+                        self.watch_close_requests(&tab.id, &viewer, cx);
+                        self.markdown_viewers.insert(tab.id.clone(), viewer.clone());
+                        viewer
+                    }
+                };
                 viewer.cached(tool_style()).into_any_element()
+            }
+            (CanvasTool::Editor, Some(path)) => {
+                let editor = match self.file_editors.get(&tab.id) {
+                    Some(editor) => editor.clone(),
+                    None => {
+                        let editor = cx.new(|cx| FileEditor::new(path.clone(), window, cx));
+                        self.watch_close_requests(&tab.id, &editor, cx);
+                        self.file_editors.insert(tab.id.clone(), editor.clone());
+                        editor
+                    }
+                };
+                editor.cached(tool_style()).into_any_element()
             }
             // Diff tabs saved before they had a checkout show the current one.
             (CanvasTool::Diff, path) => match path.clone().or_else(|| self.canvas_cwd(cx)) {
@@ -775,12 +890,44 @@ impl Workspace {
                         .and_then(|t| t.view.read(cx).title(cx).map(SharedString::from)),
                     _ => None,
                 };
-                let label = h_flex().gap_1p5().child(tab.tool.icon().small()).child(
-                    div()
-                        .max_w(px(160.))
-                        .truncate()
-                        .child(title.unwrap_or_else(|| tab.label())),
-                );
+                let dirty = self.canvas_tab_dirty(&tab.id, cx);
+                let contained = tab.tool == CanvasTool::Terminal && tab.owner.is_some();
+                let label = h_flex()
+                    .gap_1p5()
+                    .child(tab.tool.icon().small())
+                    .child(
+                        div()
+                            .max_w(px(160.))
+                            .truncate()
+                            .child(title.unwrap_or_else(|| tab.label())),
+                    )
+                    .when(contained, |label| {
+                        label.child(
+                            div()
+                                .id(SharedString::from(format!("canvas-tab-container-{id}")))
+                                .text_color(theme.muted_foreground)
+                                .child(Icon::new(Lucide::Container).xsmall())
+                                .tooltip(|window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(
+                                        "Runs in the agent's container",
+                                    )
+                                    .build(window, cx)
+                                }),
+                        )
+                    })
+                    .when(dirty, |label| {
+                        label.child(
+                            div()
+                                .id(SharedString::from(format!("canvas-tab-unsaved-{id}")))
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(theme.foreground)
+                                .tooltip(|window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new("Unsaved changes")
+                                        .build(window, cx)
+                                }),
+                        )
+                    });
                 let tip = tab
                     .path
                     .as_ref()
@@ -809,7 +956,7 @@ impl Workspace {
                             .tooltip("Close tab")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.update_canvas_tabs(cx, |tabs| tabs.close(&id));
+                                this.request_close_canvas_tab(&id, cx);
                             })),
                     )
             }))

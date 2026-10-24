@@ -38,9 +38,21 @@ impl Workspace {
         };
         match destination {
             Stage::Planning => {
+                // An agent's container has its own CLI.
+                let containerized = ticket
+                    .setup
+                    .agent
+                    .as_deref()
+                    .and_then(|id| {
+                        crate::agents::try_hub(cx)?
+                            .read(cx)
+                            .config(id)
+                            .map(|c| c.container.is_some())
+                    })
+                    .unwrap_or(false);
                 if !self.hub.read(cx).harness_usable(ticket.setup.harness)
                     || ticket.setup.model.is_none()
-                    || harnesses::binary(ticket.setup.harness).is_none()
+                    || (!containerized && harnesses::binary(ticket.setup.harness).is_none())
                 {
                     window.push_notification("Choose an installed harness and a connected provider/model before planning.",cx);
                     return;
@@ -49,6 +61,7 @@ impl Workspace {
                     ticket.setup.harness,
                     &ticket.setup.provider,
                     ticket.setup.model.as_deref(),
+                    containerized,
                 ) {
                     window.push_notification(error, cx);
                     return;

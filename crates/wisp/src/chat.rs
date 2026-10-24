@@ -377,6 +377,29 @@ pub fn render_item(
     };
 
     match item {
+        ChatItem::ContainerPrep {
+            status,
+            agent,
+            phase,
+            output,
+            error,
+            started_at,
+            finished_at,
+        } => container_prep::render(
+            session,
+            ix,
+            container_prep::PrepRow {
+                status,
+                agent,
+                phase,
+                output,
+                error,
+                started_at,
+                finished_at,
+            },
+            expanded,
+            cx,
+        ),
         ChatItem::WorktreeSetup {
             status,
             command,
@@ -1038,6 +1061,7 @@ mod merge_preview;
 
 mod gallery;
 pub use gallery::open_image;
+mod container_prep;
 mod plan;
 mod ticket_summary;
 mod tool;

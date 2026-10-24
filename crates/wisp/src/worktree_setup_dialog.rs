@@ -13,6 +13,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::{
+    code_editor::{self, CodeEditor, CodeEditorEvent},
     kanban::hooks::{self, Hook},
     movable_dialog::MovableDialogExt as _,
     store::WorktreeConfig,
@@ -26,8 +27,8 @@ pub struct WorktreeSetupDialog {
     /// The settings the form opened with, to tell whether the user changed any.
     opened: WorktreeConfig,
     copy: Entity<TextareaState>,
-    setup: Entity<TextareaState>,
-    teardown: Entity<TextareaState>,
+    setup: Entity<CodeEditor>,
+    teardown: Entity<CodeEditor>,
     repo_scripts: bool,
     /// Which of the repository's scripts the main checkout has.
     repo_files: Vec<String>,
@@ -52,9 +53,24 @@ impl WorktreeSetupDialog {
                     .placeholder(placeholder)
             })
         };
+        let script = |value: String,
+                      placeholder: &'static str,
+                      window: &mut Window,
+                      cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                CodeEditor::new(
+                    value,
+                    code_editor::Options::language("bash")
+                        .lines(6)
+                        .placeholder(placeholder),
+                    window,
+                    cx,
+                )
+            })
+        };
         let copy = textarea(config.copy.join("\n"), ".env*", window, cx);
-        let setup = textarea(config.setup.clone(), "npm install", window, cx);
-        let teardown = textarea(config.teardown.clone(), "docker compose down", window, cx);
+        let setup = script(config.setup.clone(), "npm install", window, cx);
+        let teardown = script(config.teardown.clone(), "docker compose down", window, cx);
         fn redraw(
             _: &mut WorktreeSetupDialog,
             _: &Entity<TextareaState>,
@@ -66,10 +82,22 @@ impl WorktreeSetupDialog {
                 cx.notify();
             }
         }
+        fn script_event(
+            this: &mut WorktreeSetupDialog,
+            _: &Entity<CodeEditor>,
+            event: &CodeEditorEvent,
+            window: &mut Window,
+            cx: &mut Context<WorktreeSetupDialog>,
+        ) {
+            match event {
+                CodeEditorEvent::Changed => cx.notify(),
+                CodeEditorEvent::Save => this.submit(window, cx),
+            }
+        }
         let subscriptions = vec![
             cx.subscribe_in(&copy, window, redraw),
-            cx.subscribe_in(&setup, window, redraw),
-            cx.subscribe_in(&teardown, window, redraw),
+            cx.subscribe_in(&setup, window, script_event),
+            cx.subscribe_in(&teardown, window, script_event),
         ];
         let repo_files = [Hook::Setup, Hook::Teardown]
             .into_iter()
@@ -93,8 +121,8 @@ impl WorktreeSetupDialog {
     }
 
     fn config(&self, cx: &App) -> WorktreeConfig {
-        let script = |input: &Entity<TextareaState>| {
-            let text = input.read(cx).value().trim_end().to_string();
+        let script = |input: &Entity<CodeEditor>| {
+            let text = input.read(cx).text(cx).trim_end().to_string();
             if text.trim().is_empty() {
                 String::new()
             } else {
@@ -232,7 +260,7 @@ ignored files and folders, e.g. .env* or /config/local.json."
                 v_flex()
                     .gap_1()
                     .child(field_label("Setup script"))
-                    .child(Textarea::new(&self.setup).w_full())
+                    .child(self.setup.clone())
                     .child(hint(
                         "Runs after the copies, e.g. cp \"$WISP_MAIN_PATH/.env\" . && npm install. \
 If it fails, retry it or start the agent anyway."
@@ -243,7 +271,7 @@ If it fails, retry it or start the agent anyway."
                 v_flex()
                     .gap_1()
                     .child(field_label("Teardown script"))
-                    .child(Textarea::new(&self.teardown).w_full())
+                    .child(self.teardown.clone())
                     .child(hint(
                         "Runs before Wisp removes the worktree, when the ticket is done or \
 deleted. If it fails, the worktree stays until you retry or remove it anyway."
