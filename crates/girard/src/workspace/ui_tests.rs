@@ -3578,6 +3578,7 @@ fn container_card_preview() {
 #[test]
 #[ignore = "requires Vulkan; writes isolated screenshots under target/marketplace-ui-test"]
 fn marketplace_ui_preview() {
+    use crate::marketplace_settings::Filter;
     use crate::{marketplace, settings_dialog::SettingsDialog, store};
     let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/marketplace-ui-test");
     std::fs::create_dir_all(&output).unwrap();
@@ -3664,10 +3665,15 @@ fn marketplace_ui_preview() {
         let workspace = workspace.unwrap();
         cx.run_until_parked();
         let shown = entries.clone();
+        let dialog = cx
+            .update_window(handle.into(), |_, window, cx| {
+                workspace.update(cx, |w, cx| {
+                    cx.new(|cx| SettingsDialog::new(w.hub.clone(), w.mcp.clone(), window, cx))
+                })
+            })
+            .unwrap();
         cx.update_window(handle.into(), |_, window, cx| {
-            let dialog = workspace.update(cx, |w, cx| {
-                cx.new(|cx| SettingsDialog::new(w.hub.clone(), w.mcp.clone(), window, cx))
-            });
+            let dialog = dialog.clone();
             dialog.update(cx, |s, cx| {
                 s.preview_marketplace(shown, Some("brave-search"), window, cx)
             });
@@ -3688,6 +3694,20 @@ fn marketplace_ui_preview() {
             .unwrap()
             .save(output.join(format!("marketplace-{appearance}.png")))
             .unwrap();
+        // The filters keep what they say, alphabetically as the marketplace
+        // lists them.
+        cx.update(|cx| {
+            let market = dialog.read(cx).marketplace();
+            for (filter, ids) in [
+                (Filter::Ready, vec!["playwright"]),
+                (Filter::Local, vec!["brave-search", "playwright", "sqlite"]),
+                (Filter::Remote, vec!["linear"]),
+                (Filter::Added, vec![]),
+            ] {
+                market.update(cx, |m, cx| m.set_filter(filter, cx));
+                assert_eq!(market.read(cx).shown(cx), ids, "{filter:?}");
+            }
+        });
     }
 }
 

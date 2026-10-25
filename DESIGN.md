@@ -249,6 +249,11 @@ tint, is too faint to tell on from off.
     border in `warning` or `danger` and a notice saying what to do. A running card lists its
     tools as mono chips (six, then "+n more" with the rest in a tooltip). "Add server" opens
     the form at the top, which picks the transport from two described cards.
+  - Marketplace is one bordered list under the search, with rounded filter chips and their counts
+    (All, Ready in a click, Local, Remote, Added; the chosen one is `foreground` on
+    `background`). A row has the icon, the name with what adding it takes, one line of
+    description (all of it, and the command, in the tooltip), a documentation link and a gray
+    Add. The form opens under its row, and its "Add server" is the orange one.
 - **Popovers and menus.** `popover.background`, a 1px border, 11px corners and one soft shadow.
 - **Notices.** Tinted with the status color (8% fill, 50% border), with 7px corners.
 

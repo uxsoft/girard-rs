@@ -150,6 +150,11 @@ impl SettingsDialog {
     }
 
     #[cfg(test)]
+    pub(crate) fn marketplace(&self) -> Entity<crate::marketplace_settings::MarketplaceSettings> {
+        self.marketplace.clone()
+    }
+
+    #[cfg(test)]
     pub(crate) fn tools_open_contains(&self, ix: usize) -> bool {
         self.tools_open.contains(&ix)
     }
