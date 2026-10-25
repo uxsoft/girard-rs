@@ -3,12 +3,13 @@
 use super::*;
 use std::time::{Duration, Instant};
 
-/// How often a merging ticket asks GitHub about its pull request's checks.
+/// How often a merging ticket asks GitHub about its pull request's required
+/// checks.
 const CHECKS_POLL: Duration = Duration::from_secs(20);
 /// How long a merge waits for checks before it asks for Retry merge.
 const CHECKS_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
 
-/// The merging tickets waiting for their pull request's checks.
+/// The merging tickets waiting for their pull request's required checks.
 #[derive(Default)]
 pub(in crate::workspace) struct ChecksWait {
     /// When each started waiting.
@@ -107,9 +108,11 @@ impl Workspace {
             if let Some(t) = self.ticket_mut(&id) {
                 t.error = Some(match number {
                     Some(n) => {
-                        format!("Checks still running on PR #{n}; Retry merge to keep waiting")
+                        format!(
+                            "Required checks still running on PR #{n}; Retry merge to keep waiting"
+                        )
                     }
-                    None => "Checks still running; Retry merge to keep waiting".into(),
+                    None => "Required checks still running; Retry merge to keep waiting".into(),
                 });
                 if let Err(error) = t.save() {
                     tracing::warn!("Cannot save ticket {id}: {error:#}");

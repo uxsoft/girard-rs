@@ -455,7 +455,7 @@ impl Workspace {
             } else if kanban::waiting_for_checks(ticket)
                 && (working || self.workflow.checks.waiting(&ticket.id))
             {
-                "Waiting for the pull request's checks"
+                "Waiting for the pull request's required checks"
             } else {
                 ""
             };
@@ -718,7 +718,7 @@ pub(super) struct WorkflowState {
     pub(super) background_tickets: std::collections::HashSet<String>,
     pub(super) ticket_operations: std::collections::HashSet<String>,
     pub(super) merge_assisting: std::collections::HashSet<String>,
-    /// Merging tickets waiting for their pull request's checks.
+    /// Merging tickets waiting for their pull request's required checks.
     pub(super) checks: pull_requests::ChecksWait,
     pub(super) issue_sync: issue_sync::IssueSync,
     /// The remote default branch by project, once looked up; `None` while
