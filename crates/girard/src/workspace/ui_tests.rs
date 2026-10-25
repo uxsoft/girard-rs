@@ -3426,6 +3426,10 @@ added 3 packages in 6s\n";
                 cx,
             );
             window.render_frame(cx);
+            // The mounts are one line until they're opened.
+            assert!(window.try_find("sandbox-mount-gitconfig").is_none());
+            window.click("sandbox-fold-mounts", cx);
+            window.render_frame(cx);
             // A mount switched off shows what the agent loses.
             window.click("sandbox-mount-gitconfig", cx);
             window.render_frame(cx);

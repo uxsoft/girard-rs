@@ -270,6 +270,11 @@ tint, is too faint to tell on from off.
     name, Runs on, Isolation (with the sandbox image's status), then "What it may use": one
     line per allow-list (Girard tools, MCP servers, skills: what it allows and Change…) that
     opens to its checklist one at a time. Revert and Save follow Skills.
+  - Sandboxes are cards (name, image status with its build controls, who uses it, Edit and
+    `⋯` with an inline-confirmed delete) under "Add sandbox". The form keeps its long parts
+    folded to a line each (What it can see, Network, Dockerfile by its FROM line), opened by
+    Change…/Details/Edit…; the Image line shows the build with Cancel and its log. A new
+    sandbox's form opens at the top with the Dockerfile open.
 - **Popovers and menus.** `popover.background`, a 1px border, 11px corners and one soft shadow.
 - **Notices.** Tinted with the status color (8% fill, 50% border), with 7px corners.
 

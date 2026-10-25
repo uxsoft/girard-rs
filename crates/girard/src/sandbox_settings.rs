@@ -1,8 +1,9 @@
 //! The "Sandboxes" settings tab: the container images agents can run their
 //! sessions in, each a Dockerfile and a runtime, with a form to add or edit
-//! one and its image build's status, log and controls.
+//! one (its long parts folded to a line each) and its image build's status,
+//! log and controls.
 
-use std::path::PathBuf;
+use std::{collections::HashSet, path::PathBuf};
 
 use gpui_kit::component::{
     ActiveTheme as _, IconName, Side, Sizable as _, Theme,
@@ -27,6 +28,14 @@ use crate::{
     sandboxes::{self, Sandbox, SandboxConfig, SandboxHub},
 };
 
+/// A part of the form shown as one line until it's opened.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Fold {
+    Mounts,
+    Network,
+    Dockerfile,
+}
+
 /// Adding or editing a sandbox.
 struct SandboxForm {
     /// The sandbox being edited; `None` when adding one.
@@ -37,6 +46,8 @@ struct SandboxForm {
     dockerfile: Entity<CodeEditor>,
     /// The image build's log is open.
     show_log: bool,
+    /// The folded parts that are open.
+    open: HashSet<Fold>,
     error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
@@ -121,6 +132,12 @@ impl SandboxSettings {
                 CodeEditorEvent::Save => this.save(cx),
             }),
         ];
+        // A new sandbox starts from its Dockerfile.
+        let open = if existing.is_none() {
+            HashSet::from([Fold::Dockerfile])
+        } else {
+            HashSet::new()
+        };
         self.form = Some(SandboxForm {
             editing: existing.map(|s| s.id),
             name,
@@ -128,6 +145,7 @@ impl SandboxSettings {
             mounts: config.map(|c| c.mounts).unwrap_or_default(),
             dockerfile,
             show_log: false,
+            open,
             error: None,
             _subscriptions: subscriptions,
         });
@@ -229,84 +247,187 @@ impl SandboxSettings {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(config.mounts.summary()),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
                         .child(used_by),
                 ),
             Err(err) => v_flex().child(div().text_xs().text_color(theme.danger).child(err.clone())),
         };
-        h_flex()
-            .gap_3()
+        let this = cx.entity().downgrade();
+        v_flex()
+            .gap_2()
             .p_3()
-            .rounded(theme.radius)
+            .rounded(theme.radius_lg)
             .border_1()
             .border_color(theme.border)
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_0p5()
-                    .child(
-                        div()
-                            .font_semibold()
-                            .text_sm()
-                            .child(sandbox.name().to_string()),
-                    )
-                    .child(details),
-            )
-            .child(
                 h_flex()
-                    .gap_1()
-                    .flex_shrink_0()
-                    .when(sandbox.config.is_ok(), |d| {
-                        d.child(
-                            crate::design::compact_button(btn("edit"))
-                                .label("Edit")
-                                .xsmall()
-                                .ghost()
-                                .disabled(busy)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_form(Some(edit.clone()), window, cx)
-                                })),
-                        )
-                    })
+                    .gap_3()
                     .child(
-                        crate::design::compact_button(btn("remove"))
-                            .map(|b| {
-                                if confirming {
-                                    b.label("Confirm delete").danger()
-                                } else {
-                                    b.icon(IconName::Delete).ghost().tooltip("Delete sandbox")
-                                }
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .font_semibold()
+                                    .text_sm()
+                                    .child(sandbox.name().to_string()),
+                            )
+                            .child(details),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .when(sandbox.config.is_ok(), |d| {
+                                d.child(
+                                    crate::design::compact_button(btn("edit"))
+                                        .label("Edit")
+                                        .xsmall()
+                                        .ghost()
+                                        .disabled(busy)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.open_form(Some(edit.clone()), window, cx)
+                                        })),
+                                )
                             })
-                            .xsmall()
-                            .disabled(busy)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.confirm_delete.as_deref() == Some(delete.as_str()) {
-                                    this.delete(&delete, cx);
-                                } else {
-                                    this.confirm_delete = Some(delete.clone());
-                                    cx.notify();
-                                }
-                            })),
+                            .child(
+                                crate::design::compact_button(btn("menu"))
+                                    .icon(IconName::Ellipsis)
+                                    .xsmall()
+                                    .ghost()
+                                    .disabled(busy)
+                                    .dropdown_menu(move |menu, _, _| {
+                                        let (this, delete) = (this.clone(), delete.clone());
+                                        menu.item(
+                                            PopupMenuItem::new("Delete sandbox…")
+                                                .icon(gpui_kit::component::Icon::new(
+                                                    gpui_kit::assets::IconName::Trash,
+                                                ))
+                                                .on_click(move |_, _, cx| {
+                                                    let delete = delete.clone();
+                                                    this.update(cx, |this, cx| {
+                                                        this.confirm_delete = Some(delete);
+                                                        cx.notify();
+                                                    })
+                                                    .ok();
+                                                }),
+                                        )
+                                    }),
+                            ),
                     ),
             )
+            .when(confirming, |d| {
+                let delete = id.clone();
+                // Agents still in it would have nowhere to run.
+                let (text, deletable) = if users.is_empty() {
+                    ("Delete this sandbox and its image?".to_string(), true)
+                } else {
+                    (
+                        format!(
+                            "Used by {}. Pick another sandbox for them first.",
+                            users.join(", ")
+                        ),
+                        false,
+                    )
+                };
+                d.child(
+                    h_flex()
+                        .gap_2()
+                        .px_2()
+                        .py_1p5()
+                        .rounded(theme.radius)
+                        .bg(theme.danger.opacity(0.08))
+                        .border_1()
+                        .border_color(theme.danger.opacity(0.5))
+                        .text_sm()
+                        .child(div().flex_1().min_w_0().child(text))
+                        .child(
+                            crate::design::compact_button(btn("keep"))
+                                .label(if deletable { "Keep" } else { "OK" })
+                                .xsmall()
+                                .secondary()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.confirm_delete = None;
+                                    cx.notify();
+                                })),
+                        )
+                        .when(deletable, |d| {
+                            d.child(
+                                crate::design::compact_button(btn("remove"))
+                                    .label("Delete")
+                                    .xsmall()
+                                    .danger()
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| this.delete(&delete, cx)),
+                                    ),
+                            )
+                        }),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// A folded part of the form: its title, a one-line summary and a
+    /// button that opens it; open, `body` shows below.
+    #[allow(clippy::too_many_arguments)]
+    fn render_fold(
+        &self,
+        fold: Fold,
+        title: &'static str,
+        summary: String,
+        action: &'static str,
+        body: Option<AnyElement>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = body.is_some();
+        v_flex()
+            .gap_2()
+            .py_2()
+            .border_t_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(
+                        div()
+                            .w(crate::design::layout_px(110.))
+                            .flex_shrink_0()
+                            .text_sm()
+                            .font_medium()
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(summary),
+                    )
+                    .child(
+                        crate::design::compact_button(SharedString::from(format!(
+                            "sandbox-fold-{}",
+                            format!("{fold:?}").to_lowercase()
+                        )))
+                        .label(if open { "Done" } else { action })
+                        .xsmall()
+                        .ghost()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.update_form(cx, |form| {
+                                if !form.open.remove(&fold) {
+                                    form.open.insert(fold);
+                                }
+                            })
+                        })),
+                    ),
+            )
+            .children(body)
             .into_any_element()
     }
 
     fn render_form(&self, form: &SandboxForm, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let label = |text: &'static str| {
-            div()
-                .w(crate::design::layout_px(88.))
-                .flex_shrink_0()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(text)
-        };
         let note = |text: &'static str| {
             div()
                 .text_xs()
@@ -351,12 +472,87 @@ impl SandboxSettings {
                 }
                 menu
             });
+        let from = form
+            .dockerfile
+            .read(cx)
+            .text(cx)
+            .lines()
+            .map(str::trim)
+            .find(|line| line.to_uppercase().starts_with("FROM "))
+            .unwrap_or("No FROM line yet")
+            .to_string();
+        let mounts = form.open.contains(&Fold::Mounts).then(|| {
+            div()
+                .pl(crate::design::layout_px(110.) + px(12.))
+                .child(self.render_mounts(form, theme, cx))
+                .into_any_element()
+        });
+        let network = form.open.contains(&Fold::Network).then(|| {
+            note(
+                "Containers use the host network: they reach the internet and every service \
+                 on this computer, including Girard's tools and model proxy.",
+            )
+            .pl(crate::design::layout_px(110.) + px(12.))
+            .into_any_element()
+        });
+        let dockerfile = form.open.contains(&Fold::Dockerfile).then(|| {
+            v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().child(note(
+                            "The image must install the CLIs of the agents that use it (claude, \
+                             codex or copilot). Each session runs a container of its own from it.",
+                        )))
+                        .child(
+                            crate::design::compact_button("sandbox-dockerfile-reset")
+                                .label("Reset to template")
+                                .xsmall()
+                                .ghost()
+                                .tooltip("Replace it with Girard's Dockerfile, which installs every harness's CLI")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.reset_dockerfile(window, cx)
+                                })),
+                        ),
+                )
+                .child(form.dockerfile.clone())
+                .into_any_element()
+        });
+        let mounts_fold = self.render_fold(
+            Fold::Mounts,
+            "What it can see",
+            form.mounts.summary(),
+            "Change…",
+            mounts,
+            theme,
+            cx,
+        );
+        let network_fold = self.render_fold(
+            Fold::Network,
+            "Network",
+            "Host network".into(),
+            "Details",
+            network,
+            theme,
+            cx,
+        );
+        let dockerfile_fold = self.render_fold(
+            Fold::Dockerfile,
+            "Dockerfile",
+            from,
+            "Edit…",
+            dockerfile,
+            theme,
+            cx,
+        );
         v_flex()
-            .gap_3()
-            .p_3()
-            .rounded(theme.radius)
+            .gap_2()
+            .p_4()
+            .rounded(theme.radius_lg)
             .border_1()
-            .border_color(theme.ring)
+            .border_color(theme.border)
+            .bg(theme.sidebar)
             .child(
                 div()
                     .font_semibold()
@@ -369,63 +565,38 @@ impl SandboxSettings {
             )
             .child(
                 h_flex()
-                    .gap_1()
-                    .child(label("Name"))
-                    .child(Input::new(&form.name).small().h(px(crate::design::CONTROL))),
-            )
-            .child(
-                h_flex()
-                    .gap_1()
-                    .child(label("Runtime"))
+                    .gap_2()
+                    .pb_1()
+                    .child(div().flex_1().child(Input::new(&form.name).small()))
                     .child(runtime_button),
             )
+            .child(mounts_fold)
+            .child(network_fold)
+            .child(dockerfile_fold)
             .child(
                 h_flex()
+                    .gap_3()
                     .items_start()
-                    .gap_1()
-                    .child(label("Mounts"))
-                    .child(self.render_mounts(form, theme, cx)),
-            )
-            .child(
-                h_flex()
-                    .items_start()
-                    .gap_1()
-                    .child(label("Network"))
-                    .child(div().flex_1().min_w_0().text_sm().child(
-                        "Host network: reaches the internet and every service on this \
-                         computer, including Girard's tools and model proxy.",
-                    )),
-            )
-            .child(
-                v_flex()
-                    .gap_1()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(theme.border)
                     .child(
-                        h_flex().justify_between().child(label("Dockerfile")).child(
-                            crate::design::compact_button("sandbox-dockerfile-reset")
-                                .label("Reset to template")
-                                .xsmall()
-                                .ghost()
-                                .tooltip("Replace it with Girard's Dockerfile, which installs every harness's CLI")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.reset_dockerfile(window, cx)
-                                })),
-                        ),
+                        div()
+                            .w(crate::design::layout_px(110.))
+                            .flex_shrink_0()
+                            .text_sm()
+                            .font_medium()
+                            .child("Image"),
                     )
-                    .child(note(
-                        "The image must install the CLIs of the agents that use it (claude, \
-                         codex or copilot). Each session runs a container of its own from it, \
-                         with the mounts and network above.",
-                    ))
-                    .child(form.dockerfile.clone()),
+                    .child(div().flex_1().min_w_0().child(match &form.editing {
+                        Some(id) => self.render_build(id, form, theme, cx),
+                        None => note(
+                            "Adding the sandbox builds its image, so its agents' first sessions \
+                             start right away.",
+                        )
+                        .into_any_element(),
+                    })),
             )
-            .child(match &form.editing {
-                Some(id) => self.render_build(id, form, theme, cx),
-                None => note(
-                    "Adding the sandbox builds its image, so its agents' first sessions start \
-                     right away.",
-                )
-                .into_any_element(),
-            })
             .when_some(form.error.clone(), |d, err| {
                 d.child(div().text_xs().text_color(theme.danger).child(err))
             })
@@ -437,7 +608,7 @@ impl SandboxSettings {
                         crate::design::button("sandbox-cancel")
                             .label("Cancel")
                             .small()
-                            .ghost()
+                            .secondary()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.form = None;
                                 cx.notify();
@@ -591,53 +762,56 @@ impl Render for SandboxSettings {
         let theme = cx.theme().clone();
         let sandboxes = self.hub.read(cx).sandboxes().to_vec();
         let form = self.form.take();
+        let busy = form.is_some();
         let mut list = v_flex()
-            .gap_2()
+            .gap_3()
             .child(
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(format!(
-                        "Container images agents can run in, instead of directly on this \
-                         computer. Agents share a sandbox's image; each session gets a \
-                         container of its own. Pick one in an agent's form. Kept in {}.",
-                        sandboxes::dir().display()
-                    )),
+                h_flex()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(
+                                "Container images agents can run in, instead of directly on this \
+                                 computer. Each session gets a container of its own; pick one in \
+                                 an agent's settings.",
+                            ),
+                    )
+                    .child(
+                        div().flex_shrink_0().child(
+                            crate::design::button("sandbox-add")
+                                .icon(IconName::Plus)
+                                .label("Add sandbox")
+                                .small()
+                                .secondary()
+                                .disabled(busy || containers::unsupported_reason().is_some())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_form(None, window, cx)
+                                })),
+                        ),
+                    ),
             )
             .children(self.render_podman(&theme))
             .when_some(self.error.clone(), |d, err| {
                 d.child(div().text_xs().text_color(theme.danger).child(err))
             });
+        // A new sandbox's form opens at the top, under the button.
+        if let Some(form) = form.as_ref().filter(|f| f.editing.is_none()) {
+            list = list.child(self.render_form(form, &theme, cx));
+        }
+        let mut rows = v_flex().gap_2();
         for sandbox in &sandboxes {
-            list = list.child(match &form {
+            rows = rows.child(match &form {
                 Some(form) if form.editing.as_deref() == Some(sandbox.id.as_str()) => {
                     self.render_form(form, &theme, cx)
                 }
-                _ => self.render_sandbox(sandbox, form.is_some(), &theme, cx),
+                _ => self.render_sandbox(sandbox, busy, &theme, cx),
             });
         }
-        match &form {
-            Some(form) if form.editing.is_none() => {
-                list = list.child(self.render_form(form, &theme, cx))
-            }
-            Some(_) => {}
-            None => {
-                list = list.child(
-                    h_flex().child(
-                        crate::design::button("sandbox-add")
-                            .icon(IconName::Plus)
-                            .label("Add sandbox")
-                            .small()
-                            .secondary()
-                            .disabled(containers::unsupported_reason().is_some())
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_form(None, window, cx)),
-                            ),
-                    ),
-                )
-            }
-        }
         self.form = form;
-        list
+        list.child(rows)
     }
 }
