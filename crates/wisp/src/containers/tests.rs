@@ -12,6 +12,7 @@ fn spec() -> ContainerSpec {
         harness: HarnessKind::ClaudeCode,
         session_id: "s1".into(),
         cwd: PathBuf::from("/data/worktrees/p/t"),
+        mounts: SandboxMounts::default(),
     }
 }
 
@@ -71,7 +72,7 @@ fn mounts_the_session_folder_and_its_main_checkout() {
         &spec,
         home,
         Some(Path::new("/repos/p/.git")),
-        &home.join(".claude"),
+        Some(&home.join(".claude")),
     );
     assert_eq!(mounts[0], Mount::rw(spec.cwd.clone()));
     assert!(mounts.contains(&Mount::rw(PathBuf::from("/repos/p/.git"))));
@@ -82,9 +83,91 @@ fn mounts_the_session_folder_and_its_main_checkout() {
         &spec,
         home,
         Some(&spec.cwd.join(".git")),
-        &home.join(".claude"),
+        Some(&home.join(".claude")),
     );
     assert!(!own.iter().any(|m| m.path.ends_with(".git")));
+}
+
+#[::core::prelude::v1::test]
+fn leaves_out_mounts_the_sandbox_switched_off() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    std::fs::write(home.join(".gitconfig"), "[user]\n").unwrap();
+    let all = mounts(
+        &spec(),
+        home,
+        Some(Path::new("/repos/p/.git")),
+        Some(&home.join(".claude")),
+    );
+    assert!(all.contains(&Mount::ro(home.join(".gitconfig"))));
+    assert!(all.contains(&Mount::ro(crate::store::images_dir())));
+    let mut off = SandboxMounts::default();
+    for kind in [
+        MountKind::Git,
+        MountKind::GitConfig,
+        MountKind::Images,
+        MountKind::Harness,
+    ] {
+        off.set(kind, false);
+    }
+    let spec = ContainerSpec {
+        mounts: off,
+        ..spec()
+    };
+    let some = mounts(
+        &spec,
+        home,
+        Some(Path::new("/repos/p/.git")),
+        Some(&home.join(".claude")),
+    );
+    assert_eq!(
+        some,
+        [
+            Mount::rw(spec.cwd.clone()),
+            Mount::ro(crate::store::runtime_dir())
+        ]
+    );
+    assert_eq!(
+        spec.mounts.summary(),
+        "Sees the session's folder, Wisp's runtime files and a home volume of its own, on \
+         this computer's network."
+    );
+}
+
+#[::core::prelude::v1::test]
+fn required_mounts_stay_on() {
+    let mut mounts = SandboxMounts::default();
+    for kind in MountKind::ALL {
+        mounts.set(kind, false);
+        assert_eq!(mounts.enabled(kind), kind.required(), "{kind:?}");
+    }
+    assert!(
+        MountKind::ALL
+            .iter()
+            .all(|k| k.required() || !k.off_note().is_empty())
+    );
+}
+
+#[::core::prelude::v1::test]
+fn mounts_change_a_containers_fingerprint_but_not_its_image() {
+    let mut off = SandboxMounts::default();
+    off.set(MountKind::Images, false);
+    let other = ContainerSpec {
+        mounts: off,
+        ..spec()
+    };
+    assert_eq!(other.image(), spec().image());
+    assert_eq!(other.hash(), spec().hash());
+    assert_ne!(other.fingerprint(), spec().fingerprint());
+    assert!(spec().fingerprint().starts_with(&spec().hash()));
+    let joined = run_args(&other, Path::new("/home/u"), &[], &[]).join(" ");
+    assert!(
+        joined.contains(&format!(
+            "--label dev.uxsoft.wisp.fingerprint={}",
+            other.fingerprint()
+        )),
+        "{joined}"
+    );
 }
 
 #[::core::prelude::v1::test]
@@ -135,6 +218,11 @@ fn runtimes_are_optional_in_sandbox_configs() {
     let vm: crate::sandboxes::SandboxConfig =
         serde_json::from_str(r#"{"name":"VM","runtime":"micro_vm"}"#).unwrap();
     assert_eq!(vm.runtime, ContainerRuntime::MicroVm);
+    assert_eq!(config.mounts, SandboxMounts::default());
+    let some: crate::sandboxes::SandboxConfig =
+        serde_json::from_str(r#"{"name":"Some","mounts":{"images":false}}"#).unwrap();
+    assert!(!some.mounts.images);
+    assert!(some.mounts.git && some.mounts.git_config && some.mounts.harness);
 }
 
 /// Against a real podman (`WISP_TEST_PODMAN=1`): builds a small image the
@@ -159,6 +247,7 @@ fn podman_runs_sessions_in_containers() {
         harness: HarnessKind::ClaudeCode,
         session_id: format!("itest-{}", std::process::id()),
         cwd: work.clone(),
+        mounts: SandboxMounts::default(),
     };
     let rt = crate::runtime::rt();
     let log = rt
