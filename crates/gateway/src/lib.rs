@@ -1,4 +1,4 @@
-//! Wisp's local model gateway.
+//! Girard's local model gateway.
 //!
 //! One localhost server, many upstreams: each signed-in provider registers an
 //! [`Upstream`] under an id and is served at `/p/<id>/v1/...` in every wire

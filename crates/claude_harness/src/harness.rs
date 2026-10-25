@@ -110,15 +110,15 @@ impl Harness for ClaudeHarness {
     }
 }
 
-/// Arguments for sessions on Wisp's gateway. Claude Code's WebSearch asks
+/// Arguments for sessions on Girard's gateway. Claude Code's WebSearch asks
 /// the API to run Anthropic's server-side search, which no gateway upstream
-/// offers; agents search with Wisp's `web_search` tool instead. One
+/// offers; agents search with Girard's `web_search` tool instead. One
 /// argument, so the variadic option can't take any that follow.
 fn gateway_args() -> [String; 1] {
     ["--disallowedTools=WebSearch".into()]
 }
 
-/// Session-only launch settings. Auto clears a previous Wisp effort on resume.
+/// Session-only launch settings. Auto clears a previous Girard effort on resume.
 /// Through the gateway, the chosen effort is marked explicit so it isn't
 /// dropped silently, except on requests for `small_model`, which the user
 /// didn't pick an effort for.
@@ -227,13 +227,13 @@ mod effort_tests {
         assert_eq!(env["CLAUDE_CODE_EFFORT_LEVEL"], "max");
         assert_eq!(
             env["ANTHROPIC_CUSTOM_HEADERS"],
-            "x-existing: value\nx-wisp-explicit-effort: true"
+            "x-existing: value\nx-girard-explicit-effort: true"
         );
         let mut small = BTreeMap::new();
         effort_settings(Some("high"), true, Some("claude-haiku-4.5"), &mut small);
         assert_eq!(
             small["ANTHROPIC_CUSTOM_HEADERS"],
-            "x-wisp-explicit-effort: true\nx-wisp-small-model: claude-haiku-4.5"
+            "x-girard-explicit-effort: true\nx-girard-small-model: claude-haiku-4.5"
         );
         // Each resumed process builds fresh per-process settings, never user settings.
         let mut resumed = BTreeMap::new();

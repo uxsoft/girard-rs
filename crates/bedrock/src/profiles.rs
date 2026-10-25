@@ -1,7 +1,7 @@
 //! Parsing `~/.aws/config` (and `~/.aws/credentials`) for the profiles the
 //! settings form offers.
 //!
-//! The AWS SDK reads this file itself; Wisp only needs the names and regions
+//! The AWS SDK reads this file itself; Girard only needs the names and regions
 //! to fill the form in, so this is a deliberately small ini reader rather
 //! than a dependency.
 

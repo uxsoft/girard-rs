@@ -1,5 +1,5 @@
 //! Web search for agents whose harness can't search on its own: those that
-//! reach their model through Wisp's gateway, whose upstreams don't run
+//! reach their model through Girard's gateway, whose upstreams don't run
 //! Anthropic's or OpenAI's server-side search tools.
 //!
 //! Each [`Provider`] is a module turning a query into [`SearchResult`]s;

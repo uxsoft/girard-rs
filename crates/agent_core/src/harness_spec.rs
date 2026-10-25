@@ -1,4 +1,4 @@
-//! What Wisp knows about each harness CLI: where to find it, which
+//! What Girard knows about each harness CLI: where to find it, which
 //! providers it reaches and how, and the effort levels it takes.
 
 use std::path::PathBuf;
@@ -14,7 +14,7 @@ pub struct HarnessSpec {
     pub npm_package: &'static str,
     /// The provider the CLI signs in to itself.
     pub native: ProviderKind,
-    /// The wire format it speaks to Wisp's gateway; `None` when it can't
+    /// The wire format it speaks to Girard's gateway; `None` when it can't
     /// use the gateway. This is all a harness needs to reach every provider
     /// the gateway serves: the gateway translates between formats, so a new
     /// harness (a user-configured CLI, say) only has to name the one it
@@ -33,7 +33,7 @@ pub struct HarnessSpec {
 
 const CLAUDE_CODE: HarnessSpec = HarnessSpec {
     binary: "claude",
-    env_override: "WISP_CLAUDE_PATH",
+    env_override: "GIRARD_CLAUDE_PATH",
     npm_package: "@anthropic-ai/claude-code",
     native: ProviderKind::ClaudeSubscription,
     gateway_wire: Some(WireApi::Messages),
@@ -46,7 +46,7 @@ const CLAUDE_CODE: HarnessSpec = HarnessSpec {
 
 const CODEX: HarnessSpec = HarnessSpec {
     binary: "codex",
-    env_override: "WISP_CODEX_PATH",
+    env_override: "GIRARD_CODEX_PATH",
     npm_package: "@openai/codex",
     native: ProviderKind::ChatGpt,
     gateway_wire: Some(WireApi::Responses),
@@ -58,7 +58,7 @@ const CODEX: HarnessSpec = HarnessSpec {
 
 const COPILOT_CLI: HarnessSpec = HarnessSpec {
     binary: "copilot",
-    env_override: "WISP_COPILOT_PATH",
+    env_override: "GIRARD_COPILOT_PATH",
     npm_package: "@github/copilot",
     native: ProviderKind::Copilot,
     // Copilot CLI takes one OpenAI-compatible endpoint; the gateway is one,
@@ -96,7 +96,7 @@ impl HarnessSpec {
     /// How to install the CLI.
     pub fn install_hint(&self) -> String {
         format!(
-            "Install with `npm i -g {}` (or `mise install` in the Wisp repo), or set {}.",
+            "Install with `npm i -g {}` (or `mise install` in the Girard repo), or set {}.",
             self.npm_package, self.env_override
         )
     }

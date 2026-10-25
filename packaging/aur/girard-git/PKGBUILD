@@ -1,0 +1,42 @@
+# Maintainer: Jan Dryk <me at uxsoft dot cz>
+pkgname=girard-git
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Run coding agents side by side (built from git)"
+arch=(x86_64 aarch64)
+url="https://github.com/uxsoft/girard"
+license=(Apache-2.0)
+# The second line is Chromium's (the canvas browser).
+depends=(git glibc gcc-libs openssl libxcb libxkbcommon libxkbcommon-x11 vulkan-icd-loader wayland fontconfig
+         nss alsa-lib at-spi2-core libcups libxcomposite libxdamage libxrandr libdrm mesa libglvnd pango cairo)
+# cmake builds CEF's C++ wrapper; the build downloads CEF itself.
+makedepends=(cargo cmake)
+optdepends=('nodejs: the Codex and Copilot CLIs')
+provides=(girard)
+conflicts=(girard girard-bin)
+options=(!lto)
+source=("girard::git+https://github.com/uxsoft/girard.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd girard
+  git describe --long --tags --abbrev=7 | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g'
+}
+
+prepare() {
+  cd girard
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd girard
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release -p girard
+}
+
+package() {
+  cd girard
+  scripts/install-files.sh "$pkgdir/usr" target/release/girard
+}

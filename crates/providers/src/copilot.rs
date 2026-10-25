@@ -129,7 +129,7 @@ impl Provider for CopilotProvider {
                 models,
                 upstream: Some(Arc::new(CopilotUpstream::new(session))),
                 direct: None,
-                // Copilot CLI uses the same account as Wisp.
+                // Copilot CLI uses the same account as Girard.
                 env,
             }))
         })

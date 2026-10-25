@@ -377,14 +377,14 @@ fn explicit_effort_binds_only_the_session_model() {
         "claude-opus-5.5",
         "claude-opus-5.5"
     ));
-    headers.insert("x-wisp-explicit-effort", HeaderValue::from_static("true"));
+    headers.insert("x-girard-explicit-effort", HeaderValue::from_static("true"));
     assert!(explicit_effort(
         &headers,
         "claude-opus-5.5",
         "claude-opus-5.5"
     ));
     headers.insert(
-        "x-wisp-small-model",
+        "x-girard-small-model",
         HeaderValue::from_static("claude-haiku-4.5"),
     );
     assert!(explicit_effort(
