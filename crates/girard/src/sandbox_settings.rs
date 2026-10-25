@@ -574,6 +574,10 @@ fn mount_source(kind: MountKind) -> String {
             })
             .collect::<Vec<_>>()
             .join(" · "),
+        MountKind::GhAuth => format!(
+            "The accounts gh is signed in to here, copied to {} in memory when the container starts",
+            containers::GH_CONFIG_DIR
+        ),
         MountKind::Home => format!(
             "Volume {} at {}, one per agent",
             containers::home_volume("<agent>"),
