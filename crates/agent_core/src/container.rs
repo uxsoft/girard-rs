@@ -1,4 +1,4 @@
-//! Running a command inside a container Wisp started for a session.
+//! Running a command inside a container Girard started for a session.
 //!
 //! The container mounts every host path a harness uses at the same path, so
 //! a command built for the host runs unchanged through `podman exec`; only
@@ -43,7 +43,7 @@ impl Drop for ExecGuard {
 
 /// Records the shell's pid (the program's, after `exec`), then runs the
 /// program with its arguments.
-const SHIM: &str = r#"echo $$ > "$WISP_EXEC_PID_FILE"; exec "$0" "$@""#;
+const SHIM: &str = r#"echo $$ > "$GIRARD_EXEC_PID_FILE"; exec "$0" "$@""#;
 
 /// Kills the process in the pid file `$1` and its descendants, children
 /// first so none is left to be adopted, then removes the file.
@@ -66,7 +66,7 @@ impl ContainerExec {
     /// over.
     pub fn wrap(&self, cmd: Command, tty: bool) -> (Command, ExecGuard) {
         let std = cmd.as_std();
-        let pid_file = format!("/tmp/wisp-exec-{}.pid", uuid_like());
+        let pid_file = format!("/tmp/girard-exec-{}.pid", uuid_like());
         let mut exec = Command::new(&self.podman);
         exec.arg("exec").arg("-i");
         if tty {
@@ -76,7 +76,8 @@ impl ContainerExec {
             exec.arg("-w").arg(dir);
         }
         // Not a secret: it may show on the command line.
-        exec.arg("-e").arg(format!("WISP_EXEC_PID_FILE={pid_file}"));
+        exec.arg("-e")
+            .arg(format!("GIRARD_EXEC_PID_FILE={pid_file}"));
         for (key, value) in std.get_envs() {
             if let Some(value) = value {
                 exec.arg("-e").arg(key);
@@ -118,7 +119,7 @@ mod tests {
     fn exec() -> ContainerExec {
         ContainerExec {
             podman: PathBuf::from("/usr/bin/podman"),
-            container: "wisp-s1".into(),
+            container: "girard-s1".into(),
         }
     }
 
@@ -144,10 +145,10 @@ mod tests {
                 "-w",
                 "/work/tree",
                 "-e",
-                &format!("WISP_EXEC_PID_FILE={}", guard.pid_file),
+                &format!("GIRARD_EXEC_PID_FILE={}", guard.pid_file),
                 "-e",
                 "ANTHROPIC_AUTH_TOKEN",
-                "wisp-s1",
+                "girard-s1",
                 "sh",
                 "-c",
                 SHIM,
@@ -162,7 +163,7 @@ mod tests {
             std::ffi::OsStr::new("ANTHROPIC_AUTH_TOKEN"),
             Some(std::ffi::OsStr::new("secret"))
         )));
-        assert!(guard.pid_file.starts_with("/tmp/wisp-exec-"));
+        assert!(guard.pid_file.starts_with("/tmp/girard-exec-"));
         // The guard's kill needs a container; there is none here.
         std::mem::forget(guard);
     }

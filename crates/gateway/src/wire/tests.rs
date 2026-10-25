@@ -793,7 +793,7 @@ async fn anthropic_signatures_survive_a_responses_client() {
     let completed = payloads(&text).pop().unwrap();
     let item = &completed["response"]["output"][0];
     assert_eq!(item["type"], "reasoning");
-    assert_eq!(item["encrypted_content"], "wisp:anthropic:sig");
+    assert_eq!(item["encrypted_content"], "girard:anthropic:sig");
     // ...which Codex sends back with its next request, and which reaches
     // Claude as the thinking block it was, so the tool loop keeps thinking.
     let next = json!({
@@ -1014,4 +1014,31 @@ fn reads_cut_off_responses() {
     assert_eq!(resp.stop, Stop::MaxTokens);
     let out = codec(Messages).encode_response(&resp, &ctx("m"));
     assert_eq!(out["stop_reason"], "max_tokens");
+}
+
+#[test]
+fn reads_reasoning_carriers_wisp_marked() {
+    use crate::ir::Carrier;
+    assert_eq!(
+        carrier_from_encrypted("r1", "wisp:anthropic:sig"),
+        Some(Carrier::AnthropicSignature("sig".into()))
+    );
+    assert_eq!(
+        carrier_from_encrypted("r1", "wisp:anthropic-redacted:data"),
+        Some(Carrier::AnthropicRedacted("data".into()))
+    );
+    assert_eq!(
+        carrier_from_signature("wisp:openai:r1:blob"),
+        Some(Carrier::OpenAiEncrypted {
+            id: "r1".into(),
+            content: "blob".into()
+        })
+    );
+    // Written as Girard marks them.
+    let carrier = Carrier::AnthropicSignature("sig".into());
+    assert_eq!(carrier_to_encrypted(&carrier), "girard:anthropic:sig");
+    assert_eq!(
+        carrier_from_encrypted("r1", &carrier_to_encrypted(&carrier)),
+        Some(carrier)
+    );
 }

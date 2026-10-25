@@ -1,17 +1,17 @@
 # Performance
 
-How Wisp's startup, rendering and memory are measured, what changed in the
+How Girard's startup, rendering and memory are measured, what changed in the
 October 2026 pass, and what the numbers were before and after.
 
 ## Measuring
 
-### In the app: `WISP_PERF=1`
+### In the app: `GIRARD_PERF=1`
 
 ```sh
-WISP_PERF=1 RUST_LOG=info,wisp::perf=info mise run run
+GIRARD_PERF=1 RUST_LOG=info,girard::perf=info mise run run
 ```
 
-With `WISP_PERF` set, Wisp logs under the `wisp::perf` target. Without it,
+With `GIRARD_PERF` set, Girard logs under the `girard::perf` target. Without it,
 each instrumentation point costs one relaxed atomic load.
 
 - **`startup …`**, once the first frame is on screen. Times are milliseconds
@@ -25,7 +25,7 @@ each instrumentation point costs one relaxed atomic load.
     first_frame_presented=<ms> rss=<MB>
   ```
 
-  `login_env` jumps by up to 5 s when Wisp is started outside a terminal
+  `login_env` jumps by up to 5 s when Girard is started outside a terminal
   with no cached login environment (see the README's Configuration).
   `restore_done` shows how many sessions were known from their meta files
   rather than parsed.
@@ -43,7 +43,7 @@ each instrumentation point costs one relaxed atomic load.
   `transcript_load`, `session_save_clone`). At debug level, any span over
   8 ms is logged as it ends.
 
-The code is in `crates/wisp/src/perf.rs`.
+The code is in `crates/girard/src/perf.rs`.
 
 ### Benches: `mise run perf <base-ref> [head-ref]`
 
@@ -51,19 +51,19 @@ The code is in `crates/wisp/src/perf.rs`.
 `target/perf/compare.md`. With no head ref it benches the working tree. Each
 commit builds in a temporary git worktree under `target/`, sharing the build
 cache. The benches are `#[ignore]`d tests named `perf_bench_*`
-(`crates/wisp/src/workspace/perf_bench.rs`, and `perf_bench_token_tally` in
+(`crates/girard/src/workspace/perf_bench.rs`, and `perf_bench_token_tally` in
 `crates/providers/src/api_cost.rs`). They print `PERF scenario=… metric=…
 median=… p95=…` lines, which the script collects.
 
 To run one bench by hand:
 
 ```sh
-WISP_DEV_UPSTREAM=http://127.0.0.1:9 cargo test -p wisp --profile perf perf_bench_streaming -- --ignored --nocapture --test-threads=1
+GIRARD_DEV_UPSTREAM=http://127.0.0.1:9 cargo test -p girard --profile perf perf_bench_streaming -- --ignored --nocapture --test-threads=1
 ```
 
-`WISP_DEV_UPSTREAM` keeps the provider hub to Wisp's offline dev provider, so
+`GIRARD_DEV_UPSTREAM` keeps the provider hub to Girard's offline dev provider, so
 no real sign-in is checked. `--test-threads=1` is needed: the test data
-directory is per thread. `WISP_PERF_SCALE` scales the generated data
+directory is per thread. `GIRARD_PERF_SCALE` scales the generated data
 (default 1).
 
 The benches open the real `Workspace` in a headless window over a generated
@@ -93,7 +93,7 @@ data directory. The fixture is deterministic:
 #### Caveats
 
 - **No GPU.** Layout and painting run on the CPU without a renderer, so
-  frame times are Wisp's own work, not rasterizing or compositing.
+  frame times are Girard's own work, not rasterizing or compositing.
 - **Extra draws in GPUI's test mode.** The test mode draws a dirty window
   after every update, not once per display frame. A frame's time is all the
   work in its 16 ms: timers, events and every draw. The streaming numbers

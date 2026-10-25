@@ -10,9 +10,9 @@ where. Tools:
 - `cargo run --release --example browser -- URL [--popover]
   [--click X,Y]`: a minimal browser; `--click` clicks through GPUI's input
   path after five seconds.
-- `cargo test -p wisp browser_preview -- --ignored` and
-  `cargo test -p wisp browser_agent_tools -- --ignored` (after
-  `cargo build -p wisp`), one at a time.
+- `cargo test -p girard browser_preview -- --ignored` and
+  `cargo test -p girard browser_agent_tools -- --ignored` (after
+  `cargo build -p girard`), one at a time.
 - A physical-resolution capture of the outputs (ext-image-copy-capture) for
   pixel checks; `cosmic-screenshot` and most portals save logical-size
   images, which can't show resampling.
@@ -27,7 +27,7 @@ Chromium on the AMD iGPU (see `docs/webview-spikes.md` in `gpui_web`).
 | Input-to-photon within ~1 frame of Chrome | ☐ (needs a camera or `wp_presentation` timing) | ☐ | ☐ | ☐ |
 | Pixel-exact text at 1.0 / 1.25 / 1.5 / 2.0 | ✅ 1.5: a device-pixel checker comes out exactly black/white per physical pixel (600×400 region, 2 colors). ☐ 1.0, 1.25, 2.0 (needs changing the display scale) | ☐ | ☐ | ☐ |
 | No tearing in fast scroll and 60 fps video | ✅ scroll (Wayland is tear-free; frames are copied into our own buffers). ☐ YouTube | ☐ | ☐ | ☐ |
-| GPUI popover, tooltip, context menu over the page | ✅ popover and translucent strip over the page; Wisp's context menu is a GPUI menu | ☐ | ☐ (spike S2) | ☐ |
+| GPUI popover, tooltip, context menu over the page | ✅ popover and translucent strip over the page; Girard's context menu is a GPUI menu | ☐ | ☐ (spike S2) | ☐ |
 | Clicks on an overlay never reach the page | ✅ by design: GPUI gets all input and hit-tests overlays (`browser` example's popover strip) | ☐ | ☐ (child windows are transparent to the mouse; spike S2 counts clicks) | ☐ |
 | Resize: page and chrome aligned within a frame | ✅ the subsurface moves with GPUI's commit; the page is stretched for at most one frame until Chromium's new frame | ☐ | ☐ | ☐ |
 | `<select>` dropdowns | ✅ (`--click` on a select: the popup is drawn over the page) | ☐ | ☐ | ☐ |
@@ -41,7 +41,7 @@ Chromium on the AMD iGPU (see `docs/webview-spikes.md` in `gpui_web`).
 
 Not runnable here and left to a person with the hardware: everything in the
 Windows and macOS columns (start with spikes S2, `spike_windows_hole`, and S3,
-running `Wisp.app` from `mise run bundle`), other compositors, NVIDIA as the
+running `Girard.app` from `mise run bundle`), other compositors, NVIDIA as the
 only GPU (pages then go through the CPU into the same subsurface), and X11
 (`GPUI_WEB_PRESENTER=cpu` runs that path on Wayland: 60 fps in the bench).
 
@@ -50,7 +50,7 @@ only GPU (pages then go through the CPU into the same subsurface), and X11
 | What | Size |
 |---|---|
 | `libcef.so`, stripped | 260 MB |
-| `wisp`, stripped | 104 MB |
+| `girard`, stripped | 104 MB |
 | Chromium's data (paks, ICU, V8 snapshot, en-US locale, SwiftShader) | ~40 MB |
 | Installed (`/usr`) | 404 MB |
 | Tarball (gzip) | 165 MB |

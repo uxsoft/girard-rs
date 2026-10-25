@@ -101,7 +101,7 @@ type Shared = Arc<AppState>;
 /// user agent (Copilot) send it with their credentials.
 fn http_client() -> reqwest::Client {
     reqwest::Client::builder()
-        .user_agent(concat!("wisp/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("girard/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(std::time::Duration::from_secs(10))
         .build()
         .unwrap_or_default()

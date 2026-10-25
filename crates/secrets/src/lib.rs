@@ -26,15 +26,19 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use anyhow::{Context as _, Result};
 
 /// Prefix of every keychain service name the app uses.
-pub const SERVICE_PREFIX: &str = "dev.uxsoft.wisp.";
+pub const SERVICE_PREFIX: &str = "dev.uxsoft.girard.";
 
-/// The prefix used before the app was renamed to Wisp; [`load`] moves
-/// entries found under it to [`SERVICE_PREFIX`].
-const LEGACY_PREFIX: &str = "dev.zedpilot.";
+/// The prefixes the app used under its earlier names, Wisp and before it
+/// zedpilot, newest first; [`load`] moves entries found under them to
+/// [`SERVICE_PREFIX`].
+const LEGACY_PREFIXES: [&str; 2] = ["dev.uxsoft.wisp.", "dev.zedpilot."];
 
 /// The keychain item holding every secret on macOS.
 #[cfg(target_os = "macos")]
-const VAULT_SERVICE: &str = "dev.uxsoft.wisp.vault";
+const VAULT_SERVICE: &str = "dev.uxsoft.girard.vault";
+/// The vault as Wisp named it, read when there is no vault yet.
+#[cfg(target_os = "macos")]
+const LEGACY_VAULT_SERVICE: &str = "dev.uxsoft.wisp.vault";
 #[cfg(target_os = "macos")]
 const VAULT_ACCOUNT: &str = "secrets";
 
@@ -48,7 +52,17 @@ struct Keychain;
 #[cfg(target_os = "macos")]
 impl vault::Backing for Keychain {
     fn read_vault(&self) -> Result<Option<String>> {
-        load_exact(VAULT_SERVICE, VAULT_ACCOUNT)
+        if let Some(contents) = load_exact(VAULT_SERVICE, VAULT_ACCOUNT)? {
+            return Ok(Some(contents));
+        }
+        let Some(contents) = load_exact(LEGACY_VAULT_SERVICE, VAULT_ACCOUNT)? else {
+            return Ok(None);
+        };
+        save_exact(VAULT_SERVICE, VAULT_ACCOUNT, &contents)?;
+        if let Err(err) = clear_exact(LEGACY_VAULT_SERVICE, VAULT_ACCOUNT) {
+            tracing::warn!("{err:#}");
+        }
+        Ok(Some(contents))
     }
 
     fn write_vault(&self, contents: &str) -> Result<()> {
@@ -232,11 +246,15 @@ fn rescue_stranded(service: &str, account: &str) -> Option<String> {
     Some(secret)
 }
 
-/// The pre-rename service name for `service`, if it has one.
-fn legacy_service(service: &str) -> Option<String> {
-    service
-        .strip_prefix(SERVICE_PREFIX)
-        .map(|rest| format!("{LEGACY_PREFIX}{rest}"))
+/// The pre-rename service names for `service`, newest first.
+fn legacy_services(service: &str) -> Vec<String> {
+    let Some(rest) = service.strip_prefix(SERVICE_PREFIX) else {
+        return Vec::new();
+    };
+    LEGACY_PREFIXES
+        .iter()
+        .map(|prefix| format!("{prefix}{rest}"))
+        .collect()
 }
 
 /// The secret stored for `service` / `account`, if any. A secret only found
@@ -277,26 +295,26 @@ fn item_load(service: &str, account: &str) -> Result<Option<String>> {
     if let Some(secret) = rescue_stranded(service, account) {
         return Ok(Some(secret));
     }
-    let Some(legacy) = legacy_service(service) else {
-        return Ok(None);
-    };
-    let secret = match load_exact(&legacy, account) {
-        Ok(Some(secret)) => secret,
-        Ok(None) => return Ok(None),
-        Err(err) => {
-            tracing::warn!("{err:#}");
-            return Ok(None);
-        }
-    };
-    match item_save(service, account, &secret) {
-        Ok(()) => {
-            if let Err(err) = clear_exact(&legacy, account) {
+    for legacy in legacy_services(service) {
+        let secret = match load_exact(&legacy, account) {
+            Ok(Some(secret)) => secret,
+            Ok(None) => continue,
+            Err(err) => {
                 tracing::warn!("{err:#}");
+                continue;
             }
+        };
+        match item_save(service, account, &secret) {
+            Ok(()) => {
+                if let Err(err) = clear_exact(&legacy, account) {
+                    tracing::warn!("{err:#}");
+                }
+            }
+            Err(err) => tracing::warn!("{err:#}"),
         }
-        Err(err) => tracing::warn!("{err:#}"),
+        return Ok(Some(secret));
     }
-    Ok(Some(secret))
+    Ok(None)
 }
 
 fn load_exact(service: &str, account: &str) -> Result<Option<String>> {
@@ -323,10 +341,10 @@ fn save_exact(service: &str, account: &str, secret: &str) -> Result<()> {
 /// Removes the secret's own item, and any legacy or stranded one so
 /// [`item_load`] can't bring it back; a missing one is fine.
 fn item_clear(service: &str, account: &str) -> Result<()> {
-    if let Some(legacy) = legacy_service(service)
-        && let Err(err) = clear_exact(&legacy, account)
-    {
-        tracing::warn!("{err:#}");
+    for legacy in legacy_services(service) {
+        if let Err(err) = clear_exact(&legacy, account) {
+            tracing::warn!("{err:#}");
+        }
     }
     clear_exact(service, account)?;
     #[cfg(target_os = "linux")]
@@ -348,15 +366,18 @@ fn clear_exact(service: &str, account: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SERVICE_PREFIX, legacy_service};
+    use super::{SERVICE_PREFIX, legacy_services};
 
     #[test]
     fn maps_services_to_their_legacy_names() {
         assert_eq!(
-            legacy_service(&format!("{SERVICE_PREFIX}provider.openai")).as_deref(),
-            Some("dev.zedpilot.provider.openai")
+            legacy_services(&format!("{SERVICE_PREFIX}provider.openai")),
+            [
+                "dev.uxsoft.wisp.provider.openai",
+                "dev.zedpilot.provider.openai"
+            ]
         );
-        assert_eq!(legacy_service("other.service"), None);
+        assert!(legacy_services("other.service").is_empty());
     }
 
     /// Touches the real keychain: `cargo test -p secrets -- --ignored`.
@@ -385,7 +406,7 @@ mod tests {
         #[cfg(target_os = "linux")]
         crate::creds::use_test_dir();
         let (service, account) = (&format!("{SERVICE_PREFIX}test"), "migration");
-        let legacy = legacy_service(service).unwrap();
+        let legacy = legacy_services(service).remove(0);
         super::item_save(&legacy, account, "old").unwrap();
         assert_eq!(
             super::load(service, account).unwrap().as_deref(),

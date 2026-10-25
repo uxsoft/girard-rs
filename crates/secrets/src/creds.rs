@@ -25,7 +25,7 @@ pub fn available() -> bool {
         if DIR.get().is_none() {
             return false;
         }
-        const NAME: &str = "wisp-probe";
+        const NAME: &str = "girard-probe";
         match systemd_creds("encrypt", NAME, b"probe")
             .and_then(|encrypted| systemd_creds("decrypt", NAME, &encrypted))
         {
@@ -139,7 +139,7 @@ fn systemd_creds(verb: &str, name: &str, input: &[u8]) -> io::Result<Vec<u8>> {
 /// A scratch directory for tests that touch real files.
 #[cfg(test)]
 pub(crate) fn use_test_dir() {
-    set_dir(std::env::temp_dir().join(format!("wisp-secrets-test-{}", std::process::id())));
+    set_dir(std::env::temp_dir().join(format!("girard-secrets-test-{}", std::process::id())));
 }
 
 #[cfg(test)]
@@ -149,8 +149,8 @@ mod tests {
     #[test]
     fn escapes_unsafe_bytes() {
         assert_eq!(
-            escape("dev.uxsoft.wisp.mcp.a-1_b"),
-            "dev.uxsoft.wisp.mcp.a-1_b"
+            escape("dev.uxsoft.girard.mcp.a-1_b"),
+            "dev.uxsoft.girard.mcp.a-1_b"
         );
         assert_eq!(escape("a/b c:d"), "a%2Fb%20c%3Ad");
         assert_eq!(escape("é@%"), "%C3%A9%40%25");
@@ -169,7 +169,7 @@ mod tests {
     fn creds_round_trip() {
         super::use_test_dir();
         assert!(super::available(), "systemd-creds should work here");
-        let (service, account) = ("dev.uxsoft.wisp.test", "creds/round trip");
+        let (service, account) = ("dev.uxsoft.girard.test", "creds/round trip");
         super::write(service, account, "s3cret").unwrap();
         assert_eq!(
             super::read(service, account).unwrap().as_deref(),

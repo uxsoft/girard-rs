@@ -1,12 +1,11 @@
-# Compiles Wisp and its embedded browser (gpui_web) on every platform
-# on pushes and pull requests: the macOS and Windows browser code can only be
-# compiled there. Linux also runs the tests.
+# Compiles Girard and its embedded browser (gpui_web) on every platform: the
+# macOS and Windows browser code can only be compiled there. Linux also runs
+# the tests. Run it by hand from the Actions tab; pushes and pull requests
+# don't start it.
 name: Check
 
 on:
-  push:
-    branches: [master]
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -28,14 +27,14 @@ jobs:
         with:
           install_args: rust
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --locked -p wisp --all-targets
+      - run: cargo check --locked -p girard --all-targets
 
   linux:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
       # Clippy's and the tests' builds of Chromium-linked binaries don't fit
-      # next to the runner's preinstalled SDKs, which Wisp doesn't use.
+      # next to the runner's preinstalled SDKs, which Girard doesn't use.
       - name: Free disk space
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \

@@ -11,7 +11,7 @@ const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleW
 (KHTML, like Gecko) Chrome/130.0 Safari/537.36";
 
 const REFUSED: &str = "DuckDuckGo refused the search (rate limit or bot check). Try again in a \
-minute, or switch Web Search to Serper in Wisp's settings.";
+minute, or switch Web Search to Serper in Girard's settings.";
 
 pub(crate) async fn search(client: &reqwest::Client, query: &str) -> Result<Vec<SearchResult>> {
     let resp = client

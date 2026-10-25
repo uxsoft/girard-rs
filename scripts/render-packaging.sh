@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fills the version and checksums into the cask and PKGBUILD templates in
-# packaging/, writing <out-dir>/homebrew/wisp.rb and <out-dir>/aur/<pkg>/PKGBUILD.
+# packaging/, writing <out-dir>/homebrew/girard.rb and <out-dir>/aur/<pkg>/PKGBUILD.
 # <dist-dir> holds the release files and their SHA256SUMS.
 set -euo pipefail
 if [[ $# -ne 3 ]]; then
@@ -18,8 +18,8 @@ sum() {
   [[ -n "$hash" ]] || { echo "no checksum for $1 in $dist/SHA256SUMS" >&2; exit 1; }
   echo "$hash"
 }
-macos=$(sum "Wisp-$version-macos-arm64.dmg")
-linux=$(sum "wisp-$version-linux-x86_64.tar.gz")
+macos=$(sum "Girard-$version-macos-arm64.dmg")
+linux=$(sum "girard-$version-linux-x86_64.tar.gz")
 
 render() {
   mkdir -p "$(dirname "$2")"
@@ -27,7 +27,7 @@ render() {
     -e "s/@SHA256_MACOS_ARM64@/$macos/g" \
     -e "s/@SHA256_LINUX_X86_64@/$linux/g" "$1" >"$2"
 }
-render packaging/homebrew/wisp.rb "$out/homebrew/wisp.rb"
-render packaging/aur/wisp-bin/PKGBUILD "$out/aur/wisp-bin/PKGBUILD"
-render packaging/aur/wisp-git/PKGBUILD "$out/aur/wisp-git/PKGBUILD"
+render packaging/homebrew/girard.rb "$out/homebrew/girard.rb"
+render packaging/aur/girard-bin/PKGBUILD "$out/aur/girard-bin/PKGBUILD"
+render packaging/aur/girard-git/PKGBUILD "$out/aur/girard-git/PKGBUILD"
 echo "$out"

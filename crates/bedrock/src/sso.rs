@@ -15,8 +15,8 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Where the AWS CLI is, or how to install it.
 pub fn cli() -> Result<std::path::PathBuf> {
-    agent_core::find_tool("aws", "WISP_AWS_PATH").context(
-        "The AWS CLI (`aws`) was not found. Install it (`brew install awscli`), or set WISP_AWS_PATH.",
+    agent_core::find_tool("aws", "GIRARD_AWS_PATH").context(
+        "The AWS CLI (`aws`) was not found. Install it (`brew install awscli`), or set GIRARD_AWS_PATH.",
     )
 }
 

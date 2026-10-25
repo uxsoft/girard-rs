@@ -9,7 +9,7 @@ fn service() -> String {
 }
 
 pub fn load_oauth_token() -> Result<Option<String>> {
-    if let Ok(tok) = std::env::var("WISP_GITHUB_TOKEN")
+    if let Ok(tok) = std::env::var("GIRARD_GITHUB_TOKEN")
         && !tok.is_empty()
     {
         return Ok(Some(tok));

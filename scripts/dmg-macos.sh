@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Packs target/release/Wisp.app (scripts/bundle-macos.sh) into
-# target/dist/Wisp-<v>-macos-<arch>.dmg. With $APPLE_SIGNING_IDENTITY it signs
+# Packs target/release/Girard.app (scripts/bundle-macos.sh) into
+# target/dist/Girard-<v>-macos-<arch>.dmg. With $APPLE_SIGNING_IDENTITY it signs
 # the DMG; with the App Store Connect API key variables it also notarizes and
 # staples it:
 #   APPLE_API_KEY_PATH (the .p8 file), APPLE_API_KEY_ID, APPLE_API_ISSUER_ID
@@ -8,8 +8,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 arch=$(uname -m) # arm64 or x86_64
-app=target/release/Wisp.app
-dmg="target/dist/Wisp-$version-macos-$arch.dmg"
+app=target/release/Girard.app
+dmg="target/dist/Girard-$version-macos-$arch.dmg"
 [[ -d "$app" ]] || { echo "$app missing; run scripts/bundle-macos.sh first" >&2; exit 1; }
 mkdir -p target/dist
 
@@ -19,7 +19,7 @@ trap 'rm -rf "$src"' EXIT
 cp -R "$app" "$src/"
 ln -s /Applications "$src/Applications"
 rm -f "$dmg"
-hdiutil create -volname Wisp -srcfolder "$src" -fs HFS+ -format UDZO -ov "$dmg" >/dev/null
+hdiutil create -volname Girard -srcfolder "$src" -fs HFS+ -format UDZO -ov "$dmg" >/dev/null
 
 if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
   codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$dmg"

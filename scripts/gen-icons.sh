@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Renders crates/wisp/assets/app/icon.svg into the per-platform app icons
-# in crates/wisp/resources/. Needs rsvg-convert and ImageMagick.
+# Renders crates/girard/assets/app/icon.svg into the per-platform app icons
+# in crates/girard/resources/. Needs rsvg-convert and ImageMagick.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-svg=crates/wisp/assets/app/icon.svg
-out=crates/wisp/resources
+svg=crates/girard/assets/app/icon.svg
+out=crates/girard/resources
 mkdir -p "$out"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

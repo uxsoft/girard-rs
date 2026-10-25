@@ -1,4 +1,4 @@
-# Wisp
+# Girard
 
 ## Register
 
