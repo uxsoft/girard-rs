@@ -36,7 +36,7 @@ const LEGACY_PREFIXES: [&str; 2] = ["dev.uxsoft.wisp.", "dev.zedpilot."];
 /// The keychain item holding every secret on macOS.
 #[cfg(target_os = "macos")]
 const VAULT_SERVICE: &str = "dev.uxsoft.girard.vault";
-/// The vault as Wisp named it, read when there is no vault yet.
+/// The vault as Wisp named it, moved into the vault when first read.
 #[cfg(target_os = "macos")]
 const LEGACY_VAULT_SERVICE: &str = "dev.uxsoft.wisp.vault";
 #[cfg(target_os = "macos")]
@@ -52,21 +52,19 @@ struct Keychain;
 #[cfg(target_os = "macos")]
 impl vault::Backing for Keychain {
     fn read_vault(&self) -> Result<Option<String>> {
-        if let Some(contents) = load_exact(VAULT_SERVICE, VAULT_ACCOUNT)? {
-            return Ok(Some(contents));
-        }
-        let Some(contents) = load_exact(LEGACY_VAULT_SERVICE, VAULT_ACCOUNT)? else {
-            return Ok(None);
-        };
-        save_exact(VAULT_SERVICE, VAULT_ACCOUNT, &contents)?;
-        if let Err(err) = clear_exact(LEGACY_VAULT_SERVICE, VAULT_ACCOUNT) {
-            tracing::warn!("{err:#}");
-        }
-        Ok(Some(contents))
+        load_exact(VAULT_SERVICE, VAULT_ACCOUNT)
     }
 
     fn write_vault(&self, contents: &str) -> Result<()> {
         save_exact(VAULT_SERVICE, VAULT_ACCOUNT, contents)
+    }
+
+    fn read_legacy_vault(&self) -> Result<Option<String>> {
+        load_exact(LEGACY_VAULT_SERVICE, VAULT_ACCOUNT)
+    }
+
+    fn clear_legacy_vault(&self) -> Result<()> {
+        clear_exact(LEGACY_VAULT_SERVICE, VAULT_ACCOUNT)
     }
 
     fn load_item(&self, service: &str, account: &str) -> Result<Option<String>> {
