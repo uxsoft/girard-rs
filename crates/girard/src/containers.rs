@@ -166,18 +166,21 @@ pub enum MountKind {
     GitConfig,
     /// The harness's sign-in and conversations folder.
     Harness,
+    /// Copies of the accounts the host's `gh` is signed in to.
+    GhAuth,
     /// The agent's home volume.
     Home,
 }
 
 impl MountKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Session,
         Self::Git,
         Self::Runtime,
         Self::Images,
         Self::GitConfig,
         Self::Harness,
+        Self::GhAuth,
         Self::Home,
     ];
 
@@ -189,6 +192,7 @@ impl MountKind {
             Self::Images => "Saved images",
             Self::GitConfig => "Git config",
             Self::Harness => "Harness sign-in folder",
+            Self::GhAuth => "GitHub CLI sign-in",
             Self::Home => "Home folder",
         }
     }
@@ -200,7 +204,11 @@ impl MountKind {
     }
 
     pub fn read_only(self) -> bool {
-        matches!(self, Self::Runtime | Self::Images | Self::GitConfig)
+        // The sign-ins are copies: nothing done with them changes the host's.
+        matches!(
+            self,
+            Self::Runtime | Self::Images | Self::GitConfig | Self::GhAuth
+        )
     }
 
     /// What the agent loses when the mount is switched off.
@@ -212,6 +220,7 @@ impl MountKind {
             Self::Harness => {
                 "the agent signs in inside the sandbox; the sign-in is kept in its home volume"
             }
+            Self::GhAuth => "`gh` isn't signed in, so it and https pushes through it fail",
             Self::Session | Self::Runtime | Self::Home => "",
         }
     }
@@ -225,6 +234,7 @@ impl MountKind {
             Self::Images => "saved images",
             Self::GitConfig => "your git config",
             Self::Harness => "the harness's sign-in folder",
+            Self::GhAuth => "your GitHub CLI sign-ins",
             Self::Home => "a home volume of its own",
         }
     }
@@ -235,6 +245,7 @@ impl MountKind {
             Self::GitConfig => 2,
             Self::Images => 4,
             Self::Harness => 8,
+            Self::GhAuth => 16,
             Self::Session | Self::Runtime | Self::Home => 0,
         }
     }
@@ -249,6 +260,7 @@ pub struct SandboxMounts {
     pub git_config: bool,
     pub images: bool,
     pub harness: bool,
+    pub gh_auth: bool,
 }
 
 impl Default for SandboxMounts {
@@ -258,6 +270,7 @@ impl Default for SandboxMounts {
             git_config: true,
             images: true,
             harness: true,
+            gh_auth: true,
         }
     }
 }
@@ -269,6 +282,7 @@ impl SandboxMounts {
             MountKind::GitConfig => self.git_config,
             MountKind::Images => self.images,
             MountKind::Harness => self.harness,
+            MountKind::GhAuth => self.gh_auth,
             MountKind::Session | MountKind::Runtime | MountKind::Home => true,
         }
     }
@@ -280,6 +294,7 @@ impl SandboxMounts {
             MountKind::GitConfig => self.git_config = on,
             MountKind::Images => self.images = on,
             MountKind::Harness => self.harness = on,
+            MountKind::GhAuth => self.gh_auth = on,
             MountKind::Session | MountKind::Runtime | MountKind::Home => {}
         }
     }
@@ -372,6 +387,10 @@ pub fn container_name(session_id: &str) -> String {
     format!("girard-{session_id}")
 }
 
+/// Where a container keeps the copies of the host's `gh` sign-ins: a
+/// tmpfs, so the tokens are gone with the container.
+pub const GH_CONFIG_DIR: &str = "/run/girard/gh";
+
 /// The per-agent volume that is the container's home folder, so caches
 /// outlive a container. Agents sharing a sandbox don't share it.
 pub fn home_volume(agent_id: &str) -> String {
@@ -457,6 +476,14 @@ pub fn run_args(
         "-v".into(),
         format!("{}:{}", home_volume(&spec.agent_id), home.display()),
     ]);
+    if spec.mounts.enabled(MountKind::GhAuth) {
+        args.extend([
+            "--tmpfs".into(),
+            format!("{GH_CONFIG_DIR}:rw,mode=1777"),
+            "-e".into(),
+            format!("GH_CONFIG_DIR={GH_CONFIG_DIR}"),
+        ]);
+    }
     for (key, value) in env {
         args.extend(["-e".into(), format!("{key}={value}")]);
     }

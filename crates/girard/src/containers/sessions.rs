@@ -339,7 +339,52 @@ fn start(podman: &Path, spec: &ContainerSpec) -> Result<ContainerExec> {
     let args = super::run_args(spec, &home, &mounts, &env);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     podman_output(podman, &args).context("Starting the container")?;
+    if spec.mounts.enabled(super::MountKind::GhAuth)
+        && let Err(err) = copy_gh_sign_ins(podman, &name)
+    {
+        tracing::warn!("Copying gh sign-ins into {name}: {err:#}");
+    }
     Ok(exec)
+}
+
+/// Writes the accounts the host's `gh` is signed in to into container
+/// `name`'s [`super::GH_CONFIG_DIR`], through stdin so the tokens never show
+/// in a process list.
+fn copy_gh_sign_ins(podman: &Path, name: &str) -> Result<()> {
+    let sign_ins = crate::github::sign_ins()?;
+    if sign_ins.is_empty() {
+        return Ok(());
+    }
+    let hosts = crate::github::hosts_yml(&sign_ins);
+    let script = format!("umask 077 && cat > {}/hosts.yml", super::GH_CONFIG_DIR);
+    podman_input(podman, &["exec", "-i", name, "sh", "-c", &script], &hosts)
+}
+
+/// A blocking `podman` call fed `input` on stdin; fails with its stderr.
+fn podman_input(podman: &Path, args: &[&str], input: &str) -> Result<()> {
+    use std::io::Write as _;
+    let mut child = std::process::Command::new(podman)
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .with_context(|| format!("Running {}", podman.display()))?;
+    let written = child
+        .stdin
+        .take()
+        .context("podman's stdin")?
+        .write_all(input.as_bytes());
+    let output = child.wait_with_output()?;
+    written.context("Writing to podman")?;
+    if !output.status.success() {
+        anyhow::bail!(
+            "podman {} failed: {}",
+            args.first().copied().unwrap_or_default(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(())
 }
 
 /// The git folder of the checkout `cwd` is in: for a worktree, the main
