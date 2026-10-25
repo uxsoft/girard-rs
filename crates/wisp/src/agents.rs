@@ -554,6 +554,6 @@ pub fn change<T>(cx: &mut App, change: impl FnOnce() -> Result<T>) -> Result<T> 
     result
 }
 
-mod icons;
+pub(crate) mod icons;
 #[cfg(test)]
 mod tests;
