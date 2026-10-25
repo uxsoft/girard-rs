@@ -307,7 +307,9 @@ impl Workspace {
         });
         self._subscriptions.push(sub);
         window.open_movable_dialog(cx, "Clone from GitHub", move |dialog, _, _| {
-            dialog.w(crate::design::layout_px(600.)).child(view.clone())
+            dialog
+                .w(crate::design::layout_px(crate::clone_dialog::WIDTH))
+                .child(view.clone())
         });
     }
 

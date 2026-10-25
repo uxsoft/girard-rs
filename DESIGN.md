@@ -294,6 +294,11 @@ tint, is too faint to tell on from off.
   lives is two cards, On GitHub (owner and visibility as ghost chips) or Only this computer;
   the chosen one has an accent border on `sidebar_accent`. Progress and errors sit left of
   Cancel and Create project.
+- **Clone dialog.** A search with a magnifier (and an accounts chip inside it, with more than
+  one account) over a bordered one-line list: name, lock and green Cloned marks, muted
+  description, last push. The pick gets `sidebar_accent` and a 2px accent left border, and the
+  list stays whole. "Clone into" is New Project's path field with the folder name editable;
+  HTTPS, branch and history are ghost chips beside Cancel and Clone.
 - **Popovers and menus.** `popover.background`, a 1px border, 11px corners and one soft shadow.
 - **Notices.** Tinted with the status color (8% fill, 50% border), with 7px corners.
 
