@@ -275,6 +275,8 @@ tint, is too faint to tell on from off.
     folded to a line each (What it can see, Network, Dockerfile by its FROM line), opened by
     Change…/Details/Edit…; the Image line shows the build with Cancel and its log. A new
     sandbox's form opens at the top with the Dockerfile open.
+  - Shortcuts is a cheat sheet under the search: a bordered card per group (600 title, rows of
+    `text_xs` muted action and outlined keycaps), in two columns balanced by row count.
 - **Popovers and menus.** `popover.background`, a 1px border, 11px corners and one soft shadow.
 - **Notices.** Tinted with the status color (8% fill, 50% border), with 7px corners.
 

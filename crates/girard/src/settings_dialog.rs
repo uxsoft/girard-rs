@@ -235,18 +235,66 @@ impl SettingsDialog {
 
     // MARK: Endpoint form
 
+    /// Every shortcut as a cheat sheet: a card per group, in two columns
+    /// kept about the same height.
     fn render_shortcuts(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         use gpui_kit::component::kbd::Kbd;
         let query = self.shortcut_search.read(cx).value();
         let groups = crate::shortcuts::search(&query);
+        let card = |group: &'static str, shortcuts: Vec<&'static crate::shortcuts::Shortcut>| {
+            v_flex()
+                .p_3()
+                .gap_1p5()
+                .rounded(theme.radius_lg)
+                .border_1()
+                .border_color(theme.border)
+                .child(div().pb_0p5().text_sm().font_semibold().child(group))
+                .children(shortcuts.into_iter().map(|s| {
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(s.action),
+                        )
+                        .child(
+                            h_flex().gap_1().flex_shrink_0().children(
+                                s.keys
+                                    .iter()
+                                    .map(|key| Kbd::new(Keystroke::parse(key).unwrap()).outline()),
+                            ),
+                        )
+                }))
+        };
+        let (mut left, mut right) = (
+            v_flex().flex_1().min_w_0().gap_3(),
+            v_flex().flex_1().min_w_0().gap_3(),
+        );
+        // A card's height is about its rows plus its title.
+        let (mut left_rows, mut right_rows) = (0, 0);
+        let empty = groups.is_empty();
+        for (group, shortcuts) in groups {
+            let rows = shortcuts.len() + 1;
+            if left_rows <= right_rows {
+                left_rows += rows;
+                left = left.child(card(group, shortcuts));
+            } else {
+                right_rows += rows;
+                right = right.child(card(group, shortcuts));
+            }
+        }
         v_flex()
-            .gap_4()
+            .gap_3()
             .child(
                 Input::new(&self.shortcut_search)
+                    .small()
                     .prefix(Icon::new(IconName::Search).text_color(theme.muted_foreground))
                     .cleanable(true),
             )
-            .when(groups.is_empty(), |d| {
+            .when(empty, |d| {
                 d.child(
                     div()
                         .text_sm()
@@ -254,24 +302,9 @@ impl SettingsDialog {
                         .child(format!("No shortcuts match “{}”.", query.trim())),
                 )
             })
-            .children(groups.into_iter().map(|(group, shortcuts)| {
-                v_flex()
-                    .gap_2()
-                    .child(div().text_sm().font_medium().child(group))
-                    .children(shortcuts.into_iter().map(|s| {
-                        h_flex()
-                            .justify_between()
-                            .gap_3()
-                            .child(div().text_sm().child(s.action))
-                            .child(
-                                h_flex().gap_1().children(
-                                    s.keys.iter().map(|key| {
-                                        Kbd::new(Keystroke::parse(key).unwrap()).outline()
-                                    }),
-                                ),
-                            )
-                    }))
-            }))
+            .when(!empty, |d| {
+                d.child(h_flex().items_start().gap_3().child(left).child(right))
+            })
             .into_any_element()
     }
 }
