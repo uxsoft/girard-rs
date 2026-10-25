@@ -360,8 +360,8 @@ fn push_branch(project: &ProjectRecord, ticket: &mut Ticket, path: &Path) -> Res
     Ok(())
 }
 
-/// Squash-merges the ticket's pull request once its checks pass; stays on
-/// [`MergeStep::PullRequest`] while they run.
+/// Squash-merges the ticket's pull request once the checks its target branch
+/// requires pass; stays on [`MergeStep::PullRequest`] while they run.
 fn merge_pull_request(
     ticket: &mut Ticket,
     path: &Path,
@@ -387,7 +387,7 @@ fn merge_pull_request(
             if pull.draft {
                 api.mark_ready(&pull.link)?;
             }
-            match api.checks(&local)? {
+            match api.checks(&local, branch)? {
                 Checks::Pending => return Ok(()),
                 Checks::Failed(names) => {
                     checkpoint(ticket, MergeStep::Integrate)?;
@@ -417,7 +417,8 @@ fn merge_pull_request(
     Ok(())
 }
 
-/// Whether `ticket` waits for its pull request's checks before merging it.
+/// Whether `ticket` waits for its pull request's required checks before
+/// merging it.
 pub fn waiting_for_checks(ticket: &Ticket) -> bool {
     ticket.stage == Stage::Merge && ticket.step == MergeStep::PullRequest && ticket.error.is_none()
 }

@@ -950,7 +950,7 @@ impl Board {
                     )
                     .child(div().text_xs().text_color(muted).child(
                         "Each ticket gets a GitHub pull request when it moves to In Progress. \
-Its agent pushes to it, and Merging squash-merges it once its checks pass.",
+Its agent pushes to it, and Merging squash-merges it once its required checks pass.",
                     ))
                     .when_some(blocked.clone(), |d, blocked| {
                         d.child(div().text_xs().text_color(muted).child(blocked))
