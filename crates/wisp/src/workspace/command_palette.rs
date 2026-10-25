@@ -63,6 +63,7 @@ fn target_icon(target: &Target) -> Icon {
             PaletteAction::FocusComposer => Icon::new(Lucide::Pencil),
             PaletteAction::AddProjectFromFolder => Icon::new(Lucide::FolderPlus),
             PaletteAction::CloneFromGitHub => Icon::new(IconName::Github),
+            PaletteAction::NewProjectFromIdea => Icon::new(Lucide::Lightbulb),
         },
     }
 }
@@ -304,6 +305,10 @@ impl Workspace {
             "Add project from folder…",
         ));
         entries.push(action(PaletteAction::CloneFromGitHub, "Clone from GitHub…"));
+        entries.push(action(
+            PaletteAction::NewProjectFromIdea,
+            "New project from idea…",
+        ));
 
         // Sessions of tickets are listed as their ticket.
         let ticket_sessions: HashSet<&str> = self
@@ -402,6 +407,7 @@ impl Workspace {
                 PaletteAction::FocusComposer => self.focus_composer(window, cx),
                 PaletteAction::AddProjectFromFolder => self.new_project_from_folder(window, cx),
                 PaletteAction::CloneFromGitHub => self.open_clone_dialog(window, cx),
+                PaletteAction::NewProjectFromIdea => self.open_new_project_dialog(window, cx),
             },
         }
     }

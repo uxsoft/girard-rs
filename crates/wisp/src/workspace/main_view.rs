@@ -97,6 +97,15 @@ impl Workspace {
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_clone_dialog(window, cx)
                                 })),
+                        )
+                        .child(
+                            crate::design::button("empty-idea")
+                                .icon(Lucide::Lightbulb)
+                                .label("Start from an Idea")
+                                .secondary()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_new_project_dialog(window, cx)
+                                })),
                         ),
                 )
                 // Nothing runs without a model, so point there first.

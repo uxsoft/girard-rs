@@ -23,6 +23,24 @@ pub const MERGE_PR_INSTRUCTIONS: &str = "Prepare this ticket for merging in its 
 /// while it is implemented and reviewed.
 pub const PR_IMPLEMENT_INSTRUCTIONS: &str = "This Kanban ticket merges through a GitHub pull request from its own branch. Commit each finished piece of work with a descriptive message and push the branch to its remote branch so the pull request stays up to date. Never force-push, rebase pushed commits, or push to any other branch. Do not merge or close the pull request; Wisp merges it when the ticket moves to Merging.";
 
+/// What the Orchestrator of a project created from an idea does with it.
+pub const PROJECT_IDEA_INSTRUCTIONS: &str = "The repository holds only a README with the idea. Ask the user about anything material that is unclear, such as the scope, the platform, and the language and framework to use, and wait for their answers. Then use the create_ticket tool to split the work into To Do tickets in the order they should be built. Each ticket is one reviewable change, and its description is the full prompt for the agent that will plan and implement it. The first ticket scaffolds the project: toolchain, build, tests and a README describing how to run it. Do not write code, edit files or commit yourself; the tickets do the work. Finish with a short list of the tickets you created.";
+
+/// The first message to the Orchestrator of a project just created from
+/// `idea`; `remote` is its GitHub `owner/name`, if it has one.
+pub fn project_idea_message(idea: &str, remote: Option<&str>) -> String {
+    let created = match remote {
+        Some(remote) => format!(
+            "This project was just created from the idea below and pushed to GitHub as {remote}."
+        ),
+        None => "This project was just created from the idea below as a local Git repository without a remote. Tickets can only start once the user adds one, so mention that when you finish.".into(),
+    };
+    format!(
+        "{created} {PROJECT_IDEA_INSTRUCTIONS}\n\nIdea:\n{}",
+        idea.trim()
+    )
+}
+
 /// Whether `ticket` merges through a pull request: the project does so, or
 /// the ticket already has one.
 pub fn via_pull_request(project: &ProjectRecord, ticket: &Ticket) -> bool {

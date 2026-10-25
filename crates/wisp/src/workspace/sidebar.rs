@@ -363,7 +363,7 @@ impl Workspace {
         };
         let this = cx.entity().downgrade();
         let add_menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
-            let (folder, clone) = (this.clone(), this.clone());
+            let (folder, clone, idea) = (this.clone(), this.clone(), this.clone());
             menu.item(
                 PopupMenuItem::new("Open Folder…")
                     .icon(IconName::FolderOpen)
@@ -379,6 +379,14 @@ impl Workspace {
                     .on_click(move |_, window, cx| {
                         clone
                             .update(cx, |this, cx| this.open_clone_dialog(window, cx))
+                            .ok();
+                    }),
+            )
+            .item(
+                PopupMenuItem::new("New Project from Idea…")
+                    .icon(Lucide::Lightbulb)
+                    .on_click(move |_, window, cx| {
+                        idea.update(cx, |this, cx| this.open_new_project_dialog(window, cx))
                             .ok();
                     }),
             )

@@ -29,6 +29,7 @@ pub(crate) enum PaletteAction {
     FocusComposer,
     AddProjectFromFolder,
     CloneFromGitHub,
+    NewProjectFromIdea,
 }
 
 /// Where a palette entry goes, or what it does.
@@ -84,6 +85,7 @@ impl Target {
                 PaletteAction::FocusComposer => "action:focus-composer".into(),
                 PaletteAction::AddProjectFromFolder => "action:add-project".into(),
                 PaletteAction::CloneFromGitHub => "action:clone".into(),
+                PaletteAction::NewProjectFromIdea => "action:new-project-idea".into(),
             },
         }
     }
