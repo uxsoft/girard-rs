@@ -11,7 +11,7 @@ use agent_core::{HarnessKind, SlashCommand};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Side, Sizable as _, Theme,
-    button::{ButtonVariant, ButtonVariants as _},
+    button::ButtonVariants as _,
     h_flex,
     input::{
         Enter, Escape, IndentInline, InlineToken, Input, InputEvent, InputState, InputToken,
@@ -37,7 +37,7 @@ use crate::{
     context_panel::ContextPanel,
     design, harnesses,
     mcp::McpHub,
-    movable_dialog::{MovableDialogExt as _, open_name_dialog},
+    movable_dialog::MovableDialogExt as _,
     new_project_dialog::{NewProjectDialog, NewProjectEvent},
     provider_hub::{HubEvent, ModelChoice, ProviderHub},
     send_button::SendButton,
@@ -153,6 +153,8 @@ pub struct Workspace {
     chat_search: Option<chat_search::ChatSearch>,
     /// The command palette, alive while its dialog is open.
     palette: Option<WeakEntity<command_palette::PaletteView>>,
+    /// The project whose name is being typed in its sidebar row.
+    renaming_project: Option<(String, Entity<crate::inline_name::InlineName>, Subscription)>,
     settings: Settings,
     composer: Entity<TextareaState>,
     /// Pictures and files attached to the composer draft.
@@ -393,6 +395,7 @@ impl Workspace {
             active,
             chat_search: None,
             palette: None,
+            renaming_project: None,
             settings,
             composer,
             composer_attachments: Vec::new(),
@@ -607,7 +610,7 @@ impl Workspace {
         window: &Window,
         cx: &App,
     ) {
-        if !crate::notifications::preference(cx).enabled {
+        if !crate::notifications::preference(cx).wants(alert) {
             return;
         }
         let in_view = self.active.as_ref() == Some(session) && self.settings.active_board.is_none();
@@ -661,7 +664,9 @@ impl Workspace {
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.new(|cx| SettingsDialog::new(self.hub.clone(), self.mcp.clone(), window, cx));
         window.open_movable_dialog(cx, "Settings", move |dialog, _, _| {
-            dialog.w(crate::design::layout_px(760.)).child(view.clone())
+            dialog
+                .w(crate::design::layout_px(crate::settings_dialog::WIDTH))
+                .child(view.clone())
         });
     }
 }

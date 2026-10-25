@@ -124,89 +124,80 @@ impl SettingsDialog {
             return div().into_any_element();
         };
         let editing = form.id.is_some();
-        let label = |text: &'static str| {
-            div()
-                .w(crate::design::layout_px(88.))
-                .flex_shrink_0()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(text)
-        };
-        v_flex()
-            .gap_2()
-            .p_3()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(theme.ring)
-            .child(div().font_semibold().text_sm().child(if editing {
+        let profile = form.profile.read(cx).value().to_string();
+        form_card(
+            if editing {
                 "Edit AWS Bedrock connection"
             } else {
                 "Add AWS Bedrock connection"
-            }))
-            .child(div().text_xs().text_color(theme.muted_foreground).child(
-                "Girard uses the AWS CLI's credentials for this profile and stores no \
-                         secret of its own. Sign in afterwards to run `aws sso login`.",
+            },
+            theme,
+        )
+        .child(div().text_xs().text_color(theme.muted_foreground).child(
+            "Girard uses the AWS CLI's credentials for this profile and stores no secret of \
+             its own. Sign in afterwards to run `aws sso login`.",
+        ))
+        // The profiles found in ~/.aws/config.
+        .when(!form.profiles.is_empty(), |d| {
+            d.child(start_from(
+                form.profiles.iter().enumerate().map(|(ix, p)| {
+                    crate::design::compact_button(("aws-profile", ix))
+                        .label(p.name.clone())
+                        .xsmall()
+                        .when(p.name == profile, |b| b.secondary().toggled(true))
+                        .when(p.name != profile, |b| b.ghost())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.apply_profile(ix, window, cx)
+                        }))
+                }),
+                theme,
             ))
-            .when(!form.profiles.is_empty(), |d| {
-                d.child(h_flex().gap_1().flex_wrap().child(label("Found")).children(
-                    form.profiles.iter().enumerate().map(|(ix, profile)| {
-                        crate::design::compact_button(("aws-profile", ix))
-                            .label(profile.name.clone())
-                            .xsmall()
-                            .secondary()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.apply_profile(ix, window, cx)
-                            }))
-                    }),
-                ))
-            })
-            .child(
-                h_flex()
-                    .gap_1()
-                    .child(label("Name"))
-                    .child(Input::new(&form.name).small().h(px(crate::design::CONTROL))),
-            )
-            .child(
-                h_flex().gap_1().child(label("AWS profile")).child(
-                    Input::new(&form.profile)
+        })
+        .child(field("Name", None, Input::new(&form.name).small(), theme))
+        .child(
+            h_flex()
+                .gap_3()
+                .items_start()
+                .child(div().flex_1().child(field(
+                    "AWS profile",
+                    None,
+                    Input::new(&form.profile).small(),
+                    theme,
+                )))
+                .child(div().flex_1().child(field(
+                    "Region",
+                    None,
+                    Input::new(&form.region).small(),
+                    theme,
+                ))),
+        )
+        .when_some(form.error.clone(), |d, err| {
+            d.child(div().text_xs().text_color(theme.danger).child(err))
+        })
+        .child(
+            h_flex()
+                .gap_2()
+                .justify_end()
+                .child(
+                    crate::design::button("bedrock-cancel")
+                        .label("Cancel")
                         .small()
-                        .h(px(crate::design::CONTROL)),
-                ),
-            )
-            .child(
-                h_flex().gap_1().child(label("Region")).child(
-                    Input::new(&form.region)
+                        .secondary()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.bedrock = None;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    crate::design::button("bedrock-save")
+                        .label(if editing { "Save" } else { "Add and connect" })
                         .small()
-                        .h(px(crate::design::CONTROL)),
+                        .primary()
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.save_bedrock_form(window, cx)),
+                        ),
                 ),
-            )
-            .when_some(form.error.clone(), |d, err| {
-                d.child(div().text_xs().text_color(theme.danger).child(err))
-            })
-            .child(
-                h_flex()
-                    .gap_2()
-                    .justify_end()
-                    .child(
-                        crate::design::button("bedrock-cancel")
-                            .label("Cancel")
-                            .small()
-                            .ghost()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.bedrock = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        crate::design::button("bedrock-save")
-                            .label(if editing { "Save" } else { "Add and connect" })
-                            .small()
-                            .primary()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.save_bedrock_form(window, cx)
-                            })),
-                    ),
-            )
-            .into_any_element()
+        )
+        .into_any_element()
     }
 }

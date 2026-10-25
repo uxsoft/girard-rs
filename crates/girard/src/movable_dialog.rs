@@ -3,8 +3,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use gpui_kit::component::dialog::{AlertDialog, Dialog, DialogButtonProps};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::{ActiveTheme as _, TITLE_BAR_HEIGHT, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -34,14 +33,6 @@ pub trait MovableDialogExt {
         title: impl Into<SharedString>,
         build: impl Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
     );
-
-    /// Opens an alert titled `title` that can be dragged by its title.
-    fn open_movable_alert_dialog(
-        &mut self,
-        cx: &mut App,
-        title: impl Into<SharedString>,
-        build: impl Fn(AlertDialog, &mut Window, &mut App) -> AlertDialog + 'static,
-    );
 }
 
 impl MovableDialogExt for Window {
@@ -58,61 +49,6 @@ impl MovableDialogExt for Window {
             drag.apply(drag.apply_size(dialog), window)
         });
     }
-
-    fn open_movable_alert_dialog(
-        &mut self,
-        cx: &mut App,
-        title: impl Into<SharedString>,
-        build: impl Fn(AlertDialog, &mut Window, &mut App) -> AlertDialog + 'static,
-    ) {
-        let title = title.into();
-        let drag = Drag::default();
-        self.open_alert_dialog(cx, move |alert, window, cx| {
-            let alert = build(alert, window, cx).title(drag.handle(title.clone()));
-            drag.apply(alert, window)
-        });
-    }
-}
-
-/// Opens a dialog that edits the name `current`, whose OK button says
-/// `ok_text`; Enter or OK calls `on_ok` with the trimmed, non-empty name, and
-/// closes it when that returns true.
-///
-/// Enter in the input propagates to the dialog's Confirm binding, so `on_ok`
-/// handles it; no input subscription is needed. Subscribing the opener would
-/// run the callback while the opener is being updated, and `on_ok` updating
-/// it again panics with a double lease.
-pub(crate) fn open_name_dialog(
-    window: &mut Window,
-    cx: &mut App,
-    title: impl Into<SharedString>,
-    current: String,
-    ok_text: &'static str,
-    on_ok: impl Fn(String, &mut Window, &mut App) -> bool + 'static,
-) {
-    let input = cx.new(|cx| InputState::new(window, cx).default_value(current));
-    let on_ok = Rc::new(on_ok);
-    window.open_movable_dialog(cx, title, {
-        let input = input.clone();
-        move |dialog, _, _| {
-            let input = input.clone();
-            let on_ok = on_ok.clone();
-            dialog
-                .w(crate::design::layout_px(420.))
-                .child(Input::new(&input))
-                .button_props(DialogButtonProps::default().ok_text(ok_text))
-                .on_ok(move |_, window, cx| {
-                    let name = input.read(cx).value().trim().to_string();
-                    if name.is_empty() {
-                        window.push_notification("Enter a name.", cx);
-                        return false;
-                    }
-                    on_ok(name, window, cx)
-                })
-        }
-    });
-    // Opening the dialog focuses the dialog itself; type into the name instead.
-    input.update(cx, |i, cx| i.focus(window, cx));
 }
 
 #[derive(Default)]
@@ -445,17 +381,11 @@ mod tests {
         cx
     }
 
-    fn open(cx: &mut VisualTestContext, alert: bool) {
+    fn open(cx: &mut VisualTestContext) {
         cx.update(|window, cx| {
-            if alert {
-                window.open_movable_alert_dialog(cx, "Delete?", |alert, _, _| {
-                    alert.description("Gone for good.").show_cancel(true)
-                });
-            } else {
-                window.open_movable_dialog(cx, "Settings", |dialog, _, _| {
-                    dialog.w(px(448.)).child(div().h(px(120.)))
-                });
-            }
+            window.open_movable_dialog(cx, "Settings", |dialog, _, _| {
+                dialog.w(px(448.)).child(div().h(px(120.)))
+            });
         });
         cx.run_until_parked();
     }
@@ -485,7 +415,7 @@ mod tests {
     #[gpui_kit::test]
     fn dragging_the_title_moves_the_dialog_within_the_window(cx: &mut TestAppContext) {
         let cx = window(cx);
-        open(cx, false);
+        open(cx);
         let rest = title(cx);
 
         drag(cx, rest, (120., 80.));
@@ -507,7 +437,7 @@ mod tests {
         press(cx, rest.center());
         assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
 
-        open(cx, false);
+        open(cx);
         assert_eq!(
             title(cx),
             rest,
@@ -549,15 +479,5 @@ mod tests {
             resize(true, true).to(point(px(5000.), px(5000.)), viewport, margin),
             (Some(px(968.)), Some(px(768.)), point(px(194.), px(20.)))
         );
-    }
-
-    #[gpui_kit::test]
-    fn alerts_move_too(cx: &mut TestAppContext) {
-        let cx = window(cx);
-        open(cx, true);
-        let rest = title(cx);
-        drag(cx, rest, (-90., 60.));
-        assert_eq!(title(cx).origin, rest.origin + point(px(-90.), px(60.)));
-        assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
     }
 }

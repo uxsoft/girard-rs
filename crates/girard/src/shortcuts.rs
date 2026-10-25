@@ -71,6 +71,16 @@ pub(crate) const GROUPS: &[(&str, &[Shortcut])] = &[
         ],
     ),
     (
+        "Files",
+        &[
+            shortcut(&["up", "down"], "Move the selection"),
+            shortcut(&["left", "right"], "Close or open a folder"),
+            shortcut(&["enter"], "Open the file"),
+            shortcut(&["f2"], "Rename in place (Enter keeps it, Esc cancels)"),
+            shortcut(&["delete"], "Move to Trash"),
+        ],
+    ),
+    (
         "Terminal",
         &[
             shortcut(&[COPY_KEY], "Copy the selection"),

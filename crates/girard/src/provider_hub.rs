@@ -174,6 +174,82 @@ impl ProviderHub {
         );
     }
 
+    /// A Claude Max plan part-way through its week, with what its use would
+    /// cost at API prices.
+    #[cfg(test)]
+    pub(crate) fn seed_claude_usage_preview(&mut self) {
+        let id = providers::CLAUDE_ID;
+        self.seed_usage_preview(id);
+        let now = chrono::Utc::now();
+        let mut usage = Usage::new(Some("Max 5x".into()), Some(100.));
+        for (label, used, reset) in [
+            ("Current session", 38., chrono::Duration::minutes(130)),
+            ("Weekly · all models", 64., chrono::Duration::hours(70)),
+            ("Weekly · Opus", 81., chrono::Duration::hours(70)),
+        ] {
+            usage.meters.push(providers::UsageMeter {
+                label: label.into(),
+                used_percent: used,
+                detail: None,
+                resets_at: Some(now + reset),
+            });
+        }
+        usage.api_value = Some(providers::ApiValue {
+            amount_usd: 412.,
+            tokens: 38_400_000,
+            unpriced: vec![],
+            source: "Claude Code on this computer".into(),
+        });
+        self.usage.insert(
+            id.into(),
+            UsageEntry {
+                usage: Some(Arc::new(usage)),
+                fetched: Some(Instant::now()),
+                ..Default::default()
+            },
+        );
+    }
+
+    /// Copilot and any endpoints connected, Claude signed out and ChatGPT
+    /// failing, as the providers settings show them.
+    #[cfg(test)]
+    pub(crate) fn seed_providers_preview(&mut self) {
+        self.tasks.clear();
+        let connected = |account: &str, models: &[&str]| {
+            ProviderStatus::Connected(Arc::new(Connection {
+                account: account.into(),
+                detail: None,
+                models: models
+                    .iter()
+                    .map(|name| ModelInfo::new(name.to_lowercase().replace(' ', "-"), *name))
+                    .collect(),
+                upstream: None,
+                direct: None,
+                env: vec![],
+            }))
+        };
+        let ids: Vec<String> = self
+            .providers()
+            .iter()
+            .map(|p| p.id().to_string())
+            .collect();
+        for id in ids {
+            let status = match id.as_str() {
+                providers::COPILOT_ID => connected(
+                    "uxsoft",
+                    &["Claude Sonnet 4.5", "GPT-5", "Gemini 2.5 Pro", "Claude Haiku 4.5", "GPT-5 mini", "o4-mini"],
+                ),
+                providers::CLAUDE_ID => ProviderStatus::SignedOut,
+                providers::CHATGPT_ID => ProviderStatus::Error(
+                    "Codex not found. Install it with `npm i -g @openai/codex`, or set GIRARD_CODEX_PATH."
+                        .into(),
+                ),
+                _ => connected("openrouter.ai", &["DeepSeek V3.1", "Qwen3 Coder", "Kimi K2"]),
+            };
+            self.status.insert(id, status);
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn seed_effort_preview(&mut self) {
         self.seed_usage_preview(providers::CHATGPT_ID);

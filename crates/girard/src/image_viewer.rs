@@ -1,5 +1,6 @@
-//! A conversation's images in a modal that fills most of the window, with
-//! zoom, panning and previous/next through the whole conversation.
+//! A conversation's images in a lightbox over the dimmed window, with zoom,
+//! panning and previous/next through the whole conversation. Its tools sit
+//! in one pill at the bottom; clicking outside the picture closes it.
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -8,13 +9,15 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, StyledExt as _, WindowExt as _,
-    button::ButtonVariants as _, h_flex, v_flex,
+    button::ButtonVariants as _, h_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-/// Space the viewer leaves around itself inside the window.
-const MARGIN: Pixels = px(24.);
+/// Room around the picture for its name above and the tools below.
+const TOP: f32 = 44.;
+const BOTTOM: f32 = 72.;
+const SIDES: f32 = 56.;
 const MIN_SCALE: f32 = 0.1;
 const MAX_SCALE: f32 = 8.;
 /// Zoom factor of one button press or key press.
@@ -108,14 +111,17 @@ pub fn open(images: Vec<GalleryImage>, key: &ImageKey, window: &mut Window, cx: 
         let viewer = viewer.clone();
         move |dialog, window, _| {
             let viewport = window.viewport_size();
+            // The dialog keeps its margin; the viewer darkens what's inside.
             dialog
-                .w(viewport.width - MARGIN * 2.)
-                .h(viewport.height - MARGIN * 2.)
-                .margin_top(MARGIN)
+                .w(viewport.width)
+                .h(viewport.height)
+                .margin_top(px(0.))
                 .p_0()
                 .gap_0()
                 .overflow_hidden()
                 .close_button(false)
+                .bg(gpui_kit::transparent_black())
+                .border_0()
                 .child(viewer.clone())
         }
     });
@@ -178,6 +184,29 @@ impl ImageViewer {
             Zoom::Fit => fit_scale(natural, self.stage_size()?, self.image().vector),
             Zoom::Scale(scale) => scale,
         })
+    }
+
+    /// Where the picture is drawn inside the stage: left, top, width and
+    /// height. `None` while it isn't laid out or its size is unknown.
+    fn picture(&self) -> Option<Bounds<Pixels>> {
+        let (natural, scale, stage) = (self.image().size?, self.scale()?, self.stage_size()?);
+        let (w, h) = (natural.width * scale, natural.height * scale);
+        Some(Bounds::new(
+            point(
+                px((stage.width - w) / 2. + f32::from(self.pan.x)),
+                px((stage.height - h) / 2. + f32::from(self.pan.y)),
+            ),
+            size(px(w), px(h)),
+        ))
+    }
+
+    /// Whether `position` (window coordinates) is off the picture, so a
+    /// click there closes the viewer.
+    fn off_picture(&self, position: Point<Pixels>) -> bool {
+        let (Some(stage), Some(picture)) = (self.stage.get(), self.picture()) else {
+            return false;
+        };
+        !picture.contains(&(position - stage.origin))
     }
 
     fn show(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -258,7 +287,69 @@ impl ImageViewer {
         }
     }
 
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The picture's file, when it has one the clipboard can hold.
+    fn copyable(&self) -> Option<(PathBuf, ImageFormat)> {
+        let Some(OpenTarget::Path(path)) = &self.image().open else {
+            return None;
+        };
+        let ext = path.extension()?.to_string_lossy().to_lowercase();
+        let format = match ext.as_str() {
+            "png" => ImageFormat::Png,
+            "jpg" | "jpeg" => ImageFormat::Jpeg,
+            "webp" => ImageFormat::Webp,
+            "gif" => ImageFormat::Gif,
+            "svg" => ImageFormat::Svg,
+            "bmp" => ImageFormat::Bmp,
+            _ => return None,
+        };
+        Some((path.clone(), format))
+    }
+
+    fn copy_image(&self, window: &mut Window, cx: &mut App) {
+        let Some((path, format)) = self.copyable() else {
+            return;
+        };
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(format, bytes)));
+            }
+            Err(e) => window.push_notification(format!("Couldn't copy the picture: {e}"), cx),
+        }
+    }
+
+    /// The picture's name and place in the conversation, over its top left.
+    fn caption(&self) -> impl IntoElement {
+        h_flex()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(TOP))
+            .px_4()
+            .gap_2()
+            .text_sm()
+            .text_color(gpui_kit::white())
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .font_semibold()
+                    .child(self.image().label.clone()),
+            )
+            .when(self.images.len() > 1, |row| {
+                row.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(gpui_kit::white().opacity(0.6))
+                        .child(format!("{} / {}", self.index + 1, self.images.len())),
+                )
+            })
+    }
+
+    /// Every tool, in one pill under the picture.
+    fn tools(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let image = self.image();
         let zoomable = self.scale().is_some();
@@ -266,86 +357,101 @@ impl ImageViewer {
         let percent = self
             .scale()
             .map_or("Fit".to_string(), |s| format!("{:.0}%", s * 100.));
+        let tool = |id: &'static str, icon: IconName, tooltip: &'static str| {
+            crate::design::compact_button(id)
+                .ghost()
+                .icon(Icon::new(icon))
+                .tooltip(tooltip)
+                .rounded_full()
+        };
+        let divider = || div().w(px(1.)).h(px(16.)).mx_1().bg(theme.border);
         h_flex()
-            .flex_shrink_0()
-            .w_full()
-            .gap_1()
-            .px_3()
-            .py_1p5()
-            .border_b_1()
-            .border_color(theme.border)
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .right_0()
+            .h(px(BOTTOM))
+            .justify_center()
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .text_sm()
-                    .font_semibold()
-                    .child(image.label.clone()),
-            )
-            .when(count > 1, |row| {
-                row.child(
-                    div()
-                        .px_1()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(format!("{} / {count}", self.index + 1)),
-                )
-            })
-            .child(
-                crate::design::button("image-zoom-out")
-                    .ghost()
-                    .icon(Icon::new(IconName::ZoomOut))
-                    .tooltip("Zoom out (−)")
-                    .disabled(!zoomable)
-                    .on_click(cx.listener(|this, _, _, cx| this.zoom_by(1. / STEP, None, cx))),
-            )
-            .child(
-                crate::design::button("image-zoom-level")
-                    .ghost()
-                    .min_w(px(56.))
-                    .label(percent)
-                    .tooltip("Fit to window (0)")
-                    .disabled(!zoomable)
-                    .on_click(cx.listener(|this, _, _, cx| this.fit(cx))),
-            )
-            .child(
-                crate::design::button("image-zoom-in")
-                    .ghost()
-                    .icon(Icon::new(IconName::ZoomIn))
-                    .tooltip("Zoom in (+)")
-                    .disabled(!zoomable)
-                    .on_click(cx.listener(|this, _, _, cx| this.zoom_by(STEP, None, cx))),
-            )
-            .child(
-                crate::design::button("image-actual-size")
-                    .ghost()
-                    .icon(Icon::new(IconName::Scan))
-                    .tooltip(if self.zoom == Zoom::Fit {
-                        "Actual size (1)"
-                    } else {
-                        "Fit to window (0)"
+                h_flex()
+                    .id("image-tools")
+                    .occlude()
+                    .gap_0p5()
+                    .p_1()
+                    .rounded_full()
+                    .bg(theme.popover)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_lg()
+                    .when(count > 1, |pill| {
+                        pill.child(
+                            tool("image-tool-previous", IconName::ChevronLeft, "Previous (←)")
+                                .disabled(self.index == 0)
+                                .on_click(cx.listener(|this, _, _, cx| this.previous(cx))),
+                        )
+                        .child(
+                            div()
+                                .px_1()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(format!("{} / {count}", self.index + 1)),
+                        )
+                        .child(
+                            tool("image-tool-next", IconName::ChevronRight, "Next (→)")
+                                .disabled(self.index + 1 >= count)
+                                .on_click(cx.listener(|this, _, _, cx| this.next(cx))),
+                        )
+                        .child(divider())
                     })
-                    .disabled(!zoomable)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_actual_size(None, cx))),
-            )
-            .when(image.open.is_some(), |row| {
-                row.child(
-                    crate::design::button("image-open")
-                        .ghost()
-                        .icon(Icon::new(IconName::ExternalLink))
-                        .tooltip("Open in default app")
-                        .on_click(cx.listener(|this, _, _, cx| this.open_externally(cx))),
-                )
-            })
-            .child(
-                crate::design::button("image-close")
-                    .ghost()
-                    .icon(Icon::new(IconName::X))
-                    .tooltip("Close (Esc)")
-                    .on_click(|_, window, cx| window.close_dialog(cx)),
+                    .child(
+                        tool("image-zoom-out", IconName::ZoomOut, "Zoom out (−)")
+                            .disabled(!zoomable)
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.zoom_by(1. / STEP, None, cx)),
+                            ),
+                    )
+                    .child(
+                        crate::design::compact_button("image-zoom-level")
+                            .ghost()
+                            .min_w(px(52.))
+                            .label(percent)
+                            .tooltip("Fit to window (0)")
+                            .disabled(!zoomable)
+                            .rounded_full()
+                            .on_click(cx.listener(|this, _, _, cx| this.fit(cx))),
+                    )
+                    .child(
+                        tool("image-zoom-in", IconName::ZoomIn, "Zoom in (+)")
+                            .disabled(!zoomable)
+                            .on_click(cx.listener(|this, _, _, cx| this.zoom_by(STEP, None, cx))),
+                    )
+                    .child(
+                        tool(
+                            "image-actual-size",
+                            IconName::Scan,
+                            if self.zoom == Zoom::Fit {
+                                "Actual size (1)"
+                            } else {
+                                "Fit to window (0)"
+                            },
+                        )
+                        .disabled(!zoomable)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_actual_size(None, cx))),
+                    )
+                    .when(self.copyable().is_some() || image.open.is_some(), |pill| {
+                        pill.child(divider())
+                    })
+                    .when(self.copyable().is_some(), |pill| {
+                        pill.child(tool("image-copy", IconName::Copy, "Copy picture").on_click(
+                            cx.listener(|this, _, window, cx| this.copy_image(window, cx)),
+                        ))
+                    })
+                    .when(image.open.is_some(), |pill| {
+                        pill.child(
+                            tool("image-open", IconName::ExternalLink, "Open in default app")
+                                .on_click(cx.listener(|this, _, _, cx| this.open_externally(cx))),
+                        )
+                    }),
             )
     }
 
@@ -366,22 +472,17 @@ impl ImageViewer {
         .left_0()
         .size_full();
 
-        let picture = match (image.size, self.scale(), self.stage_size()) {
-            (Some(natural), Some(scale), Some(stage)) => {
-                let (w, h) = (natural.width * scale, natural.height * scale);
-                let left = (stage.width - w) / 2. + f32::from(self.pan.x);
-                let top = (stage.height - h) / 2. + f32::from(self.pan.y);
-                img(image.source.clone())
-                    .absolute()
-                    .left(px(left))
-                    .top(px(top))
-                    .w(px(w))
-                    .h(px(h))
-                    .into_any_element()
-            }
-            (Some(_), _, _) => Empty.into_any_element(),
+        let picture = match (image.size, self.picture()) {
+            (Some(_), Some(at)) => img(image.source.clone())
+                .absolute()
+                .left(at.origin.x)
+                .top(at.origin.y)
+                .w(at.size.width)
+                .h(at.size.height)
+                .into_any_element(),
+            (Some(_), None) => Empty.into_any_element(),
             // Without a size, show it fitted and don't zoom.
-            (None, _, _) => img(image.source.clone())
+            (None, _) => img(image.source.clone())
                 .size_full()
                 .object_fit(ObjectFit::Contain)
                 .into_any_element(),
@@ -408,8 +509,12 @@ impl ImageViewer {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                    if event.click_count == 2 {
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    // The viewer around the stage closes on clicks too.
+                    cx.stop_propagation();
+                    if this.off_picture(event.position) {
+                        window.close_dialog(cx);
+                    } else if event.click_count == 2 {
                         this.toggle_actual_size(Some(event.position), cx);
                     } else if this.can_pan() {
                         this.drag = Some((event.position, this.pan));
@@ -467,13 +572,15 @@ impl ImageViewer {
                             .flex()
                             .items_center()
                             .child(
-                                edge(
-                                    "image-previous",
-                                    IconName::ChevronLeft,
-                                    "Previous image (←)",
-                                )
-                                .disabled(self.index == 0)
-                                .on_click(cx.listener(|this, _, _, cx| this.previous(cx))),
+                                div().occlude().child(
+                                    edge(
+                                        "image-previous",
+                                        IconName::ChevronLeft,
+                                        "Previous image (←)",
+                                    )
+                                    .disabled(self.index == 0)
+                                    .on_click(cx.listener(|this, _, _, cx| this.previous(cx))),
+                                ),
                             ),
                     )
                     .child(
@@ -485,9 +592,11 @@ impl ImageViewer {
                             .flex()
                             .items_center()
                             .child(
-                                edge("image-next", IconName::ChevronRight, "Next image (→)")
-                                    .disabled(self.index + 1 >= self.images.len())
-                                    .on_click(cx.listener(|this, _, _, cx| this.next(cx))),
+                                div().occlude().child(
+                                    edge("image-next", IconName::ChevronRight, "Next image (→)")
+                                        .disabled(self.index + 1 >= self.images.len())
+                                        .on_click(cx.listener(|this, _, _, cx| this.next(cx))),
+                                ),
                             ),
                     )
             });
@@ -515,14 +624,30 @@ impl Focusable for ImageViewer {
 
 impl Render for ImageViewer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let viewer = v_flex()
+        let theme = cx.theme();
+        let viewer = div()
             .id("image-viewer")
             .key_context("ImageViewer")
             .on_key_down(cx.listener(Self::on_key_down))
+            .relative()
             .size_full()
-            .min_h_0()
-            .child(self.toolbar(cx))
-            .child(self.stage(cx));
+            .rounded(theme.radius_lg)
+            .bg(gpui_kit::black().opacity(0.85))
+            // Around the picture's room, a click closes it too.
+            .on_mouse_down(MouseButton::Left, |_, window, cx| window.close_dialog(cx))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .pt(px(TOP))
+                    .pb(px(BOTTOM))
+                    .px(px(SIDES))
+                    .flex()
+                    .flex_col()
+                    .child(self.stage(cx)),
+            )
+            .child(self.caption())
+            .child(self.tools(cx));
         #[cfg(test)]
         let viewer = viewer.test_support();
         viewer.track_focus(&self.focus_handle)
@@ -601,5 +726,136 @@ mod tests {
         let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"></svg>"#;
         assert_eq!(bytes_size(svg), Some(size(40., 30.)));
         assert_eq!(bytes_size(b"not an image"), None);
+    }
+
+    #[::core::prelude::v1::test]
+    #[ignore = "requires Vulkan; writes isolated screenshots under target/image-viewer-ui-test"]
+    fn image_viewer_ui_preview() {
+        use crate::assets::Assets;
+        use gpui_kit::component::{Theme, ThemeMode};
+        use gpui_kit::test::TestWindowExt as _;
+        use std::sync::Arc;
+
+        struct Host;
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().bg(cx.theme().background)
+            }
+        }
+        let output =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/image-viewer-ui-test");
+        std::fs::create_dir_all(&output).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        // Two pictures: a warm and a cool gradient.
+        let images: Vec<GalleryImage> = [
+            ([20, 120, 110], [240, 160, 20]),
+            ([30, 60, 140], [120, 60, 230]),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(n, (from, to))| {
+            let path = temp.path().join(format!("picture-{n}.png"));
+            image::RgbImage::from_fn(1600, 1000, |_, y| {
+                let t = y as f32 / 1000.;
+                image::Rgb(std::array::from_fn(|i| {
+                    (from[i] as f32 + (to[i] as f32 - from[i] as f32) * t) as u8
+                }))
+            })
+            .save(&path)
+            .unwrap();
+            GalleryImage::file(ImageKey::Item { row: 0, n }, &path, 1600, 1000)
+        })
+        .collect();
+        for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+            let mut cx = HeadlessAppContext::with_platform(
+                Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+                Arc::new(Assets),
+                gpui_kit::platform::current_headless_renderer,
+            );
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                crate::design::init(cx);
+                Theme::change(mode, None, cx);
+            });
+            let handle = cx
+                .open_window(size(px(1100.), px(720.)), |window, cx| {
+                    let host = cx.new(|_| Host);
+                    cx.new(|cx| gpui_kit::base::Root::new(host, window, cx))
+                })
+                .unwrap();
+            let images = images.clone();
+            cx.update_window(handle.into(), |_, window, cx| {
+                open(images.clone(), &images[1].key, window, cx)
+            })
+            .unwrap();
+            for _ in 0..5 {
+                cx.run_until_parked();
+                cx.advance_clock(std::time::Duration::from_millis(200));
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("viewer-{appearance}.png")))
+                .unwrap();
+        }
+    }
+
+    mod clicks {
+        use super::super::{GalleryImage, ImageKey, open};
+        use gpui_kit::component::WindowExt as _;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{
+            AppContext as _, Context, IntoElement, Modifiers, MouseButton, Pixels, Point, Render,
+            Styled as _, TestAppContext, VisualTestContext, Window, div, point, px, size,
+        };
+
+        struct Host;
+
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full()
+            }
+        }
+
+        #[gpui_kit::test]
+        fn clicking_beside_the_picture_closes_it(cx: &mut TestAppContext) {
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                crate::design::init(cx);
+            });
+            let (_, cx) = cx.add_window_view(|window, cx| {
+                let view = cx.new(|_| Host);
+                gpui_kit::base::Root::new(view, window, cx)
+            });
+            cx.simulate_resize(size(px(1000.), px(800.)));
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("board.png");
+            std::fs::write(&path, b"").unwrap();
+            let key = ImageKey::Item { row: 0, n: 0 };
+            let open_viewer = |cx: &mut VisualTestContext| {
+                let image = GalleryImage::file(key.clone(), &path, 400, 300);
+                cx.update(|window, cx| open(vec![image], &key, window, cx));
+                for _ in 0..3 {
+                    cx.run_until_parked();
+                    cx.update(|window, cx| window.render_frame(cx));
+                }
+            };
+            let click = |cx: &mut VisualTestContext, at: Point<Pixels>| {
+                cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+                cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+                cx.run_until_parked();
+                cx.update(|window, cx| window.has_active_dialog(cx))
+            };
+
+            open_viewer(cx);
+            // The 400×300 picture sits in the middle; clicking it keeps it.
+            assert!(click(cx, point(px(500.), px(400.))));
+            // Beside it, on the stage, closes it.
+            assert!(!click(cx, point(px(150.), px(400.))));
+            // So does the dark room above it.
+            open_viewer(cx);
+            assert!(!click(cx, point(px(500.), px(40.))));
+        }
     }
 }

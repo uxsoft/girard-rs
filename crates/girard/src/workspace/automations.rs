@@ -363,29 +363,24 @@ impl Workspace {
             return;
         };
         let this = cx.entity().downgrade();
-        window.open_movable_alert_dialog(
-            cx,
-            format!("Delete “{name}”?"),
-            move |alert, _, _| {
-                let (this, id) = (this.clone(), id.clone());
-                alert
-                    .description(
-                        "Permanently deletes the automation and its chat history. This cannot be \
-undone.",
-                    )
-                    .ok_text("Delete")
-                    .ok_variant(ButtonVariant::Danger)
-                    .show_cancel(true)
-                    .on_ok(move |_, window, cx| {
-                        // Close this alert and the automation dialog under it.
-                        window.close_dialog(cx);
-                        window.close_dialog(cx);
-                        this.update(cx, |this, cx| this.delete_automation_now(&id, window, cx))
-                            .ok();
-                        false
-                    })
-            },
-        );
+        crate::confirm::Confirm::new(format!("Delete “{name}”?"), "Delete")
+            .item(
+                gpui_kit::assets::IconName::Clock,
+                "The automation and its schedule",
+            )
+            .item(
+                gpui_kit::assets::IconName::MessageSquare,
+                "Its chat history",
+            )
+            .irreversible()
+            .open(window, cx, move |window, cx| {
+                // Close this alert and the automation dialog under it.
+                window.close_dialog(cx);
+                window.close_dialog(cx);
+                this.update(cx, |this, cx| this.delete_automation_now(&id, window, cx))
+                    .ok();
+                false
+            });
     }
 
     pub(super) fn delete_automation_now(

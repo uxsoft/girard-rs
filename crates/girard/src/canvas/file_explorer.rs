@@ -1,7 +1,7 @@
 //! The canvas's Files tool: the folder a canvas belongs to as a tree, with
 //! git status and ignored files, reloaded while it is shown. Double-clicking
 //! a file opens it in a canvas tab; the context menu creates, renames and
-//! trashes files.
+//! trashes files. Names are typed in place, in the row (F2 renames).
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
-    button::{ButtonVariant, ButtonVariants as _},
+    button::ButtonVariants as _,
     h_flex,
     menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     v_flex,
@@ -22,7 +22,7 @@ use gpui_kit::*;
 
 use super::diff::FileStatus;
 use super::files::{self, Entry, GitState, Listing};
-use crate::movable_dialog::{MovableDialogExt as _, open_name_dialog};
+use crate::inline_name::{self, InlineName, InlineNameEvent};
 
 /// How often a shown tree is reloaded.
 const POLL: Duration = Duration::from_secs(2);
@@ -47,6 +47,21 @@ pub enum FileExplorerEvent {
 struct Row {
     entry: Entry,
     depth: usize,
+    /// The row a new file or folder is named in, before it exists.
+    new: bool,
+}
+
+/// What a name typed in place is for.
+#[derive(Clone)]
+enum Edit {
+    Rename(Entry),
+    New { dir: PathBuf, folder: bool },
+}
+
+struct Editing {
+    edit: Edit,
+    name: Entity<InlineName>,
+    _subscription: Subscription,
 }
 
 /// A load's result: the listings of the folders on screen, and git's view.
@@ -65,6 +80,8 @@ pub struct FileExplorer {
     /// Whether the first load has finished.
     loaded: bool,
     selected: Option<PathBuf>,
+    /// The name being typed in a row.
+    editing: Option<Editing>,
     rows: Arc<Vec<Row>>,
     scroll: UniformListScrollHandle,
     focus_handle: FocusHandle,
@@ -116,6 +133,7 @@ impl FileExplorer {
             git: None,
             loaded: false,
             selected: None,
+            editing: None,
             rows: Arc::new(Vec::new()),
             scroll: UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
@@ -150,6 +168,27 @@ impl FileExplorer {
                 )
             })
             .collect()
+    }
+
+    /// Opens `path`'s folder and names it in place, as F2 on it does.
+    #[cfg(test)]
+    pub fn preview_rename(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dir) = path.parent() {
+            self.listings
+                .insert(dir.to_path_buf(), files::list_dir(dir));
+            self.expanded.insert(dir.to_path_buf());
+        }
+        self.listings
+            .insert(self.root.clone(), files::list_dir(&self.root));
+        self.loaded = true;
+        self.rebuild_rows();
+        self.selected = Some(path.to_path_buf());
+        let entry = Entry {
+            name: path.file_name().unwrap().to_string_lossy().into_owned(),
+            path: path.to_path_buf(),
+            is_dir: false,
+        };
+        self.rename(&entry, window, cx);
     }
 
     /// Opens or closes folder `path`, as a click on it does.
@@ -209,7 +248,32 @@ impl FileExplorer {
     /// Flattens the listings again. The selection is kept even while its
     /// row is missing: a new file is selected before a load lists it.
     fn rebuild_rows(&mut self) {
-        self.rows = Arc::new(rows(&self.root, &self.listings, &self.expanded));
+        let mut rows = rows(&self.root, &self.listings, &self.expanded);
+        // A new entry is named at the top of its folder.
+        if let Some(Editing {
+            edit: Edit::New { dir, folder },
+            ..
+        }) = &self.editing
+        {
+            let (at, depth) = match rows.iter().position(|row| &row.entry.path == dir) {
+                Some(ix) => (ix + 1, rows[ix].depth + 1),
+                None => (0, 0),
+            };
+            rows.insert(
+                at,
+                Row {
+                    entry: Entry {
+                        name: String::new(),
+                        // No file can have this name, so nothing matches it.
+                        path: dir.join("\0new"),
+                        is_dir: *folder,
+                    },
+                    depth,
+                    new: true,
+                },
+            );
+        }
+        self.rows = Arc::new(rows);
     }
 
     fn toggle(&mut self, path: &Path, cx: &mut Context<Self>) {
@@ -291,7 +355,7 @@ impl FileExplorer {
         }
     }
 
-    /// Asks for a name and creates a file, or a folder, in `dir`.
+    /// Names a new file, or folder, in `dir` in a row at its top.
     fn new_entry(
         &mut self,
         dir: PathBuf,
@@ -299,19 +363,100 @@ impl FileExplorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let this = cx.entity().downgrade();
-        let title = if folder { "New folder" } else { "New file" };
-        open_name_dialog(
+        if dir != self.root {
+            self.expand(dir.clone(), cx);
+        }
+        self.edit(Edit::New { dir, folder }, "", 0..0, window, cx);
+    }
+
+    /// Turns `entry`'s name into an input, its stem selected.
+    fn rename(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
+        let selection = inline_name::stem(&entry.name, entry.is_dir);
+        self.edit(
+            Edit::Rename(entry.clone()),
+            &entry.name.clone(),
+            selection,
             window,
             cx,
-            title,
-            String::new(),
-            "Create",
-            move |name, window, cx| {
-                this.update(cx, |this, cx| this.create(&dir, &name, folder, window, cx))
-                    .unwrap_or(true)
-            },
         );
+    }
+
+    fn edit(
+        &mut self,
+        edit: Edit,
+        value: &str,
+        selection: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = cx.new(|cx| {
+            InlineName::new(
+                value,
+                selection,
+                |name| files::validate_name(name).is_ok(),
+                window,
+                cx,
+            )
+        });
+        let subscription = cx.subscribe_in(&name, window, Self::name_event);
+        self.editing = Some(Editing {
+            edit,
+            name,
+            _subscription: subscription,
+        });
+        self.rebuild_rows();
+        if let Some(ix) = self.editing_index() {
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        }
+        cx.notify();
+    }
+
+    /// The row whose name is being typed.
+    fn editing_index(&self) -> Option<usize> {
+        let editing = self.editing.as_ref()?;
+        self.rows.iter().position(|row| match &editing.edit {
+            Edit::Rename(entry) => !row.new && row.entry.path == entry.path,
+            Edit::New { .. } => row.new,
+        })
+    }
+
+    fn name_event(
+        &mut self,
+        name: &Entity<InlineName>,
+        event: &InlineNameEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(edit) = self.editing.as_ref().map(|e| e.edit.clone()) else {
+            return;
+        };
+        let (name_typed, blur) = match event {
+            InlineNameEvent::Cancel => return self.stop_editing(true, window, cx),
+            InlineNameEvent::Commit { name, blur } => (name.clone(), *blur),
+        };
+        let done = match edit {
+            _ if name_typed.is_empty() => true,
+            Edit::Rename(entry) if entry.name == name_typed => true,
+            Edit::Rename(entry) => self.rename_to(&entry.path, &name_typed, window, cx),
+            Edit::New { dir, folder } => self.create(&dir, &name_typed, folder, window, cx),
+        };
+        if done || blur {
+            // Clicking away leaves focus where it went.
+            self.stop_editing(!blur, window, cx);
+        } else {
+            name.update(cx, |name, cx| name.refuse(cx));
+        }
+    }
+
+    fn stop_editing(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.take().is_none() {
+            return;
+        }
+        self.rebuild_rows();
+        if refocus {
+            window.focus(&self.focus_handle, cx);
+        }
+        cx.notify();
     }
 
     /// Creates `name` in `dir` and selects it; false, with a notification,
@@ -347,22 +492,6 @@ impl FileExplorer {
                 false
             }
         }
-    }
-
-    fn rename(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
-        let this = cx.entity().downgrade();
-        let from = entry.path.clone();
-        open_name_dialog(
-            window,
-            cx,
-            "Rename",
-            entry.name.clone(),
-            "Rename",
-            move |name, window, cx| {
-                this.update(cx, |this, cx| this.rename_to(&from, &name, window, cx))
-                    .unwrap_or(true)
-            },
-        );
     }
 
     fn rename_to(
@@ -409,19 +538,16 @@ impl FileExplorer {
     fn confirm_trash(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
         let entry = entry.clone();
-        window.open_movable_alert_dialog(cx, "Move to Trash?", move |alert, _, _| {
-            let (this, path) = (this.clone(), entry.path.clone());
-            alert
-                .description(format!("“{}” will be moved to the Trash.", entry.name))
-                .ok_text("Move to Trash")
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text("Cancel")
-                .show_cancel(true)
-                .on_ok(move |_, window, cx| {
-                    this.update(cx, |this, cx| this.trash(path.clone(), window, cx))
-                        .ok();
-                    true
-                })
+        let path = entry.path.clone();
+        crate::confirm::Confirm::new(
+            format!("Move “{}” to the Trash?", entry.name),
+            "Move to Trash",
+        )
+        .item(Lucide::Trash, "You can restore it from the Trash")
+        .open(window, cx, move |window, cx| {
+            this.update(cx, |this, cx| this.trash(path.clone(), window, cx))
+                .ok();
+            true
         });
     }
 
@@ -458,7 +584,8 @@ impl FileExplorer {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.modifiers.modified() {
+        // A name being typed keeps its keys.
+        if event.keystroke.modifiers.modified() || self.editing.is_some() {
             return;
         }
         let selected = self.selected_index();
@@ -508,14 +635,14 @@ impl FileExplorer {
                 };
             let menu = if entry.is_dir {
                 menu.item(
-                    PopupMenuItem::new("New file…")
+                    PopupMenuItem::new("New file")
                         .icon(Icon::new(Lucide::FilePlus))
                         .on_click(action(|this, entry, window, cx| {
                             this.new_entry(entry.path.clone(), false, window, cx)
                         })),
                 )
                 .item(
-                    PopupMenuItem::new("New folder…")
+                    PopupMenuItem::new("New folder")
                         .icon(Icon::new(Lucide::FolderPlus))
                         .on_click(action(|this, entry, window, cx| {
                             this.new_entry(entry.path.clone(), true, window, cx)
@@ -560,7 +687,7 @@ impl FileExplorer {
                 )))
                 .separator()
                 .item(
-                    PopupMenuItem::new("Rename…")
+                    PopupMenuItem::new("Rename")
                         .icon(Icon::new(Lucide::Pencil))
                         .on_click(action(|this, entry, window, cx| {
                             this.rename(entry, window, cx)
@@ -636,6 +763,14 @@ impl FileExplorer {
             .map(|row| {
                 let entry = &row.entry;
                 let path = entry.path.clone();
+                let editing = self.editing.as_ref().and_then(|editing| {
+                    let here = match &editing.edit {
+                        Edit::Rename(renamed) => !row.new && renamed.path == entry.path,
+                        Edit::New { .. } => row.new,
+                    };
+                    here.then(|| editing.name.clone())
+                });
+                let is_editing = editing.is_some();
                 let expanded = entry.is_dir && self.expanded.contains(&entry.path);
                 let selected = self.selected.as_ref() == Some(&entry.path);
                 let git = self.git.as_ref();
@@ -715,16 +850,22 @@ impl FileExplorer {
                     })
                     .child(chevron)
                     .child(icon)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .text_color(name_color)
-                            .child(entry.name.clone()),
-                    )
-                    .children(badge)
+                    .map(|d| match editing {
+                        Some(name) => {
+                            d.child(div().flex_1().min_w_0().h(px(ROW_HEIGHT - 2.)).child(name))
+                        }
+                        None => d
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .text_color(name_color)
+                                    .child(entry.name.clone()),
+                            )
+                            .children(badge),
+                    })
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener({
@@ -738,6 +879,10 @@ impl FileExplorer {
                     .on_click(cx.listener({
                         let entry = entry.clone();
                         move |this, event: &ClickEvent, window, cx| {
+                            // Clicks in the name being typed are the input's.
+                            if is_editing {
+                                return;
+                            }
                             window.focus(&this.focus_handle, cx);
                             this.selected = Some(entry.path.clone());
                             match (entry.is_dir, event.click_count()) {
@@ -837,6 +982,7 @@ fn rows(
             rows.push(Row {
                 entry: entry.clone(),
                 depth,
+                new: false,
             });
             if entry.is_dir && expanded.contains(&entry.path) {
                 walk(&entry.path, depth + 1, listings, expanded, rows);
@@ -1060,6 +1206,54 @@ mod tests {
             cx.simulate_keystrokes("left");
             settle(cx);
             assert_eq!(summary(&explorer, cx).len(), 4);
+
+            // F2 names the selected file in its row, the part before the
+            // extension selected; Enter renames it.
+            explorer.update_in(cx, |e, window, cx| {
+                e.selected = Some(root.join("notes.md"));
+                window.focus(&e.focus_handle, cx);
+            });
+            cx.simulate_keystrokes("f2");
+            settle(cx);
+            let editing = |cx: &mut VisualTestContext| {
+                explorer.read_with(cx, |e, cx| {
+                    e.editing
+                        .as_ref()
+                        .map(|editing| editing.name.read(cx).input().read(cx).selected_range())
+                })
+            };
+            assert_eq!(editing(cx), Some(0..5));
+            cx.simulate_input("todo");
+            cx.simulate_keystrokes("enter");
+            settle(cx);
+            assert!(root.join("todo.md").is_file());
+            assert_eq!(editing(cx), None);
+
+            // Esc leaves the name as it was.
+            cx.simulate_keystrokes("f2");
+            cx.simulate_input("later");
+            cx.simulate_keystrokes("escape");
+            settle(cx);
+            assert!(root.join("todo.md").is_file());
+            assert_eq!(editing(cx), None);
+
+            // A new file is named in a row at the top of its folder; a taken
+            // name keeps the row open.
+            explorer.update_in(cx, |e, window, cx| {
+                e.new_entry(root.clone(), false, window, cx)
+            });
+            settle(cx);
+            assert!(explorer.read_with(cx, |e, _| e.rows[0].new));
+            cx.simulate_input("todo.md");
+            cx.simulate_keystrokes("enter");
+            settle(cx);
+            assert!(editing(cx).is_some());
+            cx.simulate_keystrokes("backspace backspace backspace");
+            cx.simulate_keystrokes("enter");
+            settle(cx);
+            assert!(root.join("todo").is_file());
+            assert_eq!(editing(cx), None);
+            assert!(explorer.read_with(cx, |e, _| !e.rows.iter().any(|row| row.new)));
         }
     }
 }

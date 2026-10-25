@@ -42,7 +42,11 @@ const MAX_TOOLS: usize = 200;
 pub async fn probe(server: McpServer) -> McpCheck {
     match connect(server).await {
         Ok(handshake) => McpCheck::Connected {
-            tools: handshake.tools.len(),
+            tools: handshake
+                .tools
+                .iter()
+                .filter_map(|tool| tool["name"].as_str().map(str::to_string))
+                .collect(),
         },
         Err(err) if err.is::<NeedsAuth>() => McpCheck::NeedsAuth,
         Err(err) => McpCheck::Failed(format!("{err:#}")),
@@ -469,7 +473,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn counts_tools_of_a_stdio_server() {
+    async fn lists_tools_of_a_stdio_server() {
         let script = r#"
             read l
             echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"t","version":"1"}}}'
@@ -481,7 +485,9 @@ mod tests {
         "#;
         assert_eq!(
             probe(stdio("sh", &["-c", script])).await,
-            McpCheck::Connected { tools: 2 }
+            McpCheck::Connected {
+                tools: vec!["a".into(), "b".into()]
+            }
         );
     }
 
@@ -509,7 +515,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn counts_tools_of_an_http_server() {
+    async fn lists_tools_of_an_http_server() {
         async fn handle(Json(msg): Json<Value>) -> axum::response::Response {
             match msg["method"].as_str() {
                 Some("initialize") => (
@@ -531,7 +537,12 @@ mod tests {
             }
         }
         let server = serve(Router::new().route("/mcp", post(handle).delete(|| async {}))).await;
-        assert_eq!(probe(server).await, McpCheck::Connected { tools: 1 });
+        assert_eq!(
+            probe(server).await,
+            McpCheck::Connected {
+                tools: vec!["a".into()]
+            }
+        );
     }
 
     #[cfg(unix)]

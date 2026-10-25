@@ -305,10 +305,7 @@ impl Workspace {
             "Add project from folder…",
         ));
         entries.push(action(PaletteAction::CloneFromGitHub, "Clone from GitHub…"));
-        entries.push(action(
-            PaletteAction::NewProjectFromIdea,
-            "New project from idea…",
-        ));
+        entries.push(action(PaletteAction::NewProjectFromIdea, "New project…"));
 
         // Sessions of tickets are listed as their ticket.
         let ticket_sessions: HashSet<&str> = self

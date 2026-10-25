@@ -449,7 +449,7 @@ pub const IMPLEMENT_PREFIX: &str =
 
 mod deletion;
 pub mod review;
-pub use deletion::{delete_ticket, issue_to_close};
+pub use deletion::{delete_ticket, issue_to_close, uncommitted_files};
 mod git_workflow;
 pub mod hooks;
 pub mod issues;

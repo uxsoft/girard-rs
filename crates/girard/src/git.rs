@@ -18,6 +18,50 @@ pub(crate) fn git_stdout(path: &Path, args: &[&str]) -> Result<Vec<u8>> {
     run(path, args, false)
 }
 
+/// The repository's remotes, each with its branches by name, sorted.
+pub(crate) fn remote_branches(
+    path: &Path,
+) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
+    let remotes = String::from_utf8(git_stdout(path, &["remote"])?)?;
+    let refs = String::from_utf8(git_stdout(
+        path,
+        &["for-each-ref", "--format=%(refname)", "refs/remotes"],
+    )?)?;
+    Ok(parse_remote_branches(&remotes, &refs))
+}
+
+/// `git remote`'s names and `refs/remotes/<remote>/<branch>` refs, as each
+/// remote's branches; its `HEAD` isn't one.
+fn parse_remote_branches(
+    remotes: &str,
+    refs: &str,
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut found: std::collections::BTreeMap<String, Vec<String>> = remotes
+        .lines()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .map(|r| (r.to_string(), Vec::new()))
+        .collect();
+    for line in refs.lines() {
+        let Some(rest) = line.trim().strip_prefix("refs/remotes/") else {
+            continue;
+        };
+        // Remote names can't hold a "/"; branch names can.
+        let Some((remote, branch)) = rest.split_once('/') else {
+            continue;
+        };
+        if branch != "HEAD"
+            && let Some(branches) = found.get_mut(remote)
+        {
+            branches.push(branch.to_string());
+        }
+    }
+    for branches in found.values_mut() {
+        branches.sort();
+    }
+    found
+}
+
 fn temp_output() -> Result<(PathBuf, std::fs::File)> {
     let path = std::env::temp_dir().join(format!("girard-git-{}", uuid::Uuid::new_v4()));
     let file = std::fs::OpenOptions::new()
@@ -102,4 +146,20 @@ fn run(path: &Path, args: &[&str], merge_stderr: bool) -> Result<Vec<u8>> {
         let _ = std::fs::remove_file(path);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn lists_each_remotes_branches() {
+        let found = super::parse_remote_branches(
+            "origin\nupstream\nempty\n",
+            "refs/remotes/origin/HEAD\nrefs/remotes/origin/main\nrefs/remotes/origin/feature/x\n\
+             refs/remotes/upstream/dev\nrefs/remotes/gone/main\n",
+        );
+        assert_eq!(found["origin"], ["feature/x", "main"]);
+        assert_eq!(found["upstream"], ["dev"]);
+        assert!(found["empty"].is_empty());
+        assert!(!found.contains_key("gone"));
+    }
 }

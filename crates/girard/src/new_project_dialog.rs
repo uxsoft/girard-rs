@@ -1,6 +1,7 @@
-//! "New Project from Idea": describe an idea, name the project, and Girard
-//! makes its folder and first commit, creates its GitHub repository (unless
-//! that's switched off) and hands the idea to the project's Orchestrator.
+//! "New Project": describe an idea, name the project, and Girard makes its
+//! folder and first commit, creates its GitHub repository (unless it's to
+//! live only on this computer) and hands the idea to the project's
+//! Orchestrator.
 
 use std::{
     path::PathBuf,
@@ -12,13 +13,14 @@ use std::{
 };
 
 use futures::{StreamExt as _, channel::mpsc};
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, StyledExt as _, WindowExt as _,
-    button::{ButtonVariant, ButtonVariants as _},
-    checkbox::Checkbox,
+    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, Theme, WindowExt as _,
+    button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    menu::{DropdownMenu as _, PopupMenuItem},
     spinner::Spinner,
     v_flex,
 };
@@ -124,6 +126,9 @@ impl Owner {
     }
 }
 
+/// The dialog's width, before the UI scale.
+pub const WIDTH: f32 = 620.;
+
 pub struct NewProjectDialog {
     idea: Entity<TextareaState>,
     name: Entity<InputState>,
@@ -131,7 +136,6 @@ pub struct NewProjectDialog {
     /// suggestions.
     suggested: String,
     name_edited: bool,
-    description: Entity<InputState>,
     /// `None` while loading the accounts; organizations follow them in.
     owners: Option<Result<Vec<Owner>, String>>,
     owner: Option<Owner>,
@@ -167,7 +171,6 @@ impl NewProjectDialog {
                 .placeholder("What do you want to build?")
         });
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("my-project"));
-        let description = cx.new(|cx| InputState::new(window, cx).placeholder("Optional"));
         let subscriptions = vec![
             cx.subscribe_in(&idea, window, |this, _, event, window, cx| {
                 if let InputEvent::Change = event {
@@ -186,11 +189,6 @@ impl NewProjectDialog {
                 }
                 InputEvent::PressEnter { .. } => this.create(window, cx),
                 _ => {}
-            }),
-            cx.subscribe_in(&description, window, |this, _, event, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.create(window, cx);
-                }
             }),
         ];
         let prefs = Prefs::load();
@@ -223,7 +221,6 @@ impl NewProjectDialog {
             name,
             suggested: String::new(),
             name_edited: false,
-            description,
             owners: None,
             owner: None,
             prefs,
@@ -354,7 +351,7 @@ impl NewProjectDialog {
         }
         let idea = self.idea.read(cx).value().trim().to_string();
         let name = self.name.read(cx).value().trim().to_string();
-        let description = self.description.read(cx).value().trim().to_string();
+        let description = short_description(&idea);
         if idea.is_empty() {
             return self.fail("Describe your idea first.", cx);
         }
@@ -404,7 +401,7 @@ impl NewProjectDialog {
                 }
             }
         });
-        let readme = github::readme(&name, &description, &idea);
+        let readme = github::readme(&name, "", &idea);
         let (to, repo_name) = (dest.clone(), name.clone());
         let work = async move {
             let dir = to.clone();
@@ -493,77 +490,168 @@ impl NewProjectDialog {
         cx.notify();
     }
 
-    fn owner_row(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// A ghost chip choosing who owns the repository.
+    fn owner_chip(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let busy = self.creating.is_some();
-        let row = h_flex().gap_1().flex_wrap().text_sm().child(
-            div()
-                .w(px(80.))
-                .text_color(theme.muted_foreground)
-                .child("Owner"),
-        );
-        match &self.owners {
-            None => row
-                .child(Spinner::new().small())
-                .child(
-                    div()
-                        .text_color(theme.muted_foreground)
-                        .child("Loading your accounts…"),
-                )
-                .into_any_element(),
-            Some(Err(err)) => row
-                .child(div().text_xs().text_color(theme.danger).child(err.clone()))
-                .into_any_element(),
-            Some(Ok(owners)) => row
-                .children(owners.iter().enumerate().map(|(i, owner)| {
-                    let chosen = self.owner.as_ref() == Some(owner);
-                    let owner = owner.clone();
-                    crate::design::compact_button(("new-project-owner", i))
-                        .label(owner.label())
-                        .xsmall()
-                        .with_variant(if chosen {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Ghost
-                        })
-                        .disabled(busy)
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.set_owner(owner.clone(), cx)),
-                        )
-                }))
-                .into_any_element(),
-        }
-    }
-
-    fn visibility_row(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let busy = self.creating.is_some();
-        let public = self.prefs.public;
-        let button = |id: &'static str, label: &'static str, on: bool, cx: &mut Context<Self>| {
-            crate::design::compact_button(id)
-                .label(label)
-                .xsmall()
-                .with_variant(if on == public {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Ghost
-                })
-                .disabled(busy)
-                .on_click(cx.listener(move |this, _, _, cx| this.set_public(on, cx)))
-        };
-        h_flex()
-            .gap_1()
-            .text_sm()
-            .child(
-                div()
-                    .w(px(80.))
+        let owners = match &self.owners {
+            None => {
+                return h_flex()
+                    .gap_1()
+                    .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Visibility"),
+                    .child(Spinner::new().xsmall())
+                    .child("Loading your accounts…")
+                    .into_any_element();
+            }
+            Some(Err(err)) => {
+                return div()
+                    .text_xs()
+                    .text_color(theme.danger)
+                    .child(err.clone())
+                    .into_any_element();
+            }
+            Some(Ok(owners)) => owners.clone(),
+        };
+        let chosen = self.owner.clone();
+        let weak = cx.entity().downgrade();
+        chip("new-project-owner", Lucide::Github)
+            .label(
+                chosen
+                    .as_ref()
+                    .map_or_else(|| "Choose an owner".into(), |o| o.login().to_string()),
             )
-            .child(button("new-project-private", "Private", false, cx))
-            .child(button("new-project-public", "Public", true, cx))
+            .tooltip("Who owns the GitHub repository")
+            .disabled(self.creating.is_some())
+            .dropdown_menu(move |mut menu, _, _| {
+                for owner in &owners {
+                    let weak = weak.clone();
+                    let pick = owner.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(owner.label())
+                            .checked(chosen.as_ref() == Some(owner))
+                            .on_click(move |_, _, cx| {
+                                weak.update(cx, |this, cx| {
+                                    this.set_github(true, cx);
+                                    this.set_owner(pick.clone(), cx);
+                                })
+                                .ok();
+                            }),
+                    );
+                }
+                menu
+            })
             .into_any_element()
     }
+
+    fn visibility_chip(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let public = self.prefs.public;
+        let weak = cx.entity().downgrade();
+        chip(
+            "new-project-visibility",
+            if public { Lucide::Globe } else { Lucide::Lock },
+        )
+        .label(if public { "Public" } else { "Private" })
+        .disabled(self.creating.is_some())
+        .dropdown_menu(move |menu, _, _| {
+            let (private, publ) = (weak.clone(), weak.clone());
+            menu.item(
+                PopupMenuItem::new("Private · you and the people you invite")
+                    .checked(!public)
+                    .on_click(move |_, _, cx| {
+                        private.update(cx, |t, cx| t.set_public(false, cx)).ok();
+                    }),
+            )
+            .item(
+                PopupMenuItem::new("Public · anyone can see it")
+                    .checked(public)
+                    .on_click(move |_, _, cx| {
+                        publ.update(cx, |t, cx| t.set_public(true, cx)).ok();
+                    }),
+            )
+        })
+    }
+
+    /// What's wrong with the name as typed, before anything is created.
+    fn name_problem(&self, cx: &App) -> Option<String> {
+        let name = self.name.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            None
+        } else if !github::valid_repo_name(&name) {
+            Some("Use letters, digits, “.”, “-” or “_”, without spaces.".into())
+        } else if self.parent.join(&name).exists() {
+            Some(format!(
+                "{} already exists.",
+                crate::workspace::display_path(&self.parent.join(&name))
+            ))
+        } else {
+            None
+        }
+    }
+}
+
+/// A quiet chip for the GitHub card's choices.
+fn chip(id: &'static str, icon: Lucide) -> Button {
+    crate::design::compact_button(id)
+        .icon(Icon::new(icon))
+        .xsmall()
+        .ghost()
+        .dropdown_caret(true)
+}
+
+/// A card choosing where the project lives.
+fn place_card(
+    id: &'static str,
+    icon: Lucide,
+    title: &'static str,
+    note: &'static str,
+    chosen: bool,
+    accent: Hsla,
+    theme: &Theme,
+) -> Stateful<Div> {
+    v_flex()
+        .id(id)
+        .flex_1()
+        .min_w_0()
+        .gap_1()
+        .p_3()
+        .rounded(theme.radius_lg)
+        .border_1()
+        .border_color(if chosen { accent } else { theme.border })
+        .when(chosen, |d| d.bg(theme.sidebar_accent))
+        .when(!chosen, |d| {
+            d.cursor_pointer()
+                .hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
+        })
+        .child(
+            h_flex()
+                .gap_2()
+                .child(Icon::new(icon).small())
+                .child(div().text_sm().font_medium().child(title)),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(note),
+        )
+}
+
+/// The idea's first sentence, as the GitHub repository's description.
+fn short_description(idea: &str) -> String {
+    const LIMIT: usize = 350;
+    let line = idea.trim().lines().next().unwrap_or_default().trim();
+    let sentence = line
+        .find(". ")
+        .map_or(line, |end| &line[..=end])
+        .trim_end_matches(':');
+    if sentence.len() <= LIMIT {
+        return sentence.to_string();
+    }
+    let mut end = LIMIT - 1;
+    while !sentence.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &sentence[..end])
 }
 
 /// Removes `dir` in the background after `delay`, giving killed processes a
@@ -590,118 +678,116 @@ impl Drop for NewProjectDialog {
 impl Render for NewProjectDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let accent = crate::design::brand(cx).accent;
         let busy = self.creating.is_some();
-        let field_label = |text: &'static str| div().text_sm().font_medium().child(text);
         let github = self.prefs.github;
+        let parent = format!(
+            "{}{}",
+            crate::workspace::display_path(&self.parent),
+            std::path::MAIN_SEPARATOR
+        );
+        let problem = self.name_problem(cx);
 
         v_flex()
             .gap_3()
+            // Cmd+Enter (Ctrl+Enter elsewhere) creates from anywhere in the form.
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "enter" && event.keystroke.modifiers.secondary() {
+                    cx.stop_propagation();
+                    this.create(window, cx);
+                }
+            }))
+            .child(Textarea::new(&self.idea).w_full().disabled(busy))
             .child(
                 v_flex()
                     .gap_1()
-                    .child(field_label("Idea"))
-                    .child(Textarea::new(&self.idea).w_full().disabled(busy)),
+                    .child(div().text_sm().font_medium().child("Name"))
+                    // The name inside its path; the path picks the folder.
+                    .child(
+                        Input::new(&self.name).disabled(busy).prefix(
+                            crate::design::compact_button("new-project-parent")
+                                .label(parent)
+                                .xsmall()
+                                .ghost()
+                                .disabled(busy)
+                                .tooltip("Choose the folder it's made in")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.choose_parent(window, cx)
+                                })),
+                        ),
+                    )
+                    .when_some(problem, |d, problem| {
+                        d.child(div().text_xs().text_color(theme.danger).child(problem))
+                    }),
             )
             .child(
                 h_flex()
-                    .gap_3()
+                    .items_stretch()
+                    .gap_2()
                     .child(
-                        v_flex()
-                            .flex_1()
-                            .gap_1()
-                            .child(field_label("Name"))
-                            .child(Input::new(&self.name).disabled(busy)),
+                        place_card(
+                            "new-project-github",
+                            Lucide::Github,
+                            "On GitHub",
+                            "Tickets can start right away",
+                            github,
+                            accent,
+                            &theme,
+                        )
+                        .when(!busy, |d| {
+                            d.on_click(cx.listener(|this, _, _, cx| this.set_github(true, cx)))
+                        })
+                        .when(github, |d| {
+                            d.child(
+                                h_flex()
+                                    .gap_1()
+                                    .flex_wrap()
+                                    .pt_1()
+                                    .child(self.owner_chip(cx))
+                                    .child(self.visibility_chip(cx)),
+                            )
+                        }),
                     )
                     .child(
-                        v_flex()
-                            .flex_1()
-                            .gap_1()
-                            .child(field_label("Description"))
-                            .child(Input::new(&self.description).disabled(busy)),
+                        place_card(
+                            "new-project-local",
+                            Lucide::Laptop,
+                            "Only this computer",
+                            "Add a remote later; tickets wait for it",
+                            !github,
+                            accent,
+                            &theme,
+                        )
+                        .when(!busy, |d| {
+                            d.on_click(cx.listener(|this, _, _, cx| this.set_github(false, cx)))
+                        }),
                     ),
             )
-            .child(
-                Checkbox::new("new-project-github")
-                    .label("Create on GitHub")
-                    .checked(github)
-                    .disabled(busy)
-                    .on_click(
-                        cx.listener(|this, checked: &bool, _, cx| this.set_github(*checked, cx)),
-                    ),
-            )
-            .when(github, |d| {
-                d.child(self.owner_row(cx)).child(self.visibility_row(cx))
-            })
-            .when(!github, |d| {
-                d.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child("Tickets can start once the project has a remote."),
-                )
-            })
             .child(
                 h_flex()
                     .gap_2()
-                    .text_sm()
-                    .child(div().text_color(theme.muted_foreground).child("Create in"))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .font_family(theme.mono_font_family.clone())
-                            .text_xs()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .overflow_hidden()
-                            .child(self.parent.display().to_string()),
-                    )
-                    .child(
-                        crate::design::compact_button("new-project-parent")
-                            .label("Change…")
-                            .xsmall()
-                            .secondary()
-                            .disabled(busy)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.choose_parent(window, cx)),
-                            ),
-                    ),
-            )
-            .when(!self.can_start, |d| {
-                d.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.danger)
-                        .child("Connect a provider in Settings first."),
-                )
-            })
-            .when_some(self.error.clone(), |d, err| {
-                d.child(div().text_xs().text_color(theme.danger).child(err))
-            })
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_2()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .when_some(self.creating.clone(), |d, line| {
-                                d.child(Spinner::new().small()).child(
+                    .child(h_flex().flex_1().min_w_0().gap_2().text_xs().map(|d| {
+                        match (&self.creating, &self.error) {
+                            (Some(line), _) => d
+                                .text_color(theme.muted_foreground)
+                                .child(Spinner::new().small())
+                                .child(
                                     div()
                                         .whitespace_nowrap()
                                         .text_ellipsis()
                                         .overflow_hidden()
-                                        .child(line),
-                                )
-                            }),
-                    )
+                                        .child(line.clone()),
+                                ),
+                            (None, Some(error)) => d.text_color(theme.danger).child(error.clone()),
+                            (None, None) if !self.can_start => d
+                                .text_color(theme.danger)
+                                .child("Connect a provider in Settings first."),
+                            (None, None) => d,
+                        }
+                    }))
                     .child(
                         crate::design::button("new-project-cancel")
                             .label("Cancel")
-                            .small()
                             .ghost()
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if this.create_task.is_some() {
@@ -713,9 +799,13 @@ impl Render for NewProjectDialog {
                     )
                     .child(
                         crate::design::button("new-project-create")
-                            .label("Create")
-                            .small()
+                            .label("Create project")
                             .primary()
+                            .tooltip(if cfg!(target_os = "macos") {
+                                "⌘Enter"
+                            } else {
+                                "Ctrl+Enter"
+                            })
                             .disabled(busy || !self.can_start)
                             .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
                     ),
@@ -905,8 +995,8 @@ mod tests {
                         });
                         d.idea_changed(window, cx);
                     });
-                    window.open_movable_dialog(cx, "New Project from Idea", move |dialog, _, _| {
-                        dialog.w(crate::design::layout_px(600.)).child(view.clone())
+                    window.open_movable_dialog(cx, "New Project", move |dialog, _, _| {
+                        dialog.w(crate::design::layout_px(super::WIDTH)).child(view.clone())
                     });
                 })
                 .unwrap();
@@ -920,6 +1010,23 @@ mod tests {
                     .unwrap();
             }
         }
+    }
+
+    #[test]
+    fn the_idea_s_first_sentence_describes_the_repository() {
+        use super::short_description;
+        assert_eq!(
+            short_description("A meal planner. Weekly plans and recipes.\nMore."),
+            "A meal planner."
+        );
+        assert_eq!(
+            short_description("  A meal planner for families: plans\n\nand lists"),
+            "A meal planner for families: plans"
+        );
+        assert_eq!(short_description("Habits:"), "Habits");
+        let long = "é".repeat(400);
+        let short = short_description(&long);
+        assert!(short.len() <= 350 + "…".len() && short.ends_with('…'));
     }
 
     #[test]

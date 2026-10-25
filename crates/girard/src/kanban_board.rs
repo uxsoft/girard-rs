@@ -2,8 +2,12 @@
 use super::*;
 use crate::agent_picker::{self, AgentPicker, ButtonIcon, CustomPick};
 use crate::workspace::canvas_panel::canvas_toggle_button;
-use gpui_kit::component::popover::PopoverState;
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    path::PathBuf,
+    rc::Rc,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum CardAction {
@@ -85,10 +89,15 @@ pub(super) struct CardAgent {
     pub editable: bool,
 }
 
+/// Each remote's branches, by remote.
+type RemoteBranches = BTreeMap<String, Vec<String>>;
+
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct BoardModel {
     pub project: String,
     pub name: String,
+    /// The project's folder, where its remotes and branches are looked up.
+    pub path: PathBuf,
     pub remote: String,
     pub target_branch: Option<String>,
     /// Tickets merge through pull requests.
@@ -486,12 +495,9 @@ pub(crate) struct Board {
     drag: Option<DragTicket>,
     scrolling: bool,
     drag_generation: u64,
-    /// The repository settings popover's remote and merge target inputs.
-    settings_inputs: Option<(Entity<InputState>, Entity<InputState>)>,
-    /// The sync popover's on/off choice until it's saved.
-    sync_draft: Rc<Cell<bool>>,
-    /// The repository settings' pull request choice until it's saved.
-    pull_requests_draft: Rc<Cell<bool>>,
+    /// The repository's remotes and their branches, for the settings'
+    /// pickers; loaded each time the popover opens.
+    remote_branches: Rc<RefCell<Option<RemoteBranches>>>,
     _theme: Subscription,
 }
 
@@ -513,9 +519,7 @@ impl Board {
             drag: None,
             scrolling: false,
             drag_generation: 0,
-            settings_inputs: None,
-            sync_draft: Rc::default(),
-            pull_requests_draft: Rc::default(),
+            remote_branches: Rc::default(),
             _theme: cx.observe_global::<Theme>(|_, cx| cx.notify()),
         };
         for column in &mut board.model.columns {
@@ -881,38 +885,69 @@ impl Board {
 }
 
 impl Board {
-    /// The merge target button and its popover for the remote and target.
-    fn render_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Popover {
-        let (remote, branch) = self
-            .settings_inputs
-            .get_or_insert_with(|| {
-                let remote = cx.new(|cx| InputState::new(window, cx));
-                let branch =
-                    cx.new(|cx| InputState::new(window, cx).placeholder("Remote default branch"));
-                (remote, branch)
-            })
-            .clone();
+    /// The merge target button and its popover: the remote, the branch
+    /// tickets merge into and whether through pull requests, each saved as
+    /// it's picked.
+    fn render_settings(&mut self, cx: &mut Context<Self>) -> Popover {
         let model = &self.model;
-        let workspace = self.workspace.clone();
-        let project = model.project.clone();
-        let blocked = model.settings_blocked.clone();
-        let (saved_remote, saved_target) = (
+        let save = {
+            let workspace = self.workspace.clone();
+            let project = model.project.clone();
+            Rc::new(
+                move |remote: &str,
+                      target: &str,
+                      pull_requests: bool,
+                      window: &mut Window,
+                      cx: &mut App| {
+                    workspace
+                        .update(cx, |w, cx| {
+                            w.save_repository_settings(
+                                &project,
+                                remote,
+                                target,
+                                pull_requests,
+                                window,
+                                cx,
+                            )
+                        })
+                        .ok();
+                },
+            )
+        };
+        let (remote, target, pull_requests) = (
             model.remote.clone(),
-            model.target_branch.clone().unwrap_or_default(),
+            model.target_branch.clone(),
+            model.pull_requests,
         );
-        let (draft, saved_pull_requests) = (self.pull_requests_draft.clone(), model.pull_requests);
-        let board = cx.weak_entity();
+        let blocked = model.settings_blocked.clone();
+        let default_label = match &target {
+            Some(_) => "Remote default".to_string(),
+            None => format!("{} (default)", model.branch),
+        };
+        let branches = self.remote_branches.clone();
+        let (path, board) = (model.path.clone(), cx.weak_entity());
         Popover::new("board-settings")
             .anchor(Anchor::TopRight)
             .w(crate::design::layout_px(320.))
             .on_open_change({
-                let (remote, branch, draft) = (remote.clone(), branch.clone(), draft.clone());
-                move |open, window, cx| {
-                    if *open {
-                        remote.update(cx, |i, cx| i.set_value(saved_remote.clone(), window, cx));
-                        branch.update(cx, |i, cx| i.set_value(saved_target.clone(), window, cx));
-                        draft.set(saved_pull_requests);
+                let branches = branches.clone();
+                move |open, _, cx| {
+                    if !*open {
+                        return;
                     }
+                    let (branches, path, board) = (branches.clone(), path.clone(), board.clone());
+                    cx.spawn(async move |cx| {
+                        let found = cx
+                            .background_executor()
+                            .spawn(async move { crate::git::remote_branches(&path) })
+                            .await;
+                        match found {
+                            Ok(found) => *branches.borrow_mut() = Some(found),
+                            Err(error) => tracing::warn!("listing remote branches: {error:#}"),
+                        }
+                        board.update(cx, |_, cx| cx.notify()).ok();
+                    })
+                    .detach();
                 }
             })
             .trigger(
@@ -928,60 +963,132 @@ impl Board {
                     .tooltip("Repository settings"),
             )
             .content(move |_, _, cx| {
-                let popover = cx.entity();
-                let muted = cx.theme().muted_foreground;
-                v_flex()
+                let theme = cx.theme().clone();
+                let locked = blocked.is_some();
+                let found = branches.borrow().clone();
+                let row = |label: &'static str, control: AnyElement| {
+                    h_flex()
+                        .gap_3()
+                        .child(
+                            div()
+                                .w(px(96.))
+                                .flex_shrink_0()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child(label),
+                        )
+                        .child(div().flex_1().min_w_0().child(control))
+                };
+                let picker = |id: &'static str, icon: Lucide, label: String| {
+                    crate::design::compact_button(id)
+                        .icon(Icon::new(icon))
+                        .label(label)
+                        .xsmall()
+                        .outline()
+                        .w_full()
+                        .dropdown_caret(true)
+                        .disabled(locked)
+                };
+                let remotes = picker("settings-remote", Lucide::Cloud, remote.clone())
+                    .dropdown_menu({
+                        let (found, save, remote) = (found.clone(), save.clone(), remote.clone());
+                        move |mut menu, _, _| {
+                            let Some(found) = &found else {
+                                return menu.item(PopupMenuItem::new("Loading…").disabled(true));
+                            };
+                            for name in found.keys() {
+                                let (save, name) = (save.clone(), name.clone());
+                                // Another remote merges into its own default.
+                                menu = menu.item(
+                                    PopupMenuItem::new(name.clone())
+                                        .checked(name == remote)
+                                        .on_click(move |_, window, cx| {
+                                            save(&name, "", pull_requests, window, cx)
+                                        }),
+                                );
+                            }
+                            menu
+                        }
+                    })
+                    .into_any_element();
+                let targets = picker(
+                    "settings-target",
+                    Lucide::GitBranch,
+                    target.clone().unwrap_or_else(|| default_label.clone()),
+                )
+                .dropdown_menu({
+                    let (save, remote, target) = (save.clone(), remote.clone(), target.clone());
+                    move |menu, _, _| {
+                        let default = {
+                            let (save, remote) = (save.clone(), remote.clone());
+                            PopupMenuItem::new("Remote default")
+                                .checked(target.is_none())
+                                .on_click(move |_, window, cx| {
+                                    save(&remote, "", pull_requests, window, cx)
+                                })
+                        };
+                        let mut menu = menu.item(default).separator();
+                        let Some(branches) = found.as_ref().and_then(|f| f.get(&remote)) else {
+                            return menu.item(PopupMenuItem::new("Loading…").disabled(true));
+                        };
+                        for branch in branches {
+                            let (save, remote, branch) =
+                                (save.clone(), remote.clone(), branch.clone());
+                            menu = menu.item(
+                                PopupMenuItem::new(branch.clone())
+                                    .checked(target.as_deref() == Some(branch.as_str()))
+                                    .on_click(move |_, window, cx| {
+                                        save(&remote, &branch, pull_requests, window, cx)
+                                    }),
+                            );
+                        }
+                        menu
+                    }
+                })
+                .into_any_element();
+                let switch = h_flex()
                     .gap_2()
-                    .child("Remote")
-                    .child(Input::new(&remote))
-                    .child("Merge target (blank uses remote default)")
-                    .child(Input::new(&branch))
                     .child(
                         crate::design::switch("merge-pull-requests")
-                            .label("Merge through pull requests")
-                            .checked(draft.get())
+                            .checked(pull_requests)
+                            .xsmall()
+                            .disabled(locked)
                             .on_click({
-                                let (draft, board) = (draft.clone(), board.clone());
-                                move |checked: &bool, _, cx| {
-                                    draft.set(*checked);
-                                    board.update(cx, |_, cx| cx.notify()).ok();
+                                let (save, remote, target) =
+                                    (save.clone(), remote.clone(), target.clone());
+                                move |checked: &bool, window, cx| {
+                                    save(
+                                        &remote,
+                                        target.as_deref().unwrap_or_default(),
+                                        *checked,
+                                        window,
+                                        cx,
+                                    )
                                 }
                             }),
                     )
-                    .child(div().text_xs().text_color(muted).child(
-                        "Each ticket gets a GitHub pull request when it moves to In Progress. \
-Its agent pushes to it, and Merging squash-merges it once its required checks pass.",
-                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("Squash-merged once checks pass"),
+                    )
+                    .into_any_element();
+                v_flex()
+                    .gap_3()
+                    .child(row("Remote", remotes))
+                    .child(row("Merges into", targets))
+                    .child(row("Pull requests", switch))
                     .when_some(blocked.clone(), |d, blocked| {
-                        d.child(div().text_xs().text_color(muted).child(blocked))
+                        d.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(blocked),
+                        )
                     })
-                    .child(popover_footer(
-                        "settings",
-                        blocked.is_none(),
-                        popover.clone(),
-                        {
-                            let (workspace, project) = (workspace.clone(), project.clone());
-                            let (remote, branch) = (remote.clone(), branch.clone());
-                            let draft = draft.clone();
-                            move |window, cx| {
-                                let remote = remote.read(cx).value().to_string();
-                                let target = branch.read(cx).value().to_string();
-                                let pull_requests = draft.get();
-                                workspace
-                                    .update(cx, |w, cx| {
-                                        w.save_repository_settings(
-                                            &project,
-                                            &remote,
-                                            &target,
-                                            pull_requests,
-                                            window,
-                                            cx,
-                                        )
-                                    })
-                                    .unwrap_or(false)
-                            }
-                        },
-                    ))
             })
     }
 
@@ -1012,20 +1119,9 @@ Its agent pushes to it, and Merging squash-merges it once its required checks pa
         });
         let workspace = self.workspace.clone();
         let project = self.model.project.clone();
-        let draft = self.sync_draft.clone();
-        let board = cx.weak_entity();
         Popover::new("board-sync")
             .anchor(Anchor::TopRight)
             .w(crate::design::layout_px(320.))
-            .on_open_change({
-                let draft = draft.clone();
-                let on = sync.on;
-                move |open, _, _| {
-                    if *open {
-                        draft.set(on);
-                    }
-                }
-            })
             .trigger(
                 crate::design::compact_button("board-sync")
                     .small()
@@ -1041,102 +1137,91 @@ Its agent pushes to it, and Merging squash-merges it once its required checks pa
                     .tooltip(sync.status.clone()),
             )
             .content(move |_, _, cx| {
-                let popover = cx.entity();
                 let theme = cx.theme();
-                v_flex()
-                    .gap_2()
-                    .child(
-                        crate::design::switch("sync-issues")
-                            .label("Sync tickets with GitHub issues")
-                            .checked(draft.get())
-                            .on_click({
-                                let (draft, board) = (draft.clone(), board.clone());
-                                move |checked: &bool, _, cx| {
-                                    draft.set(*checked);
-                                    board.update(cx, |_, cx| cx.notify()).ok();
-                                }
-                            }),
-                    )
-                    .child(
+                let row = |label: &'static str| {
+                    h_flex().gap_3().child(
                         div()
-                            .text_xs()
-                            .text_color(if sync.failed {
-                                theme.danger
-                            } else {
-                                theme.muted_foreground
-                            })
-                            .child(sync.status.clone()),
+                            .w(px(96.))
+                            .flex_shrink_0()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(label),
                     )
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(
-                        "Shares the board with your other computers through the remote's issues \
-labelled \"girard\". A ticket runs on the computer that starts it.",
-                    ))
+                };
+                let health = if !sync.on {
+                    theme.muted_foreground
+                } else if sync.failed {
+                    theme.danger
+                } else {
+                    theme.success
+                };
+                v_flex()
+                    .gap_3()
                     .child(
-                        h_flex().child(
-                            crate::design::button("sync-now")
-                                .small()
-                                .outline()
-                                .icon(Lucide::RotateCw)
-                                .label("Sync now")
-                                .disabled(!sync.on || sync.running)
+                        row("GitHub issues").child(
+                            crate::design::switch("sync-issues")
+                                .checked(sync.on)
+                                .xsmall()
                                 .on_click({
                                     let (workspace, project) = (workspace.clone(), project.clone());
-                                    move |_, _, cx| {
+                                    move |checked: &bool, _, cx| {
                                         workspace
-                                            .update(cx, |w, cx| w.request_issue_sync(&project, cx))
+                                            .update(cx, |w, cx| {
+                                                w.set_issue_sync(&project, *checked, cx)
+                                            })
                                             .ok();
                                     }
                                 }),
                         ),
                     )
-                    .child(popover_footer("sync", true, popover, {
-                        let (workspace, project) = (workspace.clone(), project.clone());
-                        let draft = draft.clone();
-                        move |_, cx| {
-                            workspace
-                                .update(cx, |w, cx| w.set_issue_sync(&project, draft.get(), cx))
-                                .ok();
-                            true
-                        }
-                    }))
+                    .child(
+                        row("Status")
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_1p5()
+                                    .text_xs()
+                                    .text_color(if sync.failed {
+                                        theme.danger
+                                    } else {
+                                        theme.muted_foreground
+                                    })
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .size(px(7.))
+                                            .rounded_full()
+                                            .bg(health),
+                                    )
+                                    .child(div().min_w_0().child(sync.status.clone())),
+                            )
+                            .child(
+                                crate::design::compact_button("sync-now")
+                                    .icon(Icon::new(Lucide::RotateCw))
+                                    .xsmall()
+                                    .ghost()
+                                    .tooltip("Sync now")
+                                    .disabled(!sync.on || sync.running)
+                                    .on_click({
+                                        let (workspace, project) =
+                                            (workspace.clone(), project.clone());
+                                        move |_, _, cx| {
+                                            workspace
+                                                .update(cx, |w, cx| {
+                                                    w.request_issue_sync(&project, cx)
+                                                })
+                                                .ok();
+                                        }
+                                    }),
+                            ),
+                    )
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(
+                        "Shares the board with your other computers through issues labelled \
+                         “girard”. A ticket runs on the computer that starts it.",
+                    ))
             })
     }
-}
-
-/// Cancel and Save for a settings popover; Save closes it once `save`
-/// succeeds.
-fn popover_footer(
-    id: &str,
-    enabled: bool,
-    popover: Entity<PopoverState>,
-    save: impl Fn(&mut Window, &mut App) -> bool + 'static,
-) -> impl IntoElement {
-    let dismiss = popover.clone();
-    h_flex()
-        .mt_2()
-        .justify_end()
-        .gap_2()
-        .child(
-            crate::design::button(SharedString::from(format!("{id}-cancel")))
-                .small()
-                .ghost()
-                .label("Cancel")
-                .on_click(move |_, window, cx| {
-                    dismiss.update(cx, |p, cx| p.dismiss(window, cx));
-                }),
-        )
-        .child(
-            crate::design::button(SharedString::from(format!("{id}-save")))
-                .small()
-                .primary()
-                .label("Save")
-                .disabled(!enabled)
-                .on_click(move |_, window, cx| {
-                    if save(window, cx) {
-                        popover.update(cx, |p, cx| p.dismiss(window, cx));
-                    }
-                }),
-        )
 }
 
 impl Render for Board {
@@ -1175,7 +1260,7 @@ impl Render for Board {
                     .truncate()
                     .child(format!("{} · Kanban", self.model.name)),
             )
-            .child(self.render_settings(window, cx))
+            .child(self.render_settings(cx))
             .child({
                 let (workspace, project) = (self.workspace.clone(), self.model.project.clone());
                 crate::design::compact_button("board-worktree-setup")
@@ -1440,6 +1525,7 @@ mod tests {
         let mut model = BoardModel {
             project: "project".into(),
             name: "Test".into(),
+            path: "/repo".into(),
             remote: "origin".into(),
             target_branch: None,
             pull_requests: false,
@@ -1585,6 +1671,127 @@ mod tests {
                 window.render_frame(cx);
                 assert_eq!(board.read(cx).scroll.max_offset().x, px(0.));
             });
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    #[ignore = "requires Vulkan; writes isolated screenshots under target/repository-settings-ui-test"]
+    fn repository_settings_ui_preview() {
+        use crate::assets::Assets;
+        use gpui_kit::component::{Theme, ThemeMode};
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AppContext as _, HeadlessAppContext, WeakEntity, px, size};
+        use std::sync::Arc;
+
+        let output = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/repository-settings-ui-test");
+        std::fs::create_dir_all(&output).unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| crate::git::git(repo.path(), args).unwrap();
+        git(&["init", "-q"]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "start",
+        ]);
+        git(&["remote", "add", "origin", "https://example.com/girard.git"]);
+        git(&[
+            "remote",
+            "add",
+            "upstream",
+            "https://example.com/upstream.git",
+        ]);
+        for branch in ["main", "release/2.0", "next"] {
+            git(&[
+                "update-ref",
+                &format!("refs/remotes/origin/{branch}"),
+                "HEAD",
+            ]);
+        }
+        for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+            let mut cx = HeadlessAppContext::with_platform(
+                Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+                Arc::new(Assets),
+                gpui_kit::platform::current_headless_renderer,
+            );
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                crate::design::init(cx);
+                Theme::change(mode, None, cx);
+            });
+            let (mut model, _) = model(Stage::Todo);
+            model.path = repo.path().to_path_buf();
+            model.pull_requests = true;
+            let handle = cx
+                .open_window(size(px(900.), px(420.)), |window, cx| {
+                    let view = cx.new(|cx| Board::new(model, WeakEntity::new_invalid(), cx));
+                    cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+                })
+                .unwrap();
+            let settle = |cx: &mut HeadlessAppContext| {
+                for _ in 0..4 {
+                    cx.run_until_parked();
+                    cx.advance_clock(std::time::Duration::from_millis(200));
+                    cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                        .unwrap();
+                }
+            };
+            settle(&mut cx);
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.click("board-settings", cx)
+            })
+            .unwrap();
+            settle(&mut cx);
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("settings-{appearance}.png")))
+                .unwrap();
+            // The branches come from the remote's refs.
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.click("settings-target", cx)
+            })
+            .unwrap();
+            settle(&mut cx);
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("settings-branches-{appearance}.png")))
+                .unwrap();
+
+            // The sync popover, in the same rows.
+            let (mut synced, _) = self::model(Stage::Todo);
+            synced.sync.on = true;
+            synced.sync.status = "Synced 2 min ago".into();
+            let handle = cx
+                .open_window(size(px(900.), px(420.)), |window, cx| {
+                    let view = cx.new(|cx| Board::new(synced, WeakEntity::new_invalid(), cx));
+                    cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+                })
+                .unwrap();
+            for _ in 0..2 {
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.click("board-sync", cx)
+            })
+            .unwrap();
+            for _ in 0..4 {
+                cx.run_until_parked();
+                cx.advance_clock(std::time::Duration::from_millis(200));
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("sync-{appearance}.png")))
+                .unwrap();
         }
     }
 
