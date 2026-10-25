@@ -304,6 +304,9 @@ tint, is too faint to tell on from off.
   (counts rather than prose: "The worktree, with 3 uncommitted files"), "This can't be
   undone." in `danger` only when it can't, and Cancel (ghost) beside the red action. Enter
   confirms, Esc cancels.
+- **Image viewer.** A lightbox: a black 85% room filling the dialog, the picture centred with
+  its name and n / count in white over the top left, and every tool in one `popover` pill at
+  the bottom (‹ n/count ›, − % +, actual size, copy, open). Clicking off the picture closes it.
 - **Naming in place.** Names are never asked for in a dialog. Renaming (F2 on a selected
   file) turns the row's label into an input outlined in the accent, red while the name can't
   be used, with a file's stem selected; New file and New folder add such a row at the top of
