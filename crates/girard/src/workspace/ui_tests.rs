@@ -3806,6 +3806,14 @@ fn settings_ui_preview() {
                 })
                 .unwrap();
             }
+            cx.update_window(handle.into(), |_, _, cx| {
+                settings.update(cx, |s, cx| {
+                    s.preview_harnesses();
+                    cx.notify();
+                })
+            })
+            .unwrap();
+            shoot(&mut cx, "harnesses");
             cx.update_window(handle.into(), |_, window, cx| {
                 // A search narrows the sidebar; Enter opens the first match.
                 settings.update(cx, |s, cx| {

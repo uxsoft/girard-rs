@@ -237,6 +237,12 @@ tint, is too faint to tell on from off.
     (Sign in, Retry, Cancel) and a `⋯` menu for the rest: show and reload models, sign out, edit,
     remove. "Add provider ▾" sits at the top right and its forms open under it, in a card with
     labels above fields and "Start from" chips. A missing keyring is one muted line below.
+  - Harnesses is a table of harnesses against provider kinds. A cell's Lucide mark says how the
+    harness reaches the provider (circle-dot: signs in itself, arrow-up-right: directly,
+    arrow-left-right: through the gateway, minus: not at all), with a tooltip. Columns of
+    connected providers get a `success` dot, and their marks turn `success`. A missing
+    harness says so in `warning` next to a copy-install-command button. A legend sits below,
+    and the table scrolls sideways when the dialog is narrow.
 - **Popovers and menus.** `popover.background`, a 1px border, 11px corners and one soft shadow.
 - **Notices.** Tinted with the status color (8% fill, 50% border), with 7px corners.
 

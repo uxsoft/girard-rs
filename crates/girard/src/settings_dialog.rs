@@ -103,6 +103,11 @@ impl SettingsDialog {
     }
 
     #[cfg(test)]
+    pub(crate) fn preview_harnesses(&mut self) {
+        self.tab = 1;
+    }
+
+    #[cfg(test)]
     pub(crate) fn preview_skills(&mut self) {
         self.tab = 4;
     }
