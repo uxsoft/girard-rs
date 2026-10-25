@@ -116,6 +116,9 @@ pub struct Options {
     pub soft_wrap: bool,
     pub placeholder: Option<SharedString>,
     pub height: EditorHeight,
+    /// No border, fill or line numbers: text on the surface behind it, for
+    /// writing rather than code.
+    pub borderless: bool,
 }
 
 impl Options {
@@ -148,6 +151,11 @@ impl Options {
         self.placeholder = Some(placeholder.into());
         self
     }
+
+    pub fn borderless(mut self) -> Self {
+        self.borderless = true;
+        self
+    }
 }
 
 pub enum CodeEditorEvent {
@@ -163,6 +171,7 @@ pub struct CodeEditor {
     original: String,
     height: EditorHeight,
     disabled: bool,
+    borderless: bool,
     _subscription: Subscription,
 }
 
@@ -180,6 +189,7 @@ impl CodeEditor {
         let state = cx.new(|cx| {
             let mut state = EditorState::new(window, cx)
                 .folding(false)
+                .line_number(!options.borderless)
                 .soft_wrap(options.soft_wrap)
                 .default_value(text.clone());
             if let Some(language) = &options.language {
@@ -201,6 +211,7 @@ impl CodeEditor {
             original: text,
             height: options.height,
             disabled: false,
+            borderless: options.borderless,
             _subscription: subscription,
         }
     }
@@ -274,6 +285,7 @@ impl Render for CodeEditor {
             .child(
                 Editor::new(&self.state)
                     .disabled(self.disabled)
+                    .appearance(!self.borderless)
                     .h(relative(1.)),
             )
     }

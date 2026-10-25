@@ -277,6 +277,10 @@ tint, is too faint to tell on from off.
     sandbox's form opens at the top with the Dockerfile open.
   - Shortcuts is a cheat sheet under the search: a bordered card per group (600 title, rows of
     `text_xs` muted action and outlined keycaps), in two columns balanced by row count.
+- **Ticket dialog.** The title and prompt are one borderless Markdown code editor (no line
+  numbers): a required `# ` line is the title, the rest is the prompt, and what's missing shows
+  in `danger` under it. Under a hairline, the agent, effort and "Then <mode>" pickers are ghost
+  chips beside Cancel (ghost) and Add ticket/Save (primary).
 - **Popovers and menus.** `popover.background`, a 1px border, 11px corners and one soft shadow.
 - **Notices.** Tinted with the status color (8% fill, 50% border), with 7px corners.
 
