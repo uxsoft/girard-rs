@@ -6,6 +6,7 @@ use crate::{
     movable_dialog::MovableDialogExt as _,
     provider_hub::ProviderHub,
     store::AgentSetup,
+    titled_doc,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
@@ -17,33 +18,14 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-/// The title and prompt of a ticket written as one Markdown document: a
-/// `# ` heading line, then the prompt. Either part missing is an error to
-/// show under the editor.
-pub fn split_ticket(text: &str) -> Result<(String, String), &'static str> {
-    let text = text.trim_start();
-    let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
-    let first = first.trim_end();
-    let title = match first.strip_prefix('#') {
-        Some(title) if title.is_empty() || title.starts_with(char::is_whitespace) => title.trim(),
-        _ => return Err("Start with a “# ” line for the title."),
-    };
-    if title.is_empty() {
-        return Err("Write the title after the #.");
-    }
-    let prompt = rest.trim();
-    if prompt.is_empty() {
-        return Err("Write what the agent should do under the title.");
-    }
-    Ok((title.to_string(), prompt.to_string()))
-}
+const WORDS: titled_doc::Words = titled_doc::Words {
+    title: "title",
+    body: "what the agent should do",
+};
 
-/// A ticket's title and prompt as the document [`split_ticket`] reads.
+/// A ticket's title and prompt as one Markdown document.
 fn ticket_document(ticket: &Ticket) -> String {
-    if ticket.title.trim().is_empty() && ticket.prompt.trim().is_empty() {
-        return String::new();
-    }
-    format!("# {}\n\n{}", ticket.title.trim(), ticket.prompt.trim())
+    titled_doc::compose(&ticket.title, &ticket.prompt)
 }
 
 pub struct TicketDialog {
@@ -51,7 +33,7 @@ pub struct TicketDialog {
     /// The title and prompt, as one Markdown document.
     document: Entity<CodeEditor>,
     /// Why the document can't be saved yet.
-    error: Option<&'static str>,
+    error: Option<String>,
     hub: Entity<ProviderHub>,
     editing: bool,
     effort_notice: bool,
@@ -177,7 +159,7 @@ impl TicketDialog {
     }
     /// Validates the form and emits [`Saved`]; the opener closes the dialog.
     pub fn submit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let (title, prompt) = match split_ticket(&self.document.read(cx).text(cx)) {
+        let (title, prompt) = match titled_doc::split(&self.document.read(cx).text(cx), &WORDS) {
             Ok(parts) => parts,
             Err(error) => {
                 self.error = Some(error);
@@ -219,7 +201,7 @@ impl TicketDialog {
     }
     pub fn has_unsaved_changes(&self, cx: &App) -> bool {
         let text = self.document.read(cx).text(cx);
-        let unchanged = match split_ticket(&text) {
+        let unchanged = match titled_doc::split(&text, &WORDS) {
             Ok((title, prompt)) => {
                 title == self.ticket.title.trim() && prompt == self.ticket.prompt.trim()
             }
@@ -372,7 +354,7 @@ impl Render for TicketDialog {
                 }
             }))
             .child(self.document.clone())
-            .when_some(self.error, |d, error| {
+            .when_some(self.error.clone(), |d, error| {
                 d.child(div().text_xs().text_color(theme.danger).child(error))
             })
             // How the ticket runs, as quiet chips beside the buttons.
@@ -537,35 +519,10 @@ mod tests {
 
     fn title(view: &Entity<TicketDialog>, cx: &mut VisualTestContext) -> String {
         cx.update(|_, cx| {
-            super::split_ticket(&view.read(cx).document.read(cx).text(cx))
+            crate::titled_doc::split(&view.read(cx).document.read(cx).text(cx), &super::WORDS)
                 .unwrap()
                 .0
         })
-    }
-
-    #[::core::prelude::v1::test]
-    fn the_first_heading_is_the_title() {
-        use super::split_ticket;
-        assert_eq!(
-            split_ticket("\n#  Fix the board \n\nMove cards with the keys.\n"),
-            Ok(("Fix the board".into(), "Move cards with the keys.".into()))
-        );
-        // A heading later in the prompt stays in it.
-        assert_eq!(
-            split_ticket("# Title\n\n## Steps\n1. Do it").unwrap().1,
-            "## Steps\n1. Do it"
-        );
-        assert!(
-            split_ticket("Fix the board\n\nMove cards").is_err(),
-            "no # line"
-        );
-        assert!(
-            split_ticket("## Fix the board\n\nMove cards").is_err(),
-            "not a title"
-        );
-        assert!(split_ticket("#\n\nMove cards").is_err(), "empty title");
-        assert!(split_ticket("# Fix the board").is_err(), "no prompt");
-        assert!(split_ticket("").is_err());
     }
 
     #[gpui_kit::test]
@@ -631,7 +588,7 @@ mod tests {
                 editor.replace_text("Fix the board\n\nMove cards", window, cx)
             });
             view.update(cx, |dialog, cx| dialog.submit(window, cx));
-            assert!(view.read(cx).error.unwrap().contains("# "));
+            assert!(view.read(cx).error.as_ref().unwrap().contains("# "));
             // Typing clears it.
             document.update(cx, |editor, cx| {
                 editor.replace_text("# Fix the board\n\nMove cards", window, cx)

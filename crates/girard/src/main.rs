@@ -66,6 +66,7 @@ mod skill_settings;
 mod skills;
 mod store;
 mod ticket_dialog;
+mod titled_doc;
 mod todos;
 mod token_usage;
 mod transcript;

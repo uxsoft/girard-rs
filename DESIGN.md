@@ -281,6 +281,9 @@ tint, is too faint to tell on from off.
   numbers): a required `# ` line is the title, the rest is the prompt, and what's missing shows
   in `danger` under it. Under a hairline, the agent, effort and "Then <mode>" pickers are ghost
   chips beside Cancel (ghost) and Add ticket/Save (primary).
+- **Automation dialog.** The same document, the "# " line naming it. The chips are the project,
+  the schedule (by its preset's name; "Custom cron…" shows a cron field above them) and an
+  On/Paused switch, with Run now and Delete in `⋯`. The hint line gives the next runs.
 - **Popovers and menus.** `popover.background`, a 1px border, 11px corners and one soft shadow.
 - **Notices.** Tinted with the status color (8% fill, 50% border), with 7px corners.
 

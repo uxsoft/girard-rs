@@ -1,19 +1,31 @@
-//! The form that creates and edits an automation: its name, project,
-//! schedule and instructions.
+//! The form that creates and edits an automation: its name and instructions
+//! as one Markdown document, and its project, schedule and whether it's on
+//! as chips below.
 
 use chrono::{Local, Utc};
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _,
+    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _,
     button::{ButtonVariant, ButtonVariants as _},
     h_flex,
-    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    input::{Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::{automations, movable_dialog::MovableDialogExt as _, wakeups};
+use crate::{
+    automations,
+    code_editor::{self, CodeEditor, CodeEditorEvent},
+    movable_dialog::MovableDialogExt as _,
+    titled_doc, wakeups,
+};
+
+const WORDS: titled_doc::Words = titled_doc::Words {
+    title: "name",
+    body: "what the agent should do on every run",
+};
 
 /// What the form edits.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -51,11 +63,15 @@ pub struct AutomationDialog {
     editing: bool,
     /// The values the form opened with, to tell whether the user changed any.
     opened: AutomationForm,
-    name: Entity<InputState>,
+    /// The name and instructions, as one Markdown document.
+    document: Entity<CodeEditor>,
     schedule: Entity<InputState>,
-    instructions: Entity<TextareaState>,
+    /// The cron field shows, for a schedule that isn't a preset.
+    custom_schedule: bool,
     project_id: Option<String>,
     enabled: bool,
+    /// Why the form couldn't be saved, shown until the user edits it.
+    error: Option<String>,
     /// The projects to pick from, by id and name.
     projects: Vec<(String, String)>,
     _subscriptions: Vec<Subscription>,
@@ -69,57 +85,72 @@ impl AutomationDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let name = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(form.name.clone())
-                .placeholder("Daily issue triage")
+        let document = cx.new(|cx| {
+            CodeEditor::new(
+                titled_doc::compose(&form.name, &form.instructions),
+                code_editor::Options::language("markdown")
+                    .lines(10)
+                    .soft_wrap()
+                    .borderless()
+                    .placeholder("# Daily issue triage\n\nWhat should the agent do on every run?"),
+                window,
+                cx,
+            )
         });
         let schedule = cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value(form.schedule.clone())
                 .placeholder("0 9 * * 1-5")
         });
-        let instructions = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .default_value(form.instructions.clone())
-                .auto_grow(5, 14)
-                .placeholder("What should the agent do on every run?")
-        });
-        // Redraw as the user types: the schedule preview and Save follow it.
-        fn redraw<E>(
-            _: &mut AutomationDialog,
-            _: &Entity<E>,
-            event: &InputEvent,
-            _: &mut Window,
-            cx: &mut Context<AutomationDialog>,
-        ) {
-            if let InputEvent::Change = event {
-                cx.notify();
-            }
-        }
+        let custom_schedule = !form.schedule.trim().is_empty()
+            && !automations::PRESETS
+                .iter()
+                .any(|(_, e)| *e == form.schedule.trim());
         let subscriptions = vec![
-            cx.subscribe_in(&name, window, redraw),
-            cx.subscribe_in(&schedule, window, redraw),
-            cx.subscribe_in(&instructions, window, redraw),
+            cx.subscribe_in(
+                &document,
+                window,
+                |this, _, event, window, cx| match event {
+                    CodeEditorEvent::Changed => {
+                        this.error = None;
+                        cx.notify();
+                    }
+                    CodeEditorEvent::Save => this.submit(window, cx),
+                },
+            ),
+            // The next runs follow the schedule as it's typed.
+            cx.subscribe_in(&schedule, window, |this, _, event: &InputEvent, _, cx| {
+                if let InputEvent::Change = event {
+                    this.error = None;
+                    cx.notify();
+                }
+            }),
         ];
         Self {
             editing,
             project_id: form.project_id.clone(),
             enabled: form.enabled,
             opened: form,
-            name,
+            document,
             schedule,
-            instructions,
+            custom_schedule,
+            error: None,
             projects,
             _subscriptions: subscriptions,
         }
     }
 
+    /// The name and instructions, or what's missing from the document.
+    fn parts(&self, cx: &App) -> Result<(String, String), String> {
+        titled_doc::split(&self.document.read(cx).text(cx), &WORDS)
+    }
+
     fn form(&self, cx: &App) -> AutomationForm {
+        let (name, instructions) = self.parts(cx).unwrap_or_default();
         AutomationForm {
-            name: self.name.read(cx).value().trim().to_string(),
+            name,
             schedule: self.schedule.read(cx).value().trim().to_string(),
-            instructions: self.instructions.read(cx).value().trim().to_string(),
+            instructions,
             project_id: self.project_id.clone(),
             enabled: self.enabled,
         }
@@ -127,23 +158,21 @@ impl AutomationDialog {
 
     /// Why the form can't be saved yet, if it can't.
     fn invalid(&self, cx: &App) -> Option<String> {
-        let form = self.form(cx);
-        if form.name.is_empty() {
-            return Some("Enter a name.".into());
-        }
-        if let Err(error) = automations::parse_schedule(&form.schedule) {
+        if let Err(error) = self.parts(cx) {
             return Some(error);
         }
-        if form.instructions.is_empty() {
-            return Some("Enter the instructions.".into());
-        }
-        None
+        automations::parse_schedule(&self.form(cx).schedule).err()
     }
 
     /// Validates the form and emits [`AutomationDialogEvent::Saved`].
-    pub fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn submit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(problem) = self.invalid(cx) {
-            window.push_notification(problem, cx);
+            // A bad schedule needs its field to fix it.
+            if self.parts(cx).is_ok() {
+                self.custom_schedule = true;
+            }
+            self.error = Some(problem);
+            cx.notify();
             return;
         }
         cx.emit(AutomationDialogEvent::Saved(self.form(cx)));
@@ -175,6 +204,13 @@ impl AutomationDialog {
             instructions: self.opened.instructions.trim().to_string(),
             ..self.opened.clone()
         };
+        // A document that doesn't read yet is changed unless it's as opened.
+        let document = self.document.read(cx).text(cx);
+        if self.parts(cx).is_err()
+            && document.trim() != titled_doc::compose(&opened.name, &opened.instructions)
+        {
+            return true;
+        }
         self.form(cx) != opened
     }
 
@@ -221,13 +257,6 @@ impl Render for AutomationDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let weak = cx.entity().downgrade();
-        let field_label = |text: &'static str| div().text_sm().font_medium().child(text);
-        let hint = |text: String| {
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(text)
-        };
 
         let project_label = self
             .project_id
@@ -238,11 +267,16 @@ impl Render for AutomationDialog {
         let projects = self.projects.clone();
         let selected = self.project_id.clone();
         let weak_project = weak.clone();
-        let project_picker = crate::design::button("automation-project")
-            .secondary()
-            .small()
+        let project_picker = crate::design::compact_button("automation-project")
+            .icon(Icon::new(Lucide::Folder))
             .label(project_label)
+            .xsmall()
+            .ghost()
             .dropdown_caret(true)
+            .tooltip(match &self.project_id {
+                Some(_) => "Runs in the project's folder, with its Girard tools",
+                None => "Runs in a folder of its own in Girard's data directory",
+            })
             .dropdown_menu(move |mut menu, _, _| {
                 let choices = std::iter::once((None, "No project".to_string())).chain(
                     projects
@@ -264,35 +298,101 @@ impl Render for AutomationDialog {
                 menu
             });
 
+        // The schedule by its preset's name; Custom shows the cron field.
+        let current = self.schedule.read(cx).value().trim().to_string();
+        let preset = automations::PRESETS
+            .iter()
+            .find(|(_, e)| *e == current)
+            .map(|(label, _)| *label);
+        let schedule_label = match (preset, current.is_empty()) {
+            (Some(label), _) => label.to_string(),
+            (None, true) => "Choose a schedule".to_string(),
+            (None, false) => format!("Custom: {current}"),
+        };
         let schedule = self.schedule.clone();
-        let presets = crate::design::button("automation-presets")
-            .secondary()
-            .small()
-            .label("Presets")
+        let weak_schedule = weak.clone();
+        let schedule_picker = crate::design::compact_button("automation-presets")
+            .icon(Icon::new(Lucide::CalendarClock))
+            .label(schedule_label)
+            .xsmall()
+            .ghost()
             .dropdown_caret(true)
+            .tooltip("When it runs, in your time zone")
             .dropdown_menu(move |mut menu, _, _| {
                 for &(label, expr) in automations::PRESETS {
-                    let schedule = schedule.clone();
-                    menu = menu.item(PopupMenuItem::new(format!("{label}  ·  {expr}")).on_click(
-                        move |_, window, cx| {
-                            schedule.update(cx, |input, cx| {
-                                input.set_value(expr.to_string(), window, cx)
-                            });
-                        },
-                    ));
+                    let (schedule, weak) = (schedule.clone(), weak_schedule.clone());
+                    menu = menu.item(
+                        PopupMenuItem::new(label)
+                            .checked(preset == Some(label))
+                            .on_click(move |_, window, cx| {
+                                schedule.update(cx, |input, cx| {
+                                    input.set_value(expr.to_string(), window, cx)
+                                });
+                                weak.update(cx, |this, cx| {
+                                    this.custom_schedule = false;
+                                    cx.notify();
+                                })
+                                .ok();
+                            }),
+                    );
                 }
-                menu
+                let weak = weak_schedule.clone();
+                menu.separator().item(
+                    PopupMenuItem::new("Custom cron…")
+                        .checked(preset.is_none() && !current.is_empty())
+                        .on_click(move |_, _, cx| {
+                            weak.update(cx, |this, cx| {
+                                this.custom_schedule = true;
+                                cx.notify();
+                            })
+                            .ok();
+                        }),
+                )
             });
-        let preview = match self.preview(cx) {
-            Ok(runs) => hint(format!("Next runs: {runs}")),
-            Err(error) => div().text_xs().text_color(theme.danger).child(error),
-        };
-        let project_hint = match &self.project_id {
-            Some(_) => "Runs in the project's folder, with its Girard tools.",
-            None => "Runs in a folder of its own in Girard's data directory.",
-        };
-        let invalid = self.invalid(cx);
+
         let unsaved = self.has_unsaved_changes(cx);
+        let menu = self.editing.then(|| {
+            let (run, delete) = (weak.clone(), weak.clone());
+            crate::design::compact_button("automation-menu")
+                .icon(IconName::Ellipsis)
+                .xsmall()
+                .ghost()
+                .tooltip("Run now, delete")
+                .dropdown_menu(move |menu, _, _| {
+                    let (run, delete) = (run.clone(), delete.clone());
+                    menu.item(
+                        PopupMenuItem::new(if unsaved {
+                            "Run now (save first)"
+                        } else {
+                            "Run now"
+                        })
+                        .icon(Icon::new(Lucide::Play))
+                        .disabled(unsaved)
+                        .on_click(move |_, _, cx| {
+                            run.update(cx, |_, cx| cx.emit(AutomationDialogEvent::RunNow))
+                                .ok();
+                        }),
+                    )
+                    .separator()
+                    .item(
+                        PopupMenuItem::new("Delete automation…")
+                            .icon(Icon::new(Lucide::Trash))
+                            .on_click(move |_, _, cx| {
+                                delete
+                                    .update(cx, |_, cx| cx.emit(AutomationDialogEvent::Delete))
+                                    .ok();
+                            }),
+                    )
+                })
+        });
+
+        let next_runs = self.preview(cx);
+        let save_key = if cfg!(target_os = "macos") {
+            "⌘Enter"
+        } else {
+            "Ctrl+Enter"
+        };
+        let hint = || div().text_xs().text_color(theme.muted_foreground);
 
         v_flex()
             .gap_3()
@@ -303,96 +403,52 @@ impl Render for AutomationDialog {
                     this.submit(window, cx);
                 }
             }))
+            .child(self.document.clone())
+            .when(self.custom_schedule, |d| {
+                d.child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().text_sm().font_medium().child("Cron"))
+                        .child(div().flex_1().child(Input::new(&self.schedule).small()))
+                        .child(hint().child("minute hour day month weekday")),
+                )
+            })
+            .when_some(self.error.clone(), |d, error| {
+                d.child(div().text_xs().text_color(theme.danger).child(error))
+            })
             .child(
-                v_flex()
+                h_flex()
                     .gap_1()
-                    .child(field_label("Name"))
-                    .child(Input::new(&self.name)),
-            )
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(field_label("Project"))
-                    .child(h_flex().child(project_picker))
-                    .child(hint(project_hint.into())),
-            )
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(field_label("Schedule"))
+                    .flex_wrap()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(project_picker)
+                    .child(schedule_picker)
                     .child(
                         h_flex()
-                            .gap_2()
-                            .child(div().flex_1().child(Input::new(&self.schedule)))
-                            .child(presets),
-                    )
-                    .child(hint(
-                        "Cron: minute, hour, day of month, month, day of week, in your time zone."
-                            .into(),
-                    ))
-                    .child(preview),
-            )
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(field_label("Instructions"))
-                    .child(Textarea::new(&self.instructions).w_full())
-                    .child(hint(
-                        "Each run starts a fresh conversation. Pick the model and mode in the \
-automation's chat."
-                            .into(),
-                    )),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        crate::design::switch("automation-enabled")
-                            .checked(self.enabled)
-                            .small()
-                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                this.enabled = *checked;
-                                cx.notify();
+                            .gap_1p5()
+                            .px_2()
+                            .child(
+                                crate::design::switch("automation-enabled")
+                                    .checked(self.enabled)
+                                    .xsmall()
+                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                        this.enabled = *checked;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(div().text_xs().child(if self.enabled {
+                                "On"
+                            } else {
+                                "Paused"
                             })),
                     )
-                    .child(
-                        div()
-                            .text_sm()
-                            .child(if self.enabled { "Enabled" } else { "Paused" }),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .when(self.editing, |row| {
-                        row.child(
-                            crate::design::button("delete-automation")
-                                .danger()
-                                .label("Delete")
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    cx.emit(AutomationDialogEvent::Delete)
-                                })),
-                        )
-                        .child(
-                            crate::design::button("run-automation")
-                                .secondary()
-                                .icon(gpui_kit::assets::IconName::Play)
-                                .label("Run now")
-                                .disabled(unsaved)
-                                .tooltip(if unsaved {
-                                    "Save your changes first"
-                                } else {
-                                    "Run the saved instructions now"
-                                })
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    cx.emit(AutomationDialogEvent::RunNow)
-                                })),
-                        )
-                    })
+                    .children(menu)
                     .child(div().flex_1())
                     .child(
                         crate::design::button("cancel-automation")
-                            .secondary()
+                            .ghost()
                             .label("Cancel")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if this.confirm_close(window, cx) {
@@ -403,17 +459,28 @@ automation's chat."
                     .child(
                         crate::design::button("save-automation")
                             .primary()
-                            .label(if self.editing { "Save" } else { "Add" })
-                            .disabled(invalid.is_some())
-                            .tooltip(invalid.unwrap_or_else(|| {
-                                if cfg!(target_os = "macos") {
-                                    "⌘Enter".into()
-                                } else {
-                                    "Ctrl+Enter".into()
-                                }
-                            }))
+                            .label(if self.editing {
+                                "Save"
+                            } else {
+                                "Add automation"
+                            })
+                            .tooltip(save_key)
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     ),
+            )
+            .child(
+                hint().child(match next_runs {
+                    Ok(runs) if self.enabled => format!(
+                        "The “# ” line is its name. Next runs: {runs}. Each run starts a fresh \
+                     conversation."
+                    ),
+                    Ok(_) => {
+                        "The “# ” line is its name. Paused: it won't run until you turn it on."
+                            .to_string()
+                    }
+                    Err(_) => "The “# ” line is its name. Each run starts a fresh conversation."
+                        .to_string(),
+                }),
             )
     }
 }
@@ -458,6 +525,7 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::design::init(cx);
+            crate::code_editor::init(cx);
             cx.set_reduce_motion(true);
         });
         let (_, cx) = cx.add_window_view(|window, cx| {
@@ -525,6 +593,36 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_document_names_the_automation(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().into());
+        let (view, saved, cx) = open(cx, false);
+        let write = |text: &str, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let document = view.read(cx).document.clone();
+                document.update(cx, |e, cx| e.replace_text(text.to_string(), window, cx));
+            });
+            cx.run_until_parked();
+        };
+        // No heading: nothing is saved, and the dialog says why.
+        write("Triage\n\nTriage new issues.", cx);
+        cx.update(|window, cx| view.update(cx, |d, cx| d.submit(window, cx)));
+        assert!(saved.borrow().is_empty());
+        cx.update(|_, cx| assert!(view.read(cx).error.as_ref().unwrap().contains("“# ”")));
+        write("# Morning triage\n\nLabel new issues.\n", cx);
+        cx.update(|_, cx| assert_eq!(view.read(cx).error, None, "editing clears it"));
+        cx.update(|window, cx| view.update(cx, |d, cx| d.submit(window, cx)));
+        assert_eq!(
+            saved.borrow().as_slice(),
+            [AutomationForm {
+                name: "Morning triage".into(),
+                instructions: "Label new issues.".into(),
+                ..form()
+            }]
+        );
+    }
+
+    #[gpui_kit::test]
     fn changes_are_tracked(cx: &mut TestAppContext) {
         let temp = tempfile::tempdir().unwrap();
         let _data = store::TestDataDir::new(temp.path().into());
@@ -540,8 +638,8 @@ mod tests {
         });
         cx.update(|window, cx| {
             window.render_frame(cx);
-            assert!(window.try_find("run-automation").is_some());
-            assert!(window.try_find("delete-automation").is_some());
+            // Run now and Delete are in the menu of a saved automation.
+            assert!(window.try_find("automation-menu").is_some());
         });
     }
 }
