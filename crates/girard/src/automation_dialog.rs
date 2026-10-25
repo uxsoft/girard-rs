@@ -6,7 +6,7 @@ use chrono::{Local, Utc};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _,
-    button::{ButtonVariant, ButtonVariants as _},
+    button::ButtonVariants as _,
     h_flex,
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
@@ -220,20 +220,18 @@ impl AutomationDialog {
         if !self.has_unsaved_changes(cx) {
             return true;
         }
-        window.open_movable_alert_dialog(cx, "Discard changes?", |alert, _, _| {
-            alert
-                .description("Your unsaved changes to this automation will be lost.")
-                .ok_text("Discard")
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text("Keep editing")
-                .show_cancel(true)
-                .on_ok(|_, window, cx| {
-                    // Close this alert and the automation dialog under it.
-                    window.close_dialog(cx);
-                    window.close_dialog(cx);
-                    false
-                })
-        });
+        crate::confirm::Confirm::new("Discard changes?", "Discard")
+            .item(
+                gpui_kit::assets::IconName::FileText,
+                "Your edits to this automation",
+            )
+            .cancel("Keep editing")
+            .open(window, cx, |window, cx| {
+                // Close this alert and the dialog under it.
+                window.close_dialog(cx);
+                window.close_dialog(cx);
+                false
+            });
         false
     }
 

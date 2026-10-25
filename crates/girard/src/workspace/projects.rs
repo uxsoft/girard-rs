@@ -153,27 +153,29 @@ impl Workspace {
         let count = self.project_sessions(&project_id, cx).len();
         let automations = match self.project_automations(&project_id, cx).len() {
             0 => String::new(),
-            1 => " and its automation".into(),
-            n => format!(" and its {n} automations"),
+            1 => " and 1 automation".into(),
+            n => format!(" and {n} automations"),
         };
         let this = cx.entity().downgrade();
-        window.open_movable_alert_dialog(cx, format!("Remove “{name}”?"), move |alert, _, _| {
-            let this = this.clone();
-            let project_id = project_id.clone();
-            alert
-                .description(format!(
-                    "Removes the project, its {count} session{}{automations} from Girard. Files on disk are not touched.",
+        crate::confirm::Confirm::new(format!("Remove “{name}”?"), "Remove")
+            .item(
+                gpui_kit::assets::IconName::MessageSquare,
+                format!(
+                    "Its {count} session{}{automations}",
                     if count == 1 { "" } else { "s" }
-                ))
-                .ok_text("Remove")
-                .ok_variant(ButtonVariant::Danger)
-                .show_cancel(true)
-                .on_ok(move |_, window, cx| {
-                    this.update(cx, |this, cx| this.remove_project_now(&project_id, window, cx))
-                        .ok();
-                    true
+                ),
+            )
+            .item(
+                gpui_kit::assets::IconName::HardDrive,
+                "Files on disk stay where they are",
+            )
+            .open(window, cx, move |window, cx| {
+                this.update(cx, |this, cx| {
+                    this.remove_project_now(&project_id, window, cx)
                 })
-        });
+                .ok();
+                true
+            });
     }
 
     pub(super) fn remove_project_now(
@@ -348,24 +350,19 @@ impl Workspace {
         }
         let title = format!("Delete “{}”?", session.read(cx).record.title);
         let this = cx.entity().downgrade();
-        window.open_movable_alert_dialog(cx, title, move |dialog, _, _| {
-            let this = this.clone();
-            let session = session.clone();
-            dialog
-                .description(
-                    "Permanently deletes this session and its chat history. This cannot be undone.",
-                )
-                .ok_text("Delete")
-                .ok_variant(ButtonVariant::Danger)
-                .show_cancel(true)
-                .on_ok(move |_, window, cx| {
-                    this.update(cx, |this, cx| {
-                        this.delete_unlinked_session_now(session.clone(), window, cx)
-                    })
-                    .ok();
-                    true
+        crate::confirm::Confirm::new(title, "Delete")
+            .item(
+                gpui_kit::assets::IconName::MessageSquare,
+                "The session and its chat history",
+            )
+            .irreversible()
+            .open(window, cx, move |window, cx| {
+                this.update(cx, |this, cx| {
+                    this.delete_unlinked_session_now(session.clone(), window, cx)
                 })
-        });
+                .ok();
+                true
+            });
     }
 
     pub(super) fn delete_unlinked_session_now(

@@ -214,7 +214,7 @@ tint, is too faint to tell on from off.
 - **Dialogs.** Drag the title to move one. Drag its right edge, bottom edge or bottom-right
   corner to resize it, down to 320×160px and up to the window less its margin; the left edge
   stays put. Settings stretches its content to the new height. The
-  size lasts until the dialog closes. Alerts move but don't resize.
+  size lasts until the dialog closes. Confirmations (below) stay put.
 - **Settings.** A 960px dialog with a 220px sidebar left of the content.
   - The sidebar has a search box, then the sections in four groups separated by hairlines:
     Providers and Harnesses; MCP servers, Marketplace, Skills and Girard tools; Agents and
@@ -299,6 +299,11 @@ tint, is too faint to tell on from off.
   description, last push. The pick gets `sidebar_accent` and a 2px accent left border, and the
   list stays whole. "Clone into" is New Project's path field with the folder name editable;
   HTTPS, branch and history are ghost chips beside Cancel and Clone.
+- **Confirmations.** One alert for every "are you sure?" (`confirm::Confirm`): no ✕ or drag
+  title, the question in 600, then what it affects as `text_sm` muted lines with xsmall icons
+  (counts rather than prose: "The worktree, with 3 uncommitted files"), "This can't be
+  undone." in `danger` only when it can't, and Cancel (ghost) beside the red action. Enter
+  confirms, Esc cancels.
 - **Naming in place.** Names are never asked for in a dialog. Renaming (F2 on a selected
   file) turns the row's label into an input outlined in the accent, red while the name can't
   be used, with a file's stem selected; New file and New folder add such a row at the top of

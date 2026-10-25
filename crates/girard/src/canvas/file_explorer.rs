@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
-    button::{ButtonVariant, ButtonVariants as _},
+    button::ButtonVariants as _,
     h_flex,
     menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     v_flex,
@@ -23,7 +23,6 @@ use gpui_kit::*;
 use super::diff::FileStatus;
 use super::files::{self, Entry, GitState, Listing};
 use crate::inline_name::{self, InlineName, InlineNameEvent};
-use crate::movable_dialog::MovableDialogExt as _;
 
 /// How often a shown tree is reloaded.
 const POLL: Duration = Duration::from_secs(2);
@@ -539,19 +538,16 @@ impl FileExplorer {
     fn confirm_trash(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
         let entry = entry.clone();
-        window.open_movable_alert_dialog(cx, "Move to Trash?", move |alert, _, _| {
-            let (this, path) = (this.clone(), entry.path.clone());
-            alert
-                .description(format!("“{}” will be moved to the Trash.", entry.name))
-                .ok_text("Move to Trash")
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text("Cancel")
-                .show_cancel(true)
-                .on_ok(move |_, window, cx| {
-                    this.update(cx, |this, cx| this.trash(path.clone(), window, cx))
-                        .ok();
-                    true
-                })
+        let path = entry.path.clone();
+        crate::confirm::Confirm::new(
+            format!("Move “{}” to the Trash?", entry.name),
+            "Move to Trash",
+        )
+        .item(Lucide::Trash, "You can restore it from the Trash")
+        .open(window, cx, move |window, cx| {
+            this.update(cx, |this, cx| this.trash(path.clone(), window, cx))
+                .ok();
+            true
         });
     }
 

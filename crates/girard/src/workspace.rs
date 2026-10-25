@@ -11,7 +11,7 @@ use agent_core::{HarnessKind, SlashCommand};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Side, Sizable as _, Theme,
-    button::{ButtonVariant, ButtonVariants as _},
+    button::ButtonVariants as _,
     h_flex,
     input::{
         Enter, Escape, IndentInline, InlineToken, Input, InputEvent, InputState, InputToken,

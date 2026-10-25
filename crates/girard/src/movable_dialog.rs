@@ -3,7 +3,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use gpui_kit::component::dialog::{AlertDialog, Dialog};
+use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::{ActiveTheme as _, TITLE_BAR_HEIGHT, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -33,14 +33,6 @@ pub trait MovableDialogExt {
         title: impl Into<SharedString>,
         build: impl Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
     );
-
-    /// Opens an alert titled `title` that can be dragged by its title.
-    fn open_movable_alert_dialog(
-        &mut self,
-        cx: &mut App,
-        title: impl Into<SharedString>,
-        build: impl Fn(AlertDialog, &mut Window, &mut App) -> AlertDialog + 'static,
-    );
 }
 
 impl MovableDialogExt for Window {
@@ -55,20 +47,6 @@ impl MovableDialogExt for Window {
         self.open_dialog(cx, move |dialog, window, cx| {
             let dialog = build(dialog, window, cx).title(drag.handle(title.clone()));
             drag.apply(drag.apply_size(dialog), window)
-        });
-    }
-
-    fn open_movable_alert_dialog(
-        &mut self,
-        cx: &mut App,
-        title: impl Into<SharedString>,
-        build: impl Fn(AlertDialog, &mut Window, &mut App) -> AlertDialog + 'static,
-    ) {
-        let title = title.into();
-        let drag = Drag::default();
-        self.open_alert_dialog(cx, move |alert, window, cx| {
-            let alert = build(alert, window, cx).title(drag.handle(title.clone()));
-            drag.apply(alert, window)
         });
     }
 }
@@ -403,17 +381,11 @@ mod tests {
         cx
     }
 
-    fn open(cx: &mut VisualTestContext, alert: bool) {
+    fn open(cx: &mut VisualTestContext) {
         cx.update(|window, cx| {
-            if alert {
-                window.open_movable_alert_dialog(cx, "Delete?", |alert, _, _| {
-                    alert.description("Gone for good.").show_cancel(true)
-                });
-            } else {
-                window.open_movable_dialog(cx, "Settings", |dialog, _, _| {
-                    dialog.w(px(448.)).child(div().h(px(120.)))
-                });
-            }
+            window.open_movable_dialog(cx, "Settings", |dialog, _, _| {
+                dialog.w(px(448.)).child(div().h(px(120.)))
+            });
         });
         cx.run_until_parked();
     }
@@ -443,7 +415,7 @@ mod tests {
     #[gpui_kit::test]
     fn dragging_the_title_moves_the_dialog_within_the_window(cx: &mut TestAppContext) {
         let cx = window(cx);
-        open(cx, false);
+        open(cx);
         let rest = title(cx);
 
         drag(cx, rest, (120., 80.));
@@ -465,7 +437,7 @@ mod tests {
         press(cx, rest.center());
         assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
 
-        open(cx, false);
+        open(cx);
         assert_eq!(
             title(cx),
             rest,
@@ -507,15 +479,5 @@ mod tests {
             resize(true, true).to(point(px(5000.), px(5000.)), viewport, margin),
             (Some(px(968.)), Some(px(768.)), point(px(194.), px(20.)))
         );
-    }
-
-    #[gpui_kit::test]
-    fn alerts_move_too(cx: &mut TestAppContext) {
-        let cx = window(cx);
-        open(cx, true);
-        let rest = title(cx);
-        drag(cx, rest, (-90., 60.));
-        assert_eq!(title(cx).origin, rest.origin + point(px(-90.), px(60.)));
-        assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
     }
 }

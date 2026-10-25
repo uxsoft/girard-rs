@@ -1,4 +1,10 @@
 use super::*;
+use crate::confirm::Confirm;
+use gpui_kit::assets::IconName as Lucide;
+
+/// The worktree's line in Delete ticket's list until git has counted its
+/// uncommitted files.
+const WORKTREE: &str = "The worktree and everything in it";
 
 impl Workspace {
     pub(in crate::workspace) fn session_is_orchestrator(&self, session: &Session) -> bool {
@@ -138,22 +144,50 @@ impl Workspace {
         let closes = self
             .project(&ticket.project_id)
             .and_then(|project| kanban::issue_to_close(project, &ticket))
-            .map(|link| format!(" Closes GitHub issue #{} as not planned.", link.number))
-            .unwrap_or_default();
+            .map(|link| link.number);
         let this = cx.entity().downgrade();
-        let title = format!("Delete “{}”?", ticket.title);
-        window.open_movable_alert_dialog(cx, title, move |dialog, _, _| {
-            let this = this.clone();
-            let id = ticket.id.clone();
-            dialog
-                .description(format!("Permanently deletes this ticket, its session and chat history, and all worktree files, including uncommitted, untracked, and ignored files. Deletes local branch {}.{closes} This cannot be undone.\n\nWorktree: {}", ticket.branch, ticket.worktree.display()))
-                .ok_text(if ticket.deletion_pending { "Retry deletion" } else { "Delete" })
-                .ok_variant(ButtonVariant::Danger).show_cancel(true)
-                .on_ok(move |_, window, cx| {
-                    this.update(cx, |this, cx| this.delete_ticket_now(&id, window, cx)).ok();
-                    true
-                })
+        let id = ticket.id.clone();
+        let mut confirm = Confirm::new(
+            format!("Delete “{}”?", ticket.title),
+            if ticket.deletion_pending {
+                "Retry deletion"
+            } else {
+                "Delete"
+            },
+        )
+        .item(Lucide::MessageSquare, "Its session and chat history")
+        .item(Lucide::FolderGit2, WORKTREE)
+        .item(Lucide::GitBranch, format!("Local branch {}", ticket.branch))
+        .irreversible();
+        if let Some(number) = closes {
+            confirm = confirm.item(
+                Lucide::Github,
+                format!("Closes issue #{number} as not planned"),
+            );
+        }
+        let items = confirm.open(window, cx, move |window, cx| {
+            this.update(cx, |this, cx| this.delete_ticket_now(&id, window, cx))
+                .ok();
+            true
         });
+        // Say how much uncommitted work goes with the worktree, once git knows.
+        let worktree = ticket.worktree.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            let changed = cx
+                .background_executor()
+                .spawn(async move { kanban::uncommitted_files(&worktree) })
+                .await;
+            let Some(changed) = changed else { return };
+            if let Some(item) = items.borrow_mut().get_mut(1) {
+                item.1 = match changed {
+                    0 => "The worktree, with nothing uncommitted".into(),
+                    1 => "The worktree, with 1 uncommitted file".into(),
+                    n => format!("The worktree, with {n} uncommitted files"),
+                };
+            }
+            cx.update(|window, _| window.refresh()).ok();
+        })
+        .detach();
     }
 
     pub(in crate::workspace) fn delete_ticket_now(

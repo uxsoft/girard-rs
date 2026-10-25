@@ -10,7 +10,7 @@ use crate::{
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
-    button::{ButtonVariant, ButtonVariants as _},
+    button::ButtonVariants as _,
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
     v_flex,
@@ -216,20 +216,18 @@ impl TicketDialog {
         if !self.has_unsaved_changes(cx) {
             return true;
         }
-        window.open_movable_alert_dialog(cx, "Discard changes?", |alert, _, _| {
-            alert
-                .description("Your unsaved changes to this ticket will be lost.")
-                .ok_text("Discard")
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text("Keep editing")
-                .show_cancel(true)
-                .on_ok(|_, window, cx| {
-                    // Close this alert and the ticket dialog under it.
-                    window.close_dialog(cx);
-                    window.close_dialog(cx);
-                    false
-                })
-        });
+        crate::confirm::Confirm::new("Discard changes?", "Discard")
+            .item(
+                gpui_kit::assets::IconName::FileText,
+                "Your edits to this ticket",
+            )
+            .cancel("Keep editing")
+            .open(window, cx, |window, cx| {
+                // Close this alert and the dialog under it.
+                window.close_dialog(cx);
+                window.close_dialog(cx);
+                false
+            });
         false
     }
 }
@@ -488,7 +486,7 @@ mod tests {
     fn dialogs(cx: &mut VisualTestContext) -> usize {
         cx.update(|window, cx| {
             window.render_frame(cx);
-            ["cancel-ticket", "ok"]
+            ["cancel-ticket", "confirm-ok"]
                 .into_iter()
                 .filter(|id| window.try_find(*id).is_some())
                 .count()
@@ -618,7 +616,7 @@ mod tests {
 
         press(cx, "escape");
         assert_eq!(dialogs(cx), 2, "Esc asks instead of closing");
-        click(cx, "cancel");
+        click(cx, "confirm-cancel");
         assert_eq!(dialogs(cx), 1, "keep editing returns to the ticket");
         assert_eq!(title(&view, cx), "Changed");
 
@@ -634,7 +632,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(dialogs(cx), 2, "clicking outside asks too");
 
-        click(cx, "ok");
+        click(cx, "confirm-ok");
         assert_eq!(dialogs(cx), 0, "discarding closes both");
     }
 

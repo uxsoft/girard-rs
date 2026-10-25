@@ -17,6 +17,7 @@ mod clone_dialog;
 mod code_editor;
 mod code_review;
 mod commands;
+mod confirm;
 mod containers;
 mod context_panel;
 mod crash;

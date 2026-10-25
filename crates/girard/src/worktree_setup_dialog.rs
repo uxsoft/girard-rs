@@ -6,7 +6,7 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, Theme, WindowExt as _,
-    button::{ButtonVariant, ButtonVariants as _},
+    button::ButtonVariants as _,
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
     v_flex,
@@ -195,20 +195,18 @@ impl WorktreeSetupDialog {
         if !self.has_unsaved_changes(cx) {
             return true;
         }
-        window.open_movable_alert_dialog(cx, "Discard changes?", |alert, _, _| {
-            alert
-                .description("Your unsaved changes to the worktree setup will be lost.")
-                .ok_text("Discard")
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text("Keep editing")
-                .show_cancel(true)
-                .on_ok(|_, window, cx| {
-                    // Close this alert and the dialog under it.
-                    window.close_dialog(cx);
-                    window.close_dialog(cx);
-                    false
-                })
-        });
+        crate::confirm::Confirm::new("Discard changes?", "Discard")
+            .item(
+                gpui_kit::assets::IconName::FileText,
+                "Your edits to the worktree setup",
+            )
+            .cancel("Keep editing")
+            .open(window, cx, |window, cx| {
+                // Close this alert and the dialog under it.
+                window.close_dialog(cx);
+                window.close_dialog(cx);
+                false
+            });
         false
     }
 }
