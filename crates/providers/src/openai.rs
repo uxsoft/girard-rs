@@ -184,7 +184,7 @@ async fn fetch_models(
 
 fn http() -> reqwest::Client {
     reqwest::Client::builder()
-        .user_agent(concat!("wisp/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("girard/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(std::time::Duration::from_secs(10))
         .build()
         .unwrap_or_default()
@@ -203,7 +203,7 @@ fn host(url: &str) -> String {
     rest.split('/').next().unwrap_or(rest).to_string()
 }
 
-/// `WISP_DEV_UPSTREAM=<anthropic-compatible base url>`: an offline fake
+/// `GIRARD_DEV_UPSTREAM=<anthropic-compatible base url>`: an offline fake
 /// Messages API (see `scripts/fake_anthropic.py`) for UI development.
 pub struct DevProvider {
     base_url: String,
@@ -211,7 +211,7 @@ pub struct DevProvider {
 
 impl DevProvider {
     pub fn from_env() -> Option<Self> {
-        let base_url = std::env::var("WISP_DEV_UPSTREAM").ok()?;
+        let base_url = std::env::var("GIRARD_DEV_UPSTREAM").ok()?;
         (!base_url.is_empty()).then(|| Self {
             base_url: base_url.trim_end_matches('/').to_string(),
         })

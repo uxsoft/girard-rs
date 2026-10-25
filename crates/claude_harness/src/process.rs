@@ -493,7 +493,7 @@ fn context_event(error: Option<String>, response: &Value) -> Event {
         (Some(error), _) => Event::ContextUsageFailed { error },
         (None, Some(usage)) => Event::ContextUsage(usage),
         (None, None) => Event::ContextUsageFailed {
-            error: "Claude Code sent a context breakdown Wisp can't read".into(),
+            error: "Claude Code sent a context breakdown Girard can't read".into(),
         },
     }
 }

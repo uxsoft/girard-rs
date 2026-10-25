@@ -10,7 +10,7 @@
 #
 # PERF_PROFILE picks the Cargo profile (default `perf`: release without LTO,
 # so commits that change the release profile still compare like for like).
-# WISP_PERF_SCALE scales the generated data (default 1).
+# GIRARD_PERF_SCALE scales the generated data (default 1).
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
@@ -18,8 +18,8 @@ out=$root/target/perf
 trees=$root/target/perf-worktrees
 profile=${PERF_PROFILE:-perf}
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$root/target}
-# Only Wisp's offline dev provider: no real sign-in is checked.
-export WISP_DEV_UPSTREAM=${WISP_DEV_UPSTREAM:-http://127.0.0.1:9}
+# Only Girard's offline dev provider: no real sign-in is checked.
+export GIRARD_DEV_UPSTREAM=${GIRARD_DEV_UPSTREAM:-http://127.0.0.1:9}
 mkdir -p "$out" "$trees"
 
 base=${1:?usage: scripts/perf-compare.sh <base-ref> [head-ref]}
@@ -31,7 +31,7 @@ bench() { # label dir
     (
         cd "$dir"
         {
-            cargo test -p wisp --profile "$profile" perf_bench_ -- --ignored --nocapture --test-threads=1
+            cargo test -p girard --profile "$profile" perf_bench_ -- --ignored --nocapture --test-threads=1
             cargo test -p providers --profile "$profile" perf_bench_ -- --ignored --nocapture --test-threads=1
         } 2>&1 | tee "$out/$label.log" | grep -o 'PERF .*' >"$out/$label.txt"
     )

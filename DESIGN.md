@@ -1,12 +1,12 @@
-# Wisp design language
+# Girard design language
 
-Wisp is a calm, dense, light-first desktop app for running coding agents. The look is modeled
+Girard is a calm, dense, light-first desktop app for running coding agents. The look is modeled
 on the ChatGPT desktop app: neutral surfaces, quiet chrome, and the conversation in the middle.
 Orange is the only brand color, and it means "live" or "do this".
 
 Mockups:
-- [`docs/design/wisp-main.html`](docs/design/wisp-main.html): the main screen in light and dark (appearance controls in the preview toolbar).
-- [`docs/design/wisp-buttons.html`](docs/design/wisp-buttons.html): every button variant and state.
+- [`docs/design/girard-main.html`](docs/design/girard-main.html): the main screen in light and dark (appearance controls in the preview toolbar).
+- [`docs/design/girard-buttons.html`](docs/design/girard-buttons.html): every button variant and state.
 
 They're standalone HTML, with tokens as CSS variables matching this document, so edit them directly
 to iterate. Earlier rounds and the rejected directions are on the design canvas:
@@ -28,9 +28,9 @@ https://claude.ai/artifact/9EVxJpXJ9sbyz1Nct5vBx3
 
 ## Color
 
-The palette lives in [`crates/wisp/assets/themes/wisp.json`](crates/wisp/assets/themes/wisp.json)
+The palette lives in [`crates/girard/assets/themes/girard.json`](crates/girard/assets/themes/girard.json)
 (gpui-component theme keys). The brand orange tokens, which the theme has no slots for, are in
-[`crates/wisp/src/design.rs`](crates/wisp/src/design.rs) (`design::brand(cx)`).
+[`crates/girard/src/design.rs`](crates/girard/src/design.rs) (`design::brand(cx)`).
 
 ### Neutrals
 
@@ -131,7 +131,7 @@ Rules:
 - **Send button** (`SendButton`): a 32px square, solid `brand.accent` with an `on_accent`
   arrow, for both Send and Queue. While busy with an empty composer it becomes Stop: a
   `secondary` gray fill with a square (one step lighter, `secondary.hover`, in dark mode so it
-  reads against the composer). If the agent ignores the interrupt for 3s, Wisp ends the process. A rounded ring in `brand.accent` ripples out to 40px while
+  reads against the composer). If the agent ignores the interrupt for 3s, Girard ends the process. A rounded ring in `brand.accent` ripples out to 40px while
   the agent works. The ring is an overlay: all three states keep the same 32px bounds, aligned
   with the composer pickers. Pickers wrap on narrow windows while Send/Stop stays at the right.
 
@@ -238,9 +238,9 @@ Keep it minimal: hover and active fills change instantly, the busy ring on Send 
 
 ## Implementation
 
-- [`assets/themes/wisp.json`](crates/wisp/assets/themes/wisp.json) defines "Wisp Light" and
-  "Wisp Dark": colors, `font.size` 15.4, `radius` 7, `radius.lg` 11, `shadow` false.
-- [`src/design.rs`](crates/wisp/src/design.rs):
+- [`assets/themes/girard.json`](crates/girard/assets/themes/girard.json) defines "Girard Light" and
+  "Girard Dark": colors, `font.size` 15.4, `radius` 7, `radius.lg` 11, `shadow` false.
+- [`src/design.rs`](crates/girard/src/design.rs):
   - `design::init` registers both themes and applies the saved appearance (System by default).
   - `follow_system_appearance` keeps it in step when the system appearance changes, unless Light or Dark is selected.
   - `brand(cx)` gives the orange tokens.
@@ -252,7 +252,7 @@ Keep it minimal: hover and active fills change instantly, the busy ring on Send 
 - `design.rs` owns control, sidebar, content-column, footer, and Kanban dimensions.
   `layout_px` scales fixed layout dimensions by 1.1 onto the 4px grid; never use it for
   hairlines, measured bounds, drag coordinates, or already-relative dimensions.
-- GPUI component `small` / `xsmall` presets do not guarantee Wisp's documented heights.
+- GPUI component `small` / `xsmall` presets do not guarantee Girard's documented heights.
   Use the app button constructors, which set explicit heights and minimum widths.
 - Footer artwork is a centered child with zero button padding so component icon presets
   cannot override its 20px size. Every icon-only control keeps its tooltip.

@@ -1,0 +1,399 @@
+//! A loopback MCP server through which agents see the other sessions of
+//! their project, message them, work with the project's Kanban tickets,
+//! show files in the canvas, keep Girard's global skills, schedule wake-up
+//! calls and manage MCP servers. It also carries the DevTools
+//! connections of the agents' browser tools to the canvas browser, and
+//! their requests to OAuth MCP servers ([`crate::mcp_oauth`]).
+//! Each session reaches it at its own URL,
+//! so a call always knows which session made it.
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::Path as FsPath;
+use std::sync::{Arc, OnceLock, RwLock};
+
+use agent_core::{McpServer, McpTransport};
+use anyhow::Result;
+use axum::{
+    Router,
+    routing::{get, post},
+};
+use futures::channel::{mpsc, oneshot};
+use serde_json::{Value, json};
+
+use crate::canvas::browser::host::BrowserHost;
+
+use crate::kanban::Stage;
+
+mod cdp;
+mod mcp;
+mod mcp_tools;
+mod tools;
+pub use mcp_tools::{McpCall, McpChange};
+pub use tools::{BROWSER_GROUP, SEARCH_GROUP, TOOL_GROUPS, ToolGroup};
+#[cfg(test)]
+use {
+    mcp::{handle_rpc, handle_session_rpc},
+    tools::instructions,
+};
+
+/// The MCP server's name, as agents see it in tool names.
+pub const SERVER_NAME: &str = "girard";
+/// Longest message `send_message` accepts, in characters.
+pub const MAX_MESSAGE_CHARS: usize = 8000;
+/// Longest ticket title `create_ticket` and `edit_ticket` accept, in characters.
+pub const MAX_TITLE_CHARS: usize = 200;
+/// Longest ticket description they accept, in characters.
+pub const MAX_DESCRIPTION_CHARS: usize = 20_000;
+/// Longest path `open_markdown` accepts, in characters.
+pub const MAX_PATH_CHARS: usize = 4096;
+
+/// How long harnesses wait for one of Girard's tool calls. Some wait for the
+/// user, who gets [`DECISION_TIMEOUT`] to answer.
+pub const TOOL_TIMEOUT_SECS: u64 = 60 * 60;
+/// How long a tool call waits for the user's answer, a little under
+/// [`TOOL_TIMEOUT_SECS`] so the harness gets the outcome.
+pub const DECISION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(55 * 60);
+
+pub(crate) const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+
+/// The chrome-devtools-mcp release agents get.
+pub const CHROME_DEVTOOLS_MCP: &str = "chrome-devtools-mcp@1.10.1";
+/// The browser tools' server name, as agents see it in tool names.
+pub const BROWSER_SERVER_NAME: &str = "browser";
+
+/// The group ids and tool names turned off in settings, shared with the
+/// server. A tool is offered when neither it nor its group is in the set.
+pub type DisabledTools = Arc<RwLock<BTreeSet<String>>>;
+
+/// The tools that `disabled` leaves on, in [`TOOL_GROUPS`] order.
+pub fn enabled_tools(disabled: &BTreeSet<String>) -> Vec<&'static str> {
+    TOOL_GROUPS
+        .iter()
+        .filter(|g| !disabled.contains(g.id))
+        .flat_map(|g| g.tools.iter().map(|t| t.name))
+        .filter(|tool| !disabled.contains(*tool))
+        .collect()
+}
+
+fn enabled_now(disabled: &DisabledTools) -> Vec<&'static str> {
+    enabled_tools(&disabled.read().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// The tools each session's agent allows, by session id: tool names, and
+/// ids of groups without tools of their own. Sessions without an entry may
+/// use every tool turned on in settings.
+pub type SessionTools = Arc<RwLock<HashMap<String, BTreeSet<String>>>>;
+
+/// Whether an agent's `allowed` list (`None` for no agent) lets `tool` (a
+/// tool name, or a group id) through.
+pub fn agent_allows(allowed: Option<&BTreeSet<String>>, tool: &str) -> bool {
+    allowed.is_none_or(|allowed| {
+        allowed.contains(tool)
+            || TOOL_GROUPS
+                .iter()
+                .any(|g| g.has(tool) && allowed.contains(g.id))
+    })
+}
+
+/// Whether sessions get the browser tools: the group is on and Node.js's
+/// `npx` is there to run them.
+pub fn browser_tools_on(disabled: &BTreeSet<String>) -> bool {
+    !disabled.contains(BROWSER_GROUP) && crate::canvas::browser::npx().is_some()
+}
+
+/// What a session asks the workspace for.
+#[derive(Debug, PartialEq)]
+pub enum ToolCall {
+    List,
+    Send {
+        to: Vec<String>,
+        message: String,
+    },
+    /// The project's tickets in `stages`, or in every stage when empty.
+    ListTickets {
+        stages: Vec<Stage>,
+    },
+    CreateTicket {
+        title: String,
+        description: String,
+    },
+    EditTicket {
+        id: String,
+        title: Option<String>,
+        description: Option<String>,
+    },
+    /// Shows a file in the caller's canvas; `path` may be relative to the
+    /// caller's working directory.
+    OpenMarkdown {
+        path: String,
+    },
+    ListSkills,
+    /// Creates or updates a global skill. `description` and `body` may be
+    /// left out for an existing skill, to keep them; `files` writes (`Some`)
+    /// or removes (`None`) supporting files.
+    SaveSkill {
+        name: String,
+        description: Option<String>,
+        body: Option<String>,
+        files: std::collections::BTreeMap<String, Option<String>>,
+    },
+    /// Due at `at` or in `in_minutes`; exactly one is set.
+    ScheduleWakeup {
+        at: Option<String>,
+        in_minutes: Option<u64>,
+        message: String,
+    },
+    ListWakeups,
+    CancelWakeup {
+        id: String,
+    },
+    /// Searches the web with the provider chosen in settings.
+    WebSearch {
+        query: String,
+        max_results: usize,
+    },
+    /// One of the MCP Servers tools, for the caller's own MCP servers.
+    Mcp(McpCall),
+}
+
+pub struct ToolRequest {
+    /// The calling session's id.
+    pub caller: String,
+    pub call: ToolCall,
+    pub reply: oneshot::Sender<Result<Value, String>>,
+}
+
+pub type ToolSender = mpsc::UnboundedSender<ToolRequest>;
+
+/// An agent's browser tools connecting to the canvas browser of its
+/// session's scope; answered with that browser once it runs.
+pub struct BrowserConnect {
+    pub caller: String,
+    pub reply: oneshot::Sender<Result<Arc<BrowserHost>, String>>,
+}
+
+pub type BrowserSender = mpsc::UnboundedSender<BrowserConnect>;
+
+/// The bearer token of each session's DevTools connection, by session id.
+type CdpTokens = Arc<RwLock<HashMap<String, String>>>;
+
+pub struct LocalServer {
+    pub base_url: String,
+    secret: String,
+    browser: Arc<OnceLock<BrowserSender>>,
+    cdp_tokens: CdpTokens,
+    session_tools: SessionTools,
+    _task: tokio::task::JoinHandle<()>,
+}
+
+impl LocalServer {
+    /// Binds a random localhost port and serves on the shared tokio runtime.
+    pub fn start(tx: ToolSender, disabled: DisabledTools) -> Result<Self> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        let addr = listener.local_addr()?;
+        let secret = format!("zp-{}", uuid::Uuid::new_v4().simple());
+        let browser = Arc::new(OnceLock::new());
+        let cdp_tokens = CdpTokens::default();
+        let session_tools = SessionTools::default();
+        let app = router(
+            secret.clone(),
+            tx,
+            disabled,
+            browser.clone(),
+            cdp_tokens.clone(),
+            session_tools.clone(),
+        )
+        .merge(crate::mcp_oauth::proxy().router());
+        crate::mcp_oauth::proxy().start(format!("http://{addr}"), secret.clone());
+        let task = crate::runtime::rt().spawn(async move {
+            let result = match tokio::net::TcpListener::from_std(listener) {
+                Ok(listener) => axum::serve(listener, app).await,
+                Err(e) => Err(e),
+            };
+            if let Err(e) = result {
+                tracing::error!("session messaging server stopped: {e}");
+            }
+        });
+        tracing::info!("session messaging server listening on http://{addr}");
+        Ok(Self {
+            base_url: format!("http://{addr}"),
+            secret,
+            browser,
+            cdp_tokens,
+            session_tools,
+            _task: task,
+        })
+    }
+
+    /// Limits session `session_id` to the Girard tools its agent allows;
+    /// `None` lifts the limit.
+    pub fn set_session_tools(&self, session_id: &str, allowed: Option<BTreeSet<String>>) {
+        let mut map = self
+            .session_tools
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        match allowed {
+            Some(allowed) => {
+                map.insert(session_id.to_string(), allowed);
+            }
+            None => {
+                map.remove(session_id);
+            }
+        }
+    }
+
+    /// Where agents' browser tools ask for the canvas browser.
+    pub fn set_browser(&self, tx: BrowserSender) {
+        self.browser.set(tx).ok();
+    }
+
+    /// The chrome-devtools-mcp server handed to session `session_id`'s
+    /// harness, run with `npx` and connected to the canvas browser through
+    /// this server. Its token is on that process's command line, the only
+    /// way chrome-devtools-mcp takes headers; it reaches only the
+    /// session's own pages.
+    pub fn browser_mcp_server(&self, session_id: &str, npx: &FsPath) -> McpServer {
+        let token = self
+            .cdp_tokens
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(session_id.to_string())
+            .or_insert_with(|| format!("zp-cdp-{}", uuid::Uuid::new_v4().simple()))
+            .clone();
+        let endpoint = format!(
+            "{}/cdp/{session_id}",
+            self.base_url.replacen("http://", "ws://", 1)
+        );
+        McpServer {
+            name: BROWSER_SERVER_NAME.into(),
+            transport: McpTransport::Stdio {
+                command: npx.to_string_lossy().into_owned(),
+                args: vec![
+                    "-y".into(),
+                    CHROME_DEVTOOLS_MCP.into(),
+                    "--wsEndpoint".into(),
+                    endpoint,
+                    "--wsHeaders".into(),
+                    json!({ "Authorization": format!("Bearer {token}") }).to_string(),
+                    "--no-usage-statistics".into(),
+                    "--no-performance-crux".into(),
+                ],
+                env: vec![("CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS".into(), "1".into())],
+            },
+            tool_timeout_secs: None,
+        }
+    }
+
+    /// The MCP server handed to session `session_id`'s harness.
+    pub fn mcp_server(&self, session_id: &str) -> McpServer {
+        McpServer {
+            name: SERVER_NAME.into(),
+            transport: McpTransport::Http {
+                url: format!("{}/mcp/{session_id}", self.base_url),
+                headers: vec![("Authorization".into(), format!("Bearer {}", self.secret))],
+            },
+            tool_timeout_secs: Some(TOOL_TIMEOUT_SECS),
+        }
+    }
+}
+
+/// What the routes share.
+struct AppState {
+    secret: String,
+    tx: ToolSender,
+    disabled: DisabledTools,
+    browser: Arc<OnceLock<BrowserSender>>,
+    cdp_tokens: CdpTokens,
+    session_tools: SessionTools,
+}
+
+fn router(
+    secret: String,
+    tx: ToolSender,
+    disabled: DisabledTools,
+    browser: Arc<OnceLock<BrowserSender>>,
+    cdp_tokens: CdpTokens,
+    session_tools: SessionTools,
+) -> Router {
+    Router::new()
+        .route(
+            "/mcp/{session_id}",
+            post(mcp::project_mcp)
+                .get(mcp::not_allowed)
+                .delete(mcp::not_allowed),
+        )
+        .route("/cdp/{session_id}", get(cdp::cdp_socket))
+        .with_state(Arc::new(AppState {
+            secret,
+            tx,
+            disabled,
+            browser,
+            cdp_tokens,
+            session_tools,
+        }))
+}
+
+/// Who a delivered message is from.
+#[derive(Clone, Copy, Debug)]
+pub enum Sender<'a> {
+    Session {
+        name: &'a str,
+        id: &'a str,
+    },
+    Girard,
+    /// A wake-up call the receiving session scheduled itself.
+    Wakeup,
+    /// A run of the automation the receiving session belongs to.
+    Automation {
+        name: &'a str,
+    },
+}
+
+impl Sender<'_> {
+    /// The sender's name, as the chat shows it.
+    pub fn name(&self) -> &str {
+        match self {
+            Sender::Session { name, .. } | Sender::Automation { name } => name,
+            Sender::Girard => "Girard",
+            Sender::Wakeup => "Wake-up call",
+        }
+    }
+}
+
+/// The first line of a delivered message, naming its sender for the agent.
+pub fn message_header(from: Sender) -> String {
+    match from {
+        Sender::Session { name, id } => format!(
+            "[Girard message from session \"{name}\" (id {id}). Reply with the {SERVER_NAME} \
+send_message tool if a response is needed.]"
+        ),
+        Sender::Girard => "[Girard message from Girard]".into(),
+        Sender::Wakeup => "[Girard message from your scheduled wake-up call]".into(),
+        Sender::Automation { name } => {
+            format!("[Girard message from your scheduled automation \"{name}\"]")
+        }
+    }
+}
+
+/// The message without the header line added by [`message_header`].
+pub fn message_body(text: &str) -> &str {
+    match text.split_once('\n') {
+        Some((first, rest)) if first.starts_with("[Girard message from ") => rest,
+        _ => text,
+    }
+}
+
+/// `text` cut to at most `max` characters, marking the cut.
+pub fn excerpt(text: &str, max: usize) -> String {
+    let text = text.trim();
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut cut: String = text.chars().take(max).collect();
+    cut.push('…');
+    cut
+}
+
+#[cfg(test)]
+mod tests;

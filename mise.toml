@@ -5,22 +5,22 @@ claude = "latest"
 "npm:@github/copilot" = "latest"
 
 [env]
-RUST_LOG = "wisp=info,gateway=info,claude_harness=info"
+RUST_LOG = "girard=info,gateway=info,claude_harness=info"
 
 [tasks.run]
-run = "cargo run -p wisp"
+run = "cargo run -p girard"
 [tasks.check]
 run = "cargo clippy --workspace --all-targets"
 [tasks.test]
 run = "cargo test --workspace"
 [tasks.bundle]
-description = "Build target/release/Wisp.app (macOS)"
+description = "Build target/release/Girard.app (macOS)"
 run = "scripts/bundle-macos.sh release"
 [tasks.icons]
 description = "Render the app icon SVG into the per-platform icons"
 run = "scripts/gen-icons.sh"
 [tasks.install-linux]
-description = "Install Wisp for this user with its desktop entry and icon (Linux)"
+description = "Install Girard for this user with its desktop entry and icon (Linux)"
 run = "scripts/install-linux.sh"
 [tasks.perf]
 description = "Bench this tree against a commit: mise run perf <base-ref> [head-ref] (see docs/performance.md)"
@@ -30,13 +30,13 @@ description = "Offline fake Anthropic API on :8765 for UI development"
 run = "python3 scripts/fake_anthropic.py 8765"
 [tasks.dev]
 description = "Run against the fake upstream (start `mise run fake-upstream` first)"
-env = { WISP_DEV_UPSTREAM = "http://127.0.0.1:8765", WISP_DATA_DIR = "{{config_root}}/target/dev-data" }
-run = "cargo run -p wisp"
+env = { GIRARD_DEV_UPSTREAM = "http://127.0.0.1:8765", GIRARD_DATA_DIR = "{{config_root}}/target/dev-data" }
+run = "cargo run -p girard"
 [tasks.login]
 description = "CLI device-flow login (stores the GitHub token in the keychain)"
 run = "cargo run -p copilot_auth --example login"
 [tasks.dmg]
-description = "Build target/dist/Wisp-<version>-macos-<arch>.dmg (macOS; signs and notarizes when the APPLE_* variables are set)"
+description = "Build target/dist/Girard-<version>-macos-<arch>.dmg (macOS; signs and notarizes when the APPLE_* variables are set)"
 depends = ["bundle"]
 run = "scripts/dmg-macos.sh"
 [tasks.package-linux]
