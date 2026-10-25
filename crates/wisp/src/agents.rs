@@ -443,6 +443,7 @@ fn sandbox_spec(
         harness,
         session_id: session_id.to_string(),
         cwd: cwd.to_path_buf(),
+        mounts: config.mounts,
     })
 }
 
