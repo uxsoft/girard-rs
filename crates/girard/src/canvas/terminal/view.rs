@@ -47,6 +47,8 @@ pub struct TerminalView {
     core: Result<TerminalCore, String>,
     /// What the tab shows while its container starts.
     starting: Option<SharedString>,
+    /// The command to run once the container's shell starts.
+    pending_command: Option<String>,
     /// Ends the shell inside its container with the tab.
     _guard: Option<agent_core::container::ExecGuard>,
     focus_handle: FocusHandle,
@@ -96,6 +98,7 @@ impl TerminalView {
         Self {
             core,
             starting: None,
+            pending_command: None,
             _guard: None,
             focus_handle: cx.focus_handle(),
             palette: theme_palette(cx),
@@ -113,9 +116,11 @@ impl TerminalView {
 
     /// Starts a login shell in `cwd` inside the container `prepare` starts,
     /// for a session whose agent has a sandbox; `sandbox` names it meanwhile.
+    /// The shell gets `env` on top of the container's environment.
     pub fn in_container(
         cwd: &Path,
         sandbox: &str,
+        env: Vec<(String, String)>,
         prepare: Task<Result<agent_core::container::ContainerExec, String>>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -127,7 +132,7 @@ impl TerminalView {
             this.update(cx, |this, cx| {
                 this.starting = None;
                 match exec {
-                    Ok(exec) => this.start_in(&cwd, &exec, cx),
+                    Ok(exec) => this.start_in(&cwd, &env, &exec, cx),
                     Err(err) => this.core = Err(err),
                 }
                 cx.notify();
@@ -141,6 +146,7 @@ impl TerminalView {
     fn start_in(
         &mut self,
         cwd: &Path,
+        env: &[(String, String)],
         exec: &agent_core::container::ContainerExec,
         cx: &mut Context<Self>,
     ) {
@@ -152,6 +158,7 @@ impl TerminalView {
         for name in ["TERM", "COLORTERM", "TERM_PROGRAM"] {
             shell.env(name, "");
         }
+        shell.envs(env.iter().map(|(k, v)| (k, v)));
         let (wrapped, guard) = exec.wrap(shell, true);
         let std = wrapped.as_std();
         let program = std.get_program().to_string_lossy().into_owned();
@@ -159,15 +166,29 @@ impl TerminalView {
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        match TerminalCore::spawn(
+        // The values of the variables `wrap` names to podman.
+        let client_env = std
+            .get_envs()
+            .filter_map(|(key, value)| {
+                Some((
+                    key.to_string_lossy().into_owned(),
+                    value?.to_string_lossy().into_owned(),
+                ))
+            })
+            .collect();
+        match TerminalCore::spawn_with_env(
             cwd,
             Some(super::Shell::new(program, args)),
             TerminalSize::default(),
+            client_env,
         ) {
             Ok((core, rx)) => {
                 self.core = Ok(core);
                 self._events = Self::pump(rx, cx);
                 self._guard = Some(guard);
+                if let Some(command) = self.pending_command.take() {
+                    self.run_command(&command);
+                }
             }
             Err(err) => {
                 tracing::warn!("container terminal in {}: {err:#}", cwd.display());
@@ -181,11 +202,14 @@ impl TerminalView {
         self.core.as_ref().ok()?.title()
     }
 
-    /// Types `command` at the prompt and runs it; the shell keeps the tab
-    /// open after the command ends.
-    pub fn run_command(&self, command: &str) {
-        if let Ok(core) = &self.core {
-            core.input(format!("{command}\r").into_bytes());
+    /// Types `command` at the prompt and runs it, once the shell has
+    /// started when its container is still starting; the shell keeps the
+    /// tab open after the command ends.
+    pub fn run_command(&mut self, command: &str) {
+        match &self.core {
+            Ok(core) => core.input(format!("{command}\r").into_bytes()),
+            Err(_) if self.starting.is_some() => self.pending_command = Some(command.into()),
+            Err(_) => {}
         }
     }
 

@@ -446,7 +446,9 @@ pub(super) fn instructions(tools: &[&str], browser: bool) -> String {
                     format!(
                         "Your `{}` MCP tools (Chrome DevTools) drive Girard's built-in \
 browser: pages you open with new_page appear in the canvas next to the conversation, where the \
-user can see and use them. You only see pages you opened.",
+user can see and use them. You only see pages you opened. Servers you start listen on this \
+computer's localhost, even inside a sandbox, so open them with new_page at \
+http://localhost:<port>.",
                         super::BROWSER_SERVER_NAME
                     )
                 });
