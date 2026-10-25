@@ -95,13 +95,22 @@ impl Account {
     }
 }
 
-/// Signed-in accounts from `gh auth status --json hosts`, active ones first.
-pub fn parse_accounts(json: &[u8]) -> Result<Vec<Account>> {
+/// An account of `gh auth status --json hosts`.
+struct StatusEntry {
+    account: Account,
+    /// Whether `gh` could check its token just now.
+    checked: bool,
+    git_protocol: String,
+}
+
+/// The accounts of `gh auth status --json hosts`, active ones first.
+fn parse_status(json: &[u8]) -> Result<Vec<StatusEntry>> {
     #[derive(Deserialize)]
     struct Status {
         hosts: std::collections::HashMap<String, Vec<Entry>>,
     }
     #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
     struct Entry {
         #[serde(default)]
         state: String,
@@ -109,23 +118,30 @@ pub fn parse_accounts(json: &[u8]) -> Result<Vec<Account>> {
         active: bool,
         #[serde(default)]
         login: String,
+        #[serde(default)]
+        git_protocol: String,
     }
     let status: Status = serde_json::from_slice(json)?;
-    let mut accounts: Vec<Account> = status
+    let mut entries: Vec<StatusEntry> = status
         .hosts
         .into_iter()
         .flat_map(|(host, entries)| {
             entries
                 .into_iter()
-                .filter(|e| e.state == "success" && !e.login.is_empty())
-                .map(move |e| Account {
-                    host: host.clone(),
-                    login: e.login,
-                    active: e.active,
+                .filter(|e| !e.login.is_empty())
+                .map(move |e| StatusEntry {
+                    account: Account {
+                        host: host.clone(),
+                        login: e.login,
+                        active: e.active,
+                    },
+                    checked: e.state == "success",
+                    git_protocol: e.git_protocol,
                 })
         })
         .collect();
-    let key = |a: &Account| {
+    let key = |e: &StatusEntry| {
+        let a = &e.account;
         (
             !a.active,
             a.host != "github.com",
@@ -133,8 +149,17 @@ pub fn parse_accounts(json: &[u8]) -> Result<Vec<Account>> {
             a.login.clone(),
         )
     };
-    accounts.sort_by_key(key);
-    Ok(accounts)
+    entries.sort_by_key(key);
+    Ok(entries)
+}
+
+/// Signed-in accounts from `gh auth status --json hosts`, active ones first.
+pub fn parse_accounts(json: &[u8]) -> Result<Vec<Account>> {
+    Ok(parse_status(json)?
+        .into_iter()
+        .filter(|e| e.checked)
+        .map(|e| e.account)
+        .collect())
 }
 
 fn gh() -> Result<tokio::process::Command> {
@@ -177,6 +202,94 @@ async fn token_for(account: &Account) -> Result<String> {
         bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// An account `gh` is signed in to, with its token, to copy into a sandbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignIn {
+    pub account: Account,
+    pub token: String,
+    pub git_protocol: String,
+}
+
+/// Every account `gh` is signed in to here, with its token: also those it
+/// couldn't check just now, so a sandbox started offline still gets them.
+/// Nothing when `gh` isn't installed or signed in. Blocks on the tokio
+/// runtime, so never call it from there.
+pub fn sign_ins() -> Result<Vec<SignIn>> {
+    if agent_core::find_tool("gh", "GIRARD_GH_PATH").is_none() {
+        return Ok(Vec::new());
+    }
+    crate::runtime::rt().block_on(async {
+        let out = gh()?
+            .args(["auth", "status", "--json", "hosts"])
+            .output()
+            .await
+            .context("running gh")?;
+        let mut sign_ins = Vec::new();
+        for entry in parse_status(&out.stdout)? {
+            // Fails for a token that only comes from the environment.
+            match token_for(&entry.account).await {
+                Ok(token) if !token.is_empty() => sign_ins.push(SignIn {
+                    account: entry.account,
+                    token,
+                    git_protocol: entry.git_protocol,
+                }),
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::debug!("No gh token for {}: {err:#}", entry.account.label())
+                }
+            }
+        }
+        Ok(sign_ins)
+    })
+}
+
+/// `sign_ins` as the `hosts.yml` of a `gh` keeping its tokens in its
+/// config: each host's accounts, the active one (or the first) as its
+/// `user`. Accounts whose names or tokens YAML would need quoting for are
+/// left out.
+pub fn hosts_yml(sign_ins: &[SignIn]) -> String {
+    let token_safe =
+        |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let mut hosts: Vec<(&str, Vec<&SignIn>)> = Vec::new();
+    for sign_in in sign_ins {
+        let Account { host, login, .. } = &sign_in.account;
+        if !(shell_safe(host) && shell_safe(login) && token_safe(&sign_in.token)) {
+            tracing::warn!(
+                "Not copying gh account {} into sandboxes",
+                sign_in.account.label()
+            );
+            continue;
+        }
+        match hosts.iter_mut().find(|(h, _)| h == host) {
+            Some((_, accounts)) => accounts.push(sign_in),
+            None => hosts.push((host, vec![sign_in])),
+        }
+    }
+    let mut yml = String::new();
+    for (host, accounts) in hosts {
+        let user = accounts
+            .iter()
+            .find(|s| s.account.active)
+            .unwrap_or(&accounts[0]);
+        yml.push_str(&format!("{host}:\n    users:\n"));
+        for sign_in in &accounts {
+            yml.push_str(&format!(
+                "        {}:\n            oauth_token: {}\n",
+                sign_in.account.login, sign_in.token
+            ));
+        }
+        let protocol = match user.git_protocol.as_str() {
+            "ssh" => "ssh",
+            _ => "https",
+        };
+        yml.push_str(&format!(
+            "    git_protocol: {protocol}\n    user: {}\n    oauth_token: {}\n",
+            user.account.login, user.token
+        ));
+    }
+    yml
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -819,7 +932,7 @@ mod tests {
     #[test]
     fn parses_accounts() {
         let json = br#"{"hosts":{
-            "ghe.corp.com":[{"state":"success","active":true,"host":"ghe.corp.com","login":"jdryk"}],
+            "ghe.corp.com":[{"state":"success","active":true,"host":"ghe.corp.com","login":"jdryk","gitProtocol":"ssh"}],
             "github.com":[
                 {"state":"success","active":false,"host":"github.com","login":"work"},
                 {"state":"success","active":true,"host":"github.com","login":"me"},
@@ -831,6 +944,45 @@ mod tests {
             .map(|a| a.label())
             .collect();
         assert_eq!(logins, ["me", "jdryk@ghe.corp.com", "work"]);
+        let status = parse_status(json).unwrap();
+        assert_eq!(status.len(), 4);
+        let stale = status.iter().find(|e| e.account.login == "stale").unwrap();
+        assert!(!stale.checked);
+        assert_eq!(status[1].git_protocol, "ssh");
+    }
+
+    #[test]
+    fn writes_sign_ins_as_hosts_yml() {
+        let sign_in = |host: &str, login: &str, active: bool, token: &str, protocol: &str| SignIn {
+            account: Account {
+                active,
+                ..account(host, login)
+            },
+            token: token.into(),
+            git_protocol: protocol.into(),
+        };
+        let yml = hosts_yml(&[
+            sign_in("github.com", "uxsoft", true, "gho_active", "https"),
+            sign_in("github.com", "me_contoso", false, "gho_work", ""),
+            sign_in("ghe.corp.com", "jdryk", false, "gho_corp", "ssh"),
+            sign_in(
+                "github.com",
+                "evil",
+                false,
+                "gho_x\n    user: evil",
+                "https",
+            ),
+            sign_in("github.com", "a: b", false, "gho_y", "https"),
+        ]);
+        assert_eq!(
+            yml,
+            "github.com:\n    users:\n        uxsoft:\n            oauth_token: gho_active\n        \
+             me_contoso:\n            oauth_token: gho_work\n    git_protocol: https\n    \
+             user: uxsoft\n    oauth_token: gho_active\n\
+             ghe.corp.com:\n    users:\n        jdryk:\n            oauth_token: gho_corp\n    \
+             git_protocol: ssh\n    user: jdryk\n    oauth_token: gho_corp\n"
+        );
+        assert_eq!(hosts_yml(&[]), "");
     }
 
     fn account(host: &str, login: &str) -> Account {
