@@ -1,0 +1,727 @@
+//! The providers the user can sign in to, their connection state, and the
+//! local gateway that serves their models to harnesses that can't reach them
+//! natively.
+
+use agent_core::models::claude_family;
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use agent_core::{HarnessKind, ModelInfo, ProviderKind};
+use anyhow::Result;
+use futures::{FutureExt as _, StreamExt as _, channel::mpsc};
+use gateway::ProxyHandle;
+use gpui_kit::*;
+use providers::{
+    BedrockConfig, Connection, EndpointConfig, LoginPrompt, PromptFn, Provider, Registry, Usage,
+};
+
+use crate::{
+    harnesses,
+    runtime::{on_tokio, on_tokio_cancellable},
+    session::SpawnContext,
+    store,
+};
+
+/// How long checking a provider's sign-in and models may take.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
+/// Usage is re-read at most this often unless asked; Anthropic rate-limits
+/// its usage endpoint.
+const USAGE_MAX_AGE: Duration = Duration::from_secs(5 * 60);
+
+/// What's known about a provider's plan usage.
+#[derive(Clone, Default)]
+pub struct UsageEntry {
+    pub usage: Option<Arc<Usage>>,
+    pub loading: bool,
+    pub error: Option<String>,
+    /// The provider answered that it reports no usage.
+    pub unsupported: bool,
+    fetched: Option<Instant>,
+}
+
+#[derive(Clone, Debug)]
+pub enum ProviderStatus {
+    Checking,
+    SignedOut,
+    /// Waiting for the user to finish signing in (once we know what to show).
+    SigningIn(Option<LoginPrompt>),
+    Connected(Arc<Connection>),
+    Error(String),
+}
+
+/// A model offered to the composer: which provider serves it, and the model.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelChoice {
+    pub provider_id: String,
+    pub provider_name: String,
+    pub model: ModelInfo,
+}
+
+pub enum HubEvent {
+    /// The provider was signed out of or removed.
+    Disconnected(String),
+}
+
+pub struct ProviderHub {
+    registry: Registry,
+    gateway: Option<ProxyHandle>,
+    gateway_error: Option<String>,
+    status: HashMap<String, ProviderStatus>,
+    tasks: HashMap<String, Task<()>>,
+    usage: HashMap<String, UsageEntry>,
+    usage_tasks: HashMap<String, Task<()>>,
+    /// [`Self::models_for`] by harness, until providers change: pickers ask
+    /// on every redraw of the workspace.
+    models: std::cell::RefCell<HashMap<HarnessKind, Arc<[ModelChoice]>>>,
+    _gateway_task: Task<()>,
+}
+
+impl EventEmitter<HubEvent> for ProviderHub {}
+
+impl ProviderHub {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let registry = Registry::load(&store::data_dir().join("providers.json"));
+        let gateway_task = cx.spawn(async move |this, cx| {
+            let result = on_tokio(gateway::start()).await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(gateway) => {
+                        tracing::info!("gateway listening on {}", gateway.base_url);
+                        for (id, status) in &this.status {
+                            if let ProviderStatus::Connected(conn) = status
+                                && let Some(upstream) = &conn.upstream
+                            {
+                                gateway.set_upstream(id, upstream.clone());
+                            }
+                        }
+                        this.gateway = Some(gateway);
+                    }
+                    Err(err) => {
+                        tracing::error!("gateway failed to start: {err:#}");
+                        this.gateway_error = Some(format!("{err:#}"));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+        let mut this = Self {
+            registry,
+            gateway: None,
+            gateway_error: None,
+            status: HashMap::new(),
+            tasks: HashMap::new(),
+            usage: HashMap::new(),
+            usage_tasks: HashMap::new(),
+            models: Default::default(),
+            _gateway_task: gateway_task,
+        };
+        this.refresh_all(cx);
+        this
+    }
+
+    /// A hub with no gateway and no providers checked yet.
+    #[cfg(test)]
+    pub(crate) fn empty(_: &mut Context<Self>) -> Self {
+        Self {
+            registry: Registry::load(&store::data_dir().join("providers.json")),
+            gateway: None,
+            gateway_error: None,
+            status: HashMap::new(),
+            tasks: HashMap::new(),
+            usage: HashMap::new(),
+            usage_tasks: HashMap::new(),
+            models: Default::default(),
+            _gateway_task: Task::ready(()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_usage_preview(&mut self, provider_id: &str) {
+        self.tasks.clear();
+        self.usage_tasks.clear();
+        let id = provider_id.to_string();
+        self.gateway_error = None;
+        self.models.get_mut().clear();
+        self.status.insert(
+            id.clone(),
+            ProviderStatus::Connected(Arc::new(Connection {
+                account: "preview@example.invalid".into(),
+                detail: None,
+                models: vec![],
+                upstream: None,
+                direct: None,
+                env: vec![],
+            })),
+        );
+        let mut usage = Usage::new(Some("Pro+".into()), None);
+        usage.meters.push(providers::UsageMeter {
+            label: "Premium requests".into(),
+            used_percent: 42.,
+            detail: None,
+            resets_at: None,
+        });
+        self.usage.insert(
+            id,
+            UsageEntry {
+                usage: Some(Arc::new(usage)),
+                fetched: Some(Instant::now()),
+                ..Default::default()
+            },
+        );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_effort_preview(&mut self) {
+        self.seed_usage_preview(providers::CHATGPT_ID);
+        let mut model = ModelInfo::new("effort-model", "Reasoning model");
+        model.effort = Some(agent_core::EffortCapabilities::new(
+            &["low", "high"],
+            Some("low"),
+        ));
+        self.models.get_mut().clear();
+        self.status.insert(
+            providers::CHATGPT_ID.into(),
+            ProviderStatus::Connected(Arc::new(Connection {
+                account: "preview@example.invalid".into(),
+                detail: None,
+                models: vec![model, ModelInfo::new("basic-model", "Basic model")],
+                upstream: None,
+                direct: None,
+                env: vec![],
+            })),
+        );
+    }
+
+    pub fn providers(&self) -> &[Arc<dyn Provider>] {
+        self.registry.providers()
+    }
+
+    pub fn endpoint(&self, id: &str) -> Option<&EndpointConfig> {
+        self.registry.endpoint(id)
+    }
+
+    pub fn bedrock(&self, id: &str) -> Option<&BedrockConfig> {
+        self.registry.bedrock(id)
+    }
+
+    pub fn status(&self, id: &str) -> ProviderStatus {
+        self.status
+            .get(id)
+            .cloned()
+            .unwrap_or(ProviderStatus::Checking)
+    }
+
+    pub fn connection(&self, id: &str) -> Option<&Arc<Connection>> {
+        match self.status.get(id)? {
+            ProviderStatus::Connected(conn) => Some(conn),
+            _ => None,
+        }
+    }
+
+    /// Whether any provider is still being checked.
+    pub fn checking(&self) -> bool {
+        self.providers()
+            .iter()
+            .any(|p| matches!(self.status(p.id()), ProviderStatus::Checking))
+    }
+
+    pub fn connected_count(&self) -> usize {
+        self.providers()
+            .iter()
+            .filter(|p| self.connection(p.id()).is_some())
+            .count()
+    }
+
+    pub fn gateway_error(&self) -> Option<&str> {
+        self.gateway_error.as_deref()
+    }
+
+    fn set_status(&mut self, id: &str, status: ProviderStatus, cx: &mut Context<Self>) {
+        if let Some(gateway) = &self.gateway {
+            match &status {
+                ProviderStatus::Connected(conn) => match &conn.upstream {
+                    Some(upstream) => gateway.set_upstream(id, upstream.clone()),
+                    None => gateway.remove_upstream(id),
+                },
+                // Keep serving while re-checking; drop it once signed out.
+                ProviderStatus::Checking | ProviderStatus::SigningIn(_) => {}
+                ProviderStatus::SignedOut | ProviderStatus::Error(_) => gateway.remove_upstream(id),
+            }
+        }
+        if matches!(status, ProviderStatus::SignedOut | ProviderStatus::Error(_)) {
+            self.usage.remove(id);
+        }
+        self.models.get_mut().clear();
+        self.status.insert(id.to_string(), status);
+        cx.notify();
+    }
+
+    pub fn usage(&self, id: &str) -> Option<&UsageEntry> {
+        self.usage.get(id)
+    }
+
+    /// Reads provider `id`'s plan usage, unless it was read in the last few
+    /// minutes and `force` is false.
+    pub fn refresh_usage(&mut self, id: &str, force: bool, cx: &mut Context<Self>) {
+        let Some(provider) = self.registry.get(id) else {
+            return;
+        };
+        let entry = self.usage.entry(id.to_string()).or_default();
+        let fresh = entry.fetched.is_some_and(|t| t.elapsed() < USAGE_MAX_AGE);
+        if entry.loading || (fresh && !force) {
+            return;
+        }
+        entry.loading = true;
+        entry.error = None;
+        cx.notify();
+        let id = id.to_string();
+        let task = cx.spawn({
+            let id = id.clone();
+            async move |this, cx| {
+                let copilot = id == providers::COPILOT_ID;
+                let result = on_tokio(async move {
+                    let mut usage = provider.usage().await?;
+                    if copilot && let Some(usage) = &mut usage {
+                        let since = providers::api_cost::month_start();
+                        let tally =
+                            tokio::task::spawn_blocking(move || store::copilot_tally(since))
+                                .await?;
+                        usage.api_value =
+                            providers::api_cost::estimate(tally, "Copilot CLI in Girard".into())
+                                .await;
+                    }
+                    Ok(usage)
+                })
+                .await;
+                this.update(cx, |this, cx| {
+                    this.usage_tasks.remove(&id);
+                    let entry = this.usage.entry(id.clone()).or_default();
+                    entry.loading = false;
+                    entry.fetched = Some(Instant::now());
+                    match result {
+                        Ok(Some(usage)) => {
+                            entry.usage = Some(Arc::new(usage));
+                            entry.unsupported = false;
+                        }
+                        Ok(None) => entry.unsupported = true,
+                        Err(err) => {
+                            tracing::warn!("{id} usage: {err:#}");
+                            entry.error = Some(format!("{err:#}"));
+                        }
+                    }
+                    cx.notify();
+                })
+                .ok();
+            }
+        });
+        self.usage_tasks.insert(id, task);
+    }
+
+    pub fn refresh_all(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<String> = self
+            .providers()
+            .iter()
+            .map(|p| p.id().to_string())
+            .collect();
+        for id in ids {
+            self.refresh(&id, cx);
+        }
+    }
+
+    /// Checks the sign-in of provider `id` and loads its models.
+    pub fn refresh(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(provider) = self.registry.get(id) else {
+            return;
+        };
+        let id = id.to_string();
+        self.set_status(&id, ProviderStatus::Checking, cx);
+        let task = cx.spawn({
+            let id = id.clone();
+            async move |this, cx| {
+                let result = on_tokio(async move {
+                    tokio::time::timeout(CONNECT_TIMEOUT, provider.connect())
+                        .await
+                        .map_err(|_| anyhow::anyhow!("Timed out checking the sign-in"))?
+                })
+                .await;
+                this.update(cx, |this, cx| {
+                    this.tasks.remove(&id);
+                    let status = match result {
+                        Ok(Some(conn)) => {
+                            tracing::info!(
+                                "{id}: connected as {} ({} models)",
+                                conn.account,
+                                conn.models.len()
+                            );
+                            ProviderStatus::Connected(Arc::new(conn))
+                        }
+                        Ok(None) => ProviderStatus::SignedOut,
+                        Err(err) => {
+                            tracing::warn!("{id}: {err:#}");
+                            ProviderStatus::Error(format!("{err:#}"))
+                        }
+                    };
+                    this.set_status(&id, status, cx);
+                })
+                .ok();
+            }
+        });
+        self.tasks.insert(id, task);
+    }
+
+    /// Signs in to provider `id` interactively.
+    pub fn sign_in(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(provider) = self.registry.get(id) else {
+            return;
+        };
+        let id = id.to_string();
+        self.set_status(&id, ProviderStatus::SigningIn(None), cx);
+        let (tx, mut prompts) = mpsc::unbounded();
+        let prompt: PromptFn = Arc::new(move |p| {
+            tx.unbounded_send(p).ok();
+        });
+        let task = cx.spawn({
+            let id = id.clone();
+            async move |this, cx| {
+                let login =
+                    on_tokio_cancellable(async move { provider.login(prompt).await }).fuse();
+                futures::pin_mut!(login);
+                let result = loop {
+                    futures::select! {
+                        p = prompts.next() => if let Some(p) = p {
+                            this.update(cx, |this, cx| this.show_prompt(&id, p, cx)).ok();
+                        },
+                        result = login => break result,
+                    }
+                };
+                this.update(cx, |this, cx| {
+                    this.tasks.remove(&id);
+                    match result {
+                        Ok(()) => this.refresh(&id, cx),
+                        Err(err) => {
+                            tracing::warn!("{id}: sign-in failed: {err:#}");
+                            this.set_status(&id, ProviderStatus::Error(format!("{err:#}")), cx);
+                        }
+                    }
+                })
+                .ok();
+            }
+        });
+        self.tasks.insert(id, task);
+    }
+
+    fn show_prompt(&mut self, id: &str, prompt: LoginPrompt, cx: &mut Context<Self>) {
+        match &prompt {
+            LoginPrompt::DeviceCode { url, code } => {
+                cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
+                crate::launch::open_url(url);
+            }
+            LoginPrompt::Browser { url, opened: false } => {
+                crate::launch::open_url(url);
+            }
+            LoginPrompt::Browser { opened: true, .. } => {}
+        }
+        self.set_status(id, ProviderStatus::SigningIn(Some(prompt)), cx);
+    }
+
+    pub fn cancel_sign_in(&mut self, id: &str, cx: &mut Context<Self>) {
+        // Dropping the task cancels the sign-in.
+        self.tasks.remove(id);
+        self.refresh(id, cx);
+    }
+
+    pub fn sign_out(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(provider) = self.registry.get(id) else {
+            return;
+        };
+        let id = id.to_string();
+        self.set_status(&id, ProviderStatus::Checking, cx);
+        cx.emit(HubEvent::Disconnected(id.clone()));
+        let task = cx.spawn({
+            let id = id.clone();
+            async move |this, cx| {
+                let result = on_tokio(async move { provider.logout().await }).await;
+                this.update(cx, |this, cx| {
+                    this.tasks.remove(&id);
+                    let status = match result {
+                        Ok(()) => ProviderStatus::SignedOut,
+                        Err(err) => ProviderStatus::Error(format!("{err:#}")),
+                    };
+                    this.set_status(&id, status, cx);
+                })
+                .ok();
+            }
+        });
+        self.tasks.insert(id, task);
+    }
+
+    /// Adds (or updates) an OpenAI-compatible endpoint and connects to it.
+    /// Returns its provider id.
+    pub fn save_endpoint(
+        &mut self,
+        id: Option<&str>,
+        name: &str,
+        base_url: &str,
+        api_key: &str,
+        supports_responses: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<String> {
+        let provider =
+            self.registry
+                .save_endpoint(id, name, base_url, api_key, supports_responses)?;
+        let id = provider.id().to_string();
+        self.refresh(&id, cx);
+        Ok(id)
+    }
+
+    /// Adds (or updates) a Bedrock connection and connects to it. Returns its
+    /// provider id.
+    pub fn save_bedrock(
+        &mut self,
+        id: Option<&str>,
+        name: &str,
+        profile: &str,
+        region: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<String> {
+        let provider = self.registry.save_bedrock(id, name, profile, region)?;
+        let id = provider.id().to_string();
+        self.refresh(&id, cx);
+        Ok(id)
+    }
+
+    /// Removes a user-added provider: an endpoint or a Bedrock connection.
+    pub fn remove_provider(&mut self, id: &str, cx: &mut Context<Self>) -> Result<()> {
+        self.registry.remove_provider(id)?;
+        self.tasks.remove(id);
+        self.status.remove(id);
+        self.models.get_mut().clear();
+        if let Some(gateway) = &self.gateway {
+            gateway.remove_upstream(id);
+        }
+        cx.emit(HubEvent::Disconnected(id.to_string()));
+        cx.notify();
+        Ok(())
+    }
+
+    /// The models `harness` can use, by provider, in provider order.
+    pub fn models_for(&self, harness: HarnessKind) -> Arc<[ModelChoice]> {
+        self.models
+            .borrow_mut()
+            .entry(harness)
+            .or_insert_with(|| self.list_models_for(harness).into())
+            .clone()
+    }
+
+    fn list_models_for(&self, harness: HarnessKind) -> Vec<ModelChoice> {
+        let mut out = Vec::new();
+        for p in self.providers() {
+            let Some(route) = agent_core::route(harness, p.kind()) else {
+                continue;
+            };
+            let Some(conn) = self.connection(p.id()) else {
+                continue;
+            };
+            let name = p.name();
+            out.extend(
+                conn.models
+                    .iter()
+                    .filter(|m| providers::usable(route, m))
+                    .map(|m| ModelChoice {
+                        provider_id: p.id().to_string(),
+                        provider_name: name.clone(),
+                        model: m.clone(),
+                    }),
+            );
+        }
+        out
+    }
+
+    /// Whether `harness` can use any connected provider.
+    pub fn harness_usable(&self, harness: HarnessKind) -> bool {
+        self.providers().iter().any(|p| {
+            agent_core::route(harness, p.kind()).is_some() && self.connection(p.id()).is_some()
+        })
+    }
+
+    /// The model to use with `harness`: `preferred` when available, else the
+    /// default model of the preferred provider, else of the first provider.
+    pub fn default_choice(
+        &self,
+        harness: HarnessKind,
+        preferred_provider: Option<&str>,
+        preferred_model: Option<&str>,
+    ) -> Option<ModelChoice> {
+        let models = self.models_for(harness);
+        if let (Some(p), Some(m)) = (preferred_provider, preferred_model)
+            && let Some(choice) = models
+                .iter()
+                .find(|c| c.provider_id == p && c.model.id == m)
+        {
+            return Some(choice.clone());
+        }
+        let provider_default = |provider: &str| {
+            let conn = self.connection(provider)?;
+            let ofp = || models.iter().filter(|c| c.provider_id == provider);
+            harness_preferred(harness, ofp())
+                .or_else(|| {
+                    conn.default_model()
+                        .and_then(|d| ofp().find(|c| c.model.id == d.id))
+                })
+                .or_else(|| ofp().next())
+                .cloned()
+        };
+        preferred_provider
+            .and_then(provider_default)
+            .or_else(|| {
+                // Prefer the provider the harness reaches natively.
+                let native = self.providers().iter().find(|p| {
+                    agent_core::route(harness, p.kind()) == Some(agent_core::Route::Native)
+                        && models.iter().any(|c| c.provider_id == p.id())
+                });
+                native.and_then(|p| provider_default(p.id()))
+            })
+            .or_else(|| {
+                models
+                    .first()
+                    .and_then(|c| provider_default(&c.provider_id))
+            })
+    }
+
+    /// Effort supported by the complete provider/model/harness route.
+    pub fn effort_capabilities(
+        &self,
+        harness: HarnessKind,
+        provider: &str,
+        model: Option<&str>,
+    ) -> Option<agent_core::EffortCapabilities> {
+        let p = self.registry.get(provider)?;
+        self.connection(provider)?
+            .models
+            .iter()
+            .find(|m| Some(m.id.as_str()) == model)?
+            .effort_for(harness, p.kind())
+    }
+
+    pub fn provider_connected(&self, provider: &str) -> bool {
+        self.connection(provider).is_some()
+    }
+
+    /// How to launch `harness` with `provider`'s `model`, or why it can't be.
+    /// How to launch `harness` against `provider`; `containerized` when it
+    /// runs in an agent's container rather than on the host.
+    pub fn spawn_context(
+        &self,
+        harness: HarnessKind,
+        provider: &str,
+        model: Option<&str>,
+        containerized: bool,
+    ) -> Result<SpawnContext, String> {
+        // A container's image has its own CLI.
+        if !containerized && harnesses::binary(harness).is_none() {
+            return Err(format!(
+                "{} isn't installed. {}",
+                harness.label(),
+                harness.spec().install_hint()
+            ));
+        }
+        let Some(p) = self.registry.get(provider) else {
+            return Err(
+                "This session's provider is no longer configured. Pick another model.".into(),
+            );
+        };
+        let Some(conn) = self.connection(provider) else {
+            return Err(format!(
+                "Sign in to {} in Settings → Providers, or pick another model.",
+                p.name()
+            ));
+        };
+        if agent_core::route(harness, p.kind()).is_none() {
+            return Err(format!(
+                "{} can't use {} models. Pick another model.",
+                harness.label(),
+                p.name()
+            ));
+        }
+        if self.gateway.is_none()
+            && matches!(
+                agent_core::route(harness, p.kind()),
+                Some(agent_core::Route::Gateway(_))
+            )
+        {
+            return Err(match &self.gateway_error {
+                Some(err) => format!("The local gateway failed to start: {err}"),
+                None => "The local gateway is still starting; try again in a moment.".into(),
+            });
+        }
+        let (binding, env) = providers::launch(harness, &*p, conn, self.gateway.as_ref(), model)
+            .map_err(|e| format!("{e:#}"))?;
+        Ok(SpawnContext {
+            effort: self.effort_capabilities(harness, provider, model),
+            harness: harnesses::get(harness),
+            binding,
+            env,
+            mcp_servers: Vec::new(),
+            mcp_skipped: Vec::new(),
+            container: None,
+            agent_context: None,
+        })
+    }
+}
+
+/// What the provider kind needs to connect, for the settings UI.
+pub fn signs_in(kind: ProviderKind) -> bool {
+    kind != ProviderKind::OpenAiCompatible
+}
+
+/// The model `harness` starts on when nothing was chosen before: the newest
+/// of its preferred family, if it has one (Claude Code: Opus, not the
+/// `opusplan` hybrid).
+fn harness_preferred<'a>(
+    harness: HarnessKind,
+    choices: impl Iterator<Item = &'a ModelChoice>,
+) -> Option<&'a ModelChoice> {
+    let family = harness.spec().preferred_family?;
+    choices
+        .filter(|c| claude_family(&c.model.id) == Some(family))
+        .max_by(|a, b| a.model.id.cmp(&b.model.id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn choices(ids: &[&str]) -> Vec<ModelChoice> {
+        ids.iter()
+            .map(|id| ModelChoice {
+                provider_id: "p".into(),
+                provider_name: "P".into(),
+                model: ModelInfo::new(*id, *id),
+            })
+            .collect()
+    }
+
+    #[::core::prelude::v1::test]
+    fn claude_prefers_opus() {
+        let native = choices(&["sonnet", "opus", "haiku", "opusplan"]);
+        let pick = harness_preferred(HarnessKind::ClaudeCode, native.iter());
+        assert_eq!(pick.map(|c| c.model.id.as_str()), Some("opus"));
+
+        let copilot = choices(&[
+            "claude-sonnet-5",
+            "claude-opus-4.1",
+            "claude-opus-4.5",
+            "gpt-5",
+        ]);
+        let pick = harness_preferred(HarnessKind::ClaudeCode, copilot.iter());
+        assert_eq!(pick.map(|c| c.model.id.as_str()), Some("claude-opus-4.5"));
+
+        let none = choices(&["gpt-5"]);
+        assert!(harness_preferred(HarnessKind::ClaudeCode, none.iter()).is_none());
+        assert!(harness_preferred(HarnessKind::Codex, native.iter()).is_none());
+    }
+}

@@ -81,7 +81,7 @@ pub(super) fn command(
             config.push(format!("{p}.env_key={}", toml_str(GATEWAY_KEY_ENV)));
             config.push(format!("{p}.wire_api=\"responses\""));
             // Gateway upstreams don't run OpenAI's server-side search; agents
-            // search with Wisp's `web_search` tool instead.
+            // search with Girard's `web_search` tool instead.
             config.push("web_search=\"disabled\"".into());
             if req.effort.is_some() {
                 config.push(format!(

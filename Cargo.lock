@@ -3412,6 +3412,60 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e629b9b98ef3dd8afe6ca2bd0f89306cec16d43d907889945bc5d6687f2f13c7"
 
 [[package]]
+name = "girard"
+version = "0.1.0"
+dependencies = [
+ "agent_core",
+ "alacritty_terminal",
+ "anyhow",
+ "arboard",
+ "axum",
+ "base64 0.22.1",
+ "bedrock",
+ "chrono",
+ "claude_harness",
+ "codex_harness",
+ "copilot_auth",
+ "copilot_harness",
+ "croner",
+ "dirs 6.0.0",
+ "futures",
+ "gateway",
+ "globset",
+ "gpui-component",
+ "gpui-kit",
+ "gpui-pre-wgpu",
+ "gpui_web",
+ "image",
+ "imagesize 0.13.0",
+ "latex-rust",
+ "libc",
+ "markdown",
+ "merman",
+ "notify-rust",
+ "open",
+ "providers",
+ "reqwest",
+ "resvg 0.46.0",
+ "secrets",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "shlex 1.3.0",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+ "tracing-subscriber",
+ "trash",
+ "tree-sitter",
+ "tree-sitter-containerfile",
+ "uuid",
+ "web_search",
+ "winresource",
+]
+
+[[package]]
 name = "gl_generator"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11363,60 +11417,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d129932f4644ac2396cb456385cbf9e63b5b30c6e8dc4820bdca4eb082037a5"
 dependencies = [
  "winapi",
-]
-
-[[package]]
-name = "wisp"
-version = "0.1.0"
-dependencies = [
- "agent_core",
- "alacritty_terminal",
- "anyhow",
- "arboard",
- "axum",
- "base64 0.22.1",
- "bedrock",
- "chrono",
- "claude_harness",
- "codex_harness",
- "copilot_auth",
- "copilot_harness",
- "croner",
- "dirs 6.0.0",
- "futures",
- "gateway",
- "globset",
- "gpui-component",
- "gpui-kit",
- "gpui-pre-wgpu",
- "gpui_web",
- "image",
- "imagesize 0.13.0",
- "latex-rust",
- "libc",
- "markdown",
- "merman",
- "notify-rust",
- "open",
- "providers",
- "reqwest",
- "resvg 0.46.0",
- "secrets",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "shlex 1.3.0",
- "tempfile",
- "tokio",
- "tokio-tungstenite",
- "tracing",
- "tracing-subscriber",
- "trash",
- "tree-sitter",
- "tree-sitter-containerfile",
- "uuid",
- "web_search",
- "winresource",
 ]
 
 [[package]]

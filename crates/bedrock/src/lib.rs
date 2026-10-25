@@ -137,7 +137,7 @@ impl Session {
 
     /// Who the profile signs in as, or `Ok(None)` when it has no usable
     /// credentials — an expired or missing SSO token, which the user fixes by
-    /// signing in again rather than by changing anything in Wisp.
+    /// signing in again rather than by changing anything in Girard.
     pub async fn identity(&self) -> Result<Option<Identity>> {
         let known = profiles();
         let profile = known.iter().find(|p| p.name == self.profile);

@@ -73,13 +73,13 @@ this measures navigation/responsibility reduction, **not code deleted**.
 
 | Original file | Before production | Before tests/fixtures | Before total | Final facade |
 | --- | ---: | ---: | ---: | ---: |
-| `wisp/workspace.rs` | 3,180 | 363 | 3,543 | 471 |
-| `wisp/kanban_ui.rs` | 1,449 | 903 | 2,352 | 430 |
-| `wisp/session.rs` | 1,545 | 689 | 2,234 | 490 |
-| `wisp/agents.rs` | 773 | 446 | 1,219 | 345 |
-| `wisp/kanban.rs` | 636 | 519 | 1,155 | 197 |
-| `wisp/chat.rs` | 823 | 377 | 1,200 | 591 |
-| `wisp/settings_dialog.rs` | 907 | 0 | 907 | 167 |
+| `girard/workspace.rs` | 3,180 | 363 | 3,543 | 471 |
+| `girard/kanban_ui.rs` | 1,449 | 903 | 2,352 | 430 |
+| `girard/session.rs` | 1,545 | 689 | 2,234 | 490 |
+| `girard/agents.rs` | 773 | 446 | 1,219 | 345 |
+| `girard/kanban.rs` | 636 | 519 | 1,155 | 197 |
+| `girard/chat.rs` | 823 | 377 | 1,200 | 591 |
+| `girard/settings_dialog.rs` | 907 | 0 | 907 | 167 |
 | `codex_harness/lib.rs` | 944 | 265 | 1,209 | 226 |
 | `copilot_harness/lib.rs` | 733 | 130 | 863 | 156 |
 | `copilot_proxy/server.rs` | 887 | 178 | 1,065 | 423 |
@@ -110,8 +110,8 @@ no arbitrary line-count ceiling or generic utility framework was introduced.
 | `copilot_auth` | Device polling, token refresh mutex, model parsing, keychain adapter, and examples inspected. Small modules retained; no live sign-in performed. |
 | `providers` | Route binding, endpoint registry, provider connection/login/logout, usage parsers, capability mapping, and price/log tallying inspected. Provider-specific billing/capability rules remain separate. |
 | `secrets` | Platform entry creation, fallback selection, read/save/delete semantics inspected. Real keychain regression remains opt-in; platform fallback behavior was not exercised here. |
-| `wisp`: execution/workflow | Startup recovery, project ownership, agent sync/editing, session queue/decisions, plan gating, Kanban ordering/deletion/merge/retry, and persistence inspected; reorganized as described above. |
-| `wisp`: presentation/settings | Chat, board virtualization/dragging, questions, composer commands, provider/agent/MCP/ticket forms, usage panel, Markdown/assets/design, clone dialog, runtime/HTTP/main entry points inspected. Existing visual behavior and focused modules retained. |
+| `girard`: execution/workflow | Startup recovery, project ownership, agent sync/editing, session queue/decisions, plan gating, Kanban ordering/deletion/merge/retry, and persistence inspected; reorganized as described above. |
+| `girard`: presentation/settings | Chat, board virtualization/dragging, questions, composer commands, provider/agent/MCP/ticket forms, usage panel, Markdown/assets/design, clone dialog, runtime/HTTP/main entry points inspected. Existing visual behavior and focused modules retained. |
 | Tests and examples | Existing harness fixtures, Git repositories, UI previews, persistence tests, and examples compiled; external-service examples were not executed. |
 | Build/scripts/docs | Workspace/crate manifests, lockfile usage, `mise.toml`, Windows build script, shell packaging/icon/install scripts, fake upstream, README and Kanban validation procedure inspected. Shell/Python syntax checked; packaging/install actions not executed. |
 
@@ -122,9 +122,9 @@ claims of reproduced user failures.
 
 | Priority / status | Evidence and risk | Recommended follow-up |
 | --- | --- | --- |
-| P2 / **Unconfirmed runtime impact** | [ProviderHub endpoint mutations](../crates/wisp/src/provider_hub.rs) call [registry mutations](../crates/providers/src/registry.rs) synchronously, including keychain calls. The secrets API explicitly warns that unlocking can block. | Inject a slow/unlocking keychain backend, reproduce the UI stall, and move endpoint mutations to background tasks with saving/error state, following the existing MCP settings pattern. |
+| P2 / **Unconfirmed runtime impact** | [ProviderHub endpoint mutations](../crates/girard/src/provider_hub.rs) call [registry mutations](../crates/providers/src/registry.rs) synchronously, including keychain calls. The secrets API explicitly warns that unlocking can block. | Inject a slow/unlocking keychain backend, reproduce the UI stall, and move endpoint mutations to background tasks with saving/error state, following the existing MCP settings pattern. |
 | P2 / **Deferred design work** | [Endpoint registry](../crates/providers/src/registry.rs) changes in-memory configuration and keychain state before the configuration file save completes. Partial failure can leave those stores inconsistent. | Add fault-injection tests for each persistence step; design rollback/retry across keychain and JSON storage together rather than treating this as a mechanical extraction. |
-| P2 / **Unconfirmed concurrent failure** | [Atomic application writes](../crates/wisp/src/store.rs) and endpoint registry writes use deterministic `.json.tmp` names. Atomic rename alone does not serialize two writers to the same destination. | Reproduce concurrent writes with a controlled test, then choose unique temporary files plus ownership/serialization guarantees. Preserve platform-specific replacement behavior. |
+| P2 / **Unconfirmed concurrent failure** | [Atomic application writes](../crates/girard/src/store.rs) and endpoint registry writes use deterministic `.json.tmp` names. Atomic rename alone does not serialize two writers to the same destination. | Reproduce concurrent writes with a controlled test, then choose unique temporary files plus ownership/serialization guarantees. Preserve platform-specific replacement behavior. |
 | P2 / **Unconfirmed operational impact** | [RPC requests](../crates/agent_core/src/rpc.rs) now fail on closure, but cancellation of an individual waiting future does not immediately remove its pending entry. A live, silent child can retain it until response/exit. | Add a cancellable-request guard and a cancellation/late-response test before adding transport-wide deadlines; timeout policy belongs to callers. |
 | P2 / **Unconfirmed platform behavior** | [Tool discovery](../crates/agent_core/src/tools.rs) tests literal command filenames; Windows executable-extension/PATHEXT behavior has no local platform coverage. | Test `.exe` and CLI shim discovery on Windows and implement platform-aware lookup if required. |
 | P3 / **Deferred compatibility change** | Cargo warns that all three harnesses build an example named `smoke` into the same output location. | Give examples unique explicit target names and update documented commands in a separate compatibility cleanup; current CLI examples remain unchanged here. |
@@ -143,7 +143,7 @@ claims of reproduced user failures.
 - All five native `ui_preview` tests passed: Kanban, persistent agents, effort,
   plan cards, and merge disclosures. The agent preview initially rejected the
   missing isolated data-directory setting; rerunning with
-  `WISP_DATA_DIR="$PWD/target/agent-ui-test-review"` passed. These checks include
+  `GIRARD_DATA_DIR="$PWD/target/agent-ui-test-review"` passed. These checks include
   existing pixel/interaction assertions; they do not constitute live-provider QA.
 - Shell scripts passed `bash -n`; the fake upstream passed Python AST parsing.
 - No real credentials, paid model calls, remote Git writes, or installation steps
@@ -190,13 +190,13 @@ noted below.
 | Harness facts | Route matrix, effort levels, tool lookup, install hints and the preferred model were separate matches across `agent_core`, the harness crates and the app. | One [`HarnessSpec`](../crates/agent_core/src/harness_spec.rs) per harness; `route()` is derived from it. A test pins all twelve harness/provider routes. |
 | Model gateway | `copilot_proxy` served every provider but used Copilot's model type and a `Flavor::Copilot` switch. | Renamed [`gateway`](../crates/gateway/src/lib.rs): `UpstreamModel`, plus `Upstream` hooks (`request_headers`, `map_model`, `serves_unlisted`). `CopilotUpstream` lives in `providers`; the gateway no longer depends on `copilot_auth`. |
 | Claude model names | Six different substring rules (small model, gateway mapping, `/model` aliases, preferred model, default, brand icon) and an unused `ModelInfo::is_claude`. | One classifier: [`agent_core::models`](../crates/agent_core/src/models.rs). |
-| Local MCP server | `peers.rs` described each tool in five matches on its name, and dispatch was a chain of early returns. | [`local_server`](../crates/wisp/src/local_server.rs): one `Tool` entry per tool in its `ToolGroup` (description, schema, parsing, instructions); MCP and DevTools routes are separate modules; the workspace dispatches with one flat match. |
-| Ticket stages | Session records saved a copy of the ticket's stage. Kanban synced it by hand, and `implement_ticket` changed it itself. | Kanban owns the stage. Sessions get a runtime [`TicketPhase`](../crates/wisp/src/session.rs) from `Stage::phase`, which is never saved. The session layer no longer depends on `kanban`. |
+| Local MCP server | `peers.rs` described each tool in five matches on its name, and dispatch was a chain of early returns. | [`local_server`](../crates/girard/src/local_server.rs): one `Tool` entry per tool in its `ToolGroup` (description, schema, parsing, instructions); MCP and DevTools routes are separate modules; the workspace dispatches with one flat match. |
+| Ticket stages | Session records saved a copy of the ticket's stage. Kanban synced it by hand, and `implement_ticket` changed it itself. | Kanban owns the stage. Sessions get a runtime [`TicketPhase`](../crates/girard/src/session.rs) from `Stage::phase`, which is never saved. The session layer no longer depends on `kanban`. |
 | Agent setup | Harness, provider, model, effort and mode were declared on sessions, tickets, `SessionDefaults` and `TicketPreferences`. | One `AgentSetup`, flattened so the files keep their field names (tickets still write `execution_mode`). |
 | RPC harness drivers | Codex and Copilot each had their own select loop, command enum and process wrapper. | `agent_core::rpc::{drive, ChannelProcess, ProcessCommand}`. |
-| Smaller duplication | Two SSE parsers, a second stdio JSON-RPC client in the MCP probe, 13 inlined session lookups, repeated JSON settings load/save code, a two-way image MIME mapping, `x-wisp-*` header literals, and git found through `claude_harness`. | Shared `agent_core::sse`, `RpcClient`, `Workspace::session_by_id`, `store::{read_json, write_json, save_setting}`, a single MIME mapping, `agent_core::gateway_headers`, and `agent_core::find_tool`. |
+| Smaller duplication | Two SSE parsers, a second stdio JSON-RPC client in the MCP probe, 13 inlined session lookups, repeated JSON settings load/save code, a two-way image MIME mapping, `x-girard-*` header literals, and git found through `claude_harness`. | Shared `agent_core::sse`, `RpcClient`, `Workspace::session_by_id`, `store::{read_json, write_json, save_setting}`, a single MIME mapping, `agent_core::gateway_headers`, and `agent_core::find_tool`. |
 
-Intentional behaviour changes: OpenAI-compatible upstreams receive Wisp's user
+Intentional behaviour changes: OpenAI-compatible upstreams receive Girard's user
 agent rather than Copilot's (Copilot still sends its own with its credentials). Old
 session files' `ticket_stage` is ignored, since startup has always taken the stage
 from the tickets. The Assistant Intercom instructions lost one comma.
@@ -207,7 +207,7 @@ temp-file polling, the per-module `reqwest` clients, and the Claude Code
 tool-name vocabulary in `PermissionRequest` are unchanged.
 
 Validation: `cargo clippy --workspace --all-targets` and `cargo fmt --check` pass.
-Workspace tests pass: 307 `wisp` tests and every other crate's suite. This
+Workspace tests pass: 307 `girard` tests and every other crate's suite. This
 environment cannot download CEF, so `gpui_web` was type-checked with its `dox`
-feature, and the `wisp` tests were run against a stub `libcef` that was not
+feature, and the `girard` tests were run against a stub `libcef` that was not
 committed. The macOS and Windows builds are left to CI.

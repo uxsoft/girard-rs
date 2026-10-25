@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Wisp
-Comment=Run coding agents side by side
-Exec=wisp
-Icon=dev.uxsoft.Wisp
-StartupWMClass=dev.uxsoft.Wisp
-Terminal=false
-Categories=Development;
