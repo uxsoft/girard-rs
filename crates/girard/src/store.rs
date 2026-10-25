@@ -47,6 +47,8 @@ pub enum ChatPresentation {
     },
     /// Code review findings the user chose to send to the ticket's agent.
     ReviewFindings,
+    /// The idea a project was created from, sent to its Orchestrator.
+    ProjectIdea,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1652,6 +1654,7 @@ mod tests {
         for (role, presentation) in [
             ("User", ChatPresentation::MergeInstructions),
             ("Assistant", ChatPresentation::MergeReady),
+            ("User", ChatPresentation::ProjectIdea),
             (
                 "User",
                 ChatPresentation::SessionMessage {
