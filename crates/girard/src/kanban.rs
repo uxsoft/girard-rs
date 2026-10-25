@@ -17,7 +17,7 @@ pub const MERGE_INSTRUCTIONS: &str = "Prepare this ticket for merging in its cur
 
 /// The merge preparation the ticket's agent does before Girard pushes a pull
 /// request ticket's branch and merges its pull request.
-pub const MERGE_PR_INSTRUCTIONS: &str = "Prepare this ticket for merging in its current worktree. It merges through a GitHub pull request from its own branch. Commit the ticket changes, fetch the configured target branch, and merge that target into the ticket branch. If a merge is already pending, resolve it and commit it first. Run relevant checks. Discuss ambiguous conflicts with the user in this chat and wait for their answer. Then push the ticket branch to its remote branch, never force-pushing. Do not push to any other branch, switch branches, merge the pull request, modify the Orchestrator checkout, or remove the worktree; Girard waits for the pull request's checks, merges it and synchronizes the Orchestrator. Only when all conflicts are resolved, checks pass, the worktree is clean and the branch is pushed, finish your response with <girard_merge_ready/>.";
+pub const MERGE_PR_INSTRUCTIONS: &str = "Prepare this ticket for merging in its current worktree. It merges through a GitHub pull request from its own branch. Commit the ticket changes, fetch the configured target branch, and merge that target into the ticket branch. If a merge is already pending, resolve it and commit it first. Run relevant checks. Discuss ambiguous conflicts with the user in this chat and wait for their answer. Then push the ticket branch to its remote branch, never force-pushing. Do not push to any other branch, switch branches, merge the pull request, modify the Orchestrator checkout, or remove the worktree; Girard waits for the pull request's required checks, merges it and synchronizes the Orchestrator. Only when all conflicts are resolved, checks pass, the worktree is clean and the branch is pushed, finish your response with <girard_merge_ready/>.";
 
 /// The standing instructions of a ticket that merges through a pull request,
 /// while it is implemented and reviewed.
@@ -167,7 +167,7 @@ pub enum MergeStep {
     Commit,
     Integrate,
     Push,
-    /// Waiting for the pull request's checks, then merging it.
+    /// Waiting for the pull request's required checks, then merging it.
     PullRequest,
     #[serde(alias = "UpdateMaster")]
     UpdateOrchestrator,

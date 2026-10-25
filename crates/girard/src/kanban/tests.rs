@@ -721,7 +721,7 @@ impl pulls::PullRequests for FakeGitHub {
         }
         Ok(())
     }
-    fn checks(&self, _: &str) -> Result<pulls::Checks> {
+    fn checks(&self, _: &str, _: &str) -> Result<pulls::Checks> {
         let mut checks = self.checks.borrow_mut();
         Ok(if checks.is_empty() {
             pulls::Checks::Passed
