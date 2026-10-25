@@ -14,7 +14,6 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     spinner::Spinner,
-    tab::{Tab, TabBar},
     v_flex,
 };
 use gpui_kit::component::{Disableable as _, StyledExt as _};
@@ -25,22 +24,12 @@ use providers::{LoginPrompt, PRESETS, Provider};
 use crate::{
     harnesses,
     mcp::McpHub,
-    mcp_settings::{McpSettings, keychain_warning},
+    mcp_settings::McpSettings,
     provider_hub::{self, ProviderHub, ProviderStatus},
 };
 
-const TABS: [&str; 10] = [
-    "Providers",
-    "Harnesses",
-    "MCP servers",
-    "Marketplace",
-    "Skills",
-    "Girard tools",
-    "Agents",
-    "Sandboxes",
-    "General",
-    "Shortcuts",
-];
+/// The dialog's width; a smaller window narrows it.
+pub const WIDTH: f32 = 960.;
 
 /// Adding or editing an OpenAI-compatible endpoint.
 struct EndpointForm {
@@ -74,7 +63,10 @@ pub struct SettingsDialog {
     skills: Entity<crate::skill_settings::SkillSettings>,
     agents: Entity<crate::agent_settings::AgentSettings>,
     sandboxes: Entity<crate::sandbox_settings::SandboxSettings>,
+    /// The section shown, by index in `nav::SECTIONS`.
     tab: usize,
+    nav_search: Entity<InputState>,
+    mcp_hub: Entity<McpHub>,
     form: Option<EndpointForm>,
     bedrock: Option<BedrockForm>,
     /// Providers whose model list is shown.
@@ -89,8 +81,38 @@ pub struct SettingsDialog {
 
 impl SettingsDialog {
     #[cfg(test)]
+    pub(crate) fn endpoint_form_open(&self) -> bool {
+        self.form.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn section(&self) -> usize {
+        self.tab
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preview_nav_search(&mut self, query: &str, window: &mut Window, cx: &mut App) {
+        let query = query.to_owned();
+        self.nav_search
+            .update(cx, |input, cx| input.set_value(query, window, cx));
+    }
+
+    #[cfg(test)]
     pub(crate) fn preview_general(&mut self) {
         self.tab = 8;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preview_harnesses(&mut self) {
+        self.tab = 1;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preview_mcp(&mut self, form: bool, window: &mut Window, cx: &mut App) {
+        self.tab = 2;
+        if form {
+            self.mcp.update(cx, |m, cx| m.preview_form(window, cx));
+        }
     }
 
     #[cfg(test)]
@@ -99,8 +121,18 @@ impl SettingsDialog {
     }
 
     #[cfg(test)]
+    pub(crate) fn skills(&self) -> Entity<crate::skill_settings::SkillSettings> {
+        self.skills.clone()
+    }
+
+    #[cfg(test)]
     pub(crate) fn preview_agents(&mut self) {
         self.tab = 6;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn agents(&self) -> Entity<crate::agent_settings::AgentSettings> {
+        self.agents.clone()
     }
 
     #[cfg(test)]
@@ -125,6 +157,11 @@ impl SettingsDialog {
         self.tab = 3;
         self.marketplace
             .update(cx, |m, cx| m.preview(entries, open, window, cx));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn marketplace(&self) -> Entity<crate::marketplace_settings::MarketplaceSettings> {
+        self.marketplace.clone()
     }
 
     #[cfg(test)]
@@ -157,8 +194,16 @@ impl SettingsDialog {
         let tab = std::env::var("GIRARD_DEV_SETTINGS")
             .ok()
             .and_then(|t| t.parse().ok())
-            .filter(|t| *t < TABS.len())
+            .or_else(|| cx.try_global::<nav::LastSection>().map(|last| last.0))
+            .filter(|t| *t < nav::SECTIONS.len())
             .unwrap_or(0);
+        let nav_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
+        // Enter opens the first section the search finds.
+        let nav_change = cx.subscribe(&nav_search, |this, _, event: &InputEvent, cx| match event {
+            InputEvent::Change => cx.notify(),
+            InputEvent::PressEnter { .. } => this.open_first_match(cx),
+            _ => {}
+        });
         let agents =
             cx.new(|cx| crate::agent_settings::AgentSettings::new(hub.clone(), mcp.clone(), cx));
         let marketplace = cx.new(|cx| {
@@ -166,15 +211,14 @@ impl SettingsDialog {
         });
         // A server just added shows under MCP servers, where it is checked
         // and signed in to.
-        let added = cx.subscribe(&marketplace, |this, _, _, cx| {
-            this.tab = 2;
-            cx.notify();
-        });
+        let added = cx.subscribe(&marketplace, |this, _, _, cx| this.select(2, cx));
         Self {
             hub,
             agents,
             sandboxes: cx.new(crate::sandbox_settings::SandboxSettings::new),
             marketplace,
+            mcp_hub: mcp.clone(),
+            nav_search,
             mcp: cx.new(|cx| McpSettings::new(mcp, cx)),
             skills: cx.new(|cx| crate::skill_settings::SkillSettings::new(window, cx)),
             tab,
@@ -185,92 +229,72 @@ impl SettingsDialog {
             tools_open: HashSet::new(),
             terminal: terminal_rows::TerminalFontForm::new(window, cx),
             search: search_rows::SearchKeyForm::new(window, cx),
-            _subscriptions: vec![observe, search, added],
+            _subscriptions: vec![observe, search, added, nav_change],
         }
     }
 
     // MARK: Endpoint form
 
-    fn render_general(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        use crate::design::{self, Appearance};
-        let appearance = v_flex()
-            .gap_3()
-            .child(div().text_sm().font_medium().child("Appearance"))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child("Choose a theme, or follow your system appearance."),
-            )
-            .child(
-                h_flex().gap_2().children(
-                    [
-                        ("System", Appearance::System),
-                        ("Light", Appearance::Light),
-                        ("Dark", Appearance::Dark),
-                    ]
-                    .into_iter()
-                    .map(|(label, value)| {
-                        crate::design::button(label)
-                            .label(label)
-                            .small()
-                            .secondary()
-                            .toggled(design::preference(cx) == value)
-                            .when(design::preference(cx) == value, |b| b.primary())
-                            .on_click(cx.listener(move |_, _, window, cx| {
-                                design::set_appearance(value, window, cx);
-                                cx.notify();
-                            }))
-                    }),
-                ),
-            );
-        let prefs = crate::notifications::preference(cx);
-        let notifications = h_flex()
-            .gap_3()
-            .justify_between()
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(div().text_sm().font_medium().child("Notifications"))
-                    .child(div().text_sm().text_color(theme.muted_foreground).child(
-                        "Notify when a session finishes, needs your input or fails, \
-                         unless you're looking at it.",
-                    )),
-            )
-            .child(
-                crate::design::switch("notifications")
-                    .checked(prefs.enabled)
-                    .small()
-                    .tooltip(if prefs.enabled { "Enabled" } else { "Disabled" })
-                    .on_click(cx.listener(move |_, checked: &bool, window, cx| {
-                        crate::notifications::set(
-                            crate::notifications::NotificationPrefs { enabled: *checked },
-                            window,
-                            cx,
-                        );
-                        cx.notify();
-                    })),
-            );
-        v_flex()
-            .gap_6()
-            .child(appearance)
-            .child(notifications)
-            .child(self.render_terminal_font(theme, cx))
-            .into_any_element()
-    }
-
+    /// Every shortcut as a cheat sheet: a card per group, in two columns
+    /// kept about the same height.
     fn render_shortcuts(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         use gpui_kit::component::kbd::Kbd;
         let query = self.shortcut_search.read(cx).value();
         let groups = crate::shortcuts::search(&query);
+        let card = |group: &'static str, shortcuts: Vec<&'static crate::shortcuts::Shortcut>| {
+            v_flex()
+                .p_3()
+                .gap_1p5()
+                .rounded(theme.radius_lg)
+                .border_1()
+                .border_color(theme.border)
+                .child(div().pb_0p5().text_sm().font_semibold().child(group))
+                .children(shortcuts.into_iter().map(|s| {
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(s.action),
+                        )
+                        .child(
+                            h_flex().gap_1().flex_shrink_0().children(
+                                s.keys
+                                    .iter()
+                                    .map(|key| Kbd::new(Keystroke::parse(key).unwrap()).outline()),
+                            ),
+                        )
+                }))
+        };
+        let (mut left, mut right) = (
+            v_flex().flex_1().min_w_0().gap_3(),
+            v_flex().flex_1().min_w_0().gap_3(),
+        );
+        // A card's height is about its rows plus its title.
+        let (mut left_rows, mut right_rows) = (0, 0);
+        let empty = groups.is_empty();
+        for (group, shortcuts) in groups {
+            let rows = shortcuts.len() + 1;
+            if left_rows <= right_rows {
+                left_rows += rows;
+                left = left.child(card(group, shortcuts));
+            } else {
+                right_rows += rows;
+                right = right.child(card(group, shortcuts));
+            }
+        }
         v_flex()
-            .gap_4()
+            .gap_3()
             .child(
                 Input::new(&self.shortcut_search)
+                    .small()
                     .prefix(Icon::new(IconName::Search).text_color(theme.muted_foreground))
                     .cleanable(true),
             )
-            .when(groups.is_empty(), |d| {
+            .when(empty, |d| {
                 d.child(
                     div()
                         .text_sm()
@@ -278,26 +302,57 @@ impl SettingsDialog {
                         .child(format!("No shortcuts match “{}”.", query.trim())),
                 )
             })
-            .children(groups.into_iter().map(|(group, shortcuts)| {
-                v_flex()
-                    .gap_2()
-                    .child(div().text_sm().font_medium().child(group))
-                    .children(shortcuts.into_iter().map(|s| {
-                        h_flex()
-                            .justify_between()
-                            .gap_3()
-                            .child(div().text_sm().child(s.action))
-                            .child(
-                                h_flex().gap_1().children(
-                                    s.keys.iter().map(|key| {
-                                        Kbd::new(Keystroke::parse(key).unwrap()).outline()
-                                    }),
-                                ),
-                            )
-                    }))
-            }))
+            .when(!empty, |d| {
+                d.child(h_flex().items_start().gap_3().child(left).child(right))
+            })
             .into_any_element()
     }
+}
+
+/// A form field: its label above the input, and an optional hint below.
+fn field(
+    label: &'static str,
+    hint: Option<&'static str>,
+    input: impl IntoElement,
+    theme: &Theme,
+) -> Div {
+    v_flex()
+        .gap_1()
+        .child(div().text_sm().font_medium().child(label))
+        .child(input)
+        .children(hint.map(|hint| {
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(hint)
+        }))
+}
+
+/// The card a provider form sits in, above the providers list.
+fn form_card(title: &'static str, theme: &Theme) -> Div {
+    v_flex()
+        .gap_3()
+        .p_4()
+        .rounded(theme.radius_lg)
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.sidebar)
+        .child(div().text_sm().font_semibold().child(title))
+}
+
+/// "Start from" and a chip per choice; the one in use is raised.
+fn start_from(chips: impl IntoIterator<Item = Button>, theme: &Theme) -> Div {
+    h_flex()
+        .gap_1()
+        .flex_wrap()
+        .child(
+            div()
+                .mr_1()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("Start from"),
+        )
+        .children(chips)
 }
 
 fn open_button(id: &str, url: String) -> Button {
@@ -326,26 +381,29 @@ impl Render for SettingsDialog {
             8 => self.render_general(&theme, cx),
             _ => self.render_shortcuts(&theme, cx),
         };
-        // Fills a dialog resized taller or shorter; otherwise as tall as its
-        // content's starting height.
+        // The sidebar spans the column beside the content without adding to
+        // its height, so the content alone sets how tall the dialog starts.
         v_flex()
             .size_full()
+            .relative()
+            .pl(px(nav::NAV_WIDTH) + px(20.))
             .gap_3()
-            .child(
-                TabBar::new("settings-tabs")
-                    .underline()
-                    .selected_index(self.tab)
-                    .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                        this.tab = *ix;
-                        cx.notify();
-                    }))
-                    .children(TABS.iter().map(|t| Tab::new().label(*t))),
-            )
+            // Cmd+F (Ctrl+F elsewhere) searches the sections.
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "f" && event.keystroke.modifiers.secondary() {
+                    cx.stop_propagation();
+                    this.nav_search.update(cx, |i, cx| i.focus(window, cx));
+                }
+            }))
+            .child(self.render_nav(&theme, cx))
+            .child(self.render_page_header(&theme, cx))
+            // Fills a dialog resized taller or shorter; otherwise as tall as
+            // its content's starting height.
             .child(
                 div()
                     .id("settings-content")
-                    .h((window.viewport_size().height - px(220.))
-                        .min(crate::design::layout_px(480.))
+                    .h((window.viewport_size().height - px(280.))
+                        .min(crate::design::layout_px(540.))
                         .max(px(120.)))
                     .flex_grow(1.)
                     .flex_shrink(1.)
@@ -354,12 +412,15 @@ impl Render for SettingsDialog {
                     .pr_1()
                     .child(content),
             )
+            .into_any_element()
     }
 }
 
 mod bedrock_rows;
 mod endpoints;
+mod general_rows;
 mod harness_rows;
+mod nav;
 mod provider_rows;
 mod search_rows;
 mod terminal_rows;

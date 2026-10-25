@@ -136,101 +136,95 @@ impl SettingsDialog {
             return div().into_any_element();
         };
         let editing = form.id.is_some();
-        let label = |text: &'static str| {
-            div()
-                .w(crate::design::layout_px(88.))
-                .flex_shrink_0()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(text)
-        };
-        v_flex()
-            .gap_2()
-            .p_3()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(theme.ring)
-            .child(div().font_semibold().text_sm().child(if editing {
+        let base_url = form.base_url.read(cx).value().to_string();
+        form_card(
+            if editing {
                 "Edit OpenAI-compatible endpoint"
             } else {
                 "Add OpenAI-compatible endpoint"
-            }))
-            .when(!editing, |d| {
-                d.child(h_flex().gap_1().child(label("Preset")).children(
-                    PRESETS.iter().enumerate().map(|(ix, preset)| {
-                        crate::design::compact_button(("preset", ix))
-                            .label(preset.name)
-                            .xsmall()
-                            .secondary()
-                            .on_click(cx.listener(move |this, _, window, cx| {
+            },
+            theme,
+        )
+        .when(!editing, |d| {
+            d.child(start_from(
+                PRESETS.iter().enumerate().map(|(ix, preset)| {
+                    crate::design::compact_button(("preset", ix))
+                        .label(preset.name)
+                        .xsmall()
+                        .when(preset.base_url == base_url, |b| b.secondary().toggled(true))
+                        .when(preset.base_url != base_url, |b| b.ghost())
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| {
                                 this.apply_preset(ix, window, cx)
-                            }))
-                    }),
-                ))
-            })
-            .child(
-                h_flex()
-                    .gap_1()
-                    .child(label("Name"))
-                    .child(Input::new(&form.name).small().h(px(crate::design::CONTROL))),
-            )
-            .child(
-                h_flex().gap_1().child(label("Base URL")).child(
-                    Input::new(&form.base_url)
-                        .small()
-                        .h(px(crate::design::CONTROL)),
-                ),
-            )
-            .child(
-                h_flex().gap_1().child(label("API key")).child(
-                    Input::new(&form.api_key)
-                        .small()
-                        .h(px(crate::design::CONTROL))
-                        .mask_toggle(),
-                ),
-            )
-            .child(
-                h_flex().gap_1().child(label("")).child(
-                    Checkbox::new("supports-responses")
-                        .label(
-                            "Serves the Responses API (/responses), so Codex can use it directly",
+                            }),
                         )
-                        .checked(form.supports_responses)
-                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                            if let Some(form) = &mut this.form {
-                                form.supports_responses = *checked;
-                                cx.notify();
-                            }
+                }),
+                theme,
+            ))
+        })
+        .child(
+            h_flex()
+                .gap_3()
+                .items_start()
+                .child(div().flex_1().child(field(
+                    "Name",
+                    None,
+                    Input::new(&form.name).small(),
+                    theme,
+                )))
+                .child(div().flex_1().flex_grow(2.).child(field(
+                    "Base URL",
+                    None,
+                    Input::new(&form.base_url).small(),
+                    theme,
+                ))),
+        )
+        .child(field(
+            "API key",
+            Some(if editing {
+                "Leave empty to keep the current key."
+            } else {
+                "Optional for local servers. Kept in the system keyring."
+            }),
+            Input::new(&form.api_key).small().mask_toggle(),
+            theme,
+        ))
+        .child(
+            Checkbox::new("supports-responses")
+                .label("Serves the Responses API (/responses), so Codex can use it directly")
+                .checked(form.supports_responses)
+                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                    if let Some(form) = &mut this.form {
+                        form.supports_responses = *checked;
+                        cx.notify();
+                    }
+                })),
+        )
+        .when_some(form.error.clone(), |d, err| {
+            d.child(div().text_xs().text_color(theme.danger).child(err))
+        })
+        .child(
+            h_flex()
+                .gap_2()
+                .justify_end()
+                .child(
+                    crate::design::button("endpoint-cancel")
+                        .label("Cancel")
+                        .small()
+                        .secondary()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.form = None;
+                            cx.notify();
                         })),
+                )
+                .child(
+                    crate::design::button("endpoint-save")
+                        .label(if editing { "Save" } else { "Add and connect" })
+                        .small()
+                        .primary()
+                        .on_click(cx.listener(|this, _, window, cx| this.save_form(window, cx))),
                 ),
-            )
-            .when_some(form.error.clone(), |d, err| {
-                d.child(div().text_xs().text_color(theme.danger).child(err))
-            })
-            .child(
-                h_flex()
-                    .gap_2()
-                    .justify_end()
-                    .child(
-                        crate::design::button("endpoint-cancel")
-                            .label("Cancel")
-                            .small()
-                            .ghost()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.form = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        crate::design::button("endpoint-save")
-                            .label(if editing { "Save" } else { "Add and connect" })
-                            .small()
-                            .primary()
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.save_form(window, cx)),
-                            ),
-                    ),
-            )
-            .into_any_element()
+        )
+        .into_any_element()
     }
 }

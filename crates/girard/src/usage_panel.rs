@@ -1,5 +1,6 @@
 //! A provider's plan, usage limits and cost, shown in a popover from its
-//! logo in the sidebar footer.
+//! logo in the sidebar footer: the limits first, each with its reset, then
+//! what the plan costs and what its use is worth in a line or two.
 
 use agent_core::ProviderKind;
 use chrono::{DateTime, Local, Utc};
@@ -63,27 +64,36 @@ impl UsagePanel {
         }
     }
 
+    /// A limit: its name, then how much is used and when it resets, over
+    /// its bar.
     fn render_meter(&self, ix: usize, meter: &UsageMeter, theme: &Theme) -> impl IntoElement {
         let color = match meter.used_percent {
             p if p >= 90. => theme.danger,
             p if p >= 75. => theme.warning,
             _ => Hsla::from(rgb(design::ACCENT)),
         };
+        let mut status = match &meter.detail {
+            Some(detail) => format!("{detail} · {:.0}%", meter.used_percent),
+            None => format!("{:.0}%", meter.used_percent),
+        };
+        if let Some(at) = meter.resets_at {
+            status.push_str(&format!(" · resets {}", until(at)));
+        }
         v_flex()
             .gap_1()
             .child(
                 h_flex()
                     .gap_2()
                     .text_xs()
-                    .child(div().flex_1().font_medium().child(meter.label.clone()))
                     .child(
                         div()
-                            .text_color(theme.muted_foreground)
-                            .child(match &meter.detail {
-                                Some(detail) => format!("{detail} · {:.0}%", meter.used_percent),
-                                None => format!("{:.0}% used", meter.used_percent),
-                            }),
-                    ),
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_medium()
+                            .child(meter.label.clone()),
+                    )
+                    .child(div().text_color(theme.muted_foreground).child(status)),
             )
             .child(
                 Progress::new(("usage-meter", ix))
@@ -91,74 +101,80 @@ impl UsagePanel {
                     .color(color)
                     .accessibility_label(meter.label.clone()),
             )
-            .when_some(meter.resets_at, |d, at| {
-                d.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(format!("Resets {}", until(at))),
-                )
-            })
     }
 
+    /// What the plan costs and its use is worth, as a line or two.
     fn render_cost(&self, usage: &Usage, theme: &Theme) -> Option<impl IntoElement> {
         if usage.monthly_price.is_none() && usage.spend.is_none() && usage.api_value.is_none() {
             return None;
         }
-        let note = |text: String| {
-            div()
+        let line = |id: &'static str, icon: Lucide, text: String| {
+            h_flex()
+                .id(id)
+                .items_start()
+                .gap_1p5()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(text)
+                .child(div().pt(px(2.)).child(Icon::new(icon).xsmall()))
+                .child(div().flex_1().min_w_0().child(text))
         };
-        let row = |label: String, value: String| {
-            h_flex()
-                .gap_2()
-                .text_xs()
-                .child(
-                    div()
-                        .flex_1()
-                        .text_color(theme.muted_foreground)
-                        .child(label),
-                )
-                .child(div().font_medium().child(value))
-        };
+        let price = usage.monthly_price.map(|price| {
+            if price == 0. {
+                "Free plan".to_string()
+            } else {
+                format!("{} / month", money(price, "USD"))
+            }
+        });
         Some(
             v_flex()
                 .gap_1()
-                .when_some(usage.monthly_price, |d, price| {
-                    d.child(row(
-                        "Plan".into(),
-                        if price == 0. {
-                            "Free".into()
-                        } else {
-                            format!("{} / month", money(price, "USD"))
-                        },
-                    ))
+                .map(|d| match &usage.api_value {
+                    Some(value) => {
+                        let mut text = format!(
+                            "Worth {} at API prices this month",
+                            money(value.amount_usd, "USD")
+                        );
+                        if let Some(price) = usage.monthly_price.filter(|p| *p > 0.) {
+                            text.push_str(&format!(" · {:.1}× the plan", value.amount_usd / price));
+                        }
+                        let mut detail = format!(
+                            "{} since {} · {} tokens",
+                            value.source,
+                            api_cost::month_start()
+                                .with_timezone(&Local)
+                                .format("%b %-d"),
+                            human_tokens(value.tokens)
+                        );
+                        if let Some(price) = &price {
+                            detail.push_str(&format!("\nThe plan: {price}"));
+                        }
+                        if !value.unpriced.is_empty() {
+                            detail.push_str(&format!(
+                                "\nNo public price for {}",
+                                value.unpriced.join(", ")
+                            ));
+                        }
+                        d.child(line("usage-worth", Lucide::Receipt, text).tooltip(
+                            move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(detail.clone())
+                                    .build(window, cx)
+                            },
+                        ))
+                    }
+                    None => d.when_some(price.clone(), |d, price| {
+                        d.child(line(
+                            "usage-plan",
+                            Lucide::Receipt,
+                            format!("Plan · {price}"),
+                        ))
+                    }),
                 })
                 .when_some(usage.spend.as_ref(), |d, spend| {
-                    d.child(row(spend.label.clone(), spend.summary()))
-                })
-                .when_some(usage.api_value.as_ref(), |d, value| {
-                    let mut detail = format!(
-                        "{} since {} · {} tokens",
-                        value.source,
-                        api_cost::month_start()
-                            .with_timezone(&Local)
-                            .format("%b %-d"),
-                        human_tokens(value.tokens)
-                    );
-                    if let Some(price) = usage.monthly_price.filter(|p| *p > 0.) {
-                        detail.push_str(&format!(" · {:.1}× the plan", value.amount_usd / price));
-                    }
-                    d.child(row("At API prices".into(), money(value.amount_usd, "USD")))
-                        .child(note(detail))
-                        .when(!value.unpriced.is_empty(), |d| {
-                            d.child(note(format!(
-                                "No public price for {}",
-                                value.unpriced.join(", ")
-                            )))
-                        })
+                    d.child(line(
+                        "usage-spend",
+                        Lucide::Wallet,
+                        format!("{} · {}", spend.label, spend.summary()),
+                    ))
                 }),
         )
     }
@@ -212,11 +228,11 @@ impl Render for UsagePanel {
 
         let mut body = v_flex().gap_3();
         if let Some(usage) = &usage {
-            if let Some(cost) = self.render_cost(usage, &theme) {
-                body = body.child(cost);
-            }
             for (ix, meter) in usage.meters.iter().enumerate() {
                 body = body.child(self.render_meter(ix, meter, &theme));
+            }
+            if let Some(cost) = self.render_cost(usage, &theme) {
+                body = body.child(cost);
             }
             if let Some(note) = &usage.note {
                 body = body.child(
@@ -276,5 +292,74 @@ impl Render for UsagePanel {
             .child(body)
             .child(footer)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    #[ignore = "requires Vulkan; writes isolated screenshots under target/usage-ui-test"]
+    fn usage_ui_preview() {
+        use crate::{assets::Assets, store};
+        use gpui_kit::component::ThemeMode;
+        use gpui_kit::test::TestWindowExt as _;
+        use std::sync::Arc;
+
+        struct Host(Entity<UsagePanel>);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let theme = cx.theme();
+                div().size_full().bg(theme.background).child(
+                    div()
+                        .absolute()
+                        .bottom(px(16.))
+                        .left(px(16.))
+                        .w(px(300.))
+                        .p_3()
+                        .rounded(theme.radius_lg)
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.popover)
+                        .child(self.0.clone()),
+                )
+            }
+        }
+        let output =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/usage-ui-test");
+        std::fs::create_dir_all(&output).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().join("data"));
+        for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+            let mut cx = HeadlessAppContext::with_platform(
+                Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+                Arc::new(Assets),
+                gpui_kit::platform::current_headless_renderer,
+            );
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                crate::design::init(cx);
+                Theme::change(mode, None, cx);
+            });
+            let handle = cx
+                .open_window(size(px(560.), px(400.)), |window, cx| {
+                    let hub = cx.new(ProviderHub::new);
+                    hub.update(cx, |h, _| h.seed_claude_usage_preview());
+                    let panel = cx.new(|cx| UsagePanel::new(hub, providers::CLAUDE_ID.into(), cx));
+                    let host = cx.new(|_| Host(panel));
+                    cx.new(|cx| gpui_kit::base::Root::new(host, window, cx))
+                })
+                .unwrap();
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("usage-{appearance}.png")))
+                .unwrap();
+        }
     }
 }

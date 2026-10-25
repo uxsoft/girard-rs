@@ -417,6 +417,7 @@ impl Workspace {
         let mut model = BoardModel {
             project: project.id.clone(),
             name: project.name.clone(),
+            path: project.path.clone(),
             remote: project.remote.clone(),
             target_branch: project.target_branch.clone(),
             pull_requests: project.pull_requests,

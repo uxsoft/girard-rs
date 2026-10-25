@@ -1,5 +1,16 @@
 use super::*;
 
+/// How many files in `worktree` aren't committed (changed or untracked), or
+/// `None` when it's gone or git can't tell.
+pub fn uncommitted_files(worktree: &Path) -> Option<usize> {
+    let status = git(
+        worktree,
+        &["status", "--porcelain", "--untracked-files=all"],
+    )
+    .ok()?;
+    Some(String::from_utf8_lossy(&status).lines().count())
+}
+
 /// Cleanup is deliberately idempotent: the pending ticket is the recovery record,
 /// and is removed only after Git resources and the transcript are gone.
 pub fn delete_ticket(project: &ProjectRecord, ticket: &Ticket) -> Result<()> {

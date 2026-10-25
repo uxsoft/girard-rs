@@ -1,146 +1,256 @@
-use gpui_kit::component::accordion::Accordion;
+use gpui_kit::assets::IconName as Lucide;
 
 use super::*;
 use crate::{
     girard_tools,
-    local_server::{SEARCH_GROUP, TOOL_GROUPS},
+    local_server::{SEARCH_GROUP, TOOL_GROUPS, ToolGroup},
 };
 
+/// A group's icon in the grid.
+fn group_icon(id: &str) -> Lucide {
+    match id {
+        "intercom" => Lucide::MessagesSquare,
+        "tickets" => Lucide::Kanban,
+        "canvas" => Lucide::PanelsTopLeft,
+        "browser" => Lucide::Globe,
+        "search" => Lucide::Search,
+        "skills" => Lucide::BookOpen,
+        "wakeups" => Lucide::AlarmClock,
+        _ => Lucide::Network,
+    }
+}
+
+/// How many of a group's tools are on, or what it's made of.
+fn tools_label(group: &ToolGroup, on: bool, cx: &App) -> String {
+    if !on {
+        return "Off".into();
+    }
+    let all = group.tools.len();
+    let enabled = group
+        .tools
+        .iter()
+        .filter(|t| girard_tools::enabled(t.name, cx))
+        .count();
+    match (enabled, all) {
+        (_, 0) => "Chrome DevTools".into(),
+        (1, 1) => "1 tool".into(),
+        (on, all) if on == all => format!("{all} tools"),
+        (on, all) => format!("{on} of {all} tools"),
+    }
+}
+
 impl SettingsDialog {
-    pub(super) fn render_girard_tools(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let this = cx.entity().downgrade();
-        let browser_status = browser_status(cx);
-        let accordion = TOOL_GROUPS.iter().enumerate().fold(
-            // Separate cards rather than one card split by dividers.
-            Accordion::new("girard-tools")
-                .bordered(false)
-                .gap_2()
-                .multiple(true)
-                .on_toggle_click(move |open, _, cx| {
-                    this.update(cx, |this, cx| {
-                        this.tools_open = open.iter().copied().collect();
-                        cx.notify();
-                    })
-                    .ok();
-                }),
-            |accordion, (ix, group)| {
-                let on = girard_tools::enabled(group.id, cx);
-                let id = group.id;
-                accordion.item(|item| {
-                    item.open(self.tools_open.contains(&ix))
-                        .border_1()
-                        .border_color(theme.border)
-                        .rounded(theme.radius_lg)
-                        .title(
-                            h_flex()
-                                .w_full()
-                                .gap_3()
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(div().text_sm().font_medium().child(group.name))
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .font_normal()
-                                                .text_color(theme.muted_foreground)
-                                                .child(group.description),
-                                        ),
-                                )
-                                .child(
-                                    crate::design::switch(("tool-group", ix))
-                                        .checked(on)
-                                        .small()
-                                        .tooltip(if on { "Enabled" } else { "Disabled" })
-                                        .on_click(cx.listener(
-                                            move |_, checked: &bool, window, cx| {
-                                                // Toggling must not also expand the group.
-                                                cx.stop_propagation();
-                                                girard_tools::set_enabled(id, *checked, window, cx);
-                                                cx.notify();
-                                            },
-                                        )),
-                                ),
+    /// A group's card: icon, switch, name, description, how many tools are
+    /// on, and "Choose tools…" for the tools one by one.
+    fn render_tool_group(&self, ix: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let group = &TOOL_GROUPS[ix];
+        let id = group.id;
+        let on = girard_tools::enabled(id, cx);
+        let open = self.tools_open.contains(&ix);
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .p_3()
+            .gap_2()
+            .rounded(theme.radius_lg)
+            .border_1()
+            .border_color(if open {
+                theme.foreground.opacity(0.4)
+            } else {
+                theme.border
+            })
+            .child(
+                h_flex()
+                    .justify_between()
+                    .child(
+                        div()
+                            .size(px(32.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme.radius)
+                            .bg(theme.muted)
+                            .child(Icon::new(group_icon(id)).size(px(18.)).text_color(if on {
+                                theme.foreground
+                            } else {
+                                theme.muted_foreground
+                            })),
+                    )
+                    .child(
+                        crate::design::switch(("tool-group", ix))
+                            .checked(on)
+                            .small()
+                            .tooltip(if on { "On" } else { "Off" })
+                            .on_click(cx.listener(move |_, checked: &bool, window, cx| {
+                                girard_tools::set_enabled(id, *checked, window, cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .font_semibold()
+                    .when(!on, |d| d.text_color(theme.muted_foreground))
+                    .child(group.name),
+            )
+            .child(
+                div()
+                    .id(("tool-about", ix))
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .line_clamp(2)
+                    .child(group.description)
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(group.description)
+                            .build(window, cx)
+                    }),
+            )
+            .child(div().flex_1())
+            .child(
+                h_flex()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(tools_label(group, on, cx)),
+                    )
+                    .child(
+                        crate::design::compact_button(("tool-choose", ix))
+                            .label(if open { "Done" } else { "Choose tools…" })
+                            .xsmall()
+                            .ghost()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.tools_open.remove(&ix) {
+                                    this.tools_open.insert(ix);
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// The open group's tools, one switch each, under its row of cards.
+    fn render_tool_list(&self, ix: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let group = &TOOL_GROUPS[ix];
+        let on = girard_tools::enabled(group.id, cx);
+        v_flex()
+            .p_3()
+            .gap_2()
+            .rounded(theme.radius_lg)
+            .bg(theme.sidebar)
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(Icon::new(group_icon(group.id)).size(px(14.)))
+                    .child(div().flex_1().text_sm().font_semibold().child(group.name))
+                    .when(!on, |d| {
+                        d.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child("The group is off"),
                         )
-                        // The browser tools come from chrome-devtools-mcp: what they need.
-                        .when(group.tools.is_empty(), |item| {
-                            item.child(
+                    }),
+            )
+            // The browser tools come from chrome-devtools-mcp: what they need.
+            .when(group.tools.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(browser_status(cx)),
+                )
+            })
+            .when(group.id == SEARCH_GROUP, |d| {
+                d.child(self.render_search_settings(theme, cx))
+            })
+            .children(group.tools.iter().map(|tool| {
+                let description = tool.description;
+                let tool = tool.name;
+                let tool_on = girard_tools::enabled(tool, cx);
+                h_flex()
+                    .gap_3()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_color(if on && tool_on {
+                                        theme.foreground
+                                    } else {
+                                        theme.muted_foreground
+                                    })
+                                    .child(tool),
+                            )
+                            .child(
                                 div()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(browser_status.clone()),
-                            )
-                        })
-                        .when(id == SEARCH_GROUP, |item| {
-                            item.child(self.render_search_settings(theme, cx))
-                        })
-                        .child(v_flex().gap_2().children(group.tools.iter().map(|tool| {
-                            let description = tool.description;
-                            let tool = tool.name;
-                            let tool_on = girard_tools::enabled(tool, cx);
-                            h_flex()
-                                .gap_3()
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap_0p5()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .font_family(theme.mono_font_family.clone())
-                                                .text_color(if on && tool_on {
-                                                    theme.foreground
-                                                } else {
-                                                    theme.muted_foreground
-                                                })
-                                                .child(tool),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.muted_foreground)
-                                                .child(description),
-                                        ),
-                                )
-                                .child(
-                                    crate::design::switch(SharedString::from(format!(
-                                        "tool-{tool}"
-                                    )))
-                                    .checked(tool_on)
-                                    .disabled(!on)
-                                    .small()
-                                    .tooltip(if !on {
-                                        "The group is off"
-                                    } else if tool_on {
-                                        "Enabled"
-                                    } else {
-                                        "Disabled"
-                                    })
-                                    .on_click(cx.listener(move |_, checked: &bool, window, cx| {
-                                        girard_tools::set_enabled(tool, *checked, window, cx);
-                                        cx.notify();
-                                    })),
-                                )
-                        })))
-                })
-            },
-        );
+                                    .child(description),
+                            ),
+                    )
+                    .child(
+                        crate::design::switch(SharedString::from(format!("tool-{tool}")))
+                            .checked(tool_on)
+                            .disabled(!on)
+                            .xsmall()
+                            .tooltip(if !on {
+                                "The group is off"
+                            } else if tool_on {
+                                "On"
+                            } else {
+                                "Off"
+                            })
+                            .on_click(cx.listener(move |_, checked: &bool, window, cx| {
+                                girard_tools::set_enabled(tool, *checked, window, cx);
+                                cx.notify();
+                            })),
+                    )
+            }))
+            .into_any_element()
+    }
+
+    pub(super) fn render_girard_tools(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let mut grid = v_flex().gap_3();
+        for pair in (0..TOOL_GROUPS.len()).collect::<Vec<_>>().chunks(2) {
+            let cards: Vec<AnyElement> = pair
+                .iter()
+                .map(|ix| self.render_tool_group(*ix, theme, cx))
+                .collect();
+            grid = grid.child(h_flex().gap_3().items_stretch().children(cards));
+            // A group's tools open under its row, across both columns.
+            for ix in pair {
+                if self.tools_open.contains(ix) {
+                    grid = grid.child(self.render_tool_list(*ix, theme, cx));
+                }
+            }
+        }
         v_flex()
-            .gap_2()
+            .gap_3()
             .child(div().text_sm().text_color(theme.muted_foreground).child(
-                "Tools Girard gives the agents in your projects. Changes apply to new sessions; \
-                 turned-off tools are refused right away.",
+                "Tools Girard gives the agents. Changes apply to new sessions; turned-off tools \
+                 are refused right away.",
             ))
-            .child(accordion)
+            .child(grid)
             .into_any_element()
     }
 }
 
 /// Which browser the canvas runs and whether Node.js can run the agents'
 /// browser tools.
-fn browser_status(_cx: &mut App) -> SharedString {
+fn browser_status(_cx: &App) -> SharedString {
     let browser = format!("built-in Chromium {}", gpui_web::chromium_version());
     let node = if crate::canvas::browser::npx().is_some() {
         "npx found"

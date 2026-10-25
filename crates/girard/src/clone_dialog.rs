@@ -1,17 +1,18 @@
 //! "Clone from GitHub": pick one of your repositories (from every account
-//! `gh` is signed in to) or paste a URL, choose a parent folder, and clone it
-//! into a new project.
+//! `gh` is signed in to) or paste a URL, choose the folder it goes in (and
+//! its name), and clone it into a new project.
 
 use std::{collections::HashSet, path::PathBuf, time::Duration};
 
 use futures::{StreamExt as _, channel::mpsc};
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, Theme, WindowExt as _,
-    button::{ButtonVariant, ButtonVariants as _},
-    checkbox::Checkbox,
+    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, Theme, WindowExt as _,
+    button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState, MoveDown, MoveUp},
+    menu::{DropdownMenu as _, PopupMenuItem},
     spinner::Spinner,
     v_flex,
 };
@@ -24,6 +25,9 @@ use crate::{
     runtime::{on_tokio, on_tokio_cancellable},
     store,
 };
+
+/// The dialog's width, before the UI scale.
+pub const WIDTH: f32 = 640.;
 
 /// How many recent clones the list remembers.
 const RECENT: usize = 5;
@@ -113,6 +117,14 @@ pub struct CloneDialog {
     /// The input's value as last handled.
     text: String,
     branch: Entity<InputState>,
+    /// Whether the branch field replaces its chip.
+    branch_open: bool,
+    /// The name of the folder it's cloned into; empty uses the repository's.
+    folder: Entity<InputState>,
+    /// The folder name as Girard last filled it in; typing anything else
+    /// keeps it as the repository changes.
+    folder_suggested: String,
+    folder_edited: bool,
     /// `None` while loading.
     accounts: Option<Result<Vec<Account>, String>>,
     /// Per account, in `accounts` order; `None` while loading.
@@ -125,7 +137,6 @@ pub struct CloneDialog {
     /// it can be reached (`None` while checking).
     check: Option<(String, Option<Reachability>)>,
     prefs: Prefs,
-    options_open: bool,
     /// The list row picked with the arrow keys.
     highlighted: Option<usize>,
     scroll: ScrollHandle,
@@ -151,6 +162,7 @@ impl CloneDialog {
     pub fn new(parent: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("owner/repo or URL"));
         let branch = cx.new(|cx| InputState::new(window, cx).placeholder("Default branch"));
+        let folder = cx.new(|cx| InputState::new(window, cx).placeholder("Folder name"));
         let subscriptions = vec![
             cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
                 InputEvent::Change => {
@@ -159,6 +171,7 @@ impl CloneDialog {
                     if text != this.text {
                         this.text = text;
                         this.input_changed(cx);
+                        this.suggest_folder(window, cx);
                     }
                 }
                 InputEvent::PressEnter { .. } => {
@@ -173,6 +186,19 @@ impl CloneDialog {
                 if let InputEvent::PressEnter { .. } = event {
                     this.clone_repo(window, cx);
                 }
+            }),
+            cx.subscribe_in(&folder, window, |this, _, event, window, cx| match event {
+                InputEvent::Change => {
+                    // Ignore the echo of a suggestion being filled in.
+                    let text = this.folder.read(cx).value().to_string();
+                    if text != this.folder_suggested {
+                        this.folder_edited = !text.trim().is_empty();
+                    }
+                    this.error = None;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => this.clone_repo(window, cx),
+                _ => {}
             }),
         ];
         let load = cx.spawn(async move |this, cx| {
@@ -200,13 +226,16 @@ impl CloneDialog {
             input,
             text: String::new(),
             branch,
+            branch_open: false,
+            folder,
+            folder_suggested: String::new(),
+            folder_edited: false,
             accounts: None,
             repos: Vec::new(),
             filter: None,
             account: None,
             check: None,
             prefs: Prefs::load(),
-            options_open: false,
             highlighted: None,
             scroll: ScrollHandle::new(),
             row_children: Vec::new(),
@@ -313,6 +342,42 @@ impl CloneDialog {
         self.input.read(cx).value().trim().to_lowercase()
     }
 
+    /// What the list is filtered by: nothing once the input names a listed
+    /// repository, so picking one keeps the others in view.
+    fn list_query(&self, cx: &App) -> String {
+        let query = self.query(cx);
+        if self.listed(&query).is_some() {
+            String::new()
+        } else {
+            query
+        }
+    }
+
+    /// Fills the folder name in from the repository, unless it was typed.
+    fn suggest_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.folder_edited {
+            return;
+        }
+        let name = self.target(cx).map(|t| t.name).unwrap_or_default();
+        if name != self.folder_suggested {
+            self.folder_suggested = name.clone();
+            self.folder
+                .update(cx, |i, cx| i.set_value(name, window, cx));
+        }
+    }
+
+    /// The folder `target` is cloned into, and its name, which names the
+    /// project too.
+    fn destination(&self, target: &CloneTarget, cx: &App) -> (String, PathBuf) {
+        let typed = self.folder.read(cx).value().trim().to_string();
+        let name = if typed.is_empty() {
+            target.name.clone()
+        } else {
+            typed
+        };
+        (name.clone(), self.parent.join(name))
+    }
+
     /// The listed repository named `name`, preferring the current account's.
     fn listed(&self, name: &str) -> Option<(&Repo, &Account)> {
         let find = |account: &Account| {
@@ -409,7 +474,7 @@ impl CloneDialog {
     }
 
     fn move_highlight(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let len = self.entries(&self.query(cx)).len();
+        let len = self.entries(&self.list_query(cx)).len();
         if len == 0 {
             return;
         }
@@ -430,7 +495,7 @@ impl CloneDialog {
             return;
         }
         let Some((name, account)) = self
-            .entries(&self.query(cx))
+            .entries(&self.list_query(cx))
             .get(ix)
             .map(|e| (e.repo.name_with_owner.clone(), e.account.clone()))
         else {
@@ -443,6 +508,7 @@ impl CloneDialog {
         self.input.update(cx, |i, cx| i.set_value(name, window, cx));
         self.highlighted = None;
         self.error = None;
+        self.suggest_folder(window, cx);
         cx.notify();
     }
 
@@ -521,7 +587,12 @@ impl CloneDialog {
             return;
         }
         let parent = self.parent.clone();
-        let dest = self.dest_for(&target);
+        let (name, dest) = self.destination(&target, cx);
+        if name == "." || name == ".." || name.contains(['/', '\\']) {
+            self.error = Some("Name the folder without “/”.".into());
+            cx.notify();
+            return;
+        }
         if dest.exists() {
             if !dest.join(".git").exists() {
                 self.error = Some(
@@ -534,7 +605,7 @@ impl CloneDialog {
             // Already cloned: use it as is.
             self.remember(&target);
             cx.emit(CloneDialogEvent::Done {
-                name: target.name,
+                name,
                 path: dest,
                 parent,
             });
@@ -578,7 +649,7 @@ impl CloneDialog {
                     Ok(()) => {
                         this.remember(&target);
                         cx.emit(CloneDialogEvent::Done {
-                            name: target.name,
+                            name,
                             path: dest,
                             parent,
                         })
@@ -624,89 +695,137 @@ impl CloneDialog {
         cx.notify();
     }
 
-    fn account_picker(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Which account's repositories are listed, when there's a choice.
+    fn account_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Some(Ok(accounts)) = &self.accounts else {
             return None;
         };
         if accounts.len() < 2 {
             return None;
         }
-        let choices = std::iter::once(None).chain(accounts.iter().cloned().map(Some));
-        let buttons = choices.enumerate().map(|(i, choice)| {
-            let label = choice
-                .as_ref()
-                .map_or_else(|| "All accounts".to_string(), Account::label);
-            let variant = if self.filter == choice {
-                ButtonVariant::Primary
-            } else {
-                ButtonVariant::Ghost
-            };
-            crate::design::compact_button(("clone-account", i))
-                .label(label)
-                .xsmall()
-                .with_variant(variant)
-                .on_click(cx.listener(move |this, _, _, cx| this.set_filter(choice.clone(), cx)))
-        });
+        let choices: Vec<Option<Account>> = std::iter::once(None)
+            .chain(accounts.iter().cloned().map(Some))
+            .collect();
+        let filter = self.filter.clone();
+        let weak = cx.entity().downgrade();
         Some(
-            h_flex()
-                .gap_1()
-                .flex_wrap()
-                .children(buttons)
-                .into_any_element(),
+            chip(
+                "clone-account",
+                Lucide::Users,
+                filter
+                    .as_ref()
+                    .map_or_else(|| "All accounts".into(), Account::label),
+            )
+            .dropdown_menu(move |mut menu, _, _| {
+                for choice in &choices {
+                    let weak = weak.clone();
+                    let pick = choice.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(
+                            choice
+                                .as_ref()
+                                .map_or_else(|| "All accounts".into(), Account::label),
+                        )
+                        .checked(*choice == filter)
+                        .on_click(move |_, _, cx| {
+                            weak.update(cx, |this, cx| this.set_filter(pick.clone(), cx))
+                                .ok();
+                        }),
+                    );
+                }
+                menu
+            })
+            .into_any_element(),
         )
     }
 
-    fn options_row(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+    /// How it's cloned: the protocol (once the account is known), the
+    /// branch and how much history.
+    fn option_chips(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let busy = self.cloning.is_some();
-        let protocol = self.account.clone().map(|account| {
+        let weak = cx.entity().downgrade();
+        let mut chips = Vec::new();
+        if let Some(account) = self.account.clone() {
             let ssh = self.uses_ssh(Some(&account));
-            let button =
-                |id: &'static str, label: &'static str, on: bool, cx: &mut Context<Self>| {
-                    let account = account.clone();
-                    crate::design::compact_button(id)
-                        .label(label)
-                        .xsmall()
-                        .with_variant(if on == ssh {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Ghost
-                        })
-                        .disabled(busy)
-                        .on_click(cx.listener(move |this, _, _, cx| this.set_ssh(&account, on, cx)))
-                };
-            h_flex()
-                .gap_1()
-                .child(div().text_color(theme.muted_foreground).child("Protocol"))
-                .child(button("clone-https", "HTTPS", false, cx))
-                .child(button("clone-ssh", "SSH", true, cx))
-        });
-        h_flex()
-            .gap_3()
-            .text_sm()
-            .child(
-                h_flex()
-                    .gap_1()
-                    .child(div().text_color(theme.muted_foreground).child("Branch"))
-                    .child(
-                        div()
-                            .w(crate::design::layout_px(150.))
-                            .child(Input::new(&self.branch).small().disabled(busy)),
-                    ),
-            )
-            .child(
-                Checkbox::new("clone-shallow")
-                    .label("Latest commit only")
-                    .checked(self.prefs.shallow)
+            let weak = weak.clone();
+            chips.push(
+                chip(
+                    "clone-protocol",
+                    Lucide::KeyRound,
+                    if ssh { "SSH" } else { "HTTPS" },
+                )
+                .disabled(busy)
+                .tooltip(format!("How {} clones", account.label()))
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (label, on) in [("HTTPS", false), ("SSH", true)] {
+                        let (weak, account) = (weak.clone(), account.clone());
+                        menu = menu.item(PopupMenuItem::new(label).checked(on == ssh).on_click(
+                            move |_, _, cx| {
+                                weak.update(cx, |this, cx| this.set_ssh(&account, on, cx))
+                                    .ok();
+                            },
+                        ));
+                    }
+                    menu
+                })
+                .into_any_element(),
+            );
+        }
+        if self.branch_open || !self.branch.read(cx).value().trim().is_empty() {
+            chips.push(
+                div()
+                    .w(crate::design::layout_px(150.))
+                    .child(Input::new(&self.branch).xsmall().disabled(busy))
+                    .into_any_element(),
+            );
+        } else {
+            chips.push(
+                crate::design::compact_button("clone-branch")
+                    .icon(Icon::new(Lucide::GitBranch))
+                    .label("Default branch")
+                    .xsmall()
+                    .ghost()
                     .disabled(busy)
-                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                        this.prefs.shallow = *checked;
-                        this.prefs.save();
+                    .tooltip("Clone another branch")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.branch_open = true;
+                        this.branch.update(cx, |i, cx| i.focus(window, cx));
                         cx.notify();
-                    })),
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let shallow = self.prefs.shallow;
+        chips.push(
+            chip(
+                "clone-shallow",
+                Lucide::GitCommitHorizontal,
+                if shallow {
+                    "Latest commit only"
+                } else {
+                    "Full history"
+                },
             )
-            .children(protocol)
-            .into_any_element()
+            .disabled(busy)
+            .dropdown_menu(move |mut menu, _, _| {
+                for (label, on) in [("Full history", false), ("Latest commit only", true)] {
+                    let weak = weak.clone();
+                    menu = menu.item(PopupMenuItem::new(label).checked(on == shallow).on_click(
+                        move |_, _, cx| {
+                            weak.update(cx, |this, cx| {
+                                this.prefs.shallow = on;
+                                this.prefs.save();
+                                cx.notify();
+                            })
+                            .ok();
+                        },
+                    ));
+                }
+                menu
+            })
+            .into_any_element(),
+        );
+        chips
     }
 
     fn check_row(&self, cx: &App) -> Option<AnyElement> {
@@ -771,6 +890,16 @@ impl Drop for CloneDialog {
     }
 }
 
+/// A quiet chip with a menu.
+fn chip(id: &'static str, icon: Lucide, label: impl Into<SharedString>) -> Button {
+    crate::design::compact_button(id)
+        .icon(Icon::new(icon))
+        .label(label.into())
+        .xsmall()
+        .ghost()
+        .dropdown_caret(true)
+}
+
 fn pill(text: impl Into<SharedString>, theme: &Theme) -> Div {
     div()
         .text_xs()
@@ -786,8 +915,10 @@ fn pill(text: impl Into<SharedString>, theme: &Theme) -> Div {
 impl Render for CloneDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let accent = crate::design::brand(cx).accent;
         let busy = self.cloning.is_some();
         let query = self.query(cx);
+        let list_query = self.list_query(cx);
         let show_owner = self.filter.is_none() && self.repos.len() > 1;
         let status = |text: String| {
             h_flex()
@@ -803,6 +934,7 @@ impl Render for CloneDialog {
                 .pt_2()
                 .pb_1()
                 .text_xs()
+                .font_semibold()
                 .text_color(theme.muted_foreground)
                 .child(text)
         };
@@ -818,13 +950,13 @@ impl Render for CloneDialog {
             Some(Err(err)) => children.push(status(err.clone()).into_any_element()),
             Some(Ok(_)) => {
                 children.extend(self.check_row(cx));
-                let entries = self.entries(&query);
+                let entries = self.entries(&list_query);
                 let any_recent = entries.first().is_some_and(|e| e.recent);
                 for (ix, entry) in entries.iter().enumerate() {
                     if any_recent && ix == 0 {
-                        children.push(heading("Recent").into_any_element());
+                        children.push(heading("RECENT").into_any_element());
                     } else if any_recent && !entry.recent && entries[ix - 1].recent {
-                        children.push(heading("All repositories").into_any_element());
+                        children.push(heading("ALL REPOSITORIES").into_any_element());
                     }
                     let repo = entry.repo;
                     let lower = repo.name_with_owner.to_lowercase();
@@ -841,24 +973,37 @@ impl Render for CloneDialog {
                             .rounded(theme.radius)
                             .cursor_pointer()
                             .when(chosen, |d| {
-                                d.bg(theme.accent).text_color(theme.accent_foreground)
+                                d.bg(theme.sidebar_accent).border_l_2().border_color(accent)
                             })
-                            .when(!chosen && highlighted, |d| d.bg(theme.accent.opacity(0.5)))
-                            .when(!chosen, |d| d.hover(|d| d.bg(theme.accent.opacity(0.5))))
-                            .child(
-                                Icon::new(IconName::Github)
-                                    .xsmall()
-                                    .text_color(theme.muted_foreground),
-                            )
+                            .when(!chosen && highlighted, |d| {
+                                d.bg(theme.sidebar_accent.opacity(0.6))
+                            })
+                            .when(!chosen, |d| {
+                                d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.6)))
+                            })
                             .child(
                                 div()
                                     .text_sm()
                                     .flex_shrink_0()
                                     .child(repo.name_with_owner.clone()),
                             )
-                            .when(repo.is_private, |d| d.child(pill("Private", &theme)))
+                            .when(repo.is_private, |d| {
+                                d.child(
+                                    Icon::new(Lucide::Lock)
+                                        .xsmall()
+                                        .text_color(theme.muted_foreground),
+                                )
+                            })
                             .when(self.cloned.contains(&lower), |d| {
-                                d.child(pill("Cloned", &theme))
+                                d.child(
+                                    h_flex()
+                                        .flex_shrink_0()
+                                        .gap_0p5()
+                                        .text_xs()
+                                        .text_color(theme.success)
+                                        .child(Icon::new(Lucide::CircleCheck).xsmall())
+                                        .child("Cloned"),
+                                )
                             })
                             .when(show_owner, |d| d.child(pill(entry.account.label(), &theme)))
                             .child(
@@ -911,9 +1056,15 @@ impl Render for CloneDialog {
             }
         }
         self.row_children = row_children;
-        let exists = self
-            .target(cx)
-            .is_some_and(|t| self.dest_for(&t).join(".git").exists());
+        let dest = self.target(cx).map(|t| self.destination(&t, cx).1);
+        let exists = dest.as_ref().is_some_and(|d| d.join(".git").exists());
+        // A folder in the way that Clone won't use.
+        let blocked = dest.as_ref().is_some_and(|d| d.exists()) && !exists;
+        let parent = format!(
+            "{}{}",
+            crate::workspace::display_path(&self.parent),
+            std::path::MAIN_SEPARATOR
+        );
 
         v_flex()
             .gap_3()
@@ -925,8 +1076,12 @@ impl Render for CloneDialog {
                 this.move_highlight(1, cx);
                 cx.stop_propagation();
             }))
-            .child(Input::new(&self.input).disabled(busy))
-            .children(self.account_picker(cx))
+            .child(
+                Input::new(&self.input)
+                    .disabled(busy)
+                    .prefix(Icon::new(Lucide::Search).text_color(theme.muted_foreground))
+                    .when_some(self.account_chip(cx), |i, chip| i.suffix(chip)),
+            )
             .child(
                 v_flex()
                     .id("repo-list")
@@ -940,82 +1095,83 @@ impl Render for CloneDialog {
                     .children(children),
             )
             .child(
-                h_flex()
-                    .gap_2()
-                    .text_sm()
-                    .child(div().text_color(theme.muted_foreground).child("Clone into"))
+                v_flex()
+                    .gap_1()
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .font_family(theme.mono_font_family.clone())
-                            .text_xs()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .overflow_hidden()
-                            .child(self.parent.display().to_string()),
+                        h_flex()
+                            .gap_2()
+                            .child(div().flex_1().text_sm().font_medium().child("Clone into"))
+                            .when_some(self.account.as_ref(), |d, a| {
+                                d.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(format!("as {}", a.label())),
+                                )
+                            }),
                     )
-                    .when_some(self.account.as_ref(), |d, a| {
+                    // The folder's name inside its path; the path picks where.
+                    .child(
+                        Input::new(&self.folder).disabled(busy).prefix(
+                            crate::design::compact_button("clone-parent")
+                                .label(parent)
+                                .xsmall()
+                                .ghost()
+                                .disabled(busy)
+                                .tooltip("Choose the folder it goes in")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.choose_parent(window, cx)
+                                })),
+                        ),
+                    )
+                    .when(exists, |d| {
                         d.child(
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(format!("as {}", a.label())),
+                                .child("Already cloned there; Open adds it as it is."),
                         )
                     })
-                    .child(
-                        crate::design::compact_button("clone-options")
-                            .label("Options")
-                            .xsmall()
-                            .with_variant(if self.options_open {
-                                ButtonVariant::Secondary
-                            } else {
-                                ButtonVariant::Ghost
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.options_open = !this.options_open;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        crate::design::compact_button("clone-parent")
-                            .label("Change…")
-                            .xsmall()
-                            .secondary()
-                            .disabled(busy)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.choose_parent(window, cx)),
-                            ),
-                    ),
+                    .when(blocked, |d| {
+                        d.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.danger)
+                                .child("That folder exists and isn't a Git repository."),
+                        )
+                    }),
             )
-            .when(self.options_open, |d| d.child(self.options_row(cx)))
-            .when_some(self.error.clone(), |d, err| {
-                d.child(div().text_xs().text_color(theme.danger).child(err))
+            .when(busy || self.error.is_some(), |d| {
+                d.child(h_flex().gap_2().text_xs().map(|d| {
+                    match (&self.cloning, &self.error) {
+                        (Some(line), _) => d
+                            .text_color(theme.muted_foreground)
+                            .child(Spinner::new().small())
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .overflow_hidden()
+                                    .child(line.clone()),
+                            ),
+                        (None, Some(err)) => d.text_color(theme.danger).child(err.clone()),
+                        (None, None) => d,
+                    }
+                }))
             })
             .child(
                 h_flex()
-                    .gap_2()
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_2()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .when_some(self.cloning.clone(), |d, line| {
-                                d.child(Spinner::new().small()).child(
-                                    div()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .overflow_hidden()
-                                        .child(line),
-                                )
-                            }),
-                    )
+                    .gap_1()
+                    .flex_wrap()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .children(self.option_chips(cx))
+                    .child(div().flex_1())
                     .child(
                         crate::design::button("clone-cancel")
                             .label("Cancel")
-                            .small()
                             .ghost()
                             .disabled(busy && self.clone_task.is_none())
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -1029,13 +1185,13 @@ impl Render for CloneDialog {
                     .child(
                         crate::design::button("clone-go")
                             .label(if exists { "Open" } else { "Clone" })
-                            .small()
                             .primary()
                             .disabled(
-                                busy || matches!(
-                                    self.check,
-                                    Some((_, Some(Reachability::NotFound)))
-                                ),
+                                busy || blocked
+                                    || matches!(
+                                        self.check,
+                                        Some((_, Some(Reachability::NotFound)))
+                                    ),
                             )
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.clone_repo(window, cx)),
@@ -1047,7 +1203,7 @@ impl Render for CloneDialog {
 
 #[cfg(test)]
 mod tests {
-    use super::{Account, CloneDialog, Prefs, Repo, fuzzy_score};
+    use super::{Account, CloneDialog, CloneDialogEvent, Prefs, Repo, fuzzy_score};
     use gpui_kit::{AppContext as _, TestAppContext};
 
     fn repo(name: &str) -> Repo {
@@ -1109,8 +1265,155 @@ mod tests {
             assert_eq!(d.input.read(cx).value(), "me/gamma");
             assert!(d.error.as_deref().unwrap().contains("not a Git repository"));
             assert!(d.cloning.is_none());
+            // The pick keeps the others listed, and names the folder.
+            assert_eq!(d.entries(&d.list_query(cx)).len(), 3);
+            assert_eq!(d.folder.read(cx).value(), "gamma");
+        });
+
+        // A folder named by hand stays as the pick changes, and is where
+        // it goes and what the project is called.
+        std::fs::create_dir_all(parent.join("work/.git")).unwrap();
+        let done = std::rc::Rc::new(std::cell::RefCell::new(None));
+        cx.update(|_, cx| {
+            let done = done.clone();
+            cx.subscribe(&dialog, move |_, event: &CloneDialogEvent, _| {
+                let CloneDialogEvent::Done { name, path, .. } = event;
+                *done.borrow_mut() = Some((name.clone(), path.clone()));
+            })
+            .detach();
+        });
+        dialog.update_in(cx, |d, window, cx| {
+            d.folder.update(cx, |i, cx| {
+                i.set_value("", window, cx);
+                i.focus(window, cx);
+            })
+        });
+        cx.simulate_input("work");
+        cx.run_until_parked();
+        dialog.update_in(cx, |d, window, cx| d.select_entry(0, window, cx));
+        cx.run_until_parked();
+        dialog.update_in(cx, |d, window, cx| {
+            assert_eq!(d.input.read(cx).value(), "me/alpha");
+            assert_eq!(d.folder.read(cx).value(), "work");
+            d.clone_repo(window, cx);
+        });
+        assert_eq!(
+            done.borrow().clone(),
+            Some(("work".to_string(), parent.join("work")))
+        );
+        // A path isn't a folder name.
+        dialog.update_in(cx, |d, window, cx| {
+            d.folder.update(cx, |i, cx| i.set_value("a/b", window, cx));
+            d.clone_repo(window, cx);
+            assert!(d.error.as_deref().unwrap().contains("without"));
         });
         let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    #[ignore = "requires Vulkan; writes isolated screenshots under target/clone-ui-test"]
+    fn clone_ui_preview() {
+        use crate::{assets::Assets, movable_dialog::MovableDialogExt as _, store};
+        use gpui_kit::component::{Theme, ThemeMode};
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{HeadlessAppContext, ParentElement as _, px, size};
+        use std::sync::Arc;
+
+        struct Host;
+        impl gpui_kit::Render for Host {
+            fn render(
+                &mut self,
+                _: &mut gpui_kit::Window,
+                _: &mut gpui_kit::Context<Self>,
+            ) -> impl gpui_kit::IntoElement {
+                gpui_kit::div()
+            }
+        }
+        fn listed(name: &str, description: &str, private: bool, hours: i64) -> Repo {
+            let mut repo = repo(name);
+            repo.description = Some(description.into());
+            repo.is_private = private;
+            repo.pushed_at = Some(chrono::Utc::now() - chrono::Duration::hours(hours));
+            repo
+        }
+
+        let output =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/clone-ui-test");
+        std::fs::create_dir_all(&output).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().join("data"));
+        let parent = temp.path().join("Repos");
+        std::fs::create_dir_all(parent.join("girard/.git")).unwrap();
+        for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+            let mut cx = HeadlessAppContext::with_platform(
+                Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+                Arc::new(Assets),
+                gpui_kit::platform::current_headless_renderer,
+            );
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                crate::design::init(cx);
+                Theme::change(mode, None, cx);
+            });
+            let handle = cx
+                .open_window(size(px(900.), px(760.)), |window, cx| {
+                    let host = cx.new(|_| Host);
+                    cx.new(|cx| gpui_kit::base::Root::new(host, window, cx))
+                })
+                .unwrap();
+            let parent = parent.clone();
+            cx.update_window(handle.into(), |_, window, cx| {
+                let view = cx.new(|cx| {
+                    let mut d = CloneDialog::new(parent, window, cx);
+                    d._tasks.clear();
+                    let me = Account {
+                        host: "github.com".into(),
+                        login: "uxsoft".into(),
+                        active: true,
+                    };
+                    d.accounts = Some(Ok(vec![
+                        me.clone(),
+                        Account {
+                            host: "ghe.acme.com".into(),
+                            login: "jdryk".into(),
+                            active: false,
+                        },
+                    ]));
+                    d.repos = vec![(
+                        me,
+                        Some(Ok(vec![
+                            listed("uxsoft/girard", "Kanban for coding agents", false, 1),
+                            listed("uxsoft/zedpilot", "An agent beside your editor", true, 2),
+                            listed("uxsoft/dotfiles", "", false, 30),
+                            listed("uxsoft/meal-planner", "Weekly plans", true, 80),
+                        ])),
+                    )];
+                    d.prefs = Prefs {
+                        recent: vec!["uxsoft/girard".into()],
+                        ..Prefs::default()
+                    };
+                    d.refresh_cloned();
+                    d
+                });
+                view.update(cx, |d, cx| d.select_entry(2, window, cx));
+                window.open_movable_dialog(cx, "Clone from GitHub", move |dialog, _, _| {
+                    dialog
+                        .w(crate::design::layout_px(super::WIDTH))
+                        .child(view.clone())
+                });
+            })
+            .unwrap();
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.advance_clock(std::time::Duration::from_millis(250));
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("clone-{appearance}.png")))
+                .unwrap();
+        }
     }
 
     #[test]

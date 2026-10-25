@@ -1,32 +1,45 @@
 use crate::{
     agent_picker::{self, AgentPicker, CustomPick},
+    code_editor::{self, CodeEditor, CodeEditorEvent},
     harnesses,
     kanban::Ticket,
     movable_dialog::MovableDialogExt as _,
     provider_hub::ProviderHub,
     store::AgentSetup,
+    titled_doc,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _,
-    button::{ButtonVariant, ButtonVariants as _},
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
+    button::ButtonVariants as _,
     h_flex,
-    input::{Input, InputState, Textarea, TextareaState},
     menu::{DropdownMenu as _, PopupMenuItem},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+const WORDS: titled_doc::Words = titled_doc::Words {
+    title: "title",
+    body: "what the agent should do",
+};
+
+/// A ticket's title and prompt as one Markdown document.
+fn ticket_document(ticket: &Ticket) -> String {
+    titled_doc::compose(&ticket.title, &ticket.prompt)
+}
+
 pub struct TicketDialog {
     ticket: Ticket,
-    title: Entity<InputState>,
-    prompt: Entity<TextareaState>,
+    /// The title and prompt, as one Markdown document.
+    document: Entity<CodeEditor>,
+    /// Why the document can't be saved yet.
+    error: Option<String>,
     hub: Entity<ProviderHub>,
     editing: bool,
     effort_notice: bool,
     /// The settings the form opened with, to tell whether the user changed any.
     opened: AgentSetup,
-    _hub_subscription: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
 pub struct Saved(pub Ticket);
 impl EventEmitter<Saved> for TicketDialog {}
@@ -45,17 +58,30 @@ impl TicketDialog {
         {
             crate::agents::apply(&id, config, &mut ticket.setup, false).ok();
         }
-        let title = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(ticket.title.clone())
-                .placeholder("Ticket title")
+        let document = cx.new(|cx| {
+            CodeEditor::new(
+                ticket_document(&ticket),
+                code_editor::Options::language("markdown")
+                    .lines(12)
+                    .soft_wrap()
+                    .borderless()
+                    .placeholder("# Title\n\nWhat should the agent work on?"),
+                window,
+                cx,
+            )
         });
-        let prompt = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .default_value(ticket.prompt.clone())
-                .auto_grow(5, 12)
-                .placeholder("What should the agent work on?")
-        });
+        let edited = cx.subscribe_in(
+            &document,
+            window,
+            |this, _, event, window, cx| match event {
+                CodeEditorEvent::Changed => {
+                    if this.error.take().is_some() {
+                        cx.notify();
+                    }
+                }
+                CodeEditorEvent::Save => this.submit(window, cx),
+            },
+        );
         let subscription = cx.observe(&hub, |this, _, cx| {
             if this
                 .hub
@@ -81,10 +107,10 @@ impl TicketDialog {
         Self {
             effort_notice: false,
             opened: ticket.setup.clone(),
-            _hub_subscription: subscription,
+            _subscriptions: vec![subscription, edited],
             ticket,
-            title,
-            prompt,
+            document,
+            error: None,
             hub,
             editing,
         }
@@ -132,13 +158,15 @@ impl TicketDialog {
         cx.notify();
     }
     /// Validates the form and emits [`Saved`]; the opener closes the dialog.
-    pub fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let title = self.title.read(cx).value().trim().to_string();
-        let prompt = self.prompt.read(cx).value().trim().to_string();
-        if title.is_empty() || prompt.is_empty() {
-            window.push_notification("Enter a title and prompt.", cx);
-            return;
-        }
+    pub fn submit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let (title, prompt) = match titled_doc::split(&self.document.read(cx).text(cx), &WORDS) {
+            Ok(parts) => parts,
+            Err(error) => {
+                self.error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
         if self
             .hub
             .read(cx)
@@ -172,9 +200,15 @@ impl TicketDialog {
         });
     }
     pub fn has_unsaved_changes(&self, cx: &App) -> bool {
-        self.title.read(cx).value().trim() != self.ticket.title.trim()
-            || self.prompt.read(cx).value().trim() != self.ticket.prompt.trim()
-            || self.ticket.setup != self.opened
+        let text = self.document.read(cx).text(cx);
+        let unchanged = match titled_doc::split(&text, &WORDS) {
+            Ok((title, prompt)) => {
+                title == self.ticket.title.trim() && prompt == self.ticket.prompt.trim()
+            }
+            // A new ticket's empty document is no change.
+            Err(_) => text.trim() == ticket_document(&self.ticket),
+        };
+        !unchanged || self.ticket.setup != self.opened
     }
     /// Whether the dialog may close now. With unsaved changes it stays open
     /// and asks whether to discard them.
@@ -182,20 +216,18 @@ impl TicketDialog {
         if !self.has_unsaved_changes(cx) {
             return true;
         }
-        window.open_movable_alert_dialog(cx, "Discard changes?", |alert, _, _| {
-            alert
-                .description("Your unsaved changes to this ticket will be lost.")
-                .ok_text("Discard")
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text("Keep editing")
-                .show_cancel(true)
-                .on_ok(|_, window, cx| {
-                    // Close this alert and the ticket dialog under it.
-                    window.close_dialog(cx);
-                    window.close_dialog(cx);
-                    false
-                })
-        });
+        crate::confirm::Confirm::new("Discard changes?", "Discard")
+            .item(
+                gpui_kit::assets::IconName::FileText,
+                "Your edits to this ticket",
+            )
+            .cancel("Keep editing")
+            .open(window, cx, |window, cx| {
+                // Close this alert and the dialog under it.
+                window.close_dialog(cx);
+                window.close_dialog(cx);
+                false
+            });
         false
     }
 }
@@ -258,9 +290,9 @@ impl Render for TicketDialog {
                     .map(|e| caps.label(e))
                     .unwrap_or_else(|| "Default".into());
                 let weak = cx.entity().downgrade();
-                crate::design::button("ticket-effort")
-                    .secondary()
-                    .small()
+                crate::design::compact_button("ticket-effort")
+                    .ghost()
+                    .xsmall()
                     .label(format!("Effort: {label}"))
                     .dropdown_caret(true)
                     .disabled(agent_lock.is_some())
@@ -303,9 +335,15 @@ impl Render for TicketDialog {
                         menu
                     })
             });
-        let field_label = |text: &'static str| div().text_sm().font_medium().child(text);
+        let theme = cx.theme().clone();
         let selected_mode = self.ticket.setup.mode.clone();
-        v_flex().gap_3()
+        let save_key = if cfg!(target_os = "macos") {
+            "⌘Enter"
+        } else {
+            "Ctrl+Enter"
+        };
+        v_flex()
+            .gap_3()
             // Cmd+Enter (Ctrl+Enter elsewhere) saves from anywhere in the form.
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "enter" && event.keystroke.modifiers.secondary() {
@@ -313,20 +351,80 @@ impl Render for TicketDialog {
                     this.submit(window, cx);
                 }
             }))
-            .child(v_flex().gap_1().child(field_label("Title")).child(Input::new(&self.title)))
-            // The prompt spans the dialog, so it widens as the dialog is resized.
-            .child(v_flex().gap_1().child(field_label("Prompt")).child(Textarea::new(&self.prompt).w_full()))
-            .child(h_flex().gap_2().flex_wrap()
-                .child(agent_picker)
-                .children(effort)
-                .child(crate::design::button("ticket-mode").secondary().small().label(format!("Execution: {mode_label}")).dropdown_caret(true).dropdown_menu(move |mut menu,_,_| {
-                    for mode in &modes { let weak=weak.clone(); let id=mode.id.clone(); menu=menu.item(PopupMenuItem::new(mode.label.clone()).checked(mode.id == selected_mode).on_click(move |_,_,cx|{ weak.update(cx,|this,cx|{this.ticket.setup.mode=id.clone();cx.notify();}).ok(); })); } menu
-                })))
-            .when(self.effort_notice, |view| view.child(div().text_xs().text_color(cx.theme().muted_foreground).child("Effort reset to Default for this model.")))
-            .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Planning always starts in plan mode. Execution settings apply when you move to In Progress."))
-            .child(h_flex().gap_2().justify_end()
-                .child(crate::design::button("cancel-ticket").secondary().label("Cancel").on_click(cx.listener(|this,_,window,cx| if this.confirm_close(window,cx) { window.close_dialog(cx) })))
-                .child(crate::design::button("save-ticket").primary().label(if self.editing { "Save" } else { "Add" }).tooltip(if cfg!(target_os = "macos") { "⌘Enter" } else { "Ctrl+Enter" }).on_click(cx.listener(|this,_,window,cx| this.submit(window,cx)))))
+            .child(self.document.clone())
+            .when_some(self.error.clone(), |d, error| {
+                d.child(div().text_xs().text_color(theme.danger).child(error))
+            })
+            // How the ticket runs, as quiet chips beside the buttons.
+            .child(
+                h_flex()
+                    .gap_1()
+                    .flex_wrap()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(agent_picker)
+                    .children(effort)
+                    .child(
+                        crate::design::compact_button("ticket-mode")
+                            .icon(gpui_kit::component::Icon::new(gpui_kit::assets::IconName::Play))
+                            .label(format!("Then {mode_label}"))
+                            .xsmall()
+                            .ghost()
+                            .dropdown_caret(true)
+                            .tooltip("How it runs once you move it to In Progress")
+                            .dropdown_menu(move |mut menu, _, _| {
+                                for mode in &modes {
+                                    let weak = weak.clone();
+                                    let id = mode.id.clone();
+                                    menu = menu.item(
+                                        PopupMenuItem::new(mode.label.clone())
+                                            .checked(mode.id == selected_mode)
+                                            .on_click(move |_, _, cx| {
+                                                weak.update(cx, |this, cx| {
+                                                    this.ticket.setup.mode = id.clone();
+                                                    cx.notify();
+                                                })
+                                                .ok();
+                                            }),
+                                    );
+                                }
+                                menu
+                            }),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        crate::design::button("cancel-ticket")
+                            .ghost()
+                            .label("Cancel")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.confirm_close(window, cx) {
+                                    window.close_dialog(cx)
+                                }
+                            })),
+                    )
+                    .child(
+                        crate::design::button("save-ticket")
+                            .primary()
+                            .label(if self.editing { "Save" } else { "Add ticket" })
+                            .tooltip(save_key)
+                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                    ),
+            )
+            .when(self.effort_notice, |view| {
+                view.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("Effort reset to Default for this model."),
+                )
+            })
+            .child(div().text_xs().text_color(theme.muted_foreground).child(format!(
+                "The “# ” line is the title. Planning starts in plan mode; “Then” is how it \
+                 runs once In Progress. {save_key} {}.",
+                if self.editing { "saves" } else { "adds it" }
+            )))
+            .into_any_element()
     }
 }
 
@@ -364,6 +462,7 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::design::init(cx);
+            crate::code_editor::init(cx);
             cx.set_reduce_motion(true);
         });
         let (_, cx) = cx.add_window_view(|window, cx| {
@@ -387,7 +486,7 @@ mod tests {
     fn dialogs(cx: &mut VisualTestContext) -> usize {
         cx.update(|window, cx| {
             window.render_frame(cx);
-            ["cancel-ticket", "ok"]
+            ["cancel-ticket", "confirm-ok"]
                 .into_iter()
                 .filter(|id| window.try_find(*id).is_some())
                 .count()
@@ -409,11 +508,19 @@ mod tests {
 
     fn edit_title(view: &Entity<TicketDialog>, text: &str, cx: &mut VisualTestContext) {
         cx.update(|window, cx| {
-            let title = view.read(cx).title.clone();
-            title.update(cx, |input, cx| {
-                input.set_value(text.to_string(), window, cx)
+            let document = view.read(cx).document.clone();
+            document.update(cx, |editor, cx| {
+                editor.replace_text(format!("# {text}\n\nPrompt"), window, cx)
             });
         });
+    }
+
+    fn title(view: &Entity<TicketDialog>, cx: &mut VisualTestContext) -> String {
+        cx.update(|_, cx| {
+            crate::titled_doc::split(&view.read(cx).document.read(cx).text(cx), &super::WORDS)
+                .unwrap()
+                .0
+        })
     }
 
     #[gpui_kit::test]
@@ -469,6 +576,27 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_document_without_a_title_says_so(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().into());
+        let (view, cx) = open(cx, defaults());
+        cx.update(|window, cx| {
+            let document = view.read(cx).document.clone();
+            document.update(cx, |editor, cx| {
+                editor.replace_text("Fix the board\n\nMove cards", window, cx)
+            });
+            view.update(cx, |dialog, cx| dialog.submit(window, cx));
+            assert!(view.read(cx).error.as_ref().unwrap().contains("# "));
+            // Typing clears it.
+            document.update(cx, |editor, cx| {
+                editor.replace_text("# Fix the board\n\nMove cards", window, cx)
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(view.read(cx).error, None));
+    }
+
+    #[gpui_kit::test]
     fn unchanged_ticket_closes_without_asking(cx: &mut TestAppContext) {
         let temp = tempfile::tempdir().unwrap();
         let _data = store::TestDataDir::new(temp.path().into());
@@ -488,12 +616,9 @@ mod tests {
 
         press(cx, "escape");
         assert_eq!(dialogs(cx), 2, "Esc asks instead of closing");
-        click(cx, "cancel");
+        click(cx, "confirm-cancel");
         assert_eq!(dialogs(cx), 1, "keep editing returns to the ticket");
-        assert_eq!(
-            cx.update(|_, cx| view.read(cx).title.read(cx).value().to_string()),
-            "Changed"
-        );
+        assert_eq!(title(&view, cx), "Changed");
 
         click(cx, "cancel-ticket");
         assert_eq!(dialogs(cx), 2, "the Cancel button asks too");
@@ -507,7 +632,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(dialogs(cx), 2, "clicking outside asks too");
 
-        click(cx, "ok");
+        click(cx, "confirm-ok");
         assert_eq!(dialogs(cx), 0, "discarding closes both");
     }
 

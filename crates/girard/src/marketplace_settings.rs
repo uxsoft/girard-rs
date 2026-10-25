@@ -42,11 +42,64 @@ struct AddForm {
     _subscriptions: Vec<Subscription>,
 }
 
+/// Which servers the list shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Filter {
+    All,
+    /// Added with one click: nothing to enter, no sign-in.
+    Ready,
+    Local,
+    Remote,
+    Added,
+}
+
+impl Filter {
+    const ALL: [Filter; 5] = [
+        Self::All,
+        Self::Ready,
+        Self::Local,
+        Self::Remote,
+        Self::Added,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Ready => "Ready in a click",
+            Self::Local => "Local",
+            Self::Remote => "Remote",
+            Self::Added => "Added",
+        }
+    }
+
+    fn keeps(self, entry: &Entry, added: bool) -> bool {
+        match self {
+            Self::All => true,
+            Self::Ready => !entry.needs_form() && !entry.oauth,
+            Self::Local => entry.kind == McpKind::Stdio,
+            Self::Remote => entry.kind == McpKind::Http,
+            Self::Added => added,
+        }
+    }
+}
+
+/// What adding `entry` asks of you.
+fn takes(entry: &Entry) -> &'static str {
+    if entry.needs_form() {
+        "Needs a key or path"
+    } else if entry.oauth {
+        "Sign in after adding"
+    } else {
+        "Ready in a click"
+    }
+}
+
 pub struct MarketplaceSettings {
     hub: Entity<McpHub>,
     entries: Vec<Entry>,
     sync: SyncState,
     search: Entity<InputState>,
+    filter: Filter,
     form: Option<AddForm>,
     _subscriptions: Vec<Subscription>,
 }
@@ -68,6 +121,7 @@ impl MarketplaceSettings {
             entries: Vec::new(),
             sync: SyncState::Idle,
             search,
+            filter: Filter::All,
             form: None,
             _subscriptions: vec![searched, observe],
         }
@@ -87,6 +141,34 @@ impl MarketplaceSettings {
             let entry = entry.clone();
             self.open_form(&entry, window, cx);
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
+        self.filter = filter;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shown(&self, cx: &App) -> Vec<String> {
+        self.rows(cx).into_iter().map(|(e, _)| e.id).collect()
+    }
+
+    /// The entries the search and filter keep, with whether each is added.
+    fn rows(&self, cx: &App) -> Vec<(Entry, bool)> {
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        let hub = self.hub.read(cx);
+        self.entries
+            .iter()
+            .filter(|e| {
+                query.is_empty()
+                    || [&e.name, &e.description, &e.id]
+                        .iter()
+                        .any(|text| text.to_lowercase().contains(&query))
+            })
+            .map(|e| (e.clone(), hub.server(&e.id).is_some()))
+            .filter(|(e, added)| self.filter.keeps(e, *added))
+            .collect()
     }
 
     /// Shows the cached clone, then syncs it with the repository and shows
@@ -249,10 +331,13 @@ impl MarketplaceSettings {
 
     // MARK: Rendering
 
+    /// A server's row: icon, name, what adding it takes, a line of its
+    /// description, then Add (gray: the form's own button is the main one).
     fn render_entry(
         &self,
         entry: &Entry,
         added: bool,
+        divided: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -260,23 +345,13 @@ impl MarketplaceSettings {
         let saving = form.is_some_and(|f| f.saving);
         let open = form.is_some() && entry.needs_form();
         let btn = |suffix: &str| SharedString::from(format!("market-{suffix}-{}", entry.id));
-        let mut badges = vec![match entry.kind {
-            McpKind::Stdio => "Local",
-            McpKind::Http => "Remote",
-        }];
-        if entry.oauth {
-            badges.push("OAuth sign-in");
-        }
-        if entry.secrets.iter().any(|s| !s.optional) {
-            badges.push("Needs a key");
-        }
         let icon = match &entry.icon {
             Some(path) => img(path.clone())
-                .size(px(32.))
+                .size(px(28.))
                 .flex_shrink_0()
                 .into_any_element(),
             None => div()
-                .size(px(32.))
+                .size(px(28.))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
@@ -288,6 +363,7 @@ impl MarketplaceSettings {
                         McpKind::Stdio => Lucide::SquareTerminal,
                         McpKind::Http => Lucide::Globe,
                     })
+                    .size(px(16.))
                     .text_color(theme.muted_foreground),
                 )
                 .into_any_element(),
@@ -316,51 +392,52 @@ impl MarketplaceSettings {
                 .icon(IconName::Plus)
                 .label("Add")
                 .xsmall()
-                .primary()
+                .secondary()
                 .loading(saving)
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.add(add_id.clone(), window, cx)),
                 )
         };
+        // The tooltip has the whole description and what it runs.
+        let description = format!("{}\n\nRuns {}", entry.description, entry.summary());
         v_flex()
-            .gap_3()
-            .p_3()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(if open { theme.ring } else { theme.border })
+            .when(divided, |d| d.border_t_1().border_color(theme.border))
             .child(
                 h_flex()
+                    .px_3()
+                    .py_2p5()
                     .gap_3()
-                    .items_start()
                     .child(icon)
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .gap_0p5()
                             .child(
                                 h_flex()
                                     .gap_2()
-                                    .flex_wrap()
                                     .child(
-                                        div().font_semibold().text_sm().child(entry.name.clone()),
+                                        div().text_sm().font_semibold().child(entry.name.clone()),
                                     )
-                                    .children(badges.into_iter().map(|b| pill(b, theme))),
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(takes(entry)),
+                                    ),
                             )
                             .child(
                                 div()
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground)
-                                    .whitespace_normal()
-                                    .child(entry.description.clone()),
-                            )
-                            .child(
-                                div()
+                                    .id(btn("about"))
                                     .text_xs()
-                                    .font_family(theme.mono_font_family.clone())
                                     .text_color(theme.muted_foreground)
                                     .truncate()
-                                    .child(entry.summary()),
+                                    .child(entry.description.clone())
+                                    .tooltip(move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(
+                                            description.clone(),
+                                        )
+                                        .build(window, cx)
+                                    }),
                             ),
                     )
                     .child(
@@ -383,11 +460,25 @@ impl MarketplaceSettings {
                     ),
             )
             .when_some(form.filter(|_| open), |d, form| {
-                d.child(self.render_form(entry, form, theme, cx))
+                d.child(
+                    div()
+                        .px_3()
+                        .pb_3()
+                        .child(self.render_form(entry, form, theme, cx)),
+                )
             })
             .when_some(
                 form.filter(|_| !open).and_then(|f| f.error.clone()),
-                |d, err| d.child(div().text_xs().text_color(theme.danger).child(err)),
+                |d, err| {
+                    d.child(
+                        div()
+                            .px_3()
+                            .pb_2()
+                            .text_xs()
+                            .text_color(theme.danger)
+                            .child(err),
+                    )
+                },
             )
             .into_any_element()
     }
@@ -513,18 +604,6 @@ impl MarketplaceSettings {
     }
 }
 
-fn pill(text: &'static str, theme: &Theme) -> Div {
-    div()
-        .text_xs()
-        .px_1()
-        .flex_shrink_0()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(theme.border)
-        .text_color(theme.muted_foreground)
-        .child(text)
-}
-
 impl Render for MarketplaceSettings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Synced when the tab is first shown, not when Settings opens.
@@ -532,45 +611,73 @@ impl Render for MarketplaceSettings {
             cx.defer_in(window, |this, _, cx| this.refresh(false, cx));
         }
         let theme = cx.theme().clone();
-        let query = self.search.read(cx).value().trim().to_lowercase();
-        let entries: Vec<Entry> = self
-            .entries
-            .iter()
-            .filter(|e| {
-                query.is_empty()
-                    || [&e.name, &e.description, &e.id]
-                        .iter()
-                        .any(|text| text.to_lowercase().contains(&query))
-            })
-            .cloned()
-            .collect();
+        let query = self.search.read(cx).value().trim().to_string();
         let syncing = matches!(self.sync, SyncState::Syncing);
-        let header = h_flex()
+        let hub = self.hub.read(cx);
+        let counts: Vec<usize> = Filter::ALL
+            .iter()
+            .map(|f| {
+                self.entries
+                    .iter()
+                    .filter(|e| f.keeps(e, hub.server(&e.id).is_some()))
+                    .count()
+            })
+            .collect();
+        let rows = self.rows(cx);
+        let chips = h_flex()
+            .gap_1()
+            .flex_wrap()
+            .children(Filter::ALL.into_iter().zip(counts).map(|(filter, count)| {
+                let on = self.filter == filter;
+                h_flex()
+                    .id(SharedString::from(format!(
+                        "market-filter-{}",
+                        filter.label()
+                    )))
+                    .h(px(26.))
+                    .px_2p5()
+                    .gap_1p5()
+                    .rounded_full()
+                    .border_1()
+                    .text_xs()
+                    .cursor_pointer()
+                    .when(on, |d| {
+                        d.bg(theme.foreground)
+                            .text_color(theme.background)
+                            .border_color(theme.foreground)
+                    })
+                    .when(!on, |d| {
+                        d.border_color(theme.border)
+                            .text_color(theme.muted_foreground)
+                            .hover(|d| d.bg(theme.muted))
+                    })
+                    .child(filter.label())
+                    .child(div().opacity(0.7).child(count.to_string()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.filter = filter;
+                        cx.notify();
+                    }))
+            }));
+        let mut list = v_flex()
             .gap_3()
-            .items_start()
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .whitespace_normal()
-                    .child(
-                        "Ready-made MCP servers from the Girard Marketplace. Adding one puts it \
-                         under MCP servers, where Girard checks it and you can sign in to it.",
-                    ),
+                    .child("Ready-made MCP servers. Added ones appear under MCP servers."),
             )
             .child(
                 h_flex()
-                    .gap_1()
-                    .flex_shrink_0()
+                    .gap_2()
                     .child(
-                        crate::design::compact_button("market-suggest")
-                            .icon(IconName::ExternalLink)
-                            .label("Suggest a server")
-                            .xsmall()
-                            .ghost()
-                            .on_click(|_, _, _| crate::launch::open_url(marketplace::PAGE_URL)),
+                        div().flex_1().child(
+                            Input::new(&self.search)
+                                .small()
+                                .prefix(
+                                    Icon::new(IconName::Search).text_color(theme.muted_foreground),
+                                )
+                                .cleanable(true),
+                        ),
                     )
                     .child(
                         crate::design::compact_button("market-refresh")
@@ -582,14 +689,8 @@ impl Render for MarketplaceSettings {
                             .disabled(syncing)
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(true, cx))),
                     ),
-            );
-        let mut list = v_flex().gap_2().child(header).child(
-            Input::new(&self.search)
-                .small()
-                .h(px(crate::design::CONTROL))
-                .prefix(Icon::new(IconName::Search).text_color(theme.muted_foreground))
-                .cleanable(true),
-        );
+            )
+            .child(chips);
         if let SyncState::Failed(err) = &self.sync {
             list = list.child(
                 div()
@@ -608,22 +709,42 @@ impl Render for MarketplaceSettings {
                     .child(Spinner::new().xsmall())
                     .child("Loading the marketplace…"),
             );
-        } else if entries.is_empty() && !self.entries.is_empty() {
+        } else if rows.is_empty() && !self.entries.is_empty() {
+            list = list.child(div().text_sm().text_color(theme.muted_foreground).child(
+                if query.is_empty() {
+                    format!("No servers are {}.", self.filter.label().to_lowercase())
+                } else {
+                    format!("No servers match “{query}”.")
+                },
+            ));
+        }
+        if !rows.is_empty() {
+            let rendered: Vec<AnyElement> = rows
+                .iter()
+                .enumerate()
+                .map(|(ix, (entry, added))| self.render_entry(entry, *added, ix > 0, &theme, cx))
+                .collect();
             list = list.child(
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("No servers match “{query}”.")),
+                v_flex()
+                    .rounded(theme.radius_lg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .children(rendered),
             );
         }
-        let hub = self.hub.read(cx);
-        let added: Vec<bool> = entries
-            .iter()
-            .map(|e| hub.server(&e.id).is_some())
-            .collect();
-        for (entry, added) in entries.iter().zip(added) {
-            list = list.child(self.render_entry(entry, added, &theme, cx));
-        }
-        list
+        list.child(
+            h_flex()
+                .gap_1()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("Missing one?")
+                .child(
+                    crate::design::compact_button("market-suggest")
+                        .label("Suggest a server")
+                        .xsmall()
+                        .link()
+                        .on_click(|_, _, _| crate::launch::open_url(marketplace::PAGE_URL)),
+                ),
+        )
     }
 }

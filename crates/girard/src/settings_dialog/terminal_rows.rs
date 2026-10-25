@@ -11,8 +11,13 @@ use gpui_kit::component::{
 use super::*;
 use crate::canvas::terminal::font::{self, TerminalFont};
 
-/// Shown in the chosen font, with the characters that tell fonts apart.
-const SAMPLE: &str = "$ ls -la ~/projects   0O 1lI {}[] => !=";
+/// A command and its output in the chosen font, then the characters that
+/// tell fonts apart.
+const SAMPLE: [&str; 3] = [
+    "cargo test",
+    "test result: ok. 42 passed; 0 failed",
+    "0O 1lI {}[] => != ->",
+];
 
 type FontList = SearchableVec<FontChoice>;
 
@@ -192,15 +197,10 @@ impl SettingsDialog {
     pub(super) fn render_terminal_font(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let (family, size) = font::resolved(cx);
         let custom = font::preference(cx) != TerminalFont::default();
+        let brand = crate::design::brand(cx);
         v_flex()
             .gap_3()
             .child(div().text_sm().font_medium().child("Terminal"))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child("The font and size of the canvas terminal."),
-            )
             .child(
                 h_flex()
                     .gap_2()
@@ -234,7 +234,7 @@ impl SettingsDialog {
                             crate::design::button("terminal-font-reset")
                                 .label("Reset")
                                 .small()
-                                .secondary()
+                                .ghost()
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     font::set(TerminalFont::default(), window, cx);
                                     this.terminal.sync(window, cx);
@@ -243,18 +243,31 @@ impl SettingsDialog {
                         )
                     }),
             )
+            // Looks like the terminal it styles.
             .child(
-                div()
+                v_flex()
                     .px_3()
                     .py_2()
+                    .gap_0p5()
                     .rounded(theme.radius)
+                    .bg(theme.sidebar)
                     .border_1()
                     .border_color(theme.border)
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .font_family(family)
                     .text_size(size)
-                    .child(SAMPLE),
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().text_color(brand.accent_text).child("~/projects $"))
+                            .child(SAMPLE[0]),
+                    )
+                    .children(
+                        SAMPLE[1..]
+                            .iter()
+                            .map(|line| div().text_color(theme.muted_foreground).child(*line)),
+                    ),
             )
             .into_any_element()
     }

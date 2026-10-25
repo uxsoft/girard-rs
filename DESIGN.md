@@ -214,7 +214,115 @@ tint, is too faint to tell on from off.
 - **Dialogs.** Drag the title to move one. Drag its right edge, bottom edge or bottom-right
   corner to resize it, down to 320×160px and up to the window less its margin; the left edge
   stays put. Settings stretches its content to the new height. The
-  size lasts until the dialog closes. Alerts move but don't resize.
+  size lasts until the dialog closes. Confirmations (below) stay put.
+- **Settings.** A 960px dialog with a 220px sidebar left of the content.
+  - The sidebar has a search box, then the sections in four groups separated by hairlines:
+    Providers and Harnesses; MCP servers, Marketplace, Skills and Girard tools; Agents and
+    Sandboxes; General and Shortcuts. Its footer says "Changes save automatically."
+  - Rows follow the main sidebar's: 32px, a 16px Lucide icon, `sidebar.accent.background` when
+    selected. A trailing badge is a warning dot when no provider is connected, a danger dot
+    when an MCP server needs attention, and otherwise a muted count.
+  - Typing in the search box lists only the sections whose name or contents match. Enter opens
+    the first match, Esc clears the search, and Cmd/Ctrl+F focuses the box.
+  - The content opens with the section's name (`text_lg`, 600) and, where there is one, a status
+    line such as "0 of 3 connected". Only the content scrolls.
+  - Settings reopens on the section it last showed.
+  - General shows the appearance as three 132×84 pictures of the app (System is half light,
+    half dark); the chosen one has a 2px `ACCENT` outline. Notifications have a main switch
+    and a checkbox per alert (finishes, needs input, fails), which grey out while it's off.
+    The terminal font's sample looks like the terminal: a prompt in `accent_text`, then output.
+  - Providers is one bordered list with a row per provider: a 28px icon tile, the name, a status
+    dot and line (an error below it in `danger`), a chip per harness that can use it (the
+    tooltip says when that's through the gateway), then the one next step as a gray button
+    (Sign in, Retry, Cancel) and a `⋯` menu for the rest: show and reload models, sign out, edit,
+    remove. "Add provider ▾" sits at the top right and its forms open under it, in a card with
+    labels above fields and "Start from" chips. A missing keyring is one muted line below.
+  - Harnesses is a table of harnesses against provider kinds. A cell's Lucide mark says how the
+    harness reaches the provider (circle-dot: signs in itself, arrow-up-right: directly,
+    arrow-left-right: through the gateway, minus: not at all), with a tooltip. Columns of
+    connected providers get a `success` dot, and their marks turn `success`. A missing
+    harness says so in `warning` next to a copy-install-command button. A legend sits below,
+    and the table scrolls sideways when the dialog is narrow.
+  - MCP servers are grouped Needs attention, Running and Off, each with its count. A card has
+    the transport icon, name and mono command or URL, then the one next step as a gray button
+    (Sign in, Retry, Edit), the switch and a `⋯` menu. A card that needs you has a 50%-tinted
+    border in `warning` or `danger` and a notice saying what to do. A running card lists its
+    tools as mono chips (six, then "+n more" with the rest in a tooltip). "Add server" opens
+    the form at the top, which picks the transport from two described cards.
+  - Marketplace is one bordered list under the search, with rounded filter chips and their counts
+    (All, Ready in a click, Local, Remote, Added; the chosen one is `foreground` on
+    `background`). A row has the icon, the name with what adding it takes, one line of
+    description (all of it, and the command, in the tooltip), a documentation link and a gray
+    Add. The form opens under its row, and its "Add server" is the orange one.
+  - Skills is a 200px list beside an editor. List rows are 32px with a 6px dot (`success` when
+    on), the chosen one in `sidebar.accent.background`; "+" starts a new skill and the sync
+    state sits below as a ghost button that opens the sync settings in the editor's place.
+    The editor edits the chosen skill in place (name, On switch, `⋯` with open folder and
+    delete, the description, the instructions); Revert and Save enable once something
+    changed, "Unsaved changes" shows beside them, and picking another skill waits until
+    they're saved or reverted. Delete asks inline, in a danger-tinted row.
+  - Girard tools is a two-column grid of group cards: a 32px icon tile and the group switch,
+    the name, two lines of description, how many tools are on, and "Choose tools…". That opens
+    the group's tools as a full-width `sidebar.background` panel under its row (each with its
+    own switch, plus Web Search's provider or the browser's status), and turns into "Done".
+  - Agents follows Skills: a 200px list (20px icon, name, a pull-request mark on the agent that
+    reviews tickets, the Code review picker under it) beside an editor with the icon and
+    name, Runs on, Isolation (with the sandbox image's status), then "What it may use": one
+    line per allow-list (Girard tools, MCP servers, skills: what it allows and Change…) that
+    opens to its checklist one at a time. Revert and Save follow Skills.
+  - Sandboxes are cards (name, image status with its build controls, who uses it, Edit and
+    `⋯` with an inline-confirmed delete) under "Add sandbox". The form keeps its long parts
+    folded to a line each (What it can see, Network, Dockerfile by its FROM line), opened by
+    Change…/Details/Edit…; the Image line shows the build with Cancel and its log. A new
+    sandbox's form opens at the top with the Dockerfile open.
+  - Shortcuts is a cheat sheet under the search: a bordered card per group (600 title, rows of
+    `text_xs` muted action and outlined keycaps), in two columns balanced by row count.
+- **Ticket dialog.** The title and prompt are one borderless Markdown code editor (no line
+  numbers): a required `# ` line is the title, the rest is the prompt, and what's missing shows
+  in `danger` under it. Under a hairline, the agent, effort and "Then <mode>" pickers are ghost
+  chips beside Cancel (ghost) and Add ticket/Save (primary).
+- **Automation dialog.** The same document, the "# " line naming it. The chips are the project,
+  the schedule (by its preset's name; "Custom cron…" shows a cron field above them) and an
+  On/Paused switch, with Run now and Delete in `⋯`. The hint line gives the next runs.
+- **Worktree setup dialog.** A numbered timeline (22px `muted` circles joined by a 1px
+  `border` line): Copy files, Set up, a muted Bot line where the agent works, then Tear down.
+  Each step is a code editor under a 500 title and a muted note; the scripts' steps have a ghost
+  "Insert variable" menu that names what each `$GIRARD_…` holds. The repository-scripts switch
+  sits under a hairline above Cancel and Save.
+- **New Project dialog.** The idea, then the name inside its path (the folder is a ghost
+  button prefixing the input, and a bad or taken name shows in `danger` as you type). Where it
+  lives is two cards, On GitHub (owner and visibility as ghost chips) or Only this computer;
+  the chosen one has an accent border on `sidebar_accent`. Progress and errors sit left of
+  Cancel and Create project.
+- **Clone dialog.** A search with a magnifier (and an accounts chip inside it, with more than
+  one account) over a bordered one-line list: name, lock and green Cloned marks, muted
+  description, last push. The pick gets `sidebar_accent` and a 2px accent left border, and the
+  list stays whole. "Clone into" is New Project's path field with the folder name editable;
+  HTTPS, branch and history are ghost chips beside Cancel and Clone.
+- **Confirmations.** One alert for every "are you sure?" (`confirm::Confirm`): no ✕ or drag
+  title, the question in 600, then what it affects as `text_sm` muted lines with xsmall icons
+  (counts rather than prose: "The worktree, with 3 uncommitted files"), "This can't be
+  undone." in `danger` only when it can't, and Cancel (ghost) beside the red action. Enter
+  confirms, Esc cancels.
+- **Image viewer.** A lightbox: a black 85% room filling the dialog, the picture centred with
+  its name and n / count in white over the top left, and every tool in one `popover` pill at
+  the bottom (‹ n/count ›, − % +, actual size, copy, open). Clicking off the picture closes it.
+- **Naming in place.** Names are never asked for in a dialog. Renaming (F2 on a selected
+  file) turns the row's label into an input outlined in the accent, red while the name can't
+  be used, with a file's stem selected; New file and New folder add such a row at the top of
+  their folder. Enter commits, clicking away commits, Esc cancels. No buttons, no hints; menu
+  items that start it have no "…".
+- **Settings popovers.** Labelled rows (a 96px muted `text_sm` label, then the control) that
+  apply as they change: no Cancel or Save. Choices git already knows (remotes, branches) are
+  outline pickers listing them, not text fields.
+- **Context window.** A `text_2xl` 600 headline of tokens used, "of limit · % · model" muted
+  beside it, one 10px stacked bar (category colors, the buffer in muted, free space as the
+  `border` track), the legend, the harness's lists folded to one `muted` row each, and Compact
+  now (outline) and Start fresh (ghost) when the harness has those commands.
+- **Provider usage.** The limits first: each a `text_xs` line (500 name; muted "%, resets …"
+  right) over its bar, accent until 75% then warning and danger at 90%. Under them, what the
+  use is worth at API prices (or the plan's price) and any pay-as-you-go spend as muted lines
+  with icons; their details live in the tooltip.
 - **Popovers and menus.** `popover.background`, a 1px border, 11px corners and one soft shadow.
 - **Notices.** Tinted with the status color (8% fill, 50% border), with 7px corners.
 

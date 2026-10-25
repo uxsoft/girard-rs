@@ -1,5 +1,5 @@
-//! The "Skills" settings tab: the global skills sessions are told about, with
-//! a form to add or edit one, and the Git remote they sync with.
+//! The "Skills" settings tab: the global skills beside an editor for the
+//! chosen one, and the Git remote they sync with.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
@@ -7,6 +7,7 @@ use gpui_kit::component::{
     button::ButtonVariants as _,
     h_flex,
     input::{Input, InputEvent, InputState},
+    menu::{DropdownMenu as _, PopupMenuItem},
     spinner::Spinner,
     v_flex,
 };
@@ -36,6 +37,8 @@ pub struct SkillSettings {
     error: Option<String>,
     /// The Git remote to connect to.
     remote: Entity<InputState>,
+    /// The editor pane shows the sync settings instead of a skill.
+    sync_open: bool,
     sync_error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
@@ -54,8 +57,42 @@ impl SkillSettings {
             confirm_delete: None,
             error: None,
             remote,
+            sync_open: false,
             sync_error: None,
             _subscriptions: vec![observe],
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn try_select(
+        &mut self,
+        name: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select(name.map(str::to_string), window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn selected(&self) -> Option<Option<String>> {
+        self.form.as_ref().map(|f| f.editing.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn form_error(&self) -> Option<String> {
+        self.form.as_ref().and_then(|f| f.error.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn type_description(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(form) = &self.form {
+            form.description
+                .update(cx, |i, cx| i.set_value(text.to_string(), window, cx));
         }
     }
 
@@ -278,15 +315,60 @@ impl SkillSettings {
                 None => skills::save(&name, &description, &body).map(|_| ()),
             })
         };
-        match result {
-            Ok(()) => self.form = None,
-            Err(err) => {
-                if let Some(form) = &mut self.form {
-                    form.error = Some(format!("{err:#}"));
+        // The editor stays on the skill it saved.
+        if let Some(form) = &mut self.form {
+            match result {
+                Ok(()) => {
+                    form.editing = Some(name);
+                    form.error = None;
                 }
+                Err(err) => form.error = Some(format!("{err:#}")),
             }
         }
         cx.notify();
+    }
+
+    /// Whether the editor holds changes its skill doesn't have yet.
+    fn dirty(&self, cx: &App) -> bool {
+        let Some(form) = &self.form else {
+            return false;
+        };
+        let (name, description, body) = (
+            form.name.read(cx).value(),
+            form.description.read(cx).value(),
+            form.body.read(cx).text(cx),
+        );
+        match &form.editing {
+            None => !name.trim().is_empty() || !description.is_empty() || !body.is_empty(),
+            Some(editing) => self
+                .hub
+                .read(cx)
+                .skills()
+                .iter()
+                .find(|s| &s.name == editing)
+                // SKILL.md ends its body with a newline the editor may not keep.
+                .is_none_or(|s| {
+                    s.name != name.trim()
+                        || s.description != *description
+                        || s.body.trim_end() != body.trim_end()
+                }),
+        }
+    }
+
+    /// Opens skill `name` (a new one for `None`) in the editor, unless it
+    /// holds changes: those are saved or reverted first.
+    fn select(&mut self, name: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dirty(cx) {
+            if let Some(form) = &mut self.form
+                && form.editing != name
+            {
+                form.error = Some("Save or revert your changes first.".into());
+                cx.notify();
+            }
+            return;
+        }
+        self.sync_open = false;
+        self.open_form(name, window, cx);
     }
 
     fn report(&mut self, result: anyhow::Result<()>, cx: &mut Context<Self>) {
@@ -294,161 +376,264 @@ impl SkillSettings {
         cx.notify();
     }
 
-    fn render_skill(
-        &self,
-        s: &Skill,
-        busy: bool,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let name = s.name.clone();
-        let btn = |suffix: &str| SharedString::from(format!("skill-{suffix}-{name}"));
-        let (toggle, edit, delete) = (name.clone(), name.clone(), name.clone());
-        let folder = s.path.parent().map(|p| p.to_path_buf());
-        let files = (!s.files.is_empty()).then(|| {
-            let count = s.files.len();
+    /// The list of skills: an on/off dot and the name, the chosen one
+    /// highlighted, then the sync state.
+    fn render_list(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let hub = self.hub.read(cx);
+        let selected = self
+            .form
+            .as_ref()
+            .filter(|_| !self.sync_open)
+            .and_then(|f| f.editing.clone());
+        let adding = !self.sync_open && self.form.as_ref().is_some_and(|f| f.editing.is_none());
+        let sync_label = match hub.remote() {
+            None => "Not synced".to_string(),
+            Some(_) if hub.syncing() => "Syncing…".to_string(),
+            Some(_) => hub.status().to_string(),
+        };
+        v_flex()
+            .w(px(200.))
+            .flex_shrink_0()
+            .gap_0p5()
+            .child(
+                h_flex()
+                    .pb_1()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(theme.muted_foreground)
+                            .child("Skills"),
+                    )
+                    .child(
+                        crate::design::compact_button("skill-add")
+                            .icon(IconName::Plus)
+                            .xsmall()
+                            .ghost()
+                            .tooltip("New skill")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.select(None, window, cx)),
+                            ),
+                    ),
+            )
+            .children(hub.skills().iter().map(|s| {
+                let on = selected.as_deref() == Some(s.name.as_str());
+                let name = s.name.clone();
+                h_flex()
+                    .id(SharedString::from(format!("skill-row-{}", s.name)))
+                    .h(px(crate::design::CONTROL))
+                    .px_2()
+                    .gap_2()
+                    .rounded(theme.radius)
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(theme.sidebar_accent))
+                    .when(!on, |d| {
+                        d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
+                    })
+                    .child(
+                        div()
+                            .size(px(6.))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(if s.enabled {
+                                theme.success
+                            } else {
+                                theme.border
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .when(on, |d| d.font_medium())
+                            .when(!s.enabled, |d| d.text_color(theme.muted_foreground))
+                            .child(s.name.clone()),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select(Some(name.clone()), window, cx)
+                    }))
+            }))
+            .when(adding, |d| {
+                d.child(
+                    h_flex()
+                        .h(px(crate::design::CONTROL))
+                        .px_2()
+                        .gap_2()
+                        .rounded(theme.radius)
+                        .bg(theme.sidebar_accent)
+                        .text_sm()
+                        .font_medium()
+                        .child(Icon::new(IconName::Plus).size(px(12.)))
+                        .child("New skill"),
+                )
+            })
+            .child(
+                div().pt_3().child(
+                    crate::design::compact_button("skills-sync")
+                        .icon(Lucide::GitBranch)
+                        .label(sync_label)
+                        .xsmall()
+                        .ghost()
+                        .when(self.sync_open, |b| b.toggled(true))
+                        .tooltip("Sync the skills with a Git repository")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.sync_open = !this.sync_open;
+                            cx.notify();
+                        })),
+                ),
+            )
+            .into_any_element()
+    }
+
+    /// The chosen skill, editable in place: name, on/off and its menu, the
+    /// description agents decide from, and the instructions.
+    fn render_editor(&self, form: &SkillForm, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let skill = form.editing.as_ref().and_then(|name| {
+            self.hub
+                .read(cx)
+                .skills()
+                .iter()
+                .find(|s| &s.name == name)
+                .cloned()
+        });
+        let dirty = self.dirty(cx);
+        let header = h_flex()
+            .gap_2()
+            .child(div().flex_1().child(Input::new(&form.name).small()))
+            .when_some(skill.clone(), |d, s| {
+                let toggle = s.name.clone();
+                let folder = s.path.parent().map(|p| p.to_path_buf());
+                let this = cx.entity().downgrade();
+                let delete = s.name.clone();
+                d.child(
+                    crate::design::switch("skill-enabled")
+                        .checked(s.enabled)
+                        .small()
+                        .label(if s.enabled { "On" } else { "Off" })
+                        .tooltip("Listed in new sessions while on")
+                        .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                            let result =
+                                skills::change(cx, || skills::set_enabled(&toggle, *checked));
+                            this.report(result, cx);
+                        })),
+                )
+                .child(
+                    crate::design::compact_button("skill-menu")
+                        .icon(IconName::Ellipsis)
+                        .xsmall()
+                        .ghost()
+                        .dropdown_menu(move |menu, _, _| {
+                            let folder = folder.clone();
+                            let (this, delete) = (this.clone(), delete.clone());
+                            menu.when_some(folder, |menu, folder| {
+                                menu.item(
+                                    PopupMenuItem::new("Open folder")
+                                        .icon(Icon::new(Lucide::FolderOpen))
+                                        .on_click(move |_, _, _| crate::launch::open_url(&folder)),
+                                )
+                            })
+                            .separator()
+                            .item(
+                                PopupMenuItem::new("Delete skill…")
+                                    .icon(Icon::new(Lucide::Trash))
+                                    .on_click(move |_, _, cx| {
+                                        this.update(cx, |this, cx| {
+                                            this.confirm_delete = Some(delete.clone());
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                    }),
+                            )
+                        }),
+                )
+            });
+        let confirm = skill
+            .as_ref()
+            .filter(|s| self.confirm_delete.as_deref() == Some(s.name.as_str()))
+            .map(|s| {
+                let delete = s.name.clone();
+                h_flex()
+                    .gap_2()
+                    .px_2()
+                    .py_1p5()
+                    .rounded(theme.radius)
+                    .bg(theme.danger.opacity(0.08))
+                    .border_1()
+                    .border_color(theme.danger.opacity(0.5))
+                    .text_sm()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(format!("Delete {}? Its folder and files go too.", s.name)),
+                    )
+                    .child(
+                        crate::design::compact_button("skill-keep")
+                            .label("Keep")
+                            .xsmall()
+                            .secondary()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.confirm_delete = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        crate::design::compact_button("skill-delete")
+                            .label("Delete")
+                            .xsmall()
+                            .danger()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.confirm_delete = None;
+                                let result = skills::change(cx, || skills::delete(&delete));
+                                if result.is_ok() {
+                                    this.form = None;
+                                }
+                                this.report(result, cx);
+                            })),
+                    )
+            });
+        let files = skill.as_ref().filter(|s| !s.files.is_empty()).map(|s| {
             let list = s.files.join("\n");
-            div()
-                .id(btn("files"))
+            h_flex()
+                .id("skill-files")
+                .gap_1()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(if count == 1 {
-                    "1 supporting file".to_string()
-                } else {
-                    format!("{count} supporting files")
+                .child(Icon::new(IconName::File).size(px(12.)))
+                .child(match s.files.len() {
+                    1 => "1 file next to SKILL.md".to_string(),
+                    n => format!("{n} files next to SKILL.md"),
                 })
                 .tooltip(move |window, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(list.clone()).build(window, cx)
                 })
         });
-        let confirming = self.confirm_delete.as_deref() == Some(name.as_str());
-        h_flex()
+        let editing = form.editing.clone();
+        v_flex()
+            .flex_1()
+            .min_w_0()
             .gap_3()
-            .p_3()
-            .rounded(theme.radius)
-            .border_1()
+            .pl_4()
+            .border_l_1()
             .border_color(theme.border)
-            .child(Icon::new(Lucide::BookOpen).text_color(theme.muted_foreground))
+            .child(header)
+            .children(confirm)
             .child(
                 v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_0p5()
-                    .child(div().font_semibold().text_sm().child(s.name.clone()))
+                    .gap_1()
+                    .child(Input::new(&form.description).small())
                     .child(
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(s.description.clone()),
-                    )
-                    .children(files),
-            )
-            .child(
-                h_flex()
-                    .gap_1()
-                    .flex_shrink_0()
-                    .child(
-                        crate::design::switch(btn("enabled"))
-                            .checked(s.enabled)
-                            .small()
-                            .tooltip(if s.enabled { "Enabled" } else { "Disabled" })
-                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                                let result =
-                                    skills::change(cx, || skills::set_enabled(&toggle, *checked));
-                                this.report(result, cx);
-                            })),
-                    )
-                    .when_some(folder, |d, folder| {
-                        d.child(
-                            crate::design::compact_button(btn("folder"))
-                                .icon(Lucide::FolderOpen)
-                                .xsmall()
-                                .ghost()
-                                .tooltip("Open folder")
-                                .on_click(move |_, _, _| crate::launch::open_url(&folder)),
-                        )
-                    })
-                    .child(
-                        crate::design::compact_button(btn("edit"))
-                            .label("Edit")
-                            .xsmall()
-                            .ghost()
-                            .disabled(busy)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_form(Some(edit.clone()), window, cx)
-                            })),
-                    )
-                    .child(
-                        crate::design::compact_button(btn("remove"))
-                            .map(|b| {
-                                if confirming {
-                                    b.label("Confirm delete").danger()
-                                } else {
-                                    b.icon(IconName::Delete).ghost().tooltip("Delete skill")
-                                }
-                            })
-                            .xsmall()
-                            .disabled(busy)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.confirm_delete.as_deref() == Some(delete.as_str()) {
-                                    this.confirm_delete = None;
-                                    let result = skills::change(cx, || skills::delete(&delete));
-                                    this.report(result, cx);
-                                } else {
-                                    this.confirm_delete = Some(delete.clone());
-                                    cx.notify();
-                                }
-                            })),
+                            .child("When to use it: agents read this line and decide whether to read the rest."),
                     ),
             )
-            .into_any_element()
-    }
-
-    fn render_form(&self, form: &SkillForm, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let label = |text: &'static str| {
-            div()
-                .w(crate::design::layout_px(88.))
-                .flex_shrink_0()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(text)
-        };
-        v_flex()
-            .gap_2()
-            .p_3()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(theme.ring)
-            .child(
-                div()
-                    .font_semibold()
-                    .text_sm()
-                    .child(if form.editing.is_some() {
-                        "Edit skill"
-                    } else {
-                        "Add skill"
-                    }),
-            )
-            .child(
-                h_flex()
-                    .gap_1()
-                    .child(label("Name"))
-                    .child(Input::new(&form.name).small().h(px(crate::design::CONTROL))),
-            )
-            .child(
-                h_flex().gap_1().child(label("Description")).child(
-                    Input::new(&form.description)
-                        .small()
-                        .h(px(crate::design::CONTROL)),
-                ),
-            )
-            .child(
-                h_flex()
-                    .gap_1()
-                    .items_start()
-                    .child(label("Instructions").pt_1())
-                    .child(div().flex_1().min_w_0().child(form.body.clone())),
-            )
+            .child(div().min_h(px(240.)).child(form.body.clone()))
+            .children(files)
             .when_some(form.error.clone(), |d, err| {
                 d.child(div().text_xs().text_color(theme.danger).child(err))
             })
@@ -456,25 +641,37 @@ impl SkillSettings {
                 h_flex()
                     .gap_2()
                     .justify_end()
+                    .when(dirty, |d| {
+                        d.child(
+                            div()
+                                .flex_1()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child("Unsaved changes"),
+                        )
+                    })
                     .child(
-                        crate::design::button("skill-cancel")
-                            .label("Cancel")
+                        crate::design::button("skill-revert")
+                            .label(if editing.is_some() { "Revert" } else { "Cancel" })
                             .small()
-                            .ghost()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.form = None;
-                                cx.notify();
+                            .secondary()
+                            .disabled(editing.is_some() && !dirty)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if editing.is_some() {
+                                    this.open_form(editing.clone(), window, cx)
+                                } else {
+                                    this.form = None;
+                                    cx.notify();
+                                }
                             })),
                     )
                     .child(
                         crate::design::button("skill-save")
-                            .label(if form.editing.is_some() {
-                                "Save"
-                            } else {
-                                "Add skill"
-                            })
+                            .label(if form.editing.is_some() { "Save" } else { "Add skill" })
                             .small()
                             .primary()
+                            .disabled(!dirty)
+                            .tooltip(if cfg!(target_os = "macos") { "⌘S" } else { "Ctrl+S" })
                             .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                     ),
             )
@@ -483,57 +680,49 @@ impl SkillSettings {
 }
 
 impl Render for SkillSettings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let skills = self.hub.read(cx).skills().to_vec();
-        let form = self.form.take();
-        let mut list = v_flex()
-            .gap_2()
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(format!(
-                        "Enabled skills are listed in each new session's context, and agents read \
-                 a skill's files when it fits the task. Agent presets pick which skills they \
-                 use; a skill an agent creates is on for it until you turn it off. \
-                 Skills are stored in {}, with any supporting files next to SKILL.md.",
-                        skills::dir().display()
-                    )),
-            )
-            .child(self.render_sync(&theme, cx))
+        let first = self.hub.read(cx).skills().first().map(|s| s.name.clone());
+        // The editor shows a skill whenever there is one to show.
+        if self.form.is_none() && !self.sync_open && first.is_some() {
+            cx.defer_in(window, move |this, window, cx| {
+                if this.form.is_none() && !this.sync_open {
+                    this.open_form(first.clone(), window, cx);
+                }
+            });
+        }
+        let pane = if self.sync_open {
+            div()
+                .flex_1()
+                .min_w_0()
+                .pl_4()
+                .border_l_1()
+                .border_color(theme.border)
+                .child(self.render_sync(&theme, cx))
+                .into_any_element()
+        } else if let Some(form) = &self.form {
+            self.render_editor(form, &theme, cx)
+        } else {
+            div()
+                .flex_1()
+                .pl_4()
+                .border_l_1()
+                .border_color(theme.border)
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child("No skills yet. Start one with +, or let an agent write one for you.")
+                .into_any_element()
+        };
+        let list = self.render_list(&theme, cx);
+        v_flex()
+            .gap_3()
+            .child(div().text_sm().text_color(theme.muted_foreground).child(
+                "Instructions agents read when a task fits. Turn a skill off to keep it \
+                         out of new sessions.",
+            ))
             .when_some(self.error.clone(), |d, err| {
                 d.child(div().text_xs().text_color(theme.danger).child(err))
-            });
-        for s in &skills {
-            list = list.child(match &form {
-                Some(form) if form.editing.as_deref() == Some(s.name.as_str()) => {
-                    self.render_form(form, &theme, cx)
-                }
-                _ => self.render_skill(s, form.is_some(), &theme, cx),
-            });
-        }
-        match &form {
-            Some(form) if form.editing.is_none() => {
-                list = list.child(self.render_form(form, &theme, cx))
-            }
-            Some(_) => {}
-            None => {
-                list = list.child(
-                    h_flex().child(
-                        crate::design::button("skill-add")
-                            .icon(IconName::Plus)
-                            .label("Add skill")
-                            .small()
-                            .secondary()
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_form(None, window, cx)),
-                            ),
-                    ),
-                )
-            }
-        }
-        self.form = form;
-        list
+            })
+            .child(h_flex().items_start().gap_4().child(list).child(pane))
     }
 }

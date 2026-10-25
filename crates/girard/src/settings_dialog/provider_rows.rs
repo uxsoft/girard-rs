@@ -1,70 +1,120 @@
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+
 use super::*;
+
+/// A short pill naming a harness that can use a provider.
+fn harness_chip(id: &str, label: &'static str, gateway: bool, theme: &Theme) -> AnyElement {
+    div()
+        .id(SharedString::from(format!("harness-{id}-{label}")))
+        .px_1p5()
+        .py_0p5()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.border)
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .whitespace_nowrap()
+        .child(label)
+        .when(gateway, |chip| {
+            chip.tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new("Through Girard's gateway")
+                    .build(window, cx)
+            })
+        })
+        .into_any_element()
+}
 
 impl SettingsDialog {
     pub(super) fn render_providers(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let providers: Vec<_> = self.hub.read(cx).providers().to_vec();
-        let mut list =
-            v_flex()
-                .gap_2()
-                .child(div().text_sm().text_color(theme.muted_foreground).child(
-                    "Sign in to your subscriptions, or add an AWS Bedrock connection or any \
-                     OpenAI-compatible endpoint. Pick the harness and model per session in the \
-                     composer.",
-                ));
-        list = list.children(keychain_warning(theme));
-        for p in &providers {
-            let editing_endpoint = self
-                .form
-                .as_ref()
-                .is_some_and(|f| f.id.as_deref() == Some(p.id()));
-            let editing_bedrock = self
-                .bedrock
-                .as_ref()
-                .is_some_and(|f| f.id.as_deref() == Some(p.id()));
-            list = list.child(if editing_endpoint {
-                self.render_form(theme, cx)
-            } else if editing_bedrock {
-                self.render_bedrock_form(theme, cx)
-            } else {
-                self.render_provider(&**p, theme, cx)
+        let editing = self.form.is_some() || self.bedrock.is_some();
+        let this = cx.entity().downgrade();
+        let add = crate::design::button("add-provider")
+            .icon(IconName::Plus)
+            .label("Add provider")
+            .small()
+            .secondary()
+            .disabled(editing)
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, _, _| {
+                let (endpoint, bedrock) = (this.clone(), this.clone());
+                menu.item(
+                    PopupMenuItem::new("OpenAI-compatible endpoint")
+                        .icon(IconName::Globe)
+                        .on_click(move |_, window, cx| {
+                            endpoint
+                                .update(cx, |this, cx| this.open_form(None, window, cx))
+                                .ok();
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("AWS Bedrock")
+                        .icon(Icon::new(gpui_kit::assets::IconName::Cloud))
+                        .on_click(move |_, window, cx| {
+                            bedrock
+                                .update(cx, |this, cx| this.open_bedrock_form(None, window, cx))
+                                .ok();
+                        }),
+                )
             });
-        }
-        if self.form.as_ref().is_some_and(|f| f.id.is_none()) {
-            list = list.child(self.render_form(theme, cx));
-        } else if self.bedrock.as_ref().is_some_and(|f| f.id.is_none()) {
-            list = list.child(self.render_bedrock_form(theme, cx));
-        } else if self.form.is_none() && self.bedrock.is_none() {
-            list = list.child(
+        let rows: Vec<AnyElement> = providers
+            .iter()
+            .enumerate()
+            .map(|(ix, p)| self.render_provider(&**p, ix > 0, theme, cx))
+            .collect();
+        v_flex()
+            .gap_3()
+            .child(
+                h_flex()
+                    .gap_4()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child("Sign in to subscriptions, or connect your own endpoints."),
+                    )
+                    .child(div().flex_shrink_0().child(add)),
+            )
+            // A form opens at the top, where the button that opened it is.
+            .when(self.form.is_some(), |d| d.child(self.render_form(theme, cx)))
+            .when(self.bedrock.is_some(), |d| {
+                d.child(self.render_bedrock_form(theme, cx))
+            })
+            .child(
+                v_flex()
+                    .rounded(theme.radius_lg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .children(rows),
+            )
+            .children((!secrets::is_persistent()).then(|| {
                 h_flex()
                     .gap_2()
+                    .items_start()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
                     .child(
-                        crate::design::button("add-endpoint")
-                            .icon(IconName::Plus)
-                            .label("Add OpenAI-compatible endpoint")
-                            .small()
-                            .secondary()
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_form(None, window, cx)),
-                            ),
+                        Icon::new(IconName::TriangleAlert)
+                            .size(px(14.))
+                            .text_color(theme.warning),
                     )
-                    .child(
-                        crate::design::button("add-bedrock")
-                            .icon(IconName::Plus)
-                            .label("Add AWS Bedrock")
-                            .small()
-                            .secondary()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_bedrock_form(None, window, cx)
-                            })),
-                    ),
-            );
-        }
-        list.into_any_element()
+                    .child(div().flex_1().min_w_0().child(
+                        "No system keyring, so API keys are kept only until you restart. \
+                         Install GNOME Keyring or KWallet, or use systemd 256 or later, to keep them.",
+                    ))
+            }))
+            .into_any_element()
     }
 
+    /// A provider's row: what it is, its state, which harnesses use it, the
+    /// one thing to do next, and the rest in its `⋯` menu.
     pub(super) fn render_provider(
         &self,
         p: &dyn Provider,
+        divided: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -75,6 +125,7 @@ impl SettingsDialog {
         let signs_in = provider_hub::signs_in(kind);
         let removable = p.removable();
         let expanded = self.expanded.contains(&id);
+        let editing = self.form.is_some() || self.bedrock.is_some();
 
         let icon = match kind {
             ProviderKind::Copilot => Icon::new(IconName::Github),
@@ -83,32 +134,33 @@ impl SettingsDialog {
             ProviderKind::Bedrock => Icon::new(gpui_kit::assets::IconName::Cloud),
             ProviderKind::ClaudeSubscription | ProviderKind::ChatGpt => Icon::new(IconName::Bot),
         };
-        let (dot, line): (Hsla, AnyElement) = match &status {
+        let dot = |color: Hsla| {
+            div()
+                .size(px(6.))
+                .rounded_full()
+                .bg(color)
+                .into_any_element()
+        };
+        let (mark, line, error): (AnyElement, String, Option<String>) = match &status {
             ProviderStatus::Checking => (
-                theme.muted_foreground,
-                h_flex()
-                    .gap_1()
-                    .child(Spinner::new().xsmall())
-                    .child("Checking…")
-                    .into_any_element(),
+                Spinner::new().xsmall().into_any_element(),
+                "Checking…".into(),
+                None,
             ),
             ProviderStatus::SignedOut => (
-                theme.muted_foreground,
-                div()
-                    .child(if signs_in {
-                        "Not signed in"
-                    } else {
-                        "Not connected"
-                    })
-                    .into_any_element(),
+                dot(theme.muted_foreground),
+                if signs_in {
+                    "Not signed in"
+                } else {
+                    "Not connected"
+                }
+                .into(),
+                None,
             ),
             ProviderStatus::SigningIn(_) => (
-                theme.warning,
-                h_flex()
-                    .gap_1()
-                    .child(Spinner::new().xsmall())
-                    .child("Signing in…")
-                    .into_any_element(),
+                Spinner::new().xsmall().into_any_element(),
+                "Signing in…".into(),
+                None,
             ),
             ProviderStatus::Connected(conn) => {
                 let mut parts = vec![conn.account.clone()];
@@ -117,152 +169,164 @@ impl SettingsDialog {
                     1 => "1 model".into(),
                     n => format!("{n} models"),
                 });
-                (
-                    theme.success,
-                    div().child(parts.join(" · ")).into_any_element(),
-                )
+                (dot(theme.success), parts.join(" · "), None)
             }
-            ProviderStatus::Error(err) => (
-                theme.danger,
-                div()
-                    .text_color(theme.danger)
-                    .child(err.clone())
-                    .into_any_element(),
-            ),
+            ProviderStatus::Error(err) => {
+                (dot(theme.danger), "Can't connect".into(), Some(err.clone()))
+            }
         };
 
-        // Which harnesses can use it, and how.
-        let harness_names: Vec<String> = HarnessKind::ALL
+        // Which harnesses can use it; the tooltip says when through the gateway.
+        let harnesses: Vec<AnyElement> = HarnessKind::ALL
             .into_iter()
             .filter_map(|h| {
                 let route = agent_core::route(h, kind)?;
-                Some(match route {
-                    Route::Gateway(_) => format!("{} (via gateway)", h.label()),
-                    Route::Native | Route::Direct(_) => h.label().to_string(),
-                })
+                Some(harness_chip(
+                    &id,
+                    h.label(),
+                    matches!(route, Route::Gateway(_)),
+                    theme,
+                ))
             })
             .collect();
 
-        let mut actions = h_flex().gap_1().flex_shrink_0();
         let btn = |suffix: &str| SharedString::from(format!("{suffix}-{id}"));
-        match &status {
-            ProviderStatus::Checking => {}
+        // The one thing to do next, in gray: orange stays for live status.
+        let action = match &status {
+            ProviderStatus::Checking | ProviderStatus::Connected(_) => None,
             ProviderStatus::SigningIn(_) => {
                 let id = id.clone();
-                actions = actions.child(
+                Some(
                     crate::design::compact_button(btn("cancel"))
                         .label("Cancel")
                         .xsmall()
-                        .ghost()
+                        .secondary()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.hub.update(cx, |h, cx| h.cancel_sign_in(&id, cx))
                         })),
-                );
-            }
-            ProviderStatus::Connected(_) => {
-                let refresh_id = id.clone();
-                actions = actions.child(
-                    crate::design::compact_button(btn("refresh"))
-                        .icon(IconName::RefreshCw)
-                        .xsmall()
-                        .ghost()
-                        .tooltip("Reload models")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.hub.update(cx, |h, cx| h.refresh(&refresh_id, cx))
-                        })),
-                );
-                if signs_in {
-                    let id = id.clone();
-                    // The AWS CLI can only sign out of every SSO profile at
-                    // once, so say so rather than surprise the user.
-                    let (label, tooltip) = if kind == ProviderKind::Bedrock {
-                        (
-                            "Sign out of AWS SSO",
-                            Some(
-                                "Runs `aws sso logout`, which signs out of AWS SSO for every \
-                                 profile on this machine",
-                            ),
-                        )
-                    } else {
-                        ("Sign out", None)
-                    };
-                    let mut button = crate::design::compact_button(btn("sign-out"))
-                        .label(label)
-                        .xsmall()
-                        .secondary();
-                    if let Some(tooltip) = tooltip {
-                        button = button.tooltip(tooltip);
-                    }
-                    actions = actions.child(button.on_click(cx.listener(move |this, _, _, cx| {
-                        this.hub.update(cx, |h, cx| h.sign_out(&id, cx))
-                    })));
-                }
+                )
             }
             ProviderStatus::SignedOut | ProviderStatus::Error(_) => {
-                if signs_in {
-                    let id = id.clone();
-                    actions = actions.child(
-                        crate::design::compact_button(btn("sign-in"))
-                            .label("Sign in")
-                            .xsmall()
-                            .primary()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.hub.update(cx, |h, cx| h.sign_in(&id, cx))
-                            })),
-                    );
-                } else {
-                    let id = id.clone();
-                    actions = actions.child(
-                        crate::design::compact_button(btn("retry"))
-                            .label("Retry")
-                            .xsmall()
-                            .secondary()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.hub.update(cx, |h, cx| h.refresh(&id, cx))
-                            })),
-                    );
-                }
-            }
-        }
-        if removable && !matches!(status, ProviderStatus::SigningIn(_)) {
-            let edit_id = id.clone();
-            let remove_id = id.clone();
-            let is_bedrock = kind == ProviderKind::Bedrock;
-            actions = actions
-                .child(
-                    crate::design::compact_button(btn("edit"))
-                        .label("Edit")
+                let id = id.clone();
+                Some(if signs_in {
+                    crate::design::compact_button(btn("sign-in"))
+                        .label("Sign in")
                         .xsmall()
-                        .ghost()
-                        .disabled(self.form.is_some() || self.bedrock.is_some())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if is_bedrock {
-                                this.open_bedrock_form(Some(edit_id.clone()), window, cx)
-                            } else {
-                                this.open_form(Some(edit_id.clone()), window, cx)
-                            }
-                        })),
-                )
-                .child(
-                    crate::design::compact_button(btn("remove"))
-                        .icon(IconName::Delete)
-                        .xsmall()
-                        .ghost()
-                        .tooltip(if is_bedrock {
-                            "Remove connection"
-                        } else {
-                            "Remove endpoint"
-                        })
+                        .secondary()
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let result = this
-                                .hub
-                                .update(cx, |h, cx| h.remove_provider(&remove_id, cx));
-                            if let Err(err) = result {
-                                tracing::warn!("remove provider: {err:#}");
-                            }
-                        })),
-                );
-        }
+                            this.hub.update(cx, |h, cx| h.sign_in(&id, cx))
+                        }))
+                } else {
+                    crate::design::compact_button(btn("retry"))
+                        .label("Retry")
+                        .xsmall()
+                        .secondary()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.hub.update(cx, |h, cx| h.refresh(&id, cx))
+                        }))
+                })
+            }
+        };
+
+        let connected = matches!(status, ProviderStatus::Connected(_));
+        let has_models = matches!(&status, ProviderStatus::Connected(c) if !c.models.is_empty());
+        let signing_in = matches!(status, ProviderStatus::SigningIn(_));
+        let has_menu = connected || (removable && !signing_in);
+        let menu = has_menu.then(|| {
+            let this = cx.entity().downgrade();
+            let id = id.clone();
+            let is_bedrock = kind == ProviderKind::Bedrock;
+            crate::design::compact_button(btn("menu"))
+                .icon(IconName::Ellipsis)
+                .xsmall()
+                .ghost()
+                .dropdown_menu(move |mut menu, _, _| {
+                    let act = |f: fn(
+                        &mut SettingsDialog,
+                        &str,
+                        &mut Window,
+                        &mut Context<SettingsDialog>,
+                    )| {
+                        let (this, id) = (this.clone(), id.clone());
+                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                            this.update(cx, |this, cx| f(this, &id, window, cx)).ok();
+                        }
+                    };
+                    if has_models {
+                        menu = menu.item(
+                            PopupMenuItem::new(if expanded {
+                                "Hide models"
+                            } else {
+                                "Show models"
+                            })
+                            .on_click(act(|this, id, _, cx| {
+                                if !this.expanded.remove(id) {
+                                    this.expanded.insert(id.to_string());
+                                }
+                                cx.notify();
+                            })),
+                        );
+                    }
+                    if connected {
+                        menu = menu.item(
+                            PopupMenuItem::new("Reload models")
+                                .icon(IconName::RefreshCw)
+                                .on_click(act(|this, id, _, cx| {
+                                    this.hub.update(cx, |h, cx| h.refresh(id, cx))
+                                })),
+                        );
+                        if signs_in {
+                            // The AWS CLI can only sign out of every SSO
+                            // profile at once, so the item says so.
+                            menu = menu.item(
+                                PopupMenuItem::new(if is_bedrock {
+                                    "Sign out of AWS SSO (every profile)"
+                                } else {
+                                    "Sign out"
+                                })
+                                .on_click(act(
+                                    |this, id, _, cx| {
+                                        this.hub.update(cx, |h, cx| h.sign_out(id, cx))
+                                    },
+                                )),
+                            );
+                        }
+                    }
+                    if removable && !signing_in {
+                        menu = menu
+                            .separator()
+                            .item(PopupMenuItem::new("Edit…").disabled(editing).on_click(
+                                if is_bedrock {
+                                    act(|this, id, window, cx| {
+                                        this.open_bedrock_form(Some(id.to_string()), window, cx)
+                                    })
+                                } else {
+                                    act(|this, id, window, cx| {
+                                        this.open_form(Some(id.to_string()), window, cx)
+                                    })
+                                },
+                            ))
+                            .item(
+                                PopupMenuItem::new(if is_bedrock {
+                                    "Remove connection"
+                                } else {
+                                    "Remove endpoint"
+                                })
+                                .icon(Icon::new(gpui_kit::assets::IconName::Trash))
+                                .on_click(act(
+                                    |this, id, _, cx| {
+                                        let result =
+                                            this.hub.update(cx, |h, cx| h.remove_provider(id, cx));
+                                        if let Err(err) = result {
+                                            tracing::warn!("remove provider: {err:#}");
+                                        }
+                                    },
+                                )),
+                            );
+                    }
+                    menu
+                })
+        });
 
         let prompt = match &status {
             ProviderStatus::SigningIn(prompt) => {
@@ -271,58 +335,40 @@ impl SettingsDialog {
             _ => None,
         };
         let models = match (&status, expanded) {
-            (ProviderStatus::Connected(conn), true) => Some(
-                h_flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .children(conn.models.iter().map(|m| {
-                        div()
-                            .text_xs()
-                            .px_1p5()
-                            .py_0p5()
-                            .rounded(theme.radius)
-                            .border_1()
-                            .border_color(theme.border)
-                            .text_color(theme.muted_foreground)
-                            .child(m.display_name().to_string())
-                    }))
-                    .into_any_element(),
-            ),
+            (ProviderStatus::Connected(conn), true) => Some(h_flex().flex_wrap().gap_1().children(
+                conn.models.iter().map(|m| {
+                    div()
+                        .text_xs()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded(theme.radius)
+                        .bg(theme.muted)
+                        .text_color(theme.muted_foreground)
+                        .child(m.display_name().to_string())
+                }),
+            )),
             _ => None,
         };
-        let model_toggle = matches!(&status, ProviderStatus::Connected(c) if !c.models.is_empty())
-            .then(|| {
-                let id = id.clone();
-                crate::design::compact_button(btn("models"))
-                    .label(if expanded {
-                        "Hide models"
-                    } else {
-                        "Show models"
-                    })
-                    .xsmall()
-                    .link()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.expanded.remove(&id) {
-                            this.expanded.insert(id.clone());
-                        }
-                        cx.notify();
-                    }))
-            });
 
         v_flex()
+            .px_3()
+            .py_2p5()
             .gap_2()
-            .p_3()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(theme.border)
+            .when(divided, |d| d.border_t_1().border_color(theme.border))
             .child(
                 h_flex()
                     .gap_3()
                     .items_start()
                     .child(
                         div()
-                            .pt_0p5()
-                            .child(icon.small().text_color(theme.muted_foreground)),
+                            .size(px(28.))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme.radius)
+                            .bg(theme.muted)
+                            .child(icon.size(px(16.)).text_color(theme.muted_foreground)),
                     )
                     .child(
                         v_flex()
@@ -332,8 +378,7 @@ impl SettingsDialog {
                             .child(
                                 h_flex()
                                     .gap_2()
-                                    .child(div().size_2().rounded_full().bg(dot))
-                                    .child(div().font_semibold().text_sm().child(p.name()))
+                                    .child(div().text_sm().font_semibold().child(p.name()))
                                     .when(removable, |d| {
                                         d.child(
                                             div()
@@ -344,24 +389,29 @@ impl SettingsDialog {
                                     }),
                             )
                             .child(
-                                div()
+                                h_flex()
+                                    .gap_1p5()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
+                                    .child(mark)
                                     .child(line),
                             )
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!("Works with {}", harness_names.join(", ")))
-                                    .children(model_toggle),
+                            .children(
+                                error
+                                    .map(|err| div().text_xs().text_color(theme.danger).child(err)),
                             ),
                     )
-                    .child(actions),
+                    .child(h_flex().gap_1().pt_0p5().flex_wrap().children(harnesses))
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .children(action)
+                            .children(menu),
+                    ),
             )
             .children(prompt)
-            .children(models)
+            .children(models.map(|m| div().pl(px(40.)).child(m)))
             .into_any_element()
     }
 
@@ -453,7 +503,7 @@ impl SettingsDialog {
         };
         let _ = cx;
         div()
-            .ml_7()
+            .ml(px(40.))
             .p_2()
             .rounded(theme.radius)
             .bg(theme.muted.opacity(0.5))
