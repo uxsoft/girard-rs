@@ -14,7 +14,6 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     spinner::Spinner,
-    tab::{Tab, TabBar},
     v_flex,
 };
 use gpui_kit::component::{Disableable as _, StyledExt as _};
@@ -29,18 +28,8 @@ use crate::{
     provider_hub::{self, ProviderHub, ProviderStatus},
 };
 
-const TABS: [&str; 10] = [
-    "Providers",
-    "Harnesses",
-    "MCP servers",
-    "Marketplace",
-    "Skills",
-    "Girard tools",
-    "Agents",
-    "Sandboxes",
-    "General",
-    "Shortcuts",
-];
+/// The dialog's width; a smaller window narrows it.
+pub const WIDTH: f32 = 960.;
 
 /// Adding or editing an OpenAI-compatible endpoint.
 struct EndpointForm {
@@ -74,7 +63,10 @@ pub struct SettingsDialog {
     skills: Entity<crate::skill_settings::SkillSettings>,
     agents: Entity<crate::agent_settings::AgentSettings>,
     sandboxes: Entity<crate::sandbox_settings::SandboxSettings>,
+    /// The section shown, by index in `nav::SECTIONS`.
     tab: usize,
+    nav_search: Entity<InputState>,
+    mcp_hub: Entity<McpHub>,
     form: Option<EndpointForm>,
     bedrock: Option<BedrockForm>,
     /// Providers whose model list is shown.
@@ -88,6 +80,18 @@ pub struct SettingsDialog {
 }
 
 impl SettingsDialog {
+    #[cfg(test)]
+    pub(crate) fn section(&self) -> usize {
+        self.tab
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preview_nav_search(&mut self, query: &str, window: &mut Window, cx: &mut App) {
+        let query = query.to_owned();
+        self.nav_search
+            .update(cx, |input, cx| input.set_value(query, window, cx));
+    }
+
     #[cfg(test)]
     pub(crate) fn preview_general(&mut self) {
         self.tab = 8;
@@ -157,8 +161,16 @@ impl SettingsDialog {
         let tab = std::env::var("GIRARD_DEV_SETTINGS")
             .ok()
             .and_then(|t| t.parse().ok())
-            .filter(|t| *t < TABS.len())
+            .or_else(|| cx.try_global::<nav::LastSection>().map(|last| last.0))
+            .filter(|t| *t < nav::SECTIONS.len())
             .unwrap_or(0);
+        let nav_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
+        // Enter opens the first section the search finds.
+        let nav_change = cx.subscribe(&nav_search, |this, _, event: &InputEvent, cx| match event {
+            InputEvent::Change => cx.notify(),
+            InputEvent::PressEnter { .. } => this.open_first_match(cx),
+            _ => {}
+        });
         let agents =
             cx.new(|cx| crate::agent_settings::AgentSettings::new(hub.clone(), mcp.clone(), cx));
         let marketplace = cx.new(|cx| {
@@ -166,15 +178,14 @@ impl SettingsDialog {
         });
         // A server just added shows under MCP servers, where it is checked
         // and signed in to.
-        let added = cx.subscribe(&marketplace, |this, _, _, cx| {
-            this.tab = 2;
-            cx.notify();
-        });
+        let added = cx.subscribe(&marketplace, |this, _, _, cx| this.select(2, cx));
         Self {
             hub,
             agents,
             sandboxes: cx.new(crate::sandbox_settings::SandboxSettings::new),
             marketplace,
+            mcp_hub: mcp.clone(),
+            nav_search,
             mcp: cx.new(|cx| McpSettings::new(mcp, cx)),
             skills: cx.new(|cx| crate::skill_settings::SkillSettings::new(window, cx)),
             tab,
@@ -185,7 +196,7 @@ impl SettingsDialog {
             tools_open: HashSet::new(),
             terminal: terminal_rows::TerminalFontForm::new(window, cx),
             search: search_rows::SearchKeyForm::new(window, cx),
-            _subscriptions: vec![observe, search, added],
+            _subscriptions: vec![observe, search, added, nav_change],
         }
     }
 
@@ -326,26 +337,29 @@ impl Render for SettingsDialog {
             8 => self.render_general(&theme, cx),
             _ => self.render_shortcuts(&theme, cx),
         };
-        // Fills a dialog resized taller or shorter; otherwise as tall as its
-        // content's starting height.
+        // The sidebar spans the column beside the content without adding to
+        // its height, so the content alone sets how tall the dialog starts.
         v_flex()
             .size_full()
+            .relative()
+            .pl(px(nav::NAV_WIDTH) + px(20.))
             .gap_3()
-            .child(
-                TabBar::new("settings-tabs")
-                    .underline()
-                    .selected_index(self.tab)
-                    .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                        this.tab = *ix;
-                        cx.notify();
-                    }))
-                    .children(TABS.iter().map(|t| Tab::new().label(*t))),
-            )
+            // Cmd+F (Ctrl+F elsewhere) searches the sections.
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "f" && event.keystroke.modifiers.secondary() {
+                    cx.stop_propagation();
+                    this.nav_search.update(cx, |i, cx| i.focus(window, cx));
+                }
+            }))
+            .child(self.render_nav(&theme, cx))
+            .child(self.render_page_header(&theme, cx))
+            // Fills a dialog resized taller or shorter; otherwise as tall as
+            // its content's starting height.
             .child(
                 div()
                     .id("settings-content")
-                    .h((window.viewport_size().height - px(220.))
-                        .min(crate::design::layout_px(480.))
+                    .h((window.viewport_size().height - px(280.))
+                        .min(crate::design::layout_px(540.))
                         .max(px(120.)))
                     .flex_grow(1.)
                     .flex_shrink(1.)
@@ -354,12 +368,14 @@ impl Render for SettingsDialog {
                     .pr_1()
                     .child(content),
             )
+            .into_any_element()
     }
 }
 
 mod bedrock_rows;
 mod endpoints;
 mod harness_rows;
+mod nav;
 mod provider_rows;
 mod search_rows;
 mod terminal_rows;

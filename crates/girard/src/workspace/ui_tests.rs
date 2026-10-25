@@ -332,7 +332,9 @@ fn workspace_ui_preview() {
                     });
                     settings.update(cx, |s, _| s.preview_general());
                     window.open_dialog(cx, move |d, _, _| {
-                        d.title("Settings").w(px(680.)).child(settings.clone())
+                        d.title("Settings")
+                            .w(design::layout_px(crate::settings_dialog::WIDTH))
+                            .child(settings.clone())
                     });
                 });
                 window.render_frame(cx);
@@ -366,7 +368,9 @@ fn workspace_ui_preview() {
                     });
                     let dialog = settings.clone();
                     window.open_dialog(cx, move |d, _, _| {
-                        d.title("Settings").w(px(680.)).child(dialog.clone())
+                        d.title("Settings")
+                            .w(design::layout_px(crate::settings_dialog::WIDTH))
+                            .child(dialog.clone())
                     });
                     settings
                 })
@@ -431,7 +435,9 @@ fn girard_tools_ui_preview() {
                 dialog.update(cx, |s, _| s.preview_girard_tools(&[0]));
                 let shown = dialog.clone();
                 window.open_dialog(cx, move |d, _, _| {
-                    d.title("Settings").w(px(680.)).child(shown.clone())
+                    d.title("Settings")
+                        .w(design::layout_px(crate::settings_dialog::WIDTH))
+                        .child(shown.clone())
                 });
                 dialog
             })
@@ -487,7 +493,26 @@ fn girard_tools_ui_preview() {
             .position(|g| g.id == crate::local_server::SEARCH_GROUP)
             .unwrap();
         cx.update_window(handle.into(), |_, window, cx| {
-            settings.update(cx, |s, _| s.preview_girard_tools(&[search]));
+            settings.update(cx, |s, cx| {
+                s.preview_girard_tools(&[search]);
+                cx.notify();
+            });
+            window.render_frame(cx);
+        })
+        .unwrap();
+        // The group opens with an animation; scroll its options into view.
+        for _ in 0..4 {
+            cx.advance_clock(Duration::from_millis(250));
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        }
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.scroll(
+                ("tool-group", search),
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-400.))),
+                cx,
+            );
             window.render_frame(cx);
             window.click("serper", cx);
             assert_eq!(
@@ -517,6 +542,25 @@ fn girard_tools_ui_preview() {
             );
         })
         .unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            settings.update(cx, |s, cx| {
+                s.preview_girard_tools(&[0, search]);
+                cx.notify();
+            });
+            window.scroll(
+                ("tool-group", search),
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(2000.))),
+                cx,
+            );
+            window.render_frame(cx);
+        })
+        .unwrap();
+        for _ in 0..4 {
+            cx.advance_clock(Duration::from_millis(250));
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        }
         cx.update_window(handle.into(), |_, window, cx| {
             window.click(("tool-group", 0usize), cx);
             window.render_frame(cx);
@@ -592,7 +636,9 @@ fn agents_ui_preview() {
             });
             dialog.update(cx, |s, _| s.preview_agents());
             window.open_dialog(cx, move |d, _, _| {
-                d.title("Settings").w(px(720.)).child(dialog.clone())
+                d.title("Settings")
+                    .w(design::layout_px(crate::settings_dialog::WIDTH))
+                    .child(dialog.clone())
             });
         })
         .unwrap();
@@ -779,7 +825,9 @@ fn skills_ui_preview() {
             });
             dialog.update(cx, |s, _| s.preview_skills());
             window.open_dialog(cx, move |d, _, _| {
-                d.title("Settings").w(px(720.)).child(dialog.clone())
+                d.title("Settings")
+                    .w(design::layout_px(crate::settings_dialog::WIDTH))
+                    .child(dialog.clone())
             });
         })
         .unwrap();
@@ -3270,7 +3318,9 @@ added 3 packages in 6s\n";
             view.update(cx, |s, _| s.preview_agents());
             dialog = Some(view.clone());
             window.open_dialog(cx, move |d, _, _| {
-                d.title("Settings").w(px(760.)).child(view.clone())
+                d.title("Settings")
+                    .w(design::layout_px(crate::settings_dialog::WIDTH))
+                    .child(view.clone())
             });
         })
         .unwrap();
@@ -3613,7 +3663,9 @@ fn marketplace_ui_preview() {
                 s.preview_marketplace(shown, Some("brave-search"), window, cx)
             });
             window.open_dialog(cx, move |d, _, _| {
-                d.title("Settings").w(px(760.)).child(dialog.clone())
+                d.title("Settings")
+                    .w(design::layout_px(crate::settings_dialog::WIDTH))
+                    .child(dialog.clone())
             });
         })
         .unwrap();
@@ -3627,5 +3679,99 @@ fn marketplace_ui_preview() {
             .unwrap()
             .save(output.join(format!("marketplace-{appearance}.png")))
             .unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/settings-ui-test"]
+fn settings_ui_preview() {
+    use crate::{movable_dialog::MovableDialogExt as _, settings_dialog};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = crate::store::TestDataDir::new(temp.path().join("data"));
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/settings-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    for (width, height) in [(1240., 820.), (760., 480.)] {
+        for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+            let mut cx = HeadlessAppContext::with_platform(
+                Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+                Arc::new(Assets),
+                gpui_kit::platform::current_headless_renderer,
+            );
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                design::init(cx);
+                Theme::change(mode, None, cx);
+            });
+            let mut workspace = None;
+            let handle = cx
+                .open_window(size(px(width), px(height)), |window, cx| {
+                    let view = cx.new(|cx| Workspace::new(window, cx));
+                    workspace = Some(view.clone());
+                    cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+                })
+                .unwrap();
+            let workspace = workspace.unwrap();
+            cx.run_until_parked();
+            let settings = cx
+                .update_window(handle.into(), |_, window, cx| {
+                    workspace.update(cx, |w, cx| {
+                        let view = cx.new(|cx| {
+                            settings_dialog::SettingsDialog::new(
+                                w.hub.clone(),
+                                w.mcp.clone(),
+                                window,
+                                cx,
+                            )
+                        });
+                        let dialog = view.clone();
+                        window.open_movable_dialog(cx, "Settings", move |d, _, _| {
+                            d.w(design::layout_px(settings_dialog::WIDTH))
+                                .child(dialog.clone())
+                        });
+                        view
+                    })
+                })
+                .unwrap();
+            let shoot = |cx: &mut HeadlessAppContext, name: &str| {
+                for _ in 0..3 {
+                    cx.run_until_parked();
+                    cx.advance_clock(Duration::from_millis(250));
+                    cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                        .unwrap();
+                }
+                cx.capture_screenshot(handle.into())
+                    .unwrap()
+                    .save(output.join(format!("{name}-{appearance}-{width}.png")))
+                    .unwrap();
+            };
+            shoot(&mut cx, "providers");
+            cx.update_window(handle.into(), |_, window, cx| {
+                // A search narrows the sidebar; Enter opens the first match.
+                settings.update(cx, |s, cx| {
+                    s.preview_nav_search("font", window, cx);
+                    s.open_first_match(cx);
+                });
+                assert_eq!(settings.read(cx).section(), 8);
+                window.render_frame(cx);
+            })
+            .unwrap();
+            shoot(&mut cx, "search");
+            // Settings reopens on the section it last showed.
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.close_dialog(cx);
+                let reopened = workspace.update(cx, |w, cx| {
+                    cx.new(|cx| {
+                        settings_dialog::SettingsDialog::new(
+                            w.hub.clone(),
+                            w.mcp.clone(),
+                            window,
+                            cx,
+                        )
+                    })
+                });
+                assert_eq!(reopened.read(cx).section(), 8);
+            })
+            .unwrap();
+        }
     }
 }

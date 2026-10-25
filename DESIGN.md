@@ -215,6 +215,18 @@ tint, is too faint to tell on from off.
   corner to resize it, down to 320×160px and up to the window less its margin; the left edge
   stays put. Settings stretches its content to the new height. The
   size lasts until the dialog closes. Alerts move but don't resize.
+- **Settings.** A 960px dialog with a 220px sidebar left of the content.
+  - The sidebar has a search box, then the sections in four groups separated by hairlines:
+    Providers and Harnesses; MCP servers, Marketplace, Skills and Girard tools; Agents and
+    Sandboxes; General and Shortcuts. Its footer says "Changes save automatically."
+  - Rows follow the main sidebar's: 32px, a 16px Lucide icon, `sidebar.accent.background` when
+    selected. A trailing badge is a warning dot when no provider is connected, a danger dot
+    when an MCP server needs attention, and otherwise a muted count.
+  - Typing in the search box lists only the sections whose name or contents match. Enter opens
+    the first match, Esc clears the search, and Cmd/Ctrl+F focuses the box.
+  - The content opens with the section's name (`text_lg`, 600) and, where there is one, a status
+    line such as "0 of 3 connected". Only the content scrolls.
+  - Settings reopens on the section it last showed.
 - **Popovers and menus.** `popover.background`, a 1px border, 11px corners and one soft shadow.
 - **Notices.** Tinted with the status color (8% fill, 50% border), with 7px corners.
 

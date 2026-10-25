@@ -661,7 +661,9 @@ impl Workspace {
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.new(|cx| SettingsDialog::new(self.hub.clone(), self.mcp.clone(), window, cx));
         window.open_movable_dialog(cx, "Settings", move |dialog, _, _| {
-            dialog.w(crate::design::layout_px(760.)).child(view.clone())
+            dialog
+                .w(crate::design::layout_px(crate::settings_dialog::WIDTH))
+                .child(view.clone())
         });
     }
 }
