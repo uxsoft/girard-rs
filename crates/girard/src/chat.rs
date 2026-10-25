@@ -436,6 +436,11 @@ pub fn render_item(
             presentation: Some(ChatPresentation::ReviewFindings),
             ..
         } => merge_message(session, ix, text, ChatPresentation::ReviewFindings, cx),
+        ChatItem::User {
+            text,
+            presentation: Some(ChatPresentation::ProjectIdea),
+            ..
+        } => merge_message(session, ix, text, ChatPresentation::ProjectIdea, cx),
         ChatItem::Assistant {
             text,
             presentation: Some(ChatPresentation::MergeReady),

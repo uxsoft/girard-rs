@@ -622,6 +622,144 @@ fn repair_account(repo: &Path, remote: &str) -> Result<bool> {
     Ok(true)
 }
 
+// MARK: New repositories
+
+/// The branch a new project starts on.
+pub const MAIN_BRANCH: &str = "main";
+
+/// An `ApiAuth` for calls as `account`. Must run on the tokio runtime.
+pub async fn account_auth(account: &Account) -> Result<ApiAuth> {
+    let token = token_for(account).await?;
+    Ok(ApiAuth {
+        account: account.clone(),
+        token,
+    })
+}
+
+/// Logins of the organizations in `gh api --paginate --slurp user/orgs`.
+pub fn parse_orgs(json: &[u8]) -> Result<Vec<String>> {
+    #[derive(Deserialize)]
+    struct Org {
+        login: String,
+    }
+    let pages: Vec<Vec<Org>> = serde_json::from_slice(json)?;
+    Ok(pages.into_iter().flatten().map(|o| o.login).collect())
+}
+
+/// Organizations `account` belongs to. Must run on the tokio runtime.
+pub async fn list_orgs(account: &Account) -> Result<Vec<String>> {
+    let auth = account_auth(account).await?;
+    parse_orgs(&api_pages(&auth, "user/orgs").await?)
+}
+
+/// Whether GitHub accepts `name` for a repository, unchanged.
+pub fn valid_repo_name(name: &str) -> bool {
+    (1..=100).contains(&name.len())
+        && name != "."
+        && name != ".."
+        && !name.starts_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// A repository name from the first words of `idea`.
+pub fn suggest_repo_name(idea: &str) -> String {
+    let mut name = String::new();
+    let words = idea
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .take(5);
+    for word in words {
+        let word = word.to_ascii_lowercase();
+        let extra = usize::from(!name.is_empty()) + word.len();
+        if !name.is_empty() && name.len() + extra > 40 {
+            break;
+        }
+        if !name.is_empty() {
+            name.push('-');
+        }
+        name.push_str(&word);
+    }
+    name.truncate(40);
+    name
+}
+
+/// Creates an empty repository for `auth`'s account, or for `org` when
+/// given. Must run on the tokio runtime.
+pub async fn create_repo(
+    auth: &ApiAuth,
+    org: Option<&str>,
+    name: &str,
+    description: &str,
+    private: bool,
+) -> Result<Repo> {
+    let path = match org {
+        Some(org) => format!("orgs/{org}/repos"),
+        None => "user/repos".into(),
+    };
+    let body = api_typed(
+        auth,
+        "POST",
+        &path,
+        &[
+            ("name", name.to_string()),
+            ("description", description.to_string()),
+        ],
+        &[("private", private.to_string())],
+    )
+    .await?;
+    Ok(serde_json::from_slice(&body)?)
+}
+
+/// The README a new project starts with.
+pub fn readme(name: &str, description: &str, idea: &str) -> String {
+    let mut text = format!("# {name}\n\n");
+    if !description.trim().is_empty() {
+        text.push_str(description.trim());
+        text.push_str("\n\n");
+    }
+    text.push_str("## Idea\n\n");
+    text.push_str(idea.trim());
+    text.push('\n');
+    text
+}
+
+/// Makes `dir` an empty repository on [`MAIN_BRANCH`].
+pub fn init_repo(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir).with_context(|| format!("Creating {}", dir.display()))?;
+    git(dir, &["init", "--quiet"])?;
+    // `git init -b` needs git 2.28.
+    git(
+        dir,
+        &["symbolic-ref", "HEAD", &format!("refs/heads/{MAIN_BRANCH}")],
+    )?;
+    Ok(())
+}
+
+/// Commits `readme` as the repository's first commit.
+pub fn initial_commit(dir: &Path, readme: &str) -> Result<()> {
+    std::fs::write(dir.join("README.md"), readme)?;
+    git(dir, &["add", "README.md"])?;
+    git(dir, &["commit", "--quiet", "-m", "Initial commit"])?;
+    Ok(())
+}
+
+/// Adds `url` as `origin`, pushes [`MAIN_BRANCH`] to it and records it as
+/// the remote's default branch, which ticket worktrees start from.
+pub fn push_initial(dir: &Path, url: &str) -> Result<()> {
+    git(dir, &["remote", "add", "origin", url])?;
+    git(dir, &["push", "--quiet", "-u", "origin", MAIN_BRANCH])?;
+    git(dir, &["remote", "set-head", "origin", MAIN_BRANCH])?;
+    Ok(())
+}
+
+/// Pushes a new project to its freshly created `repo` as `account`.
+pub fn publish(dir: &Path, repo: &Repo, account: &Account) -> Result<()> {
+    pin_account(dir, account)?;
+    push_initial(dir, &repo.clone_url)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -866,6 +1004,71 @@ mod tests {
         .unwrap_err();
         assert_eq!(calls.get(), 1);
         assert!(error.to_string().contains("Repository not found"));
+    }
+
+    #[test]
+    fn validates_and_suggests_repo_names() {
+        for ok in ["girard", "my-app_2", "a.b", "A"] {
+            assert!(valid_repo_name(ok), "{ok}");
+        }
+        for bad in ["", ".", "..", "-x", "two words", "ünï", &"a".repeat(101)] {
+            assert!(!valid_repo_name(bad), "{bad}");
+        }
+        assert_eq!(
+            suggest_repo_name("A to-do app, for my family's chores & more"),
+            "a-to-do-app-for"
+        );
+        assert_eq!(suggest_repo_name("  !!  "), "");
+        let long = suggest_repo_name(&"abcdefghijklmnopqrstuvwxyz ".repeat(5));
+        assert_eq!(long, "abcdefghijklmnopqrstuvwxyz");
+        assert_eq!(suggest_repo_name(&"x".repeat(60)).len(), 40);
+        assert!(valid_repo_name(&suggest_repo_name("Recipe planner")));
+    }
+
+    #[test]
+    fn parses_orgs_and_created_repos() {
+        let orgs = parse_orgs(br#"[[{"login":"acme","id":1}],[{"login":"tools"}]]"#).unwrap();
+        assert_eq!(orgs, ["acme", "tools"]);
+        let repo: Repo = serde_json::from_slice(
+            br#"{"full_name":"acme/app","private":true,"clone_url":"https://github.com/acme/app.git","ssh_url":"git@github.com:acme/app.git","default_branch":"main"}"#,
+        )
+        .unwrap();
+        assert_eq!(repo.name_with_owner, "acme/app");
+        assert!(repo.is_private);
+        assert_eq!(repo.url(false), "https://github.com/acme/app.git");
+    }
+
+    #[test]
+    fn readme_holds_the_idea() {
+        assert_eq!(
+            readme("app", " Plans meals ", "Weekly meal planner\n"),
+            "# app\n\nPlans meals\n\n## Idea\n\nWeekly meal planner\n"
+        );
+        assert_eq!(readme("app", "", "x"), "# app\n\n## Idea\n\nx\n");
+    }
+
+    #[test]
+    fn new_repository_is_pushed_with_its_default_branch() {
+        let temp = tempfile::tempdir().unwrap();
+        let remote = temp.path().join("remote.git");
+        std::fs::create_dir(&remote).unwrap();
+        git(&remote, &["init", "--quiet", "--bare"]).unwrap();
+        let dir = temp.path().join("app");
+        init_repo(&dir).unwrap();
+        git(&dir, &["config", "user.name", "Test"]).unwrap();
+        git(&dir, &["config", "user.email", "t@example.com"]).unwrap();
+        initial_commit(&dir, &readme("app", "", "An idea")).unwrap();
+        push_initial(&dir, remote.to_str().unwrap()).unwrap();
+
+        let text = |args: &[&str]| String::from_utf8(git(&dir, args).unwrap()).unwrap();
+        assert_eq!(text(&["rev-list", "--count", "HEAD"]).trim(), "1");
+        assert_eq!(text(&["ls-files"]).trim(), "README.md");
+        let project = crate::store::ProjectRecord::new("app".into(), dir.clone());
+        assert_eq!(crate::kanban::target(&project).unwrap(), MAIN_BRANCH);
+        assert_eq!(
+            String::from_utf8(git(&remote, &["rev-parse", "main"]).unwrap()).unwrap(),
+            text(&["rev-parse", "HEAD"])
+        );
     }
 
     /// `cargo test -p girard -- --ignored github`

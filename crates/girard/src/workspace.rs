@@ -38,6 +38,7 @@ use crate::{
     design, harnesses,
     mcp::McpHub,
     movable_dialog::{MovableDialogExt as _, open_name_dialog},
+    new_project_dialog::{NewProjectDialog, NewProjectEvent},
     provider_hub::{HubEvent, ModelChoice, ProviderHub},
     send_button::SendButton,
     session::{Session, SessionEvent, SpawnContext, Status},

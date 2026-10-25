@@ -226,12 +226,74 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn open_clone_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let parent = self.settings.clone_dir.clone().unwrap_or_else(|| {
+    /// Where new projects go: the folder last cloned or created into.
+    fn projects_dir(&self) -> PathBuf {
+        self.settings.clone_dir.clone().unwrap_or_else(|| {
             dirs::home_dir()
                 .unwrap_or_else(std::env::temp_dir)
                 .join("Repos")
+        })
+    }
+
+    pub(super) fn open_new_project_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let parent = self.projects_dir();
+        let can_start = self.hub.read(cx).connected_count() > 0;
+        let view = cx.new(|cx| NewProjectDialog::new(parent, can_start, window, cx));
+        let sub = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
+            NewProjectEvent::Done(project) => {
+                this.settings.clone_dir = Some(project.parent.clone());
+                this.save_settings();
+                window.close_dialog(cx);
+                this.add_project(project.name.clone(), project.path.clone(), window, cx);
+                this.send_project_idea(project, window, cx);
+            }
         });
+        self._subscriptions.push(sub);
+        window.open_movable_dialog(cx, "New Project from Idea", move |dialog, _, _| {
+            dialog.w(crate::design::layout_px(600.)).child(view.clone())
+        });
+    }
+
+    /// Opens the Orchestrator of the project just created and hands it the idea.
+    fn send_project_idea(
+        &mut self,
+        project: &crate::new_project_dialog::NewProject,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(warning) = &project.warning {
+            window.push_notification(warning.clone(), cx);
+        }
+        let Some(session) = self
+            .projects
+            .iter()
+            .find(|p| p.path == project.path)
+            .and_then(|p| p.orchestrator_session_id.clone())
+            .and_then(|id| self.session_by_id(&id, cx))
+        else {
+            return;
+        };
+        self.activate(session.clone(), window, cx);
+        let spawn = match self.spawn_context(&session, cx) {
+            Ok(spawn) => spawn,
+            Err(error) => {
+                window.push_notification(
+                    format!("Could not send the idea to the Orchestrator: {error}"),
+                    cx,
+                );
+                return;
+            }
+        };
+        let message = crate::session::QueuedMessage {
+            text: crate::kanban::project_idea_message(&project.idea, project.remote.as_deref()),
+            presentation: Some(store::ChatPresentation::ProjectIdea),
+            attachments: Vec::new(),
+        };
+        session.update(cx, |s, cx| s.send(message, &spawn, cx));
+    }
+
+    pub(super) fn open_clone_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let parent = self.projects_dir();
         let view = cx.new(|cx| CloneDialog::new(parent, window, cx));
         let sub = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
             CloneDialogEvent::Done { name, path, parent } => {
