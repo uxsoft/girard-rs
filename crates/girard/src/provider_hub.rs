@@ -174,6 +174,42 @@ impl ProviderHub {
         );
     }
 
+    /// A Claude Max plan part-way through its week, with what its use would
+    /// cost at API prices.
+    #[cfg(test)]
+    pub(crate) fn seed_claude_usage_preview(&mut self) {
+        let id = providers::CLAUDE_ID;
+        self.seed_usage_preview(id);
+        let now = chrono::Utc::now();
+        let mut usage = Usage::new(Some("Max 5x".into()), Some(100.));
+        for (label, used, reset) in [
+            ("Current session", 38., chrono::Duration::minutes(130)),
+            ("Weekly · all models", 64., chrono::Duration::hours(70)),
+            ("Weekly · Opus", 81., chrono::Duration::hours(70)),
+        ] {
+            usage.meters.push(providers::UsageMeter {
+                label: label.into(),
+                used_percent: used,
+                detail: None,
+                resets_at: Some(now + reset),
+            });
+        }
+        usage.api_value = Some(providers::ApiValue {
+            amount_usd: 412.,
+            tokens: 38_400_000,
+            unpriced: vec![],
+            source: "Claude Code on this computer".into(),
+        });
+        self.usage.insert(
+            id.into(),
+            UsageEntry {
+                usage: Some(Arc::new(usage)),
+                fetched: Some(Instant::now()),
+                ..Default::default()
+            },
+        );
+    }
+
     /// Copilot and any endpoints connected, Claude signed out and ChatGPT
     /// failing, as the providers settings show them.
     #[cfg(test)]

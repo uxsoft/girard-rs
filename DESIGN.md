@@ -319,6 +319,10 @@ tint, is too faint to tell on from off.
   beside it, one 10px stacked bar (category colors, the buffer in muted, free space as the
   `border` track), the legend, the harness's lists folded to one `muted` row each, and Compact
   now (outline) and Start fresh (ghost) when the harness has those commands.
+- **Provider usage.** The limits first: each a `text_xs` line (500 name; muted "%, resets …"
+  right) over its bar, accent until 75% then warning and danger at 90%. Under them, what the
+  use is worth at API prices (or the plan's price) and any pay-as-you-go spend as muted lines
+  with icons; their details live in the tooltip.
 - **Popovers and menus.** `popover.background`, a 1px border, 11px corners and one soft shadow.
 - **Notices.** Tinted with the status color (8% fill, 50% border), with 7px corners.
 
