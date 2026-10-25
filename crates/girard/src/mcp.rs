@@ -128,8 +128,9 @@ type Values = BTreeMap<String, String>;
 #[derive(Clone, Debug, PartialEq)]
 pub enum McpCheck {
     Checking,
+    /// It answered; the names of the tools it lists.
     Connected {
-        tools: usize,
+        tools: Vec<String>,
     },
     /// The server turned the request away (HTTP 401 or 403).
     NeedsAuth,
@@ -517,6 +518,20 @@ isn't running.",
         }
     }
 
+    /// Records `checks` as the latest checks of those servers, as if they
+    /// had just run.
+    #[cfg(test)]
+    pub(crate) fn seed_checks_preview(&self, checks: &[(&str, McpCheck)], cx: &mut App) {
+        for (id, check) in checks {
+            if let Ok(server) = self.resolve_one(id) {
+                self.checks.update(cx, |c, cx| {
+                    c.results.insert(id.to_string(), (server, check.clone()));
+                    cx.notify();
+                });
+            }
+        }
+    }
+
     /// Checks server `id` again, unless a check is running.
     pub fn recheck(&self, id: &str, cx: &mut App) {
         let Some(s) = self.server(id) else {
@@ -819,7 +834,9 @@ mod tests {
         cx.update(|cx| {
             assert!(hub.has_unchecked(cx));
             let resolved = hub.resolve(&hub.servers[0]).unwrap();
-            let connected = McpCheck::Connected { tools: 3 };
+            let connected = McpCheck::Connected {
+                tools: vec!["search".into()],
+            };
             hub.checks.update(cx, |c, _| {
                 c.results
                     .insert("docs".into(), (resolved, connected.clone()))

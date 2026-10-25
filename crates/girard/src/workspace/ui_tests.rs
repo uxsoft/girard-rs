@@ -3844,3 +3844,130 @@ fn settings_ui_preview() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/mcp-settings-ui-test"]
+fn mcp_settings_ui_preview() {
+    use crate::mcp::McpCheck;
+    use crate::{movable_dialog::MovableDialogExt as _, settings_dialog};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = crate::store::TestDataDir::new(temp.path().join("data"));
+    std::fs::create_dir_all(crate::store::data_dir()).unwrap();
+    std::fs::write(
+        crate::store::data_dir().join("mcp.json"),
+        r#"{"servers":[
+ {"id":"github","name":"GitHub","kind":"http","url":"https://api.githubcopilot.com/mcp/","oauth":true},
+ {"id":"playwright","name":"Playwright","kind":"stdio","command":"npx","args":["-y","@playwright/mcp@latest"]},
+ {"id":"postgres","name":"Postgres","kind":"stdio","command":"npx","args":["-y","@modelcontextprotocol/server-postgres","postgresql://localhost/app"]},
+ {"id":"context7","name":"Context7","kind":"http","url":"https://mcp.context7.com/mcp"},
+ {"id":"linear","name":"Linear","kind":"http","url":"https://mcp.linear.app/mcp","enabled":false}
+]}"#,
+    )
+    .unwrap();
+    let tools = |names: &[&str]| McpCheck::Connected {
+        tools: names.iter().map(|n| n.to_string()).collect(),
+    };
+    let checks = [
+        (
+            "playwright",
+            tools(&[
+                "browser_navigate",
+                "browser_click",
+                "browser_type",
+                "browser_snapshot",
+                "browser_take_screenshot",
+                "browser_wait_for",
+                "browser_tabs",
+                "browser_close",
+            ]),
+        ),
+        (
+            "postgres",
+            McpCheck::Failed(
+                "It exited before answering: connection refused (localhost:5432).".into(),
+            ),
+        ),
+        (
+            "context7",
+            tools(&["resolve-library-id", "get-library-docs"]),
+        ),
+    ];
+    let output =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/mcp-settings-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(1240.), px(900.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        workspace.update(&mut cx, |w, cx| {
+            w.mcp.update(cx, |m, cx| m.seed_checks_preview(&checks, cx))
+        });
+        let settings = cx
+            .update_window(handle.into(), |_, window, cx| {
+                workspace.update(cx, |w, cx| {
+                    let view = cx.new(|cx| {
+                        settings_dialog::SettingsDialog::new(
+                            w.hub.clone(),
+                            w.mcp.clone(),
+                            window,
+                            cx,
+                        )
+                    });
+                    view.update(cx, |s, cx| s.preview_mcp(false, window, cx));
+                    let dialog = view.clone();
+                    window.open_movable_dialog(cx, "Settings", move |d, _, _| {
+                        d.w(design::layout_px(settings_dialog::WIDTH))
+                            .child(dialog.clone())
+                    });
+                    view
+                })
+            })
+            .unwrap();
+        let shoot = |cx: &mut HeadlessAppContext, name: &str| {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.advance_clock(Duration::from_millis(250));
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        };
+        shoot(&mut cx, "servers");
+        cx.update_window(handle.into(), |_, window, cx| {
+            // Postgres failed and GitHub isn't signed in: both need you.
+            assert!(window.try_find("mcp-recheck-postgres").is_some());
+            assert!(window.try_find("mcp-sign-in-github").is_some());
+            window.click("mcp-add", cx);
+            window.render_frame(cx);
+            window.click("mcp-cancel", cx);
+            window.render_frame(cx);
+            window.click("mcp-add", cx);
+        })
+        .unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            settings.update(cx, |s, cx| s.preview_mcp(true, window, cx));
+        })
+        .unwrap();
+        shoot(&mut cx, "add-server");
+    }
+}

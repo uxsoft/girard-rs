@@ -243,6 +243,12 @@ tint, is too faint to tell on from off.
     connected providers get a `success` dot, and their marks turn `success`. A missing
     harness says so in `warning` next to a copy-install-command button. A legend sits below,
     and the table scrolls sideways when the dialog is narrow.
+  - MCP servers are grouped Needs attention, Running and Off, each with its count. A card has
+    the transport icon, name and mono command or URL, then the one next step as a gray button
+    (Sign in, Retry, Edit), the switch and a `⋯` menu. A card that needs you has a 50%-tinted
+    border in `warning` or `danger` and a notice saying what to do. A running card lists its
+    tools as mono chips (six, then "+n more" with the rest in a tooltip). "Add server" opens
+    the form at the top, which picks the transport from two described cards.
 - **Popovers and menus.** `popover.background`, a 1px border, 11px corners and one soft shadow.
 - **Notices.** Tinted with the status color (8% fill, 50% border), with 7px corners.
 

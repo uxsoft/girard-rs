@@ -124,10 +124,21 @@ impl SettingsDialog {
             2 => {
                 let hub = self.mcp_hub.read(cx);
                 let all = hub.servers().len();
+                // A server can't start, or started and failed its check.
                 let problems = hub
                     .servers()
                     .iter()
-                    .filter(|s| hub.problem(&s.id).is_some())
+                    .filter(|s| s.enabled)
+                    .filter(|s| {
+                        hub.problem(&s.id).is_some()
+                            || matches!(
+                                hub.check(s, cx),
+                                Some(
+                                    crate::mcp::McpCheck::NeedsAuth
+                                        | crate::mcp::McpCheck::Failed(_)
+                                )
+                            )
+                    })
                     .count();
                 if problems > 0 {
                     let status = format!(

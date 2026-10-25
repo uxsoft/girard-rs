@@ -7,6 +7,7 @@ use gpui_kit::component::{
     button::ButtonVariants as _,
     h_flex,
     input::{Input, InputEvent, InputState},
+    menu::{DropdownMenu as _, PopupMenuItem},
     spinner::Spinner,
     v_flex,
 };
@@ -49,61 +50,6 @@ pub fn keychain_warning(theme: &Theme) -> Option<AnyElement> {
             ))
             .into_any_element(),
     )
-}
-
-/// Whether server `s` works, as far as Girard can tell.
-pub fn status_line(hub: &McpHub, s: &McpServerConfig, theme: &Theme, cx: &App) -> AnyElement {
-    let muted = theme.muted_foreground;
-    let (label, color): (SharedString, _) = if !s.enabled {
-        ("Not started · disabled".into(), muted)
-    } else if !hub.ready() && (!s.value_names.is_empty() || s.oauth) {
-        ("Waiting for keychain…".into(), muted)
-    } else if hub.problem(&s.id).as_deref() == Some(SIGN_IN_NEEDED) {
-        ("Not started · not signed in".into(), theme.warning)
-    } else if let Some(problem) = hub.problem(&s.id) {
-        (format!("Not started · {problem}").into(), theme.danger)
-    } else {
-        match hub.check(s, cx) {
-            // Not checked yet: a check starts on the next frame.
-            None | Some(McpCheck::Checking) => {
-                return h_flex()
-                    .gap_1p5()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(Spinner::new().xsmall())
-                    .child("Checking…")
-                    .into_any_element();
-            }
-            Some(McpCheck::Connected { tools: 1 }) => ("Connected · 1 tool".into(), theme.success),
-            Some(McpCheck::Connected { tools }) => {
-                (format!("Connected · {tools} tools").into(), theme.success)
-            }
-            Some(McpCheck::NeedsAuth) if offers_sign_in(s) => {
-                ("Needs sign-in".into(), theme.warning)
-            }
-            Some(McpCheck::NeedsAuth) => (
-                "Failed · it turned the credentials down (HTTP 401 or 403)".into(),
-                theme.danger,
-            ),
-            Some(McpCheck::Failed(err)) => (format!("Failed · {err}").into(), theme.danger),
-        }
-    };
-    h_flex()
-        .gap_1p5()
-        .items_start()
-        .text_xs()
-        .text_color(color)
-        // Level with the first line when the text wraps.
-        .child(
-            div()
-                .mt(px(5.))
-                .size_1p5()
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(color),
-        )
-        .child(div().min_w_0().whitespace_normal().child(label))
-        .into_any_element()
 }
 
 /// One env var (stdio) or header (HTTP) in the form.
@@ -151,6 +97,18 @@ pub struct McpSettings {
 }
 
 impl McpSettings {
+    #[cfg(test)]
+    pub(crate) fn preview_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_form(None, window, cx);
+        if let Some(form) = &self.form {
+            form.name
+                .update(cx, |i, cx| i.set_value("GitHub", window, cx));
+            form.command.update(cx, |i, cx| {
+                i.set_value("npx -y @modelcontextprotocol/server-github", window, cx)
+            });
+        }
+    }
+
     pub fn new(hub: Entity<McpHub>, cx: &mut Context<Self>) -> Self {
         let observe = cx.observe(&hub, |_, _, cx| cx.notify());
         let checks = hub.read(cx).checks().clone();
@@ -443,111 +401,190 @@ impl McpSettings {
         cx.notify();
     }
 
-    /// The sign-in controls of OAuth server `s`, if it is one or turned
-    /// Girard away.
-    fn sign_in_controls(
-        &self,
-        s: &McpServerConfig,
-        busy: bool,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let hub = self.hub.read(cx);
-        let id = s.id.clone();
-        let btn = |suffix: &str| SharedString::from(format!("mcp-{suffix}-{id}"));
-        if self.signing_in.contains_key(&s.id) {
-            let cancel = s.id.clone();
-            return Some(
-                crate::design::compact_button(btn("sign-in-cancel"))
-                    .label("Cancel sign-in")
-                    .xsmall()
-                    .ghost()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.signing_in.remove(&cancel);
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
-        }
-        if s.oauth && hub.signed_in(&s.id) {
-            let out = s.id.clone();
-            return Some(
-                crate::design::compact_button(btn("sign-out"))
-                    .label("Sign out")
-                    .xsmall()
-                    .ghost()
-                    .disabled(busy || self.read_only)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.hub.update(cx, |h, cx| h.sign_out(&out, cx))
-                    }))
-                    .into_any_element(),
-            );
-        }
-        let turned_away = hub.check(s, cx) == Some(McpCheck::NeedsAuth) && offers_sign_in(s);
-        if !(s.oauth && hub.ready()) && !turned_away {
-            return None;
-        }
-        let sign_in = s.id.clone();
-        Some(
-            crate::design::compact_button(btn("sign-in"))
-                .label("Sign in")
-                .xsmall()
-                .primary()
-                .tooltip("Sign in with OAuth in your browser")
-                .disabled(busy || self.read_only)
-                .on_click(cx.listener(move |this, _, _, cx| this.sign_in(sign_in.clone(), cx)))
-                .into_any_element(),
-        )
-    }
-
     // MARK: Rendering
+
+    /// Where server `s` stands, and the one thing to do about it.
+    fn health(&self, s: &McpServerConfig, cx: &App) -> Health {
+        let hub = self.hub.read(cx);
+        if self.signing_in.contains_key(&s.id) {
+            return Health::Busy("Waiting for you to sign in in your browser…".into());
+        }
+        if let Some(err) = self.sign_in_errors.get(&s.id) {
+            return Health::Attention {
+                note: format!("Sign-in failed: {err}"),
+                action: Some(Action::SignIn),
+            };
+        }
+        if !s.enabled {
+            return Health::Off;
+        }
+        if !hub.ready() && (!s.value_names.is_empty() || s.oauth) {
+            return Health::Busy("Waiting for the keychain…".into());
+        }
+        match hub.problem(&s.id) {
+            Some(problem) if problem == SIGN_IN_NEEDED => {
+                return Health::Attention {
+                    note: "Not signed in. Sign in in your browser; Girard keeps the token \
+                           and refreshes it, and the agents never see it."
+                        .into(),
+                    action: Some(Action::SignIn),
+                };
+            }
+            Some(problem) => {
+                return Health::Attention {
+                    note: format!("Can't start: {problem}."),
+                    action: Some(Action::Edit),
+                };
+            }
+            None => {}
+        }
+        match hub.check(s, cx) {
+            // Not checked yet: a check starts on the next frame.
+            None | Some(McpCheck::Checking) => Health::Busy("Checking…".into()),
+            Some(McpCheck::Connected { tools }) => Health::Running(tools),
+            Some(McpCheck::NeedsAuth) if offers_sign_in(s) => Health::Attention {
+                note: "It asks you to sign in. Sign in in your browser; Girard keeps the \
+                       token and the agents never see it."
+                    .into(),
+                action: Some(Action::SignIn),
+            },
+            Some(McpCheck::NeedsAuth) => Health::Attention {
+                note: "It turned the credentials down (HTTP 401 or 403). Check its headers.".into(),
+                action: Some(Action::Edit),
+            },
+            Some(McpCheck::Failed(err)) => Health::Attention {
+                note: err,
+                action: Some(Action::Retry),
+            },
+        }
+    }
 
     /// A server's card; `busy` while a form is open.
     fn render_server(
         &self,
         s: &McpServerConfig,
+        health: &Health,
         busy: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = s.id.clone();
         let btn = |suffix: &str| SharedString::from(format!("mcp-{suffix}-{id}"));
-        let sign_in = self.sign_in_controls(s, busy, cx);
-        let hub = self.hub.read(cx);
-        let status = if self.signing_in.contains_key(&s.id) {
-            h_flex()
-                .gap_1p5()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(Spinner::new().xsmall())
-                .child("Waiting for you to sign in in your browser…")
-                .into_any_element()
-        } else {
-            status_line(hub, s, theme, cx)
+        let busy = busy || self.read_only;
+        let attention = matches!(health, Health::Attention { .. });
+        let tone = match health {
+            Health::Attention {
+                action: Some(Action::SignIn),
+                ..
+            } => theme.warning,
+            Health::Attention { .. } => theme.danger,
+            _ => theme.muted_foreground,
         };
-        let sign_in_error = self.sign_in_errors.get(&s.id).cloned();
-        let signed_in = hub.signed_in(&s.id);
-        let checking = hub.check(s, cx) == Some(McpCheck::Checking);
-        let (toggle_id, recheck_id, edit_id, remove_id) =
-            (id.clone(), id.clone(), id.clone(), id.clone());
-        h_flex()
+
+        let action = match health {
+            Health::Busy(_) if self.signing_in.contains_key(&s.id) => {
+                let cancel = s.id.clone();
+                Some(
+                    crate::design::compact_button(btn("sign-in-cancel"))
+                        .label("Cancel sign-in")
+                        .xsmall()
+                        .secondary()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.signing_in.remove(&cancel);
+                            cx.notify();
+                        })),
+                )
+            }
+            Health::Attention {
+                action: Some(action),
+                ..
+            } => {
+                let target = s.id.clone();
+                let (suffix, label) = match action {
+                    Action::SignIn => ("sign-in", "Sign in"),
+                    Action::Retry => ("recheck", "Retry"),
+                    Action::Edit => ("fix", "Edit"),
+                };
+                let action = *action;
+                Some(
+                    crate::design::compact_button(btn(suffix))
+                        .label(label)
+                        .xsmall()
+                        .secondary()
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, _, window, cx| match action {
+                            Action::SignIn => this.sign_in(target.clone(), cx),
+                            Action::Retry => {
+                                this.sign_in_errors.remove(&target);
+                                this.hub.update(cx, |h, cx| h.recheck(&target, cx))
+                            }
+                            Action::Edit => this.open_form(Some(target.clone()), window, cx),
+                        })),
+                )
+            }
+            _ => None,
+        };
+
+        let signed_in = self.hub.read(cx).signed_in(&s.id);
+        let checkable = s.enabled && !matches!(health, Health::Busy(_));
+        let this = cx.entity().downgrade();
+        let menu_id = s.id.clone();
+        let oauth = s.oauth;
+        let menu = crate::design::compact_button(btn("menu"))
+            .icon(IconName::Ellipsis)
+            .xsmall()
+            .ghost()
+            .disabled(busy)
+            .dropdown_menu(move |mut menu, _, _| {
+                let act =
+                    |f: fn(&mut McpSettings, &str, &mut Window, &mut Context<McpSettings>)| {
+                        let (this, id) = (this.clone(), menu_id.clone());
+                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                            this.update(cx, |this, cx| f(this, &id, window, cx)).ok();
+                        }
+                    };
+                if checkable {
+                    menu = menu.item(
+                        PopupMenuItem::new("Check again")
+                            .icon(IconName::RefreshCw)
+                            .on_click(act(|this, id, _, cx| {
+                                this.hub.update(cx, |h, cx| h.recheck(id, cx))
+                            })),
+                    );
+                }
+                menu = menu.item(PopupMenuItem::new("Edit…").on_click(act(
+                    |this, id, window, cx| this.open_form(Some(id.to_string()), window, cx),
+                )));
+                if oauth && signed_in {
+                    menu = menu.item(PopupMenuItem::new("Sign out").on_click(act(
+                        |this, id, _, cx| this.hub.update(cx, |h, cx| h.sign_out(id, cx)),
+                    )));
+                }
+                menu.separator().item(
+                    PopupMenuItem::new("Remove server")
+                        .icon(Icon::new(Lucide::Trash))
+                        .on_click(act(|this, id, _, cx| {
+                            this.hub.update(cx, |h, cx| h.remove(id, cx))
+                        })),
+                )
+            });
+
+        let toggle_id = s.id.clone();
+        let header = h_flex()
             .gap_3()
-            .p_3()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(theme.border)
             .child(
                 Icon::new(match s.kind {
                     McpKind::Stdio => Lucide::SquareTerminal,
                     McpKind::Http => Lucide::Globe,
                 })
+                .size(px(18.))
                 .text_color(theme.muted_foreground),
             )
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap_0p5()
-                    .child(div().font_semibold().text_sm().child(s.name.clone()))
+                    .child(div().text_sm().font_semibold().child(s.name.clone()))
                     .child(
                         div()
                             .text_xs()
@@ -555,126 +592,181 @@ impl McpSettings {
                             .text_color(theme.muted_foreground)
                             .truncate()
                             .child(s.summary()),
-                    )
-                    .when(!s.value_names.is_empty(), |d| {
-                        d.child(
-                            h_flex()
-                                .gap_1()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(Icon::new(Lucide::KeyRound).xsmall())
-                                .child(s.value_names.join(", ")),
-                        )
-                    })
-                    .when(s.oauth, |d| {
-                        d.child(
-                            h_flex()
-                                .gap_1()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(Icon::new(Lucide::KeyRound).xsmall())
-                                .child(if signed_in {
-                                    "OAuth · signed in"
-                                } else {
-                                    "OAuth · not signed in"
-                                }),
-                        )
-                    })
-                    .child(status)
-                    .when_some(sign_in_error, |d, err| {
-                        d.child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.danger)
-                                .whitespace_normal()
-                                .child(format!("Sign-in failed · {err}")),
-                        )
-                    }),
-            )
-            .child(
-                h_flex()
-                    .gap_1()
-                    .flex_shrink_0()
-                    .children(sign_in)
-                    .child(
-                        crate::design::switch(btn("enabled"))
-                            .checked(s.enabled)
-                            .small()
-                            .tooltip(if s.enabled { "Enabled" } else { "Disabled" })
-                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                                this.hub
-                                    .update(cx, |h, cx| h.set_enabled(&toggle_id, *checked, cx))
-                            })),
-                    )
-                    .when(s.enabled, |d| {
-                        d.child(
-                            crate::design::compact_button(btn("recheck"))
-                                .icon(IconName::RefreshCw)
-                                .xsmall()
-                                .ghost()
-                                .tooltip("Check again")
-                                .disabled(busy || checking)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.hub.update(cx, |h, cx| h.recheck(&recheck_id, cx))
-                                })),
-                        )
-                    })
-                    .child(
-                        crate::design::compact_button(btn("edit"))
-                            .label("Edit")
-                            .xsmall()
-                            .ghost()
-                            .disabled(busy)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_form(Some(edit_id.clone()), window, cx)
-                            })),
-                    )
-                    .child(
-                        crate::design::compact_button(btn("remove"))
-                            .icon(IconName::Delete)
-                            .xsmall()
-                            .ghost()
-                            .tooltip("Remove server")
-                            .disabled(busy)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.hub.update(cx, |h, cx| h.remove(&remove_id, cx))
-                            })),
                     ),
             )
+            .children(match health {
+                Health::Running(tools) => Some(
+                    div()
+                        .text_xs()
+                        .text_color(theme.success)
+                        .child(match tools.len() {
+                            1 => "1 tool".to_string(),
+                            n => format!("{n} tools"),
+                        })
+                        .into_any_element(),
+                ),
+                Health::Busy(text) if !self.signing_in.contains_key(&s.id) => Some(
+                    h_flex()
+                        .gap_1p5()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(Spinner::new().xsmall())
+                        .child(text.clone())
+                        .into_any_element(),
+                ),
+                _ => None,
+            })
+            .children(action)
+            .child(
+                crate::design::switch(btn("enabled"))
+                    .checked(s.enabled)
+                    .small()
+                    .disabled(busy)
+                    .tooltip(if s.enabled { "On" } else { "Off" })
+                    .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                        this.hub
+                            .update(cx, |h, cx| h.set_enabled(&toggle_id, *checked, cx))
+                    })),
+            )
+            .child(menu);
+
+        // The keychain values it gets, and its OAuth state.
+        let mut secrets: Vec<String> = s.value_names.clone();
+        if s.oauth && signed_in {
+            secrets.push("OAuth: signed in".into());
+        }
+        let notice = match health {
+            Health::Attention { note, .. } => Some((note.clone(), tone)),
+            Health::Busy(text) if self.signing_in.contains_key(&s.id) => {
+                Some((text.clone(), theme.muted_foreground))
+            }
+            _ => None,
+        };
+        v_flex()
+            .p_3()
+            .gap_2()
+            .rounded(theme.radius_lg)
+            .border_1()
+            .border_color(if attention {
+                tone.opacity(0.5)
+            } else {
+                theme.border
+            })
+            .when(matches!(health, Health::Off), |d| d.opacity(0.7))
+            .child(header)
+            .when(!secrets.is_empty(), |d| {
+                d.child(
+                    h_flex()
+                        .pl(px(30.))
+                        .gap_1()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(Icon::new(Lucide::KeyRound).size(px(12.)))
+                        .child(secrets.join(", ")),
+                )
+            })
+            .children(match health {
+                Health::Running(tools) if !tools.is_empty() => {
+                    Some(tool_chips(&s.id, tools, theme))
+                }
+                _ => None,
+            })
+            .children(notice.map(|(text, color)| {
+                h_flex()
+                    .gap_2()
+                    .items_start()
+                    .px_2()
+                    .py_1p5()
+                    .rounded(theme.radius)
+                    .bg(color.opacity(0.08))
+                    .text_xs()
+                    .child(
+                        Icon::new(if color == theme.danger {
+                            IconName::CircleAlert
+                        } else {
+                            IconName::Info
+                        })
+                        .size(px(14.))
+                        .text_color(color),
+                    )
+                    .child(div().flex_1().min_w_0().whitespace_normal().child(text))
+            }))
             .into_any_element()
     }
 
     fn render_form(&self, form: &McpForm, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let label = |text: &'static str| {
-            div()
-                .w(crate::design::layout_px(88.))
-                .flex_shrink_0()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(text)
-        };
-        let kind_button = |kind: McpKind, text: &'static str| {
-            crate::design::compact_button(SharedString::from(format!("mcp-kind-{text}")))
-                .label(text)
-                .xsmall()
-                .map(|b| {
-                    if form.kind == kind {
-                        b.primary()
-                    } else {
-                        b.ghost()
-                    }
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(form) = &mut this.form {
-                        form.kind = kind;
-                        form.error = None;
-                        cx.notify();
-                    }
+        let field = |label: &'static str, hint: Option<&'static str>, input: AnyElement| {
+            v_flex()
+                .gap_1()
+                .child(div().text_sm().font_medium().child(label))
+                .child(input)
+                .children(hint.map(|hint| {
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(hint)
                 }))
         };
-        let (values_label, add_label) = match form.kind {
-            McpKind::Stdio => ("Environment", "Add variable"),
-            McpKind::Http => ("Headers", "Add header"),
+        let brand = crate::design::brand(cx);
+        let transport = h_flex().gap_2().children(
+            [
+                (
+                    McpKind::Stdio,
+                    Lucide::SquareTerminal,
+                    "Local command",
+                    "Runs on this computer, e.g. with npx",
+                ),
+                (
+                    McpKind::Http,
+                    Lucide::Globe,
+                    "Remote URL",
+                    "A server on the web, often with OAuth",
+                ),
+            ]
+            .into_iter()
+            .map(|(kind, icon, title, detail)| {
+                let on = form.kind == kind;
+                h_flex()
+                    .id(SharedString::from(format!("mcp-kind-{title}")))
+                    .flex_1()
+                    .p_2p5()
+                    .gap_2()
+                    .rounded(theme.radius)
+                    .border_1()
+                    .border_color(if on { brand.accent } else { theme.border })
+                    .when(on, |d| d.bg(brand.accent_soft))
+                    .when(!on, |d| d.cursor_pointer().hover(|d| d.bg(theme.muted)))
+                    .child(Icon::new(icon).size(px(18.)))
+                    .child(
+                        v_flex()
+                            .child(div().text_sm().font_medium().child(title))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(detail),
+                            ),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(form) = &mut this.form {
+                            form.kind = kind;
+                            form.error = None;
+                            cx.notify();
+                        }
+                    }))
+            }),
+        );
+        let (values_label, values_hint, add_label) = match form.kind {
+            McpKind::Stdio => (
+                "Environment",
+                "Values are kept in the system keyring; the server gets them when it starts.",
+                "Add variable",
+            ),
+            McpKind::Http => (
+                "Headers",
+                "Values are kept in the system keyring and sent with every request.",
+                "Add header",
+            ),
         };
         let rows = form.values.iter().enumerate().map(|(ix, row)| {
             let row_id = form.row_ids[ix];
@@ -682,16 +774,13 @@ impl McpSettings {
                 .gap_1()
                 .child(
                     div()
-                        .w(crate::design::layout_px(160.))
-                        .child(Input::new(&row.name).small().h(px(crate::design::CONTROL))),
+                        .w(crate::design::layout_px(180.))
+                        .child(Input::new(&row.name).small()),
                 )
                 .child(
-                    div().flex_1().child(
-                        Input::new(&row.value)
-                            .small()
-                            .h(px(crate::design::CONTROL))
-                            .mask_toggle(),
-                    ),
+                    div()
+                        .flex_1()
+                        .child(Input::new(&row.value).small().mask_toggle()),
                 )
                 .child(
                     crate::design::compact_button(("mcp-row-remove", row_id))
@@ -710,98 +799,101 @@ impl McpSettings {
                         })),
                 )
         });
+        let values = v_flex().gap_1().children(rows).child(
+            h_flex().child(
+                crate::design::compact_button("mcp-row-add")
+                    .icon(IconName::Plus)
+                    .label(add_label)
+                    .xsmall()
+                    .ghost()
+                    .on_click(cx.listener(|this, _, window, cx| this.add_row(window, cx))),
+            ),
+        );
+        let oauth_choice = |oauth: bool, text: &'static str| {
+            let on = form.oauth == oauth;
+            div()
+                .id(SharedString::from(format!("mcp-auth-{text}")))
+                .h(px(crate::design::COMPACT_CONTROL))
+                .px_3()
+                .flex()
+                .items_center()
+                .rounded(theme.radius)
+                .text_sm()
+                .cursor_pointer()
+                .when(on, |d| {
+                    d.bg(theme.background)
+                        .font_medium()
+                        .border_1()
+                        .border_color(theme.border)
+                })
+                .when(!on, |d| d.text_color(theme.muted_foreground))
+                .child(text)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(form) = &mut this.form {
+                        form.oauth = oauth;
+                        form.error = None;
+                        cx.notify();
+                    }
+                }))
+        };
         v_flex()
-            .gap_2()
-            .p_3()
-            .rounded(theme.radius)
+            .gap_3()
+            .p_4()
+            .rounded(theme.radius_lg)
             .border_1()
-            .border_color(theme.ring)
-            .child(div().font_semibold().text_sm().child(if form.id.is_some() {
+            .border_color(theme.border)
+            .bg(theme.sidebar)
+            .child(div().text_sm().font_semibold().child(if form.id.is_some() {
                 "Edit MCP server"
             } else {
                 "Add MCP server"
             }))
+            .child(transport)
             .child(
                 h_flex()
-                    .gap_1()
-                    .child(label("Transport"))
-                    .child(kind_button(McpKind::Stdio, "Local command"))
-                    .child(kind_button(McpKind::Http, "Remote URL")),
-            )
-            .child(
-                h_flex()
-                    .gap_1()
-                    .child(label("Name"))
-                    .child(Input::new(&form.name).small().h(px(crate::design::CONTROL))),
+                    .gap_3()
+                    .items_start()
+                    .child(
+                        div()
+                            .w(crate::design::layout_px(200.))
+                            .child(field("Name", None, Input::new(&form.name).small().into_any_element())),
+                    )
+                    .child(div().flex_1().child(match form.kind {
+                        McpKind::Stdio => field(
+                            "Command",
+                            Some("With its arguments, as you'd type it in a terminal."),
+                            Input::new(&form.command).small().into_any_element(),
+                        ),
+                        McpKind::Http => {
+                            field("URL", None, Input::new(&form.url).small().into_any_element())
+                        }
+                    })),
             )
             .when(form.kind == McpKind::Http, |d| {
-                let oauth_button = |oauth: bool, text: &'static str| {
-                    crate::design::compact_button(SharedString::from(format!("mcp-auth-{text}")))
-                        .label(text)
-                        .xsmall()
-                        .map(|b| {
-                            if form.oauth == oauth {
-                                b.primary()
-                            } else {
-                                b.ghost()
-                            }
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(form) = &mut this.form {
-                                form.oauth = oauth;
-                                form.error = None;
-                                cx.notify();
-                            }
-                        }))
-                };
-                d.child(
+                d.child(field(
+                    "Sign-in",
+                    None,
                     h_flex()
-                        .gap_1()
-                        .child(label("Sign-in"))
-                        .child(oauth_button(false, "Headers only"))
-                        .child(oauth_button(true, "OAuth in browser")),
-                )
+                        .child(
+                            h_flex()
+                                .p_0p5()
+                                .gap_0p5()
+                                .rounded(theme.radius)
+                                .bg(theme.muted)
+                                .child(oauth_choice(false, "Headers only"))
+                                .child(oauth_choice(true, "OAuth in browser")),
+                        )
+                        .into_any_element(),
+                ))
                 .when(form.oauth, |d| {
-                    d.child(
-                        h_flex().gap_1().child(label("Client name")).child(
-                            Input::new(&form.client_name)
-                                .small()
-                                .h(px(crate::design::CONTROL)),
-                        ),
-                    )
+                    d.child(field(
+                        "Client name",
+                        Some("The name Girard registers under when you sign in. Leave empty for the default."),
+                        Input::new(&form.client_name).small().into_any_element(),
+                    ))
                 })
             })
-            .child(match form.kind {
-                McpKind::Stdio => h_flex().gap_1().child(label("Command")).child(
-                    Input::new(&form.command)
-                        .small()
-                        .h(px(crate::design::CONTROL)),
-                ),
-                McpKind::Http => h_flex()
-                    .gap_1()
-                    .child(label("URL"))
-                    .child(Input::new(&form.url).small().h(px(crate::design::CONTROL))),
-            })
-            .child(
-                h_flex()
-                    .gap_1()
-                    .items_start()
-                    .child(label(values_label).pt_1())
-                    .child(
-                        v_flex().flex_1().gap_1().children(rows).child(
-                            h_flex().child(
-                                crate::design::compact_button("mcp-row-add")
-                                    .icon(IconName::Plus)
-                                    .label(add_label)
-                                    .xsmall()
-                                    .ghost()
-                                    .on_click(
-                                        cx.listener(|this, _, window, cx| this.add_row(window, cx)),
-                                    ),
-                            ),
-                        ),
-                    ),
-            )
+            .child(field(values_label, Some(values_hint), values.into_any_element()))
             .when_some(form.error.clone(), |d, err| {
                 d.child(div().text_xs().text_color(theme.danger).child(err))
             })
@@ -813,7 +905,7 @@ impl McpSettings {
                         crate::design::button("mcp-cancel")
                             .label("Cancel")
                             .small()
-                            .ghost()
+                            .secondary()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.form = None;
                                 cx.notify();
@@ -837,6 +929,60 @@ impl McpSettings {
     }
 }
 
+/// The names of a server's tools, the first few as chips.
+fn tool_chips(id: &str, tools: &[String], theme: &Theme) -> AnyElement {
+    const SHOWN: usize = 6;
+    let rest = tools.len().saturating_sub(SHOWN);
+    let all = tools.join(", ");
+    h_flex()
+        .pl(px(30.))
+        .flex_wrap()
+        .gap_1()
+        .children(tools.iter().take(SHOWN).map(|tool| {
+            div()
+                .px_1p5()
+                .py_0p5()
+                .rounded(theme.radius)
+                .bg(theme.muted)
+                .text_xs()
+                .font_family(theme.mono_font_family.clone())
+                .text_color(theme.muted_foreground)
+                .child(tool.clone())
+        }))
+        .when(rest > 0, |d| {
+            d.child(
+                div()
+                    .id(SharedString::from(format!("mcp-tools-{id}")))
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("+{rest} more"))
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(all.clone()).build(window, cx)
+                    }),
+            )
+        })
+        .into_any_element()
+}
+
+/// Where a server stands, for grouping it.
+enum Health {
+    Running(Vec<String>),
+    Busy(String),
+    Attention {
+        note: String,
+        action: Option<Action>,
+    },
+    Off,
+}
+
+/// The one thing to do about a server that needs you.
+#[derive(Clone, Copy)]
+enum Action {
+    SignIn,
+    Retry,
+    Edit,
+}
+
 impl Render for McpSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -846,47 +992,92 @@ impl Render for McpSettings {
         }
         let servers = self.hub.read(cx).servers().to_vec();
         let form = self.form.take();
-        let mut list = v_flex()
-            .gap_2()
-            .child(div().text_sm().text_color(theme.muted_foreground).child(
-                "MCP servers give the agents extra tools. Enabled servers are passed to \
-                     Claude Code, Codex and Copilot CLI when a session starts. Girard checks each \
-                     enabled server by starting it briefly and listing its tools. Environment \
-                     variable and header values are kept in the system keychain. Remote servers \
-                     that use OAuth sign in in your browser; Girard keeps their tokens in the \
-                     keychain and refreshes them, and the agents never see them.",
-            ))
-            .children(keychain_warning(&theme));
+        let busy = form.is_some();
+        let (mut attention, mut running, mut off) = (vec![], vec![], vec![]);
         for s in &servers {
-            let editing = form
-                .as_ref()
-                .is_some_and(|f| f.id.as_deref() == Some(&s.id));
-            list = list.child(match &form {
-                Some(form) if editing => self.render_form(form, &theme, cx),
-                _ => self.render_server(s, form.is_some() || self.read_only, &theme, cx),
-            });
-        }
-        match &form {
-            Some(form) if form.id.is_none() => {
-                list = list.child(self.render_form(form, &theme, cx))
+            let health = self.health(s, cx);
+            let card = self.render_server(s, &health, busy, &theme, cx);
+            match health {
+                Health::Attention { .. } => attention.push(card),
+                Health::Off => off.push(card),
+                Health::Running(_) | Health::Busy(_) => running.push(card),
             }
-            Some(_) => {}
-            None => {
-                list = list.child(
-                    h_flex().child(
-                        crate::design::button("mcp-add")
-                            .icon(IconName::Plus)
-                            .label("Add MCP server")
-                            .disabled(self.read_only)
-                            .small()
-                            .secondary()
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_form(None, window, cx)),
+        }
+        let group = |title: &'static str, cards: Vec<AnyElement>| {
+            (!cards.is_empty()).then(|| {
+                v_flex()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(theme.muted_foreground)
+                            .child(title)
+                            .child(cards.len().to_string()),
+                    )
+                    .children(cards)
+            })
+        };
+        let list = v_flex()
+            .gap_4()
+            .child(
+                h_flex()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(
+                                "Extra tools for the agents. Enabled servers start with every \
+                                 session; Girard checks each by starting it briefly.",
                             ),
+                    )
+                    .child(
+                        div().flex_shrink_0().child(
+                            crate::design::button("mcp-add")
+                                .icon(IconName::Plus)
+                                .label("Add server")
+                                .small()
+                                .secondary()
+                                .disabled(busy || self.read_only)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_form(None, window, cx)
+                                })),
+                        ),
                     ),
+            )
+            // A form opens at the top, where the button that opened it is.
+            .children(form.as_ref().map(|f| self.render_form(f, &theme, cx)))
+            .children(group("Needs attention", attention))
+            .children(group("Running", running))
+            .children(group("Off", off))
+            .when(servers.is_empty() && !busy, |d| {
+                d.child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child("No servers yet. Add one, or find one in the Marketplace."),
                 )
-            }
-        }
+            })
+            .children((!secrets::is_persistent()).then(|| {
+                h_flex()
+                    .gap_2()
+                    .items_start()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(
+                        Icon::new(IconName::TriangleAlert)
+                            .size(px(14.))
+                            .text_color(theme.warning),
+                    )
+                    .child(div().flex_1().min_w_0().child(
+                        "No system keyring, so secret values are kept only until you restart. \
+                         Install GNOME Keyring or KWallet, or use systemd 256 or later, to keep them.",
+                    ))
+            }));
         self.form = form;
         list
     }

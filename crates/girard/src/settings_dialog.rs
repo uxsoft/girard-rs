@@ -108,6 +108,14 @@ impl SettingsDialog {
     }
 
     #[cfg(test)]
+    pub(crate) fn preview_mcp(&mut self, form: bool, window: &mut Window, cx: &mut App) {
+        self.tab = 2;
+        if form {
+            self.mcp.update(cx, |m, cx| m.preview_form(window, cx));
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn preview_skills(&mut self) {
         self.tab = 4;
     }
