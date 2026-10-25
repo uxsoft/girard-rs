@@ -784,6 +784,7 @@ fn skills_ui_preview() {
             design::init(cx);
             crate::girard_tools::init(cx);
             Theme::change(mode, None, cx);
+            design::match_syntax_theme(cx);
         });
         let mut workspace = None;
         let handle = cx
@@ -828,10 +829,15 @@ fn skills_ui_preview() {
             std::thread::sleep(Duration::from_millis(25));
         }
         assert_eq!(cx.update(|cx| hub.read(cx).status().to_string()), "Synced");
+        let dialog = cx
+            .update_window(handle.into(), |_, window, cx| {
+                workspace.update(cx, |w, cx| {
+                    cx.new(|cx| SettingsDialog::new(w.hub.clone(), w.mcp.clone(), window, cx))
+                })
+            })
+            .unwrap();
         cx.update_window(handle.into(), |_, window, cx| {
-            let dialog = workspace.update(cx, |w, cx| {
-                cx.new(|cx| SettingsDialog::new(w.hub.clone(), w.mcp.clone(), window, cx))
-            });
+            let dialog = dialog.clone();
             dialog.update(cx, |s, _| s.preview_skills());
             window.open_dialog(cx, move |d, _, _| {
                 d.title("Settings")
@@ -841,6 +847,34 @@ fn skills_ui_preview() {
         })
         .unwrap();
         shoot(&mut cx, "skills");
+        // The first skill opens in the editor. Changes keep it there until
+        // they are saved or reverted.
+        let skills_view = cx.update(|cx| dialog.read(cx).skills());
+        cx.update(|cx| {
+            assert_eq!(
+                skills_view.read(cx).selected(),
+                Some(Some("release-notes".to_string()))
+            )
+        });
+        cx.update_window(handle.into(), |_, window, cx| {
+            skills_view.update(cx, |s, cx| {
+                s.type_description("Draft release notes from merged pull requests", window, cx);
+                s.try_select(Some("triage"), window, cx);
+                assert_eq!(s.selected(), Some(Some("release-notes".to_string())));
+                assert!(s.form_error().unwrap().contains("Save or revert"));
+            });
+        })
+        .unwrap();
+        shoot(&mut cx, "skills-unsaved");
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.click("skill-revert", cx);
+            skills_view.update(cx, |s, cx| s.try_select(Some("triage"), window, cx));
+            assert_eq!(
+                skills_view.read(cx).selected(),
+                Some(Some("triage".to_string()))
+            );
+        })
+        .unwrap();
     }
     // The connected folder pushed its skills, supporting files included.
     let check = temp.path().join("check");

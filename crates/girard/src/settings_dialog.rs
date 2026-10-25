@@ -121,6 +121,11 @@ impl SettingsDialog {
     }
 
     #[cfg(test)]
+    pub(crate) fn skills(&self) -> Entity<crate::skill_settings::SkillSettings> {
+        self.skills.clone()
+    }
+
+    #[cfg(test)]
     pub(crate) fn preview_agents(&mut self) {
         self.tab = 6;
     }

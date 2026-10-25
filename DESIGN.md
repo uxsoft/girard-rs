@@ -254,6 +254,13 @@ tint, is too faint to tell on from off.
     `background`). A row has the icon, the name with what adding it takes, one line of
     description (all of it, and the command, in the tooltip), a documentation link and a gray
     Add. The form opens under its row, and its "Add server" is the orange one.
+  - Skills is a 200px list beside an editor. List rows are 32px with a 6px dot (`success` when
+    on), the chosen one in `sidebar.accent.background`; "+" starts a new skill and the sync
+    state sits below as a ghost button that opens the sync settings in the editor's place.
+    The editor edits the chosen skill in place (name, On switch, `⋯` with open folder and
+    delete, the description, the instructions); Revert and Save enable once something
+    changed, "Unsaved changes" shows beside them, and picking another skill waits until
+    they're saved or reverted. Delete asks inline, in a danger-tinted row.
 - **Popovers and menus.** `popover.background`, a 1px border, 11px corners and one soft shadow.
 - **Notices.** Tinted with the status color (8% fill, 50% border), with 7px corners.
 
