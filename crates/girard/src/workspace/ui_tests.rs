@@ -1444,8 +1444,10 @@ fn terminal_preview() {
     }
 }
 
-/// The header's Launch button runs `mise run dev` in a canvas terminal in the
-/// session's folder; a second click shows that terminal instead of another.
+/// The header's Launch button runs `mise run dev` with a free `PORT` in a
+/// canvas terminal in the session's folder, and opens the app in a browser
+/// tab once it listens; a second click shows that terminal instead of
+/// another.
 #[test]
 #[ignore = "requires Vulkan and mise; starts a shell"]
 fn launch_dev_runs_in_a_terminal() {
@@ -1464,7 +1466,7 @@ fn launch_dev_runs_in_a_terminal() {
     std::fs::create_dir_all(&checkout).unwrap();
     std::fs::write(
         checkout.join("mise.toml"),
-        "[tasks.dev]\nrun = \"echo launch-$((40 + 2))-ok\"\n",
+        "[tasks.dev]\nrun = \"echo launch-$((PORT + 0))-ok; exec python3 -m http.server $PORT\"\n",
     )
     .unwrap();
     let project = store::ProjectRecord::new("Launch".into(), checkout.clone());
@@ -1505,12 +1507,11 @@ fn launch_dev_runs_in_a_terminal() {
         .unwrap();
     let workspace = workspace.unwrap();
     // mise and the shell run on real threads: give them wall-clock time.
+    // Frames aren't drawn meanwhile: a drawn browser tab would need CEF.
     let settle = |cx: &mut HeadlessAppContext, rounds: usize| {
         for _ in 0..rounds {
             std::thread::sleep(Duration::from_millis(100));
             cx.run_until_parked();
-            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                .unwrap();
             cx.advance_clock(Duration::from_millis(100));
         }
     };
@@ -1521,7 +1522,7 @@ fn launch_dev_runs_in_a_terminal() {
         })
         .unwrap();
     };
-    let terminal_tabs = |cx: &mut HeadlessAppContext| {
+    let tabs_of = |cx: &mut HeadlessAppContext, tool: CanvasTool| {
         cx.update(|cx| {
             let w = workspace.read(cx);
             w.settings
@@ -1530,38 +1531,59 @@ fn launch_dev_runs_in_a_terminal() {
                 .map(|tabs| {
                     tabs.tabs
                         .iter()
-                        .filter(|t| t.tool == CanvasTool::Terminal)
+                        .filter(|t| t.tool == tool)
                         .cloned()
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default()
         })
     };
+    let terminal_tabs = |cx: &mut HeadlessAppContext| tabs_of(cx, CanvasTool::Terminal);
 
     click(&mut cx);
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let mut text = String::new();
+    let mut port = None;
     while std::time::Instant::now() < deadline {
         settle(&mut cx, 5);
-        text = cx.update(|cx| {
-            workspace
-                .read(cx)
+        (text, port) = cx.update(|cx| {
+            let w = workspace.read(cx);
+            let text = w
                 .terminals
                 .values()
                 .next()
                 .map(|t| t.view.read(cx).screen_text())
-                .unwrap_or_default()
+                .unwrap_or_default();
+            (text, w.launch_ports.values().next().copied())
         });
-        if text.contains("launch-42-ok") {
+        if port.is_some_and(|port| text.contains(&format!("launch-{port}-ok")))
+            && !tabs_of(&mut cx, CanvasTool::Browser).is_empty()
+        {
             break;
         }
     }
-    assert!(text.contains("launch-42-ok"), "{text}");
+    let port = port.expect("the launch has a port");
+    assert!(text.contains(&format!("launch-{port}-ok")), "{text}");
     let tabs = terminal_tabs(&mut cx);
     assert_eq!(tabs.len(), 1);
     assert_eq!(tabs[0].path.as_deref(), Some(checkout.as_path()));
     assert!(cx.update(|cx| workspace.read(cx).settings.canvas_open));
+    let browsers = tabs_of(&mut cx, CanvasTool::Browser);
+    assert_eq!(browsers.len(), 1, "the app opens in a browser tab");
+    assert_eq!(
+        browsers[0].url.as_deref(),
+        Some(format!("http://localhost:{port}").as_str())
+    );
 
+    // Back on the terminal, so the frame the click needs draws no browser.
+    let terminal = tabs[0].id.clone();
+    cx.update(|cx| {
+        workspace.update(cx, |w, _| {
+            if let Some(tabs) = w.settings.canvas_tabs.get_mut(&project.id) {
+                tabs.select(&terminal);
+            }
+        })
+    });
     click(&mut cx);
     settle(&mut cx, 10);
     assert_eq!(
@@ -1569,6 +1591,71 @@ fn launch_dev_runs_in_a_terminal() {
         1,
         "a second launch adds no tab"
     );
+    assert_eq!(tabs_of(&mut cx, CanvasTool::Browser).len(), 1);
+}
+
+/// A command run in a sandboxed terminal while its container starts runs
+/// once the shell does, with the environment the terminal was given.
+#[test]
+#[ignore = "requires Vulkan; starts a shell"]
+fn container_terminal_runs_a_queued_command() {
+    use crate::canvas::terminal::view::TerminalView;
+    use std::os::unix::fs::PermissionsExt as _;
+    let temp = tempfile::tempdir().unwrap();
+    // Stands in for `podman exec`: runs what follows the container's name
+    // in the `-w` folder, with the `-e NAME=value` settings.
+    let podman = temp.path().join("podman");
+    std::fs::write(
+        &podman,
+        "#!/bin/sh\nshift\ndir=.\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    \
+         -i|-t) shift ;;\n    -w) dir=$2; shift 2 ;;\n    \
+         -e) case \"$2\" in *=*) export \"$2\" ;; esac; shift 2 ;;\n    \
+         *) shift; break ;;\n  esac\ndone\ncd \"$dir\" && exec \"$@\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&podman, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let exec = agent_core::container::ContainerExec {
+        podman,
+        container: "girard-test".into(),
+    };
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+        crate::canvas::terminal::init(cx, &[]);
+    });
+    let dir = temp.path().to_path_buf();
+    let view = cx.update(|cx| {
+        let view = cx.new(|cx| {
+            TerminalView::in_container(
+                &dir,
+                "Test",
+                vec![("LAUNCH_NOTE".into(), "queued".into())],
+                gpui_kit::Task::ready(Ok(exec)),
+                cx,
+            )
+        });
+        view.update(cx, |view, _| {
+            view.run_command("echo ran-$LAUNCH_NOTE-$(pwd)")
+        });
+        view
+    });
+    let expected = format!("ran-queued-{}", dir.display());
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut text = String::new();
+    while std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+        cx.run_until_parked();
+        text = cx.update(|cx| view.read(cx).screen_text());
+        if text.contains(&expected) {
+            break;
+        }
+    }
+    assert!(text.contains(&expected), "{text}");
 }
 
 /// A browser tab in the canvas: a page loads, takes a click and typing, and

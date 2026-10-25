@@ -147,18 +147,30 @@ impl TerminalCore {
         shell: Option<Shell>,
         size: TerminalSize,
     ) -> anyhow::Result<(Self, UnboundedReceiver<Event>)> {
+        Self::spawn_with_env(cwd, shell, size, Vec::new())
+    }
+
+    /// [`Self::spawn`], with `env` set on the shell too.
+    pub fn spawn_with_env(
+        cwd: &Path,
+        shell: Option<Shell>,
+        size: TerminalSize,
+        env: Vec<(String, String)>,
+    ) -> anyhow::Result<(Self, UnboundedReceiver<Event>)> {
         let (tx, rx) = unbounded();
+        let mut env: HashMap<String, String> = env.into_iter().collect();
+        env.extend([
+            ("TERM".into(), "xterm-256color".into()),
+            ("COLORTERM".into(), "truecolor".into()),
+            ("TERM_PROGRAM".into(), "Girard".into()),
+        ]);
         let proxy = EventProxy(tx);
         let options = tty::Options {
             shell,
             working_directory: Some(cwd.to_path_buf()),
             // Show what the shell printed last before it exits.
             drain_on_exit: true,
-            env: HashMap::from([
-                ("TERM".into(), "xterm-256color".into()),
-                ("COLORTERM".into(), "truecolor".into()),
-                ("TERM_PROGRAM".into(), "Girard".into()),
-            ]),
+            env,
             #[cfg(target_os = "windows")]
             escape_args: true,
         };

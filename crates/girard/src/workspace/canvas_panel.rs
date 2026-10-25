@@ -330,6 +330,18 @@ impl Workspace {
         cwd: Option<&Path>,
         cx: &mut Context<Self>,
     ) -> Entity<TerminalView> {
+        self.terminal_view_with_env(id, cwd, Vec::new(), cx)
+    }
+
+    /// [`Self::terminal_view`], whose shell gets `env` when it runs in a
+    /// container.
+    pub(super) fn terminal_view_with_env(
+        &mut self,
+        id: &str,
+        cwd: Option<&Path>,
+        container_env: Vec<(String, String)>,
+        cx: &mut Context<Self>,
+    ) -> Entity<TerminalView> {
         if let Some(terminal) = self.terminals.get(id) {
             return terminal.view.clone();
         }
@@ -356,7 +368,7 @@ impl Workspace {
             Some(spec) => {
                 let sandbox = spec.sandbox_name.clone();
                 let prepare = crate::containers::sessions::prepare(spec, cx);
-                cx.new(|cx| TerminalView::in_container(&cwd, &sandbox, prepare, cx))
+                cx.new(|cx| TerminalView::in_container(&cwd, &sandbox, container_env, prepare, cx))
             }
             None => cx.new(|cx| TerminalView::new(&cwd, cx)),
         };
@@ -379,7 +391,7 @@ impl Workspace {
     }
 
     /// The container `session` runs in, when its agent has a sandbox.
-    fn session_container(
+    pub(super) fn session_container(
         &self,
         session: &Entity<Session>,
         cx: &App,
