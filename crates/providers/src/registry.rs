@@ -67,7 +67,7 @@ pub struct Registry {
 }
 
 impl Registry {
-    /// Loads user-added endpoints from `path`. With `WISP_DEV_UPSTREAM`
+    /// Loads user-added endpoints from `path`. With `GIRARD_DEV_UPSTREAM`
     /// set, only the offline dev provider is available.
     pub fn load(path: &Path) -> Self {
         let config: Config = std::fs::read(path)
@@ -275,7 +275,7 @@ mod tests {
 
     #[test]
     fn loads_endpoints() {
-        let dir = std::env::temp_dir().join(format!("wisp-reg-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("girard-reg-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("providers.json");
         std::fs::write(
@@ -284,7 +284,7 @@ mod tests {
         )
         .unwrap();
         let reg = Registry::load(&path);
-        if std::env::var("WISP_DEV_UPSTREAM").is_err() {
+        if std::env::var("GIRARD_DEV_UPSTREAM").is_err() {
             assert_eq!(reg.providers().len(), 4);
             assert_eq!(reg.get("or").unwrap().name(), "OpenRouter");
             assert!(reg.get("or").unwrap().removable());
@@ -294,10 +294,10 @@ mod tests {
 
     #[test]
     fn saves_and_removes_bedrock_connections() {
-        if std::env::var("WISP_DEV_UPSTREAM").is_ok() {
+        if std::env::var("GIRARD_DEV_UPSTREAM").is_ok() {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("wisp-reg-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("girard-reg-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("providers.json");
         let mut reg = Registry::load(&path);
@@ -329,10 +329,10 @@ mod tests {
 
     #[test]
     fn rejects_incomplete_bedrock_connections() {
-        if std::env::var("WISP_DEV_UPSTREAM").is_ok() {
+        if std::env::var("GIRARD_DEV_UPSTREAM").is_ok() {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("wisp-reg-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("girard-reg-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut reg = Registry::load(&dir.join("providers.json"));
         assert!(reg.save_bedrock(None, "", "cline", "us-east-1").is_err());

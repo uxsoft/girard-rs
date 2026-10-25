@@ -66,7 +66,7 @@ async fn main() -> Result<()> {
             secret: _proxy.secret.clone(),
         }
     };
-    let cwd = std::env::temp_dir().join("wisp-smoke");
+    let cwd = std::env::temp_dir().join("girard-smoke");
     std::fs::create_dir_all(&cwd)?;
     println!("model={model:?} mode={mode:?} cwd={}", cwd.display());
 

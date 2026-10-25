@@ -1,0 +1,142 @@
+[package]
+name = "girard"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Run coding agents side by side"
+homepage = "https://github.com/uxsoft/girard"
+repository = "https://github.com/uxsoft/girard"
+
+[features]
+default = ["browser"]
+# Chromium (CEF) for the canvas browser. Its build downloads CEF; without it
+# (`--no-default-features`) Girard builds offline and browser tabs say so.
+browser = ["gpui_web/cef"]
+
+[dependencies]
+anyhow.workspace = true
+# HTML on the clipboard when copying conversation text; GPUI writes only
+# plain text.
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22"
+# The ignored files a project copies into new ticket worktrees.
+globset = "0.4"
+imagesize = "0.13"
+# The Markdown parser gpui-kit uses, to find a conversation's images.
+markdown = "1.0.0"
+# Desktop notifications when a session finishes or needs input.
+notify-rust = "4.18"
+resvg = "0.46"
+secrets.workspace = true
+shlex = "1.3"
+serde.workspace = true
+# Raw values let a header-only save keep the stored transcript as it is.
+serde_json = { workspace = true, features = ["raw_value"] }
+# PKCE code challenges for MCP OAuth sign-in.
+sha2 = "0.10"
+tokio.workspace = true
+futures.workspace = true
+reqwest.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+agent_core.workspace = true
+copilot_auth.workspace = true
+gateway.workspace = true
+claude_harness.workspace = true
+codex_harness.workspace = true
+copilot_harness.workspace = true
+providers.workspace = true
+# The AWS profiles the Bedrock form offers.
+bedrock.workspace = true
+web_search.workspace = true
+gpui-kit = "0.7"
+# The canvas browser: Chromium (CEF) under the window.
+gpui_web.workspace = true
+# Same crate gpui-kit uses; enables syntax highlighting in Markdown code blocks.
+gpui-component = { version = "0.7", features = [
+    "tree-sitter-bash",
+    "tree-sitter-c",
+    "tree-sitter-cpp",
+    "tree-sitter-csharp",
+    "tree-sitter-css",
+    "tree-sitter-diff",
+    "tree-sitter-go",
+    "tree-sitter-html",
+    "tree-sitter-java",
+    "tree-sitter-javascript",
+    "tree-sitter-kotlin",
+    "tree-sitter-markdown",
+    "tree-sitter-python",
+    "tree-sitter-ruby",
+    "tree-sitter-rust",
+    "tree-sitter-swift",
+    "tree-sitter-toml",
+    "tree-sitter-tsx",
+    "tree-sitter-typescript",
+    "tree-sitter-yaml",
+] }
+# Dockerfile highlighting in the code editor; gpui-component has no
+# grammar for it. tree-sitter turns its grammar into a language, at the
+# version gpui-component uses.
+tree-sitter = "0.26"
+tree-sitter-containerfile = "0.9"
+dirs = "6"
+# Mermaid diagrams in Markdown, rendered to SVG without a browser.
+merman = { version = "0.8", default-features = false, features = ["all-diagrams", "svg", "layout-cytoscape"] }
+# LaTeX math in Markdown, laid out and rendered to SVG.
+latex-rust = "2.1"
+open = "5"
+# The canvas file explorer's "Move to Trash".
+trash = "5"
+# Terminal emulation and PTY for the canvas terminal (the engine Zed uses).
+alacritty_terminal = "0.26"
+chrono = { version = "0.4", features = ["serde"] }
+# Same major as GPUI's, for the window icon.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
+# The canvas browser's DevTools connection over a websocket where pipes
+# aren't used (Windows).
+tokio-tungstenite = "0.29"
+croner = "4"
+
+[target.'cfg(unix)'.dependencies]
+# Hands the canvas browser its DevTools pipes (fds 3 and 4).
+libc = "0.2"
+
+[build-dependencies]
+# Embeds the icon in Windows builds (see build.rs); unused elsewhere.
+winresource = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
+gpui-kit = { version = "0.7", features = ["test-support"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gpui-wgpu = { package = "gpui-pre-wgpu", version = "0.3.8" }
+
+# `cargo deb -p girard` (scripts/package-linux.sh), from the tree
+# scripts/install-files.sh stages in target/stage/deb.
+[package.metadata.deb]
+maintainer = "Jan Dryk <me@uxsoft.cz>"
+copyright = "Jan Dryk"
+extended-description = "Runs Claude Code, Codex and Copilot CLI sessions side by side, with a Kanban board that plans, implements and merges tickets in their own git worktrees."
+section = "devel"
+priority = "optional"
+# girard_<v>_amd64.deb rather than girard_<v>-1_amd64.deb.
+revision = ""
+# Vulkan, Wayland, fontconfig, GBM and EGL are loaded at run time, so $auto
+# misses them; $auto finds Chromium's own libraries (NSS, ALSA, ...).
+depends = "$auto, git, libvulkan1, libwayland-client0, libfontconfig1, libgbm1, libegl1, libdrm2"
+assets = [
+    ["../../target/stage/deb/usr/bin/girard", "usr/bin/", "755"],
+    ["../../target/stage/deb/usr/lib/girard/*", "usr/lib/girard/", "755"],
+    ["../../target/stage/deb/usr/lib/girard/locales/*", "usr/lib/girard/locales/", "644"],
+    ["resources/dev.uxsoft.Girard.desktop", "usr/share/applications/", "644"],
+    ["resources/dev.uxsoft.Girard.metainfo.xml", "usr/share/metainfo/", "644"],
+    ["assets/app/icon.svg", "usr/share/icons/hicolor/scalable/apps/dev.uxsoft.Girard.svg", "644"],
+    ["resources/icon-48.png", "usr/share/icons/hicolor/48x48/apps/dev.uxsoft.Girard.png", "644"],
+    ["resources/icon-128.png", "usr/share/icons/hicolor/128x128/apps/dev.uxsoft.Girard.png", "644"],
+    ["resources/icon-256.png", "usr/share/icons/hicolor/256x256/apps/dev.uxsoft.Girard.png", "644"],
+    ["resources/icon-512.png", "usr/share/icons/hicolor/512x512/apps/dev.uxsoft.Girard.png", "644"],
+]

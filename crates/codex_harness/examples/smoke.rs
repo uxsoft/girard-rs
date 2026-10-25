@@ -1,4 +1,4 @@
-//! End-to-end check: Codex -> Wisp gateway -> GitHub Copilot.
+//! End-to-end check: Codex -> Girard gateway -> GitHub Copilot.
 //!
 //! `cargo run -p codex_harness --example smoke -- [model] [prompt]`
 
@@ -30,7 +30,7 @@ async fn main() -> anyhow::Result<()> {
         Arc::new(providers::CopilotUpstream::new(session)),
     );
 
-    let cwd = std::env::temp_dir().join("wisp-codex-smoke");
+    let cwd = std::env::temp_dir().join("girard-codex-smoke");
     std::fs::create_dir_all(&cwd)?;
     let (proc, mut events) = codex_harness::CodexHarness.spawn(SpawnRequest {
         effort: None,

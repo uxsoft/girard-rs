@@ -1,0 +1,238 @@
+//! Girard's design language (see DESIGN.md): the light and dark themes the
+//! components read, and the brand orange, which the theme has no slot for.
+
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, ThemeRegistry};
+use gpui_kit::component::{Sizable as _, button::Button, switch::Switch};
+use gpui_kit::*;
+
+// Fixed dimensions complement the theme's 15.4px rem. Relative spacing and
+// typography already inherit the 10% increase; never scale them again.
+pub const CONTROL: f32 = 32.;
+pub const COMPACT_CONTROL: f32 = 28.;
+pub const SIDEBAR_WIDTH: f32 = 280.;
+pub const SIDEBAR_MIN_WIDTH: f32 = 220.;
+pub const SIDEBAR_MAX_WIDTH: f32 = 480.;
+pub const SIDEBAR_FOOTER: f32 = 64.;
+pub const SIDEBAR_RAIL: f32 = 56.;
+pub const CANVAS_WIDTH: f32 = 420.;
+pub const CANVAS_MIN_WIDTH: f32 = 320.;
+/// The narrowest the conversation or board gets as the canvas widens: the
+/// canvas may take the rest of the window.
+pub const MAIN_MIN_WIDTH: f32 = 400.;
+pub const HEADER_LOGO: f32 = 28.;
+/// Minimum height of the session, board and canvas headers, so their
+/// hairlines line up side by side.
+pub const HEADER_HEIGHT: f32 = 60.;
+pub const FOOTER_ICON: f32 = 20.;
+pub const ROW_ICON: f32 = 16.;
+/// Inset of project child rows before their status slot; with the 16px slot
+/// and gap, row icons land at a 28px indent.
+pub const CHILD_INSET: f32 = 4.;
+pub const CONTENT_WIDTH: f32 = 948.;
+pub const BOARD_COLUMN: f32 = 272.;
+pub const BUSY_RING: f32 = 40.;
+
+/// App-owned sizing: component presets depend on rem and do not match Girard's
+/// row grid. Explicit height/minimum width also work for icon-only controls.
+pub fn button(id: impl Into<ElementId>) -> Button {
+    Button::new(id).small().h(px(CONTROL)).min_w(px(CONTROL))
+}
+
+pub fn compact_button(id: impl Into<ElementId>) -> Button {
+    Button::new(id)
+        .xsmall()
+        .h(px(COMPACT_CONTROL))
+        .min_w(px(COMPACT_CONTROL))
+}
+
+/// Off is the theme's gray track; on is the brand orange, not the pale
+/// `primary` tint the component defaults to.
+pub fn switch(id: impl Into<ElementId>) -> Switch {
+    Switch::new(id).color(rgb(ACCENT))
+}
+
+/// Scale fixed layout dimensions onto the 4px grid. Hairlines and measured
+/// content/drag bounds must not pass through this conversion.
+pub fn layout_px(base: f32) -> Pixels {
+    px((base * 1.1 / 4.).round() * 4.)
+}
+
+const THEMES: &str = include_str!("../assets/themes/girard.json");
+const LIGHT: &str = "Girard Light";
+const DARK: &str = "Girard Dark";
+
+/// Registers the Girard themes and applies the saved appearance preference.
+/// Call after `gpui_kit::init`.
+pub fn init(cx: &mut App) {
+    if let Err(err) = ThemeRegistry::global_mut(cx).load_themes_from_str(THEMES) {
+        tracing::error!("Girard themes: {err:#}");
+    }
+    let themes = ThemeRegistry::global(cx).themes();
+    let (light, dark) = (themes.get(LIGHT).cloned(), themes.get(DARK).cloned());
+    if let Some(theme) = light {
+        Theme::global_mut(cx).light_theme = theme;
+    }
+    if let Some(theme) = dark {
+        Theme::global_mut(cx).dark_theme = theme;
+    }
+    cx.set_global(load_preference());
+    apply(None, cx);
+}
+
+/// Kept separately from workspace settings so stale workspace saves cannot
+/// overwrite a change made in the settings dialog.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+impl Global for Appearance {}
+
+const APPEARANCE_FILE: &str = "appearance.json";
+
+fn load_preference() -> Appearance {
+    crate::store::read_json(&crate::store::data_dir().join(APPEARANCE_FILE)).unwrap_or_default()
+}
+
+pub fn preference(cx: &App) -> Appearance {
+    *cx.global::<Appearance>()
+}
+
+fn apply(window: Option<&mut Window>, cx: &mut App) {
+    match preference(cx) {
+        Appearance::System => Theme::sync_system_appearance(window, cx),
+        Appearance::Light => Theme::change(ThemeMode::Light, window, cx),
+        Appearance::Dark => Theme::change(ThemeMode::Dark, window, cx),
+    }
+    match_syntax_theme(cx);
+}
+
+/// Gives code editors syntax colors made for the appearance: the Girard
+/// themes have none of their own, which would leave dark mode with light
+/// editors.
+pub fn match_syntax_theme(cx: &mut App) {
+    let fitting = crate::code_editor::highlight_theme(cx);
+    let theme = Theme::global_mut(cx);
+    if !std::sync::Arc::ptr_eq(&theme.highlight_theme, &fitting) {
+        theme.highlight_theme = fitting;
+    }
+}
+
+pub fn set_appearance(value: Appearance, window: &mut Window, cx: &mut App) {
+    crate::store::save_setting(APPEARANCE_FILE, &value, "appearance", window, cx);
+    cx.set_global(value);
+    apply(Some(window), cx);
+}
+
+pub fn toggle_appearance(window: &mut Window, cx: &mut App) {
+    let value = if cx.theme().is_dark() {
+        Appearance::Light
+    } else {
+        Appearance::Dark
+    };
+    set_appearance(value, window, cx);
+}
+
+/// Explicit light/dark choices survive system appearance changes.
+pub fn follow_system_appearance(window: &mut Window) {
+    window
+        .observe_window_appearance(|window, cx| apply(Some(window), cx))
+        .detach();
+}
+
+/// The brand orange: CSS `orange`.
+pub const ACCENT: u32 = 0xFFA500;
+
+/// The brand orange and the colors that go with it.
+#[derive(Clone, Copy)]
+pub struct Brand {
+    /// Status that is live: working dots, progress, focus, the send button.
+    pub accent: Hsla,
+    /// Orange text and icons, dark enough to read on the background.
+    pub accent_text: Hsla,
+    /// Soft orange fill behind accent text: badges, tokens, icon tiles.
+    pub accent_soft: Hsla,
+    /// Text and icons on a solid `accent` fill.
+    pub on_accent: Hsla,
+}
+
+pub fn brand(cx: &App) -> Brand {
+    let dark = cx.theme().is_dark();
+    Brand {
+        accent: rgb(ACCENT).into(),
+        accent_text: rgb(if dark { 0xFFB733 } else { 0x9A5800 }).into(),
+        accent_soft: rgb(if dark { 0x3A2A0E } else { 0xFFF2DB }).into(),
+        on_accent: rgb(0x1A1100).into(),
+    }
+}
+
+/// Blue for work in progress, so orange "needs you" states stand out.
+#[derive(Clone, Copy)]
+pub struct Progress {
+    /// Blue text, dark enough to read on `soft`.
+    pub text: Hsla,
+    /// Soft blue fill behind `text`: the Kanban "In progress" badge.
+    pub soft: Hsla,
+}
+
+pub fn progress(cx: &App) -> Progress {
+    let dark = cx.theme().is_dark();
+    Progress {
+        text: rgb(if dark { 0x7DB3FF } else { 0x1F5FAD }).into(),
+        soft: rgb(if dark { 0x142A45 } else { 0xE6EFFB }).into(),
+    }
+}
+
+/// Light and dark fills for categories in data views such as the context
+/// window grid. Orange stays reserved for live state.
+const CATEGORY_COLORS: [(u32, u32); 6] = [
+    (0x3B6FD8, 0x6E9BFF),
+    (0x138A7E, 0x4CC7B8),
+    (0x7A52C7, 0xA98BF0),
+    (0xC2417A, 0xF07AAE),
+    (0x7A7A1E, 0xC4C45A),
+    (0x5A6B85, 0x93A3BD),
+];
+
+/// The fill for the `ix`th category, repeating after six.
+pub fn category_color(ix: usize, cx: &App) -> Hsla {
+    let (light, dark) = CATEGORY_COLORS[ix % CATEGORY_COLORS.len()];
+    rgb(if cx.theme().is_dark() { dark } else { light }).into()
+}
+
+/// How often a [`stepped_spinner`]'s view redraws to turn it.
+pub const SPINNER_STEP: std::time::Duration = std::time::Duration::from_millis(80);
+
+/// A small spinner turned by the wall clock rather than an animation. An
+/// animation redraws its view and every view above it each frame; this one
+/// turns only when its view redraws, which the view does every
+/// [`SPINNER_STEP`] while it shows one.
+pub fn stepped_spinner(color: Hsla) -> gpui_kit::component::Icon {
+    use std::sync::LazyLock;
+    use std::time::Instant;
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    // One turn per 0.8 s, as the animated spinner.
+    let turn = (START.elapsed().as_secs_f32() / 0.8).fract();
+    gpui_kit::component::Icon::new(gpui_kit::component::IconName::Loader)
+        .xsmall()
+        .text_color(color)
+        .rotate(percentage(turn))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn themes_parse() {
+        let set: serde_json::Value = serde_json::from_str(super::THEMES).unwrap();
+        let names: Vec<&str> = set["themes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, [super::LIGHT, super::DARK]);
+    }
+}
