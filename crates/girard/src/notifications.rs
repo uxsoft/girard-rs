@@ -17,11 +17,43 @@ const FILE: &str = "notifications.json";
 pub struct NotificationPrefs {
     /// Sessions notify unless they're in view in the focused window.
     pub enabled: bool,
+    /// Which alerts notify while `enabled`.
+    pub finished: bool,
+    pub needs_input: bool,
+    pub failed: bool,
 }
 
 impl Default for NotificationPrefs {
     fn default() -> Self {
-        Self { enabled: true }
+        Self {
+            enabled: true,
+            finished: true,
+            needs_input: true,
+            failed: true,
+        }
+    }
+}
+
+impl NotificationPrefs {
+    /// Whether `alert` sends a notification.
+    pub fn wants(self, alert: Alert) -> bool {
+        self.enabled && *self.event(alert)
+    }
+
+    pub fn event(&self, alert: Alert) -> &bool {
+        match alert {
+            Alert::Finished => &self.finished,
+            Alert::NeedsInput => &self.needs_input,
+            Alert::Failed => &self.failed,
+        }
+    }
+
+    pub fn event_mut(&mut self, alert: Alert) -> &mut bool {
+        match alert {
+            Alert::Finished => &mut self.finished,
+            Alert::NeedsInput => &mut self.needs_input,
+            Alert::Failed => &mut self.failed,
+        }
     }
 }
 impl Global for NotificationPrefs {}
@@ -152,11 +184,24 @@ pub fn show(title: String, body: String) {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: it brings in gpui's `test` macro, which shadows the built-in one.
-    use super::{Alert, alert, first_line, message};
+    use super::{Alert, NotificationPrefs, alert, first_line, message};
     use crate::{
         session::Status,
         store::{ChatItem, Decision},
     };
+
+    #[test]
+    fn each_alert_can_be_turned_off() {
+        // Settings saved before per-alert choices keep every alert on.
+        let saved: NotificationPrefs = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        assert!(saved.wants(Alert::Finished) && saved.wants(Alert::Failed));
+        let mut prefs = NotificationPrefs::default();
+        *prefs.event_mut(Alert::Finished) = false;
+        assert!(!prefs.wants(Alert::Finished));
+        assert!(prefs.wants(Alert::NeedsInput));
+        prefs.enabled = false;
+        assert!(!prefs.wants(Alert::NeedsInput));
+    }
 
     #[test]
     fn alerts_on_the_transitions_that_matter() {

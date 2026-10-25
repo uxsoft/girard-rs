@@ -227,6 +227,10 @@ tint, is too faint to tell on from off.
   - The content opens with the section's name (`text_lg`, 600) and, where there is one, a status
     line such as "0 of 3 connected". Only the content scrolls.
   - Settings reopens on the section it last showed.
+  - General shows the appearance as three 132×84 pictures of the app (System is half light,
+    half dark); the chosen one has a 2px `ACCENT` outline. Notifications have a main switch
+    and a checkbox per alert (finishes, needs input, fails), which grey out while it's off.
+    The terminal font's sample looks like the terminal: a prompt in `accent_text`, then output.
 - **Popovers and menus.** `popover.background`, a 1px border, 11px corners and one soft shadow.
 - **Notices.** Tinted with the status color (8% fill, 50% border), with 7px corners.
 

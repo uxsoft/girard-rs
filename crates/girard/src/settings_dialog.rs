@@ -202,74 +202,6 @@ impl SettingsDialog {
 
     // MARK: Endpoint form
 
-    fn render_general(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        use crate::design::{self, Appearance};
-        let appearance = v_flex()
-            .gap_3()
-            .child(div().text_sm().font_medium().child("Appearance"))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child("Choose a theme, or follow your system appearance."),
-            )
-            .child(
-                h_flex().gap_2().children(
-                    [
-                        ("System", Appearance::System),
-                        ("Light", Appearance::Light),
-                        ("Dark", Appearance::Dark),
-                    ]
-                    .into_iter()
-                    .map(|(label, value)| {
-                        crate::design::button(label)
-                            .label(label)
-                            .small()
-                            .secondary()
-                            .toggled(design::preference(cx) == value)
-                            .when(design::preference(cx) == value, |b| b.primary())
-                            .on_click(cx.listener(move |_, _, window, cx| {
-                                design::set_appearance(value, window, cx);
-                                cx.notify();
-                            }))
-                    }),
-                ),
-            );
-        let prefs = crate::notifications::preference(cx);
-        let notifications = h_flex()
-            .gap_3()
-            .justify_between()
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(div().text_sm().font_medium().child("Notifications"))
-                    .child(div().text_sm().text_color(theme.muted_foreground).child(
-                        "Notify when a session finishes, needs your input or fails, \
-                         unless you're looking at it.",
-                    )),
-            )
-            .child(
-                crate::design::switch("notifications")
-                    .checked(prefs.enabled)
-                    .small()
-                    .tooltip(if prefs.enabled { "Enabled" } else { "Disabled" })
-                    .on_click(cx.listener(move |_, checked: &bool, window, cx| {
-                        crate::notifications::set(
-                            crate::notifications::NotificationPrefs { enabled: *checked },
-                            window,
-                            cx,
-                        );
-                        cx.notify();
-                    })),
-            );
-        v_flex()
-            .gap_6()
-            .child(appearance)
-            .child(notifications)
-            .child(self.render_terminal_font(theme, cx))
-            .into_any_element()
-    }
-
     fn render_shortcuts(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         use gpui_kit::component::kbd::Kbd;
         let query = self.shortcut_search.read(cx).value();
@@ -374,6 +306,7 @@ impl Render for SettingsDialog {
 
 mod bedrock_rows;
 mod endpoints;
+mod general_rows;
 mod harness_rows;
 mod nav;
 mod provider_rows;

@@ -607,7 +607,7 @@ impl Workspace {
         window: &Window,
         cx: &App,
     ) {
-        if !crate::notifications::preference(cx).enabled {
+        if !crate::notifications::preference(cx).wants(alert) {
             return;
         }
         let in_view = self.active.as_ref() == Some(session) && self.settings.active_board.is_none();

@@ -350,6 +350,15 @@ fn workspace_ui_preview() {
             cx.update_window(handle.into(), |_, window, cx| {
                 window.click("System", cx);
                 assert_eq!(design::preference(cx), design::Appearance::System);
+                // Each alert can be turned off on its own (below the fold in
+                // the small window).
+                if height > 600. {
+                    window.click("notify-finished", cx);
+                    let prefs = crate::notifications::preference(cx);
+                    assert!(!prefs.finished && prefs.needs_input && prefs.enabled);
+                    window.click("notify-finished", cx);
+                    assert!(crate::notifications::preference(cx).finished);
+                }
                 window.close_dialog(cx);
                 Theme::change(mode, Some(window), cx);
             })
