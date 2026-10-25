@@ -1,4 +1,4 @@
-//! Shared vocabulary for Wisp's agent harnesses and model providers.
+//! Shared vocabulary for Girard's agent harnesses and model providers.
 //!
 //! A **provider** is where models come from (a Claude or ChatGPT subscription,
 //! GitHub Copilot, an OpenAI-compatible endpoint). A **harness** is the coding
@@ -34,17 +34,17 @@ pub use harness_spec::HarnessSpec;
 pub use mcp::{McpServer, McpTransport, secret_var, unique_keys};
 pub use tools::find_tool;
 
-/// Headers harnesses send to Wisp's local gateway.
+/// Headers harnesses send to Girard's local gateway.
 pub mod gateway_headers {
     /// `true` when the request's reasoning effort is the user's explicit
     /// choice, so the gateway must not drop it silently.
-    pub const EXPLICIT_EFFORT: &str = "x-wisp-explicit-effort";
+    pub const EXPLICIT_EFFORT: &str = "x-girard-explicit-effort";
     /// The session's small model, whose requests carry the session's effort
     /// although nobody chose one for it.
-    pub const SMALL_MODEL: &str = "x-wisp-small-model";
+    pub const SMALL_MODEL: &str = "x-girard-small-model";
 }
 
-/// The model API wire formats Wisp can speak or translate between.
+/// The model API wire formats Girard can speak or translate between.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum WireApi {
     /// Anthropic Messages (`/v1/messages`).
@@ -121,7 +121,7 @@ impl HarnessKind {
 pub enum Route {
     /// The harness signs in to the provider itself.
     Native,
-    /// Through Wisp's local gateway, speaking this wire format.
+    /// Through Girard's local gateway, speaking this wire format.
     Gateway(WireApi),
     /// Straight to the provider's endpoint with its API key.
     Direct(WireApi),
@@ -265,7 +265,7 @@ pub trait AgentProcess: Send {
     fn kill(&self);
 }
 
-/// A coding agent CLI Wisp can drive.
+/// A coding agent CLI Girard can drive.
 pub trait Harness: Send + Sync {
     fn kind(&self) -> HarnessKind;
 
@@ -341,8 +341,8 @@ mod tests {
         }
         assert_eq!(
             HarnessKind::Codex.spec().install_hint(),
-            "Install with `npm i -g @openai/codex` (or `mise install` in the Wisp repo), or set \
-WISP_CODEX_PATH."
+            "Install with `npm i -g @openai/codex` (or `mise install` in the Girard repo), or set \
+GIRARD_CODEX_PATH."
         );
     }
 

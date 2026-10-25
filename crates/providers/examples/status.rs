@@ -4,7 +4,7 @@
 
 #[tokio::main]
 async fn main() {
-    let path = std::env::temp_dir().join("wisp-providers-status.json");
+    let path = std::env::temp_dir().join("girard-providers-status.json");
     let registry = providers::Registry::load(&path);
     for p in registry.providers() {
         match p.connect().await {

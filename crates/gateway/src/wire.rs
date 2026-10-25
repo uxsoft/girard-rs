@@ -305,9 +305,13 @@ fn tool_as_function(tool: &ir::Tool) -> Option<(String, String, Value)> {
 
 // Reasoning state crosses vendors inside the other vendor's opaque field,
 // marked so it can be told apart on its way back.
-const ANTHROPIC_MARK: &str = "wisp:anthropic:";
-const ANTHROPIC_REDACTED_MARK: &str = "wisp:anthropic-redacted:";
-const OPENAI_MARK: &str = "wisp:openai:";
+const ANTHROPIC_MARK: &str = "girard:anthropic:";
+const ANTHROPIC_REDACTED_MARK: &str = "girard:anthropic-redacted:";
+const OPENAI_MARK: &str = "girard:openai:";
+/// The marks as Wisp wrote them, in conversations saved before; read only.
+const LEGACY_ANTHROPIC_MARK: &str = "wisp:anthropic:";
+const LEGACY_ANTHROPIC_REDACTED_MARK: &str = "wisp:anthropic-redacted:";
+const LEGACY_OPENAI_MARK: &str = "wisp:openai:";
 
 /// A thinking block's `signature` for `carrier`.
 fn carrier_to_signature(carrier: &Carrier) -> String {
@@ -324,6 +328,7 @@ fn carrier_from_signature(signature: &str) -> Option<Carrier> {
     }
     if let Some((id, content)) = signature
         .strip_prefix(OPENAI_MARK)
+        .or_else(|| signature.strip_prefix(LEGACY_OPENAI_MARK))
         .and_then(|rest| rest.split_once(':'))
     {
         return Some(Carrier::OpenAiEncrypted {
@@ -348,10 +353,16 @@ fn carrier_from_encrypted(id: &str, content: &str) -> Option<Carrier> {
     if content.is_empty() {
         return None;
     }
-    if let Some(data) = content.strip_prefix(ANTHROPIC_REDACTED_MARK) {
+    if let Some(data) = content
+        .strip_prefix(ANTHROPIC_REDACTED_MARK)
+        .or_else(|| content.strip_prefix(LEGACY_ANTHROPIC_REDACTED_MARK))
+    {
         return Some(Carrier::AnthropicRedacted(data.to_string()));
     }
-    if let Some(sig) = content.strip_prefix(ANTHROPIC_MARK) {
+    if let Some(sig) = content
+        .strip_prefix(ANTHROPIC_MARK)
+        .or_else(|| content.strip_prefix(LEGACY_ANTHROPIC_MARK))
+    {
         return Some(Carrier::AnthropicSignature(sig.to_string()));
     }
     Some(Carrier::OpenAiEncrypted {

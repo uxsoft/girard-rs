@@ -152,12 +152,12 @@ async fn discover_models() -> Result<Vec<ModelInfo>> {
     let mut input = child.stdin.take().context("no Claude stdin")?;
     let output = child.stdout.take().context("no Claude stdout")?;
     let result = tokio::time::timeout(Duration::from_secs(10), async {
-        input.write_all(b"{\"type\":\"control_request\",\"request_id\":\"wisp-models\",\"request\":{\"subtype\":\"initialize\",\"hooks\":null}}\n").await?;
+        input.write_all(b"{\"type\":\"control_request\",\"request_id\":\"girard-models\",\"request\":{\"subtype\":\"initialize\",\"hooks\":null}}\n").await?;
         input.flush().await?;
         let mut lines = BufReader::new(output).lines();
         while let Some(line) = lines.next_line().await? {
             let Ok(v) = serde_json::from_str::<Value>(&line) else { continue; };
-            if v["response"]["request_id"] == "wisp-models" {
+            if v["response"]["request_id"] == "girard-models" {
                 return Ok::<_, anyhow::Error>(merge_model_capabilities(&v["response"]["response"]["models"]));
             }
         }

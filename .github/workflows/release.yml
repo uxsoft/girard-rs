@@ -128,7 +128,7 @@ jobs:
       - name: Create the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --title "Wisp $VERSION" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "Girard $VERSION" --generate-notes
       - run: scripts/render-packaging.sh "$VERSION" dist packaging-out
       - uses: actions/upload-artifact@v7
         with:
@@ -150,12 +150,12 @@ jobs:
         run: |
           git clone "https://x-access-token:$HOMEBREW_TAP_TOKEN@github.com/uxsoft/homebrew-tap.git" tap
           mkdir -p tap/Casks
-          cp packaging-out/homebrew/wisp.rb tap/Casks/wisp.rb
+          cp packaging-out/homebrew/girard.rb tap/Casks/girard.rb
           cd tap
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Casks/wisp.rb
-          git commit -m "wisp $VERSION"
+          git add Casks/girard.rb
+          git commit -m "girard $VERSION"
           git push
 
   aur:
@@ -163,7 +163,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        package: [wisp-bin, wisp-git]
+        package: [girard-bin, girard-git]
     steps:
       - uses: actions/download-artifact@v8
         with:

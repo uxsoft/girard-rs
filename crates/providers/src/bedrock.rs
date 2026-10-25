@@ -3,7 +3,7 @@
 //! Unlike the other providers, Bedrock is not an HTTP endpoint a harness
 //! could be pointed at: every request is signed with AWS credentials and
 //! answered in AWS's own stream framing. So the whole provider is served
-//! through Wisp's gateway, which hands requests to [`BedrockUpstream::send`]
+//! through Girard's gateway, which hands requests to [`BedrockUpstream::send`]
 //! in Anthropic form — as Claude Code sends them, and translated by the
 //! gateway for Codex and Copilot CLI.
 
@@ -234,7 +234,7 @@ impl Provider for BedrockProvider {
         Box::pin(async move {
             let profile = &self.config.profile;
             // `aws sso login` can only refresh an SSO profile; keys and
-            // credential processes are renewed outside Wisp.
+            // credential processes are renewed outside Girard.
             if bedrock::profiles()
                 .iter()
                 .any(|p| &p.name == profile && !p.sso)
