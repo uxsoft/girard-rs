@@ -48,6 +48,7 @@ impl Harness for ClaudeHarness {
             None => HarnessKind::ClaudeCode.locate()?,
         };
         let mut settings_env: BTreeMap<String, String> = req.env.iter().cloned().collect();
+        enable_todo_tools(&mut settings_env);
         // The small model, when it isn't the session's: Claude Code's
         // helper requests (WebFetch's summaries) go to it.
         let mut small = None;
@@ -116,6 +117,13 @@ impl Harness for ClaudeHarness {
 /// argument, so the variadic option can't take any that follow.
 fn gateway_args() -> [String; 1] {
     ["--disallowedTools=WebSearch".into()]
+}
+
+/// Claude Code only offers its to-do tools (`TodoWrite`, `TaskCreate`, …) to
+/// models it knows from before Claude 5 unless asked to. Girard's to-do list
+/// and the ticket instructions rely on them, so every session asks.
+fn enable_todo_tools(env: &mut BTreeMap<String, String>) {
+    env.insert("CLAUDE_CODE_ENABLE_TODO_TOOLS".into(), "1".into());
 }
 
 /// Session-only launch settings. Auto clears a previous Girard effort on resume.
@@ -202,6 +210,13 @@ mod tests {
     #[test]
     fn gateway_sessions_leave_out_web_search() {
         assert_eq!(gateway_args(), ["--disallowedTools=WebSearch"]);
+    }
+
+    #[test]
+    fn todo_tools_are_always_enabled() {
+        let mut env = BTreeMap::from([("CLAUDE_CODE_ENABLE_TODO_TOOLS".into(), "0".into())]);
+        enable_todo_tools(&mut env);
+        assert_eq!(env["CLAUDE_CODE_ENABLE_TODO_TOOLS"], "1");
     }
 
     #[test]
