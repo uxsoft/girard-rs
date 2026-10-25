@@ -29,6 +29,7 @@ mod harness_picker;
 mod harnesses;
 mod http;
 mod image_viewer;
+mod inline_name;
 mod kanban;
 mod launch;
 mod legacy_migration;

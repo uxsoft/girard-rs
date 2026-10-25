@@ -3,8 +3,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use gpui_kit::component::dialog::{AlertDialog, Dialog, DialogButtonProps};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::dialog::{AlertDialog, Dialog};
 use gpui_kit::component::{ActiveTheme as _, TITLE_BAR_HEIGHT, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -72,47 +71,6 @@ impl MovableDialogExt for Window {
             drag.apply(alert, window)
         });
     }
-}
-
-/// Opens a dialog that edits the name `current`, whose OK button says
-/// `ok_text`; Enter or OK calls `on_ok` with the trimmed, non-empty name, and
-/// closes it when that returns true.
-///
-/// Enter in the input propagates to the dialog's Confirm binding, so `on_ok`
-/// handles it; no input subscription is needed. Subscribing the opener would
-/// run the callback while the opener is being updated, and `on_ok` updating
-/// it again panics with a double lease.
-pub(crate) fn open_name_dialog(
-    window: &mut Window,
-    cx: &mut App,
-    title: impl Into<SharedString>,
-    current: String,
-    ok_text: &'static str,
-    on_ok: impl Fn(String, &mut Window, &mut App) -> bool + 'static,
-) {
-    let input = cx.new(|cx| InputState::new(window, cx).default_value(current));
-    let on_ok = Rc::new(on_ok);
-    window.open_movable_dialog(cx, title, {
-        let input = input.clone();
-        move |dialog, _, _| {
-            let input = input.clone();
-            let on_ok = on_ok.clone();
-            dialog
-                .w(crate::design::layout_px(420.))
-                .child(Input::new(&input))
-                .button_props(DialogButtonProps::default().ok_text(ok_text))
-                .on_ok(move |_, window, cx| {
-                    let name = input.read(cx).value().trim().to_string();
-                    if name.is_empty() {
-                        window.push_notification("Enter a name.", cx);
-                        return false;
-                    }
-                    on_ok(name, window, cx)
-                })
-        }
-    });
-    // Opening the dialog focuses the dialog itself; type into the name instead.
-    input.update(cx, |i, cx| i.focus(window, cx));
 }
 
 #[derive(Default)]

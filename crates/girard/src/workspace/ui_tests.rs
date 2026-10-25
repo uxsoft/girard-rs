@@ -3760,6 +3760,109 @@ fn marketplace_ui_preview() {
 }
 
 #[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/rename-ui-test"]
+fn rename_ui_preview() {
+    use crate::canvas::file_explorer::FileExplorer;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = crate::store::TestDataDir::new(temp.path().join("data"));
+    let checkout = temp.path().join("girard");
+    std::fs::create_dir_all(checkout.join("src")).unwrap();
+    for file in [
+        "code_editor.rs",
+        "design.rs",
+        "ticket_dialog.rs",
+        "titled_doc.rs",
+    ] {
+        std::fs::write(checkout.join("src").join(file), "").unwrap();
+    }
+    let mut project = crate::store::ProjectRecord::new("Girard".into(), checkout.clone());
+    project.id = "preview-project".into();
+    crate::store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/rename-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let shoot = |cx: &mut HeadlessAppContext, handle: gpui_kit::AnyWindowHandle, name: &str| {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.advance_clock(Duration::from_millis(250));
+                cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+            cx.capture_screenshot(handle)
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        };
+
+        // A project's name in the sidebar.
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(900.), px(420.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            workspace.update(cx, |w, cx| {
+                w.rename_project("preview-project".into(), window, cx)
+            })
+        })
+        .unwrap();
+        shoot(&mut cx, handle.into(), "project");
+
+        // A file's name in the Files tool, its stem selected.
+        struct Host(gpui_kit::Entity<FileExplorer>);
+        impl gpui_kit::Render for Host {
+            fn render(
+                &mut self,
+                _: &mut gpui_kit::Window,
+                cx: &mut gpui_kit::Context<Self>,
+            ) -> impl gpui_kit::IntoElement {
+                use gpui_kit::component::ActiveTheme as _;
+                use gpui_kit::{ParentElement as _, Styled as _};
+                gpui_kit::div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .bg(cx.theme().sidebar)
+                    .child(self.0.clone())
+            }
+        }
+        let mut explorer = None;
+        let handle = cx
+            .open_window(size(px(320.), px(260.)), |window, cx| {
+                let view = cx.new(|cx| FileExplorer::new(checkout.clone(), cx));
+                explorer = Some(view.clone());
+                let host = cx.new(|_| Host(view));
+                cx.new(|cx| gpui_kit::base::Root::new(host, window, cx))
+            })
+            .unwrap();
+        let explorer = explorer.unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            explorer.update(cx, |e, cx| {
+                e.preview_rename(&checkout.join("src/ticket_dialog.rs"), window, cx)
+            })
+        })
+        .unwrap();
+        shoot(&mut cx, handle.into(), "file");
+    }
+}
+
+#[test]
 #[ignore = "requires Vulkan; writes isolated screenshots under target/worktree-setup-ui-test"]
 fn worktree_setup_ui_preview() {
     use crate::worktree_setup_dialog::WorktreeSetupDialog;

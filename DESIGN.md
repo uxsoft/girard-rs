@@ -299,6 +299,11 @@ tint, is too faint to tell on from off.
   description, last push. The pick gets `sidebar_accent` and a 2px accent left border, and the
   list stays whole. "Clone into" is New Project's path field with the folder name editable;
   HTTPS, branch and history are ghost chips beside Cancel and Clone.
+- **Naming in place.** Names are never asked for in a dialog. Renaming (F2 on a selected
+  file) turns the row's label into an input outlined in the accent, red while the name can't
+  be used, with a file's stem selected; New file and New folder add such a row at the top of
+  their folder. Enter commits, clicking away commits, Esc cancels. No buttons, no hints; menu
+  items that start it have no "…".
 - **Popovers and menus.** `popover.background`, a 1px border, 11px corners and one soft shadow.
 - **Notices.** Tinted with the status color (8% fill, 50% border), with 7px corners.
 

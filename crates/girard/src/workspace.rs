@@ -37,7 +37,7 @@ use crate::{
     context_panel::ContextPanel,
     design, harnesses,
     mcp::McpHub,
-    movable_dialog::{MovableDialogExt as _, open_name_dialog},
+    movable_dialog::MovableDialogExt as _,
     new_project_dialog::{NewProjectDialog, NewProjectEvent},
     provider_hub::{HubEvent, ModelChoice, ProviderHub},
     send_button::SendButton,
@@ -153,6 +153,8 @@ pub struct Workspace {
     chat_search: Option<chat_search::ChatSearch>,
     /// The command palette, alive while its dialog is open.
     palette: Option<WeakEntity<command_palette::PaletteView>>,
+    /// The project whose name is being typed in its sidebar row.
+    renaming_project: Option<(String, Entity<crate::inline_name::InlineName>, Subscription)>,
     settings: Settings,
     composer: Entity<TextareaState>,
     /// Pictures and files attached to the composer draft.
@@ -393,6 +395,7 @@ impl Workspace {
             active,
             chat_search: None,
             palette: None,
+            renaming_project: None,
             settings,
             composer,
             composer_attachments: Vec::new(),

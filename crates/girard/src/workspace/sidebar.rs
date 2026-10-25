@@ -713,7 +713,7 @@ impl Workspace {
                     .icon(Icon::new(Lucide::Columns3))
                     .on_click(action(|this, id, _window, cx| this.open_board(&id, cx))),
             )
-            .item(PopupMenuItem::new("Rename…").on_click(action(Workspace::rename_project)))
+            .item(PopupMenuItem::new("Rename").on_click(action(Workspace::rename_project)))
             .item(
                 PopupMenuItem::new(crate::launch::REVEAL_LABEL)
                     .icon(IconName::FolderOpen)
@@ -739,6 +739,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = project.id.clone();
+        let renaming = self
+            .renaming_project
+            .as_ref()
+            .filter(|(renamed, _, _)| *renamed == id)
+            .map(|(_, name, _)| name.clone());
         let group = SharedString::from(format!("project-{id}"));
         h_flex()
             .id(group.clone())
@@ -776,20 +781,38 @@ impl Workspace {
                         .small()
                         .text_color(theme.muted_foreground),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_sm()
-                            .font_medium()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .overflow_hidden()
-                            .child(project.name.clone()),
-                    )
+                    .map(|d| match renaming {
+                        Some(name) => d.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(design::COMPACT_CONTROL))
+                                .child(name),
+                        ),
+                        None => d.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_sm()
+                                .font_medium()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .overflow_hidden()
+                                .child(project.name.clone()),
+                        ),
+                    })
                     .on_click(cx.listener({
                         let id = id.clone();
-                        move |this, _, _, cx| this.toggle_project(&id, cx)
+                        move |this, _, _, cx| {
+                            // Clicks in the name being typed are the input's.
+                            if this
+                                .renaming_project
+                                .as_ref()
+                                .is_none_or(|(r, _, _)| *r != id)
+                            {
+                                this.toggle_project(&id, cx)
+                            }
+                        }
                     })),
             )
             // The folded sessions' status gives way to the actions on hover,

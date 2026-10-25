@@ -105,6 +105,7 @@ impl Workspace {
         }
     }
 
+    /// Turns the project's name in the sidebar into an input.
     pub(super) fn rename_project(
         &mut self,
         project_id: String,
@@ -114,25 +115,30 @@ impl Workspace {
         let Some(name) = self.project(&project_id).map(|p| p.name.clone()) else {
             return;
         };
-        let this = cx.entity().downgrade();
-        open_name_dialog(
-            window,
-            cx,
-            "Rename project",
-            name,
-            "OK",
-            move |name, _, cx| {
-                this.update(cx, |this, cx| {
-                    if let Some(p) = this.projects.iter_mut().find(|p| p.id == project_id) {
-                        p.name = name;
-                        this.save_projects();
-                        cx.notify();
-                    }
-                })
-                .ok();
-                true
-            },
-        );
+        let input = cx.new(|cx| {
+            crate::inline_name::InlineName::new(
+                &name,
+                0..name.len(),
+                |name| !name.is_empty(),
+                window,
+                cx,
+            )
+        });
+        let id = project_id.clone();
+        let subscription = cx.subscribe(&input, move |this, _, event, cx| {
+            if let crate::inline_name::InlineNameEvent::Commit { name, .. } = event
+                && !name.is_empty()
+                && let Some(p) = this.projects.iter_mut().find(|p| p.id == id)
+                && p.name != *name
+            {
+                p.name = name.clone();
+                this.save_projects();
+            }
+            this.renaming_project = None;
+            cx.notify();
+        });
+        self.renaming_project = Some((project_id, input, subscription));
+        cx.notify();
     }
 
     pub(super) fn remove_project(
@@ -413,93 +419,5 @@ impl Workspace {
         }
         self.save_settings();
         cx.notify();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::movable_dialog::open_name_dialog;
-    use gpui_kit::component::WindowExt as _;
-    use gpui_kit::{
-        AppContext as _, Context, Entity, IntoElement, Render, TestAppContext, VisualTestContext,
-        Window, div,
-    };
-    use std::{cell::Cell, rc::Rc};
-
-    struct Host {
-        name: String,
-    }
-
-    impl Render for Host {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-        }
-    }
-
-    /// Opens the dialog from inside an update of `host`, as `rename_project`
-    /// does from inside a Workspace update.
-    fn open(host: &Entity<Host>, calls: &Rc<Cell<usize>>, cx: &mut VisualTestContext) {
-        let calls = calls.clone();
-        host.update_in(cx, |host, window, cx| {
-            let this = cx.entity().downgrade();
-            open_name_dialog(
-                window,
-                cx,
-                "Rename",
-                host.name.clone(),
-                "Rename",
-                move |name, _, cx| {
-                    calls.set(calls.get() + 1);
-                    this.update(cx, |host, cx| {
-                        host.name = name;
-                        cx.notify();
-                    })
-                    .ok();
-                    true
-                },
-            );
-        });
-        cx.run_until_parked();
-    }
-
-    /// Deletes the name; the cursor starts at its beginning.
-    fn clear(cx: &mut VisualTestContext, len: usize) {
-        for _ in 0..len {
-            cx.simulate_keystrokes("delete");
-        }
-    }
-
-    #[gpui_kit::test]
-    fn enter_renames_once_and_closes(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            crate::design::init(cx);
-        });
-        let mut host = None;
-        let (_, cx) = cx.add_window_view(|window, cx| {
-            let view = cx.new(|_| Host { name: "Old".into() });
-            host = Some(view.clone());
-            gpui_kit::base::Root::new(view, window, cx)
-        });
-        let host = host.unwrap();
-        let calls = Rc::new(Cell::new(0));
-
-        open(&host, &calls, cx);
-        clear(cx, "Old".len());
-        cx.simulate_input("Renamed");
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        assert_eq!(host.read_with(cx, |h, _| h.name.clone()), "Renamed");
-        assert_eq!(calls.get(), 1);
-        assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
-
-        // An empty name keeps the dialog open and renames nothing.
-        open(&host, &calls, cx);
-        clear(cx, "Renamed".len());
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        assert_eq!(host.read_with(cx, |h, _| h.name.clone()), "Renamed");
-        assert_eq!(calls.get(), 1);
-        assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
     }
 }
