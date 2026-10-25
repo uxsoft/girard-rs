@@ -1,5 +1,6 @@
-//! The Dockerfile a new sandbox starts from: a small Debian with Node, git
-//! and ripgrep, and every harness's CLI, so any agent can run in it.
+//! The Dockerfile a new sandbox starts from: a small Debian with Node, git,
+//! ripgrep and mise, and every harness's CLI, so any agent can run in it and
+//! the Launch button can run the project's `mise run dev` there.
 
 use agent_core::HarnessKind;
 
@@ -25,6 +26,9 @@ RUN apt-get update \
       ca-certificates curl git openssh-client procps ripgrep \
  && rm -rf /var/lib/apt/lists/*
 
+# The Launch button runs `mise run dev`.
+RUN curl -fsSL https://mise.run | MISE_INSTALL_PATH=/usr/local/bin/mise sh
+
 RUN npm install -g \
 {packages} && npm cache clean --force
 
@@ -47,5 +51,8 @@ mod tests {
              @github/copilot \\\n && npm cache clean --force\n"
         ));
         assert!(template.contains("`claude`, `codex`, `copilot`"));
+        assert!(template.contains(
+            "RUN curl -fsSL https://mise.run | MISE_INSTALL_PATH=/usr/local/bin/mise sh\n"
+        ));
     }
 }

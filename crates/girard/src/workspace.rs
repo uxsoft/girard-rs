@@ -181,6 +181,8 @@ pub struct Workspace {
     terminals: HashMap<String, canvas_panel::TerminalTab>,
     /// The terminal tab each session's Launch button opened, by session id.
     launch_terminals: HashMap<String, String>,
+    /// The port each session's launch runs its app on, by session id.
+    launch_ports: HashMap<String, u16>,
     /// Sessions whose Launch button is still checking for a `dev` task.
     launch_probes: HashSet<String>,
     /// Views of browser tabs drawn so far, by tab id.
@@ -407,6 +409,7 @@ impl Workspace {
             file_explorers: HashMap::new(),
             terminals: HashMap::new(),
             launch_terminals: HashMap::new(),
+            launch_ports: HashMap::new(),
             launch_probes: HashSet::new(),
             browsers: HashMap::new(),
             browser_targets: HashMap::new(),
