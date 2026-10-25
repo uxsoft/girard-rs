@@ -24,7 +24,7 @@ use providers::{LoginPrompt, PRESETS, Provider};
 use crate::{
     harnesses,
     mcp::McpHub,
-    mcp_settings::{McpSettings, keychain_warning},
+    mcp_settings::McpSettings,
     provider_hub::{self, ProviderHub, ProviderStatus},
 };
 
@@ -80,6 +80,11 @@ pub struct SettingsDialog {
 }
 
 impl SettingsDialog {
+    #[cfg(test)]
+    pub(crate) fn endpoint_form_open(&self) -> bool {
+        self.form.is_some()
+    }
+
     #[cfg(test)]
     pub(crate) fn section(&self) -> usize {
         self.tab
@@ -241,6 +246,52 @@ impl SettingsDialog {
             }))
             .into_any_element()
     }
+}
+
+/// A form field: its label above the input, and an optional hint below.
+fn field(
+    label: &'static str,
+    hint: Option<&'static str>,
+    input: impl IntoElement,
+    theme: &Theme,
+) -> Div {
+    v_flex()
+        .gap_1()
+        .child(div().text_sm().font_medium().child(label))
+        .child(input)
+        .children(hint.map(|hint| {
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(hint)
+        }))
+}
+
+/// The card a provider form sits in, above the providers list.
+fn form_card(title: &'static str, theme: &Theme) -> Div {
+    v_flex()
+        .gap_3()
+        .p_4()
+        .rounded(theme.radius_lg)
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.sidebar)
+        .child(div().text_sm().font_semibold().child(title))
+}
+
+/// "Start from" and a chip per choice; the one in use is raised.
+fn start_from(chips: impl IntoIterator<Item = Button>, theme: &Theme) -> Div {
+    h_flex()
+        .gap_1()
+        .flex_wrap()
+        .child(
+            div()
+                .mr_1()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("Start from"),
+        )
+        .children(chips)
 }
 
 fn open_button(id: &str, url: String) -> Button {

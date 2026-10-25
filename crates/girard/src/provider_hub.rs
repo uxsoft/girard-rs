@@ -174,6 +174,46 @@ impl ProviderHub {
         );
     }
 
+    /// Copilot and any endpoints connected, Claude signed out and ChatGPT
+    /// failing, as the providers settings show them.
+    #[cfg(test)]
+    pub(crate) fn seed_providers_preview(&mut self) {
+        self.tasks.clear();
+        let connected = |account: &str, models: &[&str]| {
+            ProviderStatus::Connected(Arc::new(Connection {
+                account: account.into(),
+                detail: None,
+                models: models
+                    .iter()
+                    .map(|name| ModelInfo::new(name.to_lowercase().replace(' ', "-"), *name))
+                    .collect(),
+                upstream: None,
+                direct: None,
+                env: vec![],
+            }))
+        };
+        let ids: Vec<String> = self
+            .providers()
+            .iter()
+            .map(|p| p.id().to_string())
+            .collect();
+        for id in ids {
+            let status = match id.as_str() {
+                providers::COPILOT_ID => connected(
+                    "uxsoft",
+                    &["Claude Sonnet 4.5", "GPT-5", "Gemini 2.5 Pro", "Claude Haiku 4.5", "GPT-5 mini", "o4-mini"],
+                ),
+                providers::CLAUDE_ID => ProviderStatus::SignedOut,
+                providers::CHATGPT_ID => ProviderStatus::Error(
+                    "Codex not found. Install it with `npm i -g @openai/codex`, or set GIRARD_CODEX_PATH."
+                        .into(),
+                ),
+                _ => connected("openrouter.ai", &["DeepSeek V3.1", "Qwen3 Coder", "Kimi K2"]),
+            };
+            self.status.insert(id, status);
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn seed_effort_preview(&mut self) {
         self.seed_usage_preview(providers::CHATGPT_ID);

@@ -3724,6 +3724,20 @@ fn settings_ui_preview() {
             let settings = cx
                 .update_window(handle.into(), |_, window, cx| {
                     workspace.update(cx, |w, cx| {
+                        w.hub.update(cx, |h, cx| {
+                            if h.providers().len() < 4 {
+                                h.save_endpoint(
+                                    None,
+                                    "OpenRouter",
+                                    "https://openrouter.ai/api/v1",
+                                    "",
+                                    false,
+                                    cx,
+                                )
+                                .unwrap();
+                            }
+                            h.seed_providers_preview();
+                        });
                         let view = cx.new(|cx| {
                             settings_dialog::SettingsDialog::new(
                                 w.hub.clone(),
@@ -3753,7 +3767,45 @@ fn settings_ui_preview() {
                     .save(output.join(format!("{name}-{appearance}-{width}.png")))
                     .unwrap();
             };
+            cx.run_until_parked();
+            workspace.update(&mut cx, |w, cx| {
+                w.hub.update(cx, |h, _| h.seed_providers_preview())
+            });
             shoot(&mut cx, "providers");
+            // Adding an endpoint opens its form above the list, from a preset.
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.click("add-provider", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.update_window(handle.into(), |_, window, cx| {
+                let mut menu = window.within("popup-menu");
+                assert_eq!(
+                    menu.find(0usize).label(),
+                    Some("OpenAI-compatible endpoint")
+                );
+                menu.click(0usize, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.click(("preset", 0usize), cx);
+                assert!(settings.read(cx).endpoint_form_open());
+            })
+            .unwrap();
+            shoot(&mut cx, "endpoint-form");
+            // The small window shows too little of the form to reach Cancel.
+            if height > 600. {
+                cx.update_window(handle.into(), |_, window, cx| {
+                    window.click("endpoint-cancel", cx);
+                    assert!(!settings.read(cx).endpoint_form_open());
+                })
+                .unwrap();
+            }
             cx.update_window(handle.into(), |_, window, cx| {
                 // A search narrows the sidebar; Enter opens the first match.
                 settings.update(cx, |s, cx| {

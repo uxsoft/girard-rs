@@ -231,6 +231,12 @@ tint, is too faint to tell on from off.
     half dark); the chosen one has a 2px `ACCENT` outline. Notifications have a main switch
     and a checkbox per alert (finishes, needs input, fails), which grey out while it's off.
     The terminal font's sample looks like the terminal: a prompt in `accent_text`, then output.
+  - Providers is one bordered list with a row per provider: a 28px icon tile, the name, a status
+    dot and line (an error below it in `danger`), a chip per harness that can use it (the
+    tooltip says when that's through the gateway), then the one next step as a gray button
+    (Sign in, Retry, Cancel) and a `⋯` menu for the rest: show and reload models, sign out, edit,
+    remove. "Add provider ▾" sits at the top right and its forms open under it, in a card with
+    labels above fields and "Start from" chips. A missing keyring is one muted line below.
 - **Popovers and menus.** `popover.background`, a 1px border, 11px corners and one soft shadow.
 - **Notices.** Tinted with the status color (8% fill, 50% border), with 7px corners.
 
