@@ -315,6 +315,10 @@ tint, is too faint to tell on from off.
 - **Settings popovers.** Labelled rows (a 96px muted `text_sm` label, then the control) that
   apply as they change: no Cancel or Save. Choices git already knows (remotes, branches) are
   outline pickers listing them, not text fields.
+- **Context window.** A `text_2xl` 600 headline of tokens used, "of limit · % · model" muted
+  beside it, one 10px stacked bar (category colors, the buffer in muted, free space as the
+  `border` track), the legend, the harness's lists folded to one `muted` row each, and Compact
+  now (outline) and Start fresh (ghost) when the harness has those commands.
 - **Popovers and menus.** `popover.background`, a 1px border, 11px corners and one soft shadow.
 - **Notices.** Tinted with the status color (8% fill, 50% border), with 7px corners.
 

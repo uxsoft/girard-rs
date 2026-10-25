@@ -105,6 +105,11 @@ impl Session {
         self.run_recovery(Recovery::Compacting, "/compact", cx);
     }
 
+    /// Compacts the conversation now, from the context window popover.
+    pub fn compact(&mut self, cx: &mut Context<Self>) {
+        self.run_recovery(Recovery::Idle, "/compact", cx);
+    }
+
     /// The notice's Start new conversation button.
     pub fn start_new_conversation(&mut self, cx: &mut Context<Self>) {
         self.run_recovery(Recovery::Idle, "/clear", cx);
@@ -133,7 +138,8 @@ impl Session {
         (compact || clear).then_some(NoticeAction::Oversized { compact, clear })
     }
 
-    fn offers(&self, command: &str) -> bool {
+    /// Whether the harness takes slash command `command`.
+    pub(crate) fn offers(&self, command: &str) -> bool {
         self.commands.iter().any(|c| c.name == command)
     }
 }
