@@ -3085,6 +3085,7 @@ fn container_ui_preview() {
         sandboxes::SandboxConfig {
             name: "Node tools".into(),
             runtime: ContainerRuntime::Container,
+            ..Default::default()
         },
         &node_file,
     )
@@ -3093,6 +3094,7 @@ fn container_ui_preview() {
         sandboxes::SandboxConfig {
             name: "Isolated VM".into(),
             runtime: ContainerRuntime::MicroVm,
+            ..Default::default()
         },
         vm_file,
     )
@@ -3222,6 +3224,25 @@ added 3 packages in 6s\n";
         cx.update_window(handle.into(), |_, window, cx| {
             window.scroll(
                 "sandbox-runtime",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-260.))),
+                cx,
+            );
+            window.render_frame(cx);
+            // A mount switched off shows what the agent loses.
+            window.click("sandbox-mount-gitconfig", cx);
+            window.render_frame(cx);
+            window.scroll(
+                "sandbox-mount-gitconfig",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-200.))),
+                cx,
+            );
+            window.render_frame(cx);
+        })
+        .unwrap();
+        shoot(&mut cx, "sandbox-mounts");
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.scroll(
+                "sandbox-mount-home",
                 gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-900.))),
                 cx,
             );
