@@ -110,6 +110,7 @@ fn leaves_out_mounts_the_sandbox_switched_off() {
         MountKind::GitConfig,
         MountKind::Images,
         MountKind::Harness,
+        MountKind::GhAuth,
     ] {
         off.set(kind, false);
     }
@@ -135,6 +136,31 @@ fn leaves_out_mounts_the_sandbox_switched_off() {
         "Sees the session's folder, Girard's runtime files and a home volume of its own, on \
          this computer's network."
     );
+}
+
+#[::core::prelude::v1::test]
+fn copies_gh_sign_ins_into_memory_unless_switched_off() {
+    let home = Path::new("/home/u");
+    let on = run_args(&spec(), home, &[], &[]).join(" ");
+    assert!(on.contains("--tmpfs /run/girard/gh:rw,mode=1777"), "{on}");
+    assert!(on.contains("-e GH_CONFIG_DIR=/run/girard/gh"), "{on}");
+    assert!(
+        SandboxMounts::default()
+            .summary()
+            .contains("your GitHub CLI sign-ins and a home volume of its own")
+    );
+    let mut mounts = SandboxMounts::default();
+    mounts.set(MountKind::GhAuth, false);
+    let spec = ContainerSpec { mounts, ..spec() };
+    let off = run_args(&spec, home, &[], &[]).join(" ");
+    assert!(
+        !off.contains("--tmpfs") && !off.contains("GH_CONFIG_DIR"),
+        "{off}"
+    );
+    assert_ne!(spec.fingerprint(), self::spec().fingerprint());
+    // Sandboxes saved before the switch existed get the sign-ins.
+    let saved: SandboxMounts = serde_json::from_str(r#"{"git": false}"#).unwrap();
+    assert!(saved.gh_auth && !saved.git);
 }
 
 #[::core::prelude::v1::test]

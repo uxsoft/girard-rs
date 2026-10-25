@@ -1,6 +1,7 @@
 //! The Dockerfile a new sandbox starts from: a small Debian with Node, git,
-//! ripgrep and mise, and every harness's CLI, so any agent can run in it and
-//! the Launch button can run the project's `mise run dev` there.
+//! ripgrep, the GitHub CLI and mise, and every harness's CLI, so any agent
+//! can run in it, use `gh` with the sign-ins Girard copies in, and the Launch
+//! button can run the project's `mise run dev` there.
 
 use agent_core::HarnessKind;
 
@@ -24,6 +25,18 @@ FROM docker.io/library/node:22-bookworm-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl git openssh-client procps ripgrep \
+ && rm -rf /var/lib/apt/lists/*
+
+# Girard copies the accounts `gh` is signed in to on your computer into the
+# container; Debian's own gh is too old for more than one account.
+RUN mkdir -p -m 755 /etc/apt/keyrings \
+ && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+      -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+ && chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+ && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+      > /etc/apt/sources.list.d/github-cli.list \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends gh \
  && rm -rf /var/lib/apt/lists/*
 
 # The Launch button runs `mise run dev`.
@@ -54,5 +67,7 @@ mod tests {
         assert!(template.contains(
             "RUN curl -fsSL https://mise.run | MISE_INSTALL_PATH=/usr/local/bin/mise sh\n"
         ));
+        assert!(template.contains("https://cli.github.com/packages stable main"));
+        assert!(template.contains(" && apt-get install -y --no-install-recommends gh \\\n"));
     }
 }
