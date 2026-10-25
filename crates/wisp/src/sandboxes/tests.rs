@@ -12,6 +12,7 @@ fn sandbox(name: &str) -> SandboxConfig {
     SandboxConfig {
         name: name.into(),
         runtime: ContainerRuntime::Container,
+        ..Default::default()
     }
 }
 
@@ -51,15 +52,23 @@ fn creates_updates_and_deletes() {
     assert_eq!(create(sandbox("!!!"), ALPINE).unwrap(), "sandbox");
 
     // Renaming keeps the folder; its own name doesn't count as taken.
+    let mounts = crate::containers::SandboxMounts {
+        git_config: false,
+        harness: false,
+        ..Default::default()
+    };
     let vm = SandboxConfig {
         name: "node tools".into(),
         runtime: ContainerRuntime::MicroVm,
+        mounts,
     };
     update("node-tools", vm, DEBIAN).unwrap();
     let saved = load().into_iter().find(|s| s.id == "node-tools").unwrap();
     assert_eq!(saved.name(), "node tools");
     assert_eq!(saved.dockerfile.as_deref(), Some(DEBIAN));
-    assert_eq!(saved.config.unwrap().runtime, ContainerRuntime::MicroVm);
+    let config = saved.config.unwrap();
+    assert_eq!(config.runtime, ContainerRuntime::MicroVm);
+    assert_eq!(config.mounts, mounts);
     assert!(update("node-tools", sandbox("Node-Tools!"), ALPINE).is_err());
 
     delete("node-tools-2").unwrap();

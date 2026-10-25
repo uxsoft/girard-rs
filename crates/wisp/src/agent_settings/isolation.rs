@@ -43,6 +43,11 @@ impl AgentSettings {
             Some(Some(sandbox)) => (sandbox.name().to_string(), false),
             Some(None) => ("Missing sandbox".to_string(), true),
         };
+        let sees = current
+            .flatten()
+            .and_then(|s| s.config.as_ref().ok())
+            .map(|c| format!(" {}", c.mounts.summary()))
+            .unwrap_or_default();
         let weak = cx.entity().downgrade();
         let picker = crate::design::button("agent-sandbox")
             .secondary()
@@ -89,8 +94,7 @@ impl AgentSettings {
         } else if form.sandbox.is_some() {
             note(format!(
                 "Each session runs in a container of its own from the sandbox's image, which \
-                 must install “{}”. It sees only the session's folder, its git repository and \
-                 the harness's sign-in folder.",
+                 must install “{}”.{sees}",
                 form.harness.spec().binary,
             ))
         } else if self.sandboxes.read(cx).sandboxes().is_empty() {

@@ -53,6 +53,8 @@ pub const AGENT_LABEL: &str = "dev.uxsoft.wisp.agent";
 pub const SANDBOX_LABEL: &str = "dev.uxsoft.wisp.sandbox";
 pub const HASH_LABEL: &str = "dev.uxsoft.wisp.hash";
 pub const SESSION_LABEL: &str = "dev.uxsoft.wisp.session";
+/// A container's [`ContainerSpec::fingerprint`]: its image and mounts.
+pub const FINGERPRINT_LABEL: &str = "dev.uxsoft.wisp.fingerprint";
 
 /// Whether this platform can run containers at all.
 pub const SUPPORTED: bool = cfg!(unix);
@@ -149,6 +151,163 @@ impl Mount {
     }
 }
 
+/// What a session container can mount, in the order settings list them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MountKind {
+    /// The session's folder, where the container works.
+    Session,
+    /// The git folder of the checkout a worktree session belongs to.
+    Git,
+    /// Wisp's per-process files: harness settings and the proxy secret.
+    Runtime,
+    /// Images Wisp saved for the model to see.
+    Images,
+    /// The user's git config.
+    GitConfig,
+    /// The harness's sign-in and conversations folder.
+    Harness,
+    /// The agent's home volume.
+    Home,
+}
+
+impl MountKind {
+    pub const ALL: [Self; 7] = [
+        Self::Session,
+        Self::Git,
+        Self::Runtime,
+        Self::Images,
+        Self::GitConfig,
+        Self::Harness,
+        Self::Home,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Session => "Session folder",
+            Self::Git => "Git repository",
+            Self::Runtime => "Wisp runtime files",
+            Self::Images => "Saved images",
+            Self::GitConfig => "Git config",
+            Self::Harness => "Harness sign-in folder",
+            Self::Home => "Home folder",
+        }
+    }
+
+    /// Mounts sessions can't start without; the home folder is Wisp's own
+    /// volume, not a host folder.
+    pub fn required(self) -> bool {
+        matches!(self, Self::Session | Self::Runtime | Self::Home)
+    }
+
+    pub fn read_only(self) -> bool {
+        matches!(self, Self::Runtime | Self::Images | Self::GitConfig)
+    }
+
+    /// What the agent loses when the mount is switched off.
+    pub fn off_note(self) -> &'static str {
+        match self {
+            Self::Git => "git fails in ticket worktrees, whose history lives in the main checkout",
+            Self::GitConfig => "commits lack your name and email",
+            Self::Images => "the agent can't open attached or saved images",
+            Self::Harness => {
+                "the agent signs in inside the sandbox; the sign-in is kept in its home volume"
+            }
+            Self::Session | Self::Runtime | Self::Home => "",
+        }
+    }
+
+    /// How [`SandboxMounts::summary`] names it.
+    fn phrase(self) -> &'static str {
+        match self {
+            Self::Session => "the session's folder",
+            Self::Git => "its git repository",
+            Self::Runtime => "Wisp's runtime files",
+            Self::Images => "saved images",
+            Self::GitConfig => "your git config",
+            Self::Harness => "the harness's sign-in folder",
+            Self::Home => "a home volume of its own",
+        }
+    }
+
+    fn bit(self) -> u8 {
+        match self {
+            Self::Git => 1,
+            Self::GitConfig => 2,
+            Self::Images => 4,
+            Self::Harness => 8,
+            Self::Session | Self::Runtime | Self::Home => 0,
+        }
+    }
+}
+
+/// Which of the optional mounts a sandbox's containers get; all of them
+/// unless switched off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SandboxMounts {
+    pub git: bool,
+    pub git_config: bool,
+    pub images: bool,
+    pub harness: bool,
+}
+
+impl Default for SandboxMounts {
+    fn default() -> Self {
+        Self {
+            git: true,
+            git_config: true,
+            images: true,
+            harness: true,
+        }
+    }
+}
+
+impl SandboxMounts {
+    pub fn enabled(&self, kind: MountKind) -> bool {
+        match kind {
+            MountKind::Git => self.git,
+            MountKind::GitConfig => self.git_config,
+            MountKind::Images => self.images,
+            MountKind::Harness => self.harness,
+            MountKind::Session | MountKind::Runtime | MountKind::Home => true,
+        }
+    }
+
+    /// Switches mount `kind`; required mounts stay on.
+    pub fn set(&mut self, kind: MountKind, on: bool) {
+        match kind {
+            MountKind::Git => self.git = on,
+            MountKind::GitConfig => self.git_config = on,
+            MountKind::Images => self.images = on,
+            MountKind::Harness => self.harness = on,
+            MountKind::Session | MountKind::Runtime | MountKind::Home => {}
+        }
+    }
+
+    /// A short code of the mounts that are on, for container fingerprints.
+    pub fn code(&self) -> String {
+        let bits = MountKind::ALL
+            .iter()
+            .filter(|k| self.enabled(**k))
+            .fold(0, |bits, k| bits | k.bit());
+        format!("m{bits:x}")
+    }
+
+    /// What a container of the sandbox sees, as a sentence.
+    pub fn summary(&self) -> String {
+        let seen: Vec<&str> = MountKind::ALL
+            .iter()
+            .filter(|k| self.enabled(**k))
+            .map(|k| k.phrase())
+            .collect();
+        let (last, rest) = seen.split_last().expect("required mounts are always on");
+        format!(
+            "Sees {} and {last}, on this computer's network.",
+            rest.join(", ")
+        )
+    }
+}
+
 /// The folder a harness keeps its sign-in and conversations in, and the
 /// variable that points the CLI at it.
 pub fn harness_config_dir(
@@ -185,6 +344,7 @@ pub struct ContainerSpec {
     pub harness: HarnessKind,
     pub session_id: String,
     pub cwd: PathBuf,
+    pub mounts: SandboxMounts,
 }
 
 impl ContainerSpec {
@@ -194,6 +354,12 @@ impl ContainerSpec {
 
     pub fn hash(&self) -> String {
         dockerfile_hash(&self.dockerfile)
+    }
+
+    /// Its image and mounts: a running container with another fingerprint
+    /// is started again.
+    pub fn fingerprint(&self) -> String {
+        format!("{}-{}", self.hash(), self.mounts.code())
     }
 
     /// The session's container name.
@@ -215,28 +381,44 @@ pub fn home_volume(agent_id: &str) -> String {
 /// What a session container mounts: its folder, the git folder of the
 /// checkout it is a worktree of, Wisp's per-process files and saved images
 /// (read-only), the user's git config (read-only) and the harness's config
-/// folder.
+/// folder; those the sandbox switched off left out. `harness_dir` is
+/// `None` when the harness's folder isn't mounted.
 pub fn mounts(
     spec: &ContainerSpec,
     home: &Path,
     git_common_dir: Option<&Path>,
-    harness_dir: &Path,
+    harness_dir: Option<&Path>,
 ) -> Vec<Mount> {
+    let on = |kind| spec.mounts.enabled(kind);
     let mut mounts = vec![Mount::rw(spec.cwd.clone())];
     if let Some(git) = git_common_dir
         && !git.starts_with(&spec.cwd)
+        && on(MountKind::Git)
     {
         mounts.push(Mount::rw(git.to_path_buf()));
     }
     mounts.push(Mount::ro(crate::store::runtime_dir()));
-    mounts.push(Mount::ro(crate::store::images_dir()));
-    for config in [home.join(".gitconfig"), home.join(".config/git")] {
-        if config.exists() {
-            mounts.push(Mount::ro(config));
+    if on(MountKind::Images) {
+        mounts.push(Mount::ro(crate::store::images_dir()));
+    }
+    if on(MountKind::GitConfig) {
+        for config in git_config_paths(home) {
+            if config.exists() {
+                mounts.push(Mount::ro(config));
+            }
         }
     }
-    mounts.push(Mount::rw(harness_dir.to_path_buf()));
+    if let Some(dir) = harness_dir
+        && on(MountKind::Harness)
+    {
+        mounts.push(Mount::rw(dir.to_path_buf()));
+    }
     mounts
+}
+
+/// The user's git config files, which containers may mount.
+pub fn git_config_paths(home: &Path) -> [PathBuf; 2] {
+    [home.join(".gitconfig"), home.join(".config/git")]
 }
 
 /// `podman run` arguments starting `spec`'s container, idle until
@@ -260,6 +442,8 @@ pub fn run_args(
         &format!("{SANDBOX_LABEL}={}", spec.sandbox_id),
         "--label",
         &format!("{HASH_LABEL}={}", spec.hash()),
+        "--label",
+        &format!("{FINGERPRINT_LABEL}={}", spec.fingerprint()),
         "--userns=keep-id",
         "--network=host",
         "--init",

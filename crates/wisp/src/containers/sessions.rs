@@ -18,7 +18,8 @@ use crate::runtime;
 type Waiters = Vec<oneshot::Sender<Result<ContainerExec, String>>>;
 
 struct Started {
-    hash: String,
+    /// The container's [`ContainerSpec::fingerprint`].
+    fingerprint: String,
     exec: ContainerExec,
 }
 
@@ -26,7 +27,8 @@ pub struct ContainerHub {
     podman: Option<PathBuf>,
     /// Running containers by session id.
     running: HashMap<String, Started>,
-    /// Sessions whose container is starting, and who waits for it.
+    /// Sessions whose container is starting, with its fingerprint, and who
+    /// waits for it.
     starting: HashMap<String, (String, Waiters)>,
     _tasks: Vec<Task<()>>,
 }
@@ -160,16 +162,16 @@ fn remove_all(podman: &Path) {
 
 impl ContainerHub {
     /// The running container of `spec`'s session, when it runs `spec`'s
-    /// image.
+    /// image with its mounts.
     pub fn ready(&self, spec: &ContainerSpec) -> Option<ContainerExec> {
         self.running
             .get(&spec.session_id)
-            .filter(|started| started.hash == spec.hash())
+            .filter(|started| started.fingerprint == spec.fingerprint())
             .map(|started| started.exec.clone())
     }
 
     /// Resolves to the session's running container, starting it (again,
-    /// when its image changed) if needed. The image must exist.
+    /// when its image or mounts changed) if needed. The image must exist.
     pub fn ensure_running(
         &mut self,
         spec: &ContainerSpec,
@@ -184,15 +186,15 @@ impl ContainerHub {
             let _ = tx.send(Err("Podman isn't installed.".into()));
             return rx;
         };
-        let hash = spec.hash();
+        let fingerprint = spec.fingerprint();
         if let Some((starting, waiters)) = self.starting.get_mut(&spec.session_id)
-            && *starting == hash
+            && *starting == fingerprint
         {
             waiters.push(tx);
             return rx;
         }
         self.starting
-            .insert(spec.session_id.clone(), (hash.clone(), vec![tx]));
+            .insert(spec.session_id.clone(), (fingerprint.clone(), vec![tx]));
         let spec = spec.clone();
         let task = cx.spawn(async move |this, cx| {
             let session = spec.session_id.clone();
@@ -211,7 +213,7 @@ impl ContainerHub {
                     this.running.insert(
                         session,
                         Started {
-                            hash,
+                            fingerprint,
                             exec: exec.clone(),
                         },
                     );
@@ -239,7 +241,7 @@ impl ContainerHub {
         self.running.insert(
             spec.session_id.clone(),
             Started {
-                hash: spec.hash(),
+                fingerprint: spec.fingerprint(),
                 exec,
             },
         );
@@ -289,14 +291,18 @@ pub fn start_blocking(spec: &ContainerSpec) -> Result<ContainerExec> {
     start(&podman, spec)
 }
 
-/// Starts `spec`'s container unless it already runs its image.
+/// Starts `spec`'s container unless it already runs its image with its
+/// mounts.
 fn start(podman: &Path, spec: &ContainerSpec) -> Result<ContainerExec> {
     let name = spec.name();
     let exec = ContainerExec {
         podman: podman.to_path_buf(),
         container: name.clone(),
     };
-    let label = format!("{{{{index .Config.Labels \"{}\"}}}}", super::HASH_LABEL);
+    let label = format!(
+        "{{{{index .Config.Labels \"{}\"}}}}",
+        super::FINGERPRINT_LABEL
+    );
     if let Ok(state) = podman_output(
         podman,
         &[
@@ -306,26 +312,29 @@ fn start(podman: &Path, spec: &ContainerSpec) -> Result<ContainerExec> {
             "--format",
             &format!("{{{{.State.Running}}}} {label}"),
         ],
-    ) && state.trim() == format!("true {}", spec.hash())
+    ) && state.trim() == format!("true {}", spec.fingerprint())
     {
         return Ok(exec);
     }
     let _ = podman_output(podman, &["rm", "-f", "-t", "0", &name]);
     let home = dirs::home_dir().context("No home folder")?;
-    let (harness_dir, pointer) =
-        super::harness_config_dir(spec.harness, &home, |name| std::env::var(name).ok());
-    for dir in [
-        harness_dir.clone(),
-        crate::store::runtime_dir(),
-        crate::store::images_dir(),
-    ] {
+    // Without its host folder, the harness keeps its sign-in in its
+    // default folder, in the home volume.
+    let harness = spec
+        .mounts
+        .enabled(super::MountKind::Harness)
+        .then(|| super::harness_config_dir(spec.harness, &home, |name| std::env::var(name).ok()));
+    let mut dirs = vec![crate::store::runtime_dir(), crate::store::images_dir()];
+    dirs.extend(harness.as_ref().map(|(dir, _)| dir.clone()));
+    for dir in dirs {
         std::fs::create_dir_all(&dir).with_context(|| format!("Creating {}", dir.display()))?;
     }
     let git = git_common_dir(&spec.cwd);
-    let mounts = super::mounts(spec, &home, git.as_deref(), &harness_dir);
+    let harness_dir = harness.as_ref().map(|(dir, _)| dir.as_path());
+    let mounts = super::mounts(spec, &home, git.as_deref(), harness_dir);
     let mut env = Vec::new();
-    if let Some(pointer) = pointer {
-        env.push((pointer.to_string(), harness_dir.display().to_string()));
+    if let Some((dir, Some(pointer))) = &harness {
+        env.push((pointer.to_string(), dir.display().to_string()));
     }
     let args = super::run_args(spec, &home, &mounts, &env);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
