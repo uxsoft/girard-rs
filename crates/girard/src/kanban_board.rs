@@ -2,7 +2,6 @@
 use super::*;
 use crate::agent_picker::{self, AgentPicker, ButtonIcon, CustomPick};
 use crate::workspace::canvas_panel::canvas_toggle_button;
-use gpui_kit::component::popover::PopoverState;
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -499,8 +498,6 @@ pub(crate) struct Board {
     /// The repository's remotes and their branches, for the settings'
     /// pickers; loaded each time the popover opens.
     remote_branches: Rc<RefCell<Option<RemoteBranches>>>,
-    /// The sync popover's on/off choice until it's saved.
-    sync_draft: Rc<Cell<bool>>,
     _theme: Subscription,
 }
 
@@ -523,7 +520,6 @@ impl Board {
             scrolling: false,
             drag_generation: 0,
             remote_branches: Rc::default(),
-            sync_draft: Rc::default(),
             _theme: cx.observe_global::<Theme>(|_, cx| cx.notify()),
         };
         for column in &mut board.model.columns {
@@ -1123,20 +1119,9 @@ impl Board {
         });
         let workspace = self.workspace.clone();
         let project = self.model.project.clone();
-        let draft = self.sync_draft.clone();
-        let board = cx.weak_entity();
         Popover::new("board-sync")
             .anchor(Anchor::TopRight)
             .w(crate::design::layout_px(320.))
-            .on_open_change({
-                let draft = draft.clone();
-                let on = sync.on;
-                move |open, _, _| {
-                    if *open {
-                        draft.set(on);
-                    }
-                }
-            })
             .trigger(
                 crate::design::compact_button("board-sync")
                     .small()
@@ -1152,102 +1137,91 @@ impl Board {
                     .tooltip(sync.status.clone()),
             )
             .content(move |_, _, cx| {
-                let popover = cx.entity();
                 let theme = cx.theme();
-                v_flex()
-                    .gap_2()
-                    .child(
-                        crate::design::switch("sync-issues")
-                            .label("Sync tickets with GitHub issues")
-                            .checked(draft.get())
-                            .on_click({
-                                let (draft, board) = (draft.clone(), board.clone());
-                                move |checked: &bool, _, cx| {
-                                    draft.set(*checked);
-                                    board.update(cx, |_, cx| cx.notify()).ok();
-                                }
-                            }),
-                    )
-                    .child(
+                let row = |label: &'static str| {
+                    h_flex().gap_3().child(
                         div()
-                            .text_xs()
-                            .text_color(if sync.failed {
-                                theme.danger
-                            } else {
-                                theme.muted_foreground
-                            })
-                            .child(sync.status.clone()),
+                            .w(px(96.))
+                            .flex_shrink_0()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(label),
                     )
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(
-                        "Shares the board with your other computers through the remote's issues \
-labelled \"girard\". A ticket runs on the computer that starts it.",
-                    ))
+                };
+                let health = if !sync.on {
+                    theme.muted_foreground
+                } else if sync.failed {
+                    theme.danger
+                } else {
+                    theme.success
+                };
+                v_flex()
+                    .gap_3()
                     .child(
-                        h_flex().child(
-                            crate::design::button("sync-now")
-                                .small()
-                                .outline()
-                                .icon(Lucide::RotateCw)
-                                .label("Sync now")
-                                .disabled(!sync.on || sync.running)
+                        row("GitHub issues").child(
+                            crate::design::switch("sync-issues")
+                                .checked(sync.on)
+                                .xsmall()
                                 .on_click({
                                     let (workspace, project) = (workspace.clone(), project.clone());
-                                    move |_, _, cx| {
+                                    move |checked: &bool, _, cx| {
                                         workspace
-                                            .update(cx, |w, cx| w.request_issue_sync(&project, cx))
+                                            .update(cx, |w, cx| {
+                                                w.set_issue_sync(&project, *checked, cx)
+                                            })
                                             .ok();
                                     }
                                 }),
                         ),
                     )
-                    .child(popover_footer("sync", true, popover, {
-                        let (workspace, project) = (workspace.clone(), project.clone());
-                        let draft = draft.clone();
-                        move |_, cx| {
-                            workspace
-                                .update(cx, |w, cx| w.set_issue_sync(&project, draft.get(), cx))
-                                .ok();
-                            true
-                        }
-                    }))
+                    .child(
+                        row("Status")
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_1p5()
+                                    .text_xs()
+                                    .text_color(if sync.failed {
+                                        theme.danger
+                                    } else {
+                                        theme.muted_foreground
+                                    })
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .size(px(7.))
+                                            .rounded_full()
+                                            .bg(health),
+                                    )
+                                    .child(div().min_w_0().child(sync.status.clone())),
+                            )
+                            .child(
+                                crate::design::compact_button("sync-now")
+                                    .icon(Icon::new(Lucide::RotateCw))
+                                    .xsmall()
+                                    .ghost()
+                                    .tooltip("Sync now")
+                                    .disabled(!sync.on || sync.running)
+                                    .on_click({
+                                        let (workspace, project) =
+                                            (workspace.clone(), project.clone());
+                                        move |_, _, cx| {
+                                            workspace
+                                                .update(cx, |w, cx| {
+                                                    w.request_issue_sync(&project, cx)
+                                                })
+                                                .ok();
+                                        }
+                                    }),
+                            ),
+                    )
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(
+                        "Shares the board with your other computers through issues labelled \
+                         “girard”. A ticket runs on the computer that starts it.",
+                    ))
             })
     }
-}
-
-/// Cancel and Save for a settings popover; Save closes it once `save`
-/// succeeds.
-fn popover_footer(
-    id: &str,
-    enabled: bool,
-    popover: Entity<PopoverState>,
-    save: impl Fn(&mut Window, &mut App) -> bool + 'static,
-) -> impl IntoElement {
-    let dismiss = popover.clone();
-    h_flex()
-        .mt_2()
-        .justify_end()
-        .gap_2()
-        .child(
-            crate::design::button(SharedString::from(format!("{id}-cancel")))
-                .small()
-                .ghost()
-                .label("Cancel")
-                .on_click(move |_, window, cx| {
-                    dismiss.update(cx, |p, cx| p.dismiss(window, cx));
-                }),
-        )
-        .child(
-            crate::design::button(SharedString::from(format!("{id}-save")))
-                .small()
-                .primary()
-                .label("Save")
-                .disabled(!enabled)
-                .on_click(move |_, window, cx| {
-                    if save(window, cx) {
-                        popover.update(cx, |p, cx| p.dismiss(window, cx));
-                    }
-                }),
-        )
 }
 
 impl Render for Board {
@@ -1787,6 +1761,36 @@ mod tests {
             cx.capture_screenshot(handle.into())
                 .unwrap()
                 .save(output.join(format!("settings-branches-{appearance}.png")))
+                .unwrap();
+
+            // The sync popover, in the same rows.
+            let (mut synced, _) = self::model(Stage::Todo);
+            synced.sync.on = true;
+            synced.sync.status = "Synced 2 min ago".into();
+            let handle = cx
+                .open_window(size(px(900.), px(420.)), |window, cx| {
+                    let view = cx.new(|cx| Board::new(synced, WeakEntity::new_invalid(), cx));
+                    cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+                })
+                .unwrap();
+            for _ in 0..2 {
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.click("board-sync", cx)
+            })
+            .unwrap();
+            for _ in 0..4 {
+                cx.run_until_parked();
+                cx.advance_clock(std::time::Duration::from_millis(200));
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("sync-{appearance}.png")))
                 .unwrap();
         }
     }
