@@ -247,6 +247,17 @@ impl CodeEditor {
         cx.notify();
     }
 
+    /// Types `text` at the cursor and focuses the editor.
+    pub fn insert(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = SharedString::from(text.to_string());
+        self.state.update(cx, |state, cx| {
+            state.insert(text, window, cx);
+            state.focus(window, cx);
+        });
+        cx.emit(CodeEditorEvent::Changed);
+        cx.notify();
+    }
+
     /// The text as last loaded or saved.
     pub fn original(&self) -> &str {
         &self.original

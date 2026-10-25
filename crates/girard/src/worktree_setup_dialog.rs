@@ -1,12 +1,14 @@
-//! The form for a project's worktree hooks: the ignored files new ticket
-//! worktrees get from the main checkout, and the setup and teardown
-//! scripts run in them.
+//! The form for a project's worktree hooks, as a timeline around the
+//! agent's work: the ignored files new ticket worktrees get from the main
+//! checkout, the setup script run in them, and the teardown script run
+//! before they go. Each is a code editor.
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, Theme, WindowExt as _,
     button::{ButtonVariant, ButtonVariants as _},
     h_flex,
-    input::{InputEvent, Textarea, TextareaState},
+    menu::{DropdownMenu as _, PopupMenuItem},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -26,7 +28,7 @@ impl EventEmitter<Saved> for WorktreeSetupDialog {}
 pub struct WorktreeSetupDialog {
     /// The settings the form opened with, to tell whether the user changed any.
     opened: WorktreeConfig,
-    copy: Entity<TextareaState>,
+    copy: Entity<CodeEditor>,
     setup: Entity<CodeEditor>,
     teardown: Entity<CodeEditor>,
     repo_scripts: bool,
@@ -42,47 +44,45 @@ impl WorktreeSetupDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let textarea = |value: String,
-                        placeholder: &'static str,
-                        window: &mut Window,
-                        cx: &mut Context<Self>| {
-            cx.new(|cx| {
-                TextareaState::new(window, cx)
-                    .default_value(value)
-                    .auto_grow(3, 12)
-                    .placeholder(placeholder)
-            })
-        };
-        let script = |value: String,
+        let editor = |value: String,
+                      language: Option<&str>,
+                      lines: usize,
                       placeholder: &'static str,
                       window: &mut Window,
                       cx: &mut Context<Self>| {
             cx.new(|cx| {
-                CodeEditor::new(
-                    value,
-                    code_editor::Options::language("bash")
-                        .lines(6)
-                        .placeholder(placeholder),
-                    window,
-                    cx,
-                )
+                let mut options = code_editor::Options::default()
+                    .lines(lines)
+                    .placeholder(placeholder);
+                options.language = language.map(str::to_string);
+                CodeEditor::new(value, options, window, cx)
             })
         };
-        let copy = textarea(config.copy.join("\n"), ".env*", window, cx);
-        let setup = script(config.setup.clone(), "npm install", window, cx);
-        let teardown = script(config.teardown.clone(), "docker compose down", window, cx);
-        fn redraw(
-            _: &mut WorktreeSetupDialog,
-            _: &Entity<TextareaState>,
-            event: &InputEvent,
-            _: &mut Window,
-            cx: &mut Context<WorktreeSetupDialog>,
-        ) {
-            if let InputEvent::Change = event {
-                cx.notify();
-            }
-        }
-        fn script_event(
+        let copy = editor(
+            config.copy.join("\n"),
+            None,
+            3,
+            ".env*\n/config/local.json",
+            window,
+            cx,
+        );
+        let setup = editor(
+            config.setup.clone(),
+            Some("bash"),
+            6,
+            "npm install",
+            window,
+            cx,
+        );
+        let teardown = editor(
+            config.teardown.clone(),
+            Some("bash"),
+            4,
+            "docker compose down",
+            window,
+            cx,
+        );
+        fn edited(
             this: &mut WorktreeSetupDialog,
             _: &Entity<CodeEditor>,
             event: &CodeEditorEvent,
@@ -95,9 +95,9 @@ impl WorktreeSetupDialog {
             }
         }
         let subscriptions = vec![
-            cx.subscribe_in(&copy, window, redraw),
-            cx.subscribe_in(&setup, window, script_event),
-            cx.subscribe_in(&teardown, window, script_event),
+            cx.subscribe_in(&copy, window, edited),
+            cx.subscribe_in(&setup, window, edited),
+            cx.subscribe_in(&teardown, window, edited),
         ];
         let repo_files = [Hook::Setup, Hook::Teardown]
             .into_iter()
@@ -133,7 +133,7 @@ impl WorktreeSetupDialog {
             copy: self
                 .copy
                 .read(cx)
-                .value()
+                .text(cx)
                 .lines()
                 .map(str::trim)
                 .filter(|line| !line.is_empty())
@@ -159,12 +159,11 @@ impl WorktreeSetupDialog {
             .map(|error| format!("{error:#}"))
     }
 
-    pub fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(problem) = self.invalid(cx) {
-            window.push_notification(problem, cx);
-            return;
+    pub fn submit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        // The error shows under the patterns while it lasts.
+        if self.invalid(cx).is_none() {
+            cx.emit(Saved(self.config(cx)));
         }
-        cx.emit(Saved(self.config(cx)));
     }
 
     /// Opens `view` in a dialog that saves on Enter and asks before
@@ -214,98 +213,206 @@ impl WorktreeSetupDialog {
     }
 }
 
+/// What each variable a hook gets holds, for the Insert variable menu.
+const VARIABLES: [(&str, &str); 10] = [
+    ("GIRARD_MAIN_PATH", "the main checkout"),
+    ("GIRARD_WORKTREE_PATH", "this worktree"),
+    ("GIRARD_BRANCH", "the ticket's branch"),
+    ("GIRARD_BASE_COMMIT", "the commit it branched from"),
+    ("GIRARD_TARGET_BRANCH", "the branch it merges into"),
+    ("GIRARD_TICKET_ID", "the ticket's id"),
+    ("GIRARD_TICKET_TITLE", "the ticket's title"),
+    ("GIRARD_PROJECT_ID", "the project's id"),
+    ("GIRARD_PROJECT_NAME", "the project's name"),
+    ("GIRARD_HOOK", "setup or teardown"),
+];
+
+/// A menu of the variables that types the chosen one into `editor`.
+fn insert_variable(id: &'static str, editor: Entity<CodeEditor>) -> impl IntoElement {
+    crate::design::compact_button(id)
+        .icon(Icon::new(Lucide::Braces))
+        .label("Insert variable")
+        .xsmall()
+        .ghost()
+        .dropdown_caret(true)
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+            for (name, meaning) in VARIABLES {
+                let editor = editor.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(format!("${name}  ·  {meaning}")).on_click(
+                        move |_, window, cx| {
+                            editor.update(cx, |e, cx| e.insert(&format!("${name}"), window, cx));
+                        },
+                    ),
+                );
+            }
+            menu
+        })
+}
+
+/// A step of the timeline: its number on the line, its title (and
+/// `action`), a note, and its editor.
+fn step(
+    number: &'static str,
+    title: &'static str,
+    note: &'static str,
+    action: Option<AnyElement>,
+    body: impl IntoElement,
+    last: bool,
+    theme: &Theme,
+) -> Div {
+    h_flex()
+        .items_start()
+        .gap_3()
+        .child(
+            v_flex()
+                .items_center()
+                .h_full()
+                .child(
+                    div()
+                        .size(px(22.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(theme.muted)
+                        .text_xs()
+                        .font_medium()
+                        .child(number),
+                )
+                .when(!last, |d| {
+                    d.child(div().w(px(1.)).flex_1().min_h(px(40.)).bg(theme.border))
+                }),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1()
+                .pb_3()
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .child(div().text_sm().font_medium().child(title))
+                        .children(action),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(note),
+                )
+                .child(body),
+        )
+}
+
 impl Render for WorktreeSetupDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let field_label = |text: &'static str| div().text_sm().font_medium().child(text);
-        let hint = |text: String| {
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(text)
-        };
         let invalid = self.invalid(cx);
-        let repo_hint = if self.repo_files.is_empty() {
-            "The main checkout has neither script.".to_string()
+        let found = if self.repo_files.is_empty() {
+            "none in the main checkout".to_string()
         } else {
-            format!("The main checkout has {}.", self.repo_files.join(" and "))
+            self.repo_files.join(", ")
         };
         v_flex()
-            .gap_3()
+            .gap_2()
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "enter" && event.keystroke.modifiers.secondary() {
                     cx.stop_propagation();
                     this.submit(window, cx);
                 }
             }))
-            .child(hint(
-                "Runs in each new ticket worktree before its agent starts; the ticket's \
-conversation shows the output. Scripts run with sh -e in the worktree and get GIRARD_MAIN_PATH, \
-GIRARD_WORKTREE_PATH, GIRARD_BRANCH, GIRARD_BASE_COMMIT, GIRARD_TARGET_BRANCH, GIRARD_TICKET_ID, \
-GIRARD_TICKET_TITLE, GIRARD_PROJECT_ID, GIRARD_PROJECT_NAME and GIRARD_HOOK."
-                    .into(),
+            .child(step(
+                "1",
+                "Copy files from the main checkout",
+                "Its ignored files and folders, one pattern per line like .gitignore.",
+                None,
+                v_flex()
+                    .gap_1()
+                    .child(self.copy.clone())
+                    .when_some(invalid.clone(), |d, invalid| {
+                        d.child(div().text_xs().text_color(theme.danger).child(invalid))
+                    }),
+                false,
+                &theme,
+            ))
+            .child(step(
+                "2",
+                "Set up",
+                "Runs with sh -e in the new worktree. If it fails, retry it or start the agent \
+                 anyway.",
+                Some(
+                    insert_variable("worktree-setup-variable", self.setup.clone())
+                        .into_any_element(),
+                ),
+                self.setup.clone(),
+                false,
+                &theme,
+            ))
+            // Where the agent's work falls between the hooks.
+            .child(
+                h_flex()
+                    .gap_3()
+                    .pl(px(32.))
+                    .pb_3()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(Icon::new(Lucide::Bot).size(px(14.)))
+                    .child(
+                        "The agent works on the ticket; its conversation shows the hooks' output",
+                    ),
+            )
+            .child(step(
+                "3",
+                "Tear down",
+                "Runs before Girard removes the worktree. If it fails, the worktree stays until \
+                 you retry or remove it.",
+                Some(
+                    insert_variable("worktree-teardown-variable", self.teardown.clone())
+                        .into_any_element(),
+                ),
+                self.teardown.clone(),
+                true,
+                &theme,
             ))
             .child(
-                v_flex()
-                    .gap_1()
-                    .child(field_label("Files to copy from the main checkout"))
-                    .child(Textarea::new(&self.copy).w_full())
-                    .child(hint(
-                        "One pattern per line, like .gitignore: matches the main checkout's \
-ignored files and folders, e.g. .env* or /config/local.json."
-                            .into(),
-                    )),
-            )
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(field_label("Setup script"))
-                    .child(self.setup.clone())
-                    .child(hint(
-                        "Runs after the copies, e.g. cp \"$GIRARD_MAIN_PATH/.env\" . && npm install. \
-If it fails, retry it or start the agent anyway."
-                            .into(),
-                    )),
-            )
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(field_label("Teardown script"))
-                    .child(self.teardown.clone())
-                    .child(hint(
-                        "Runs before Girard removes the worktree, when the ticket is done or \
-deleted. If it fails, the worktree stays until you retry or remove it anyway."
-                            .into(),
-                    )),
-            )
-            .child(
-                v_flex()
-                    .gap_1()
+                h_flex()
+                    .gap_2()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(theme.border)
                     .child(
                         crate::design::switch("worktree-repo-scripts")
-                            .label("Use the repository's .girard/setup.sh and .girard/teardown.sh")
                             .checked(self.repo_scripts)
-                            .small()
+                            .xsmall()
+                            .tooltip("Turn it on only for repositories you trust")
                             .on_click(cx.listener(|this, checked: &bool, _, cx| {
                                 this.repo_scripts = *checked;
                                 cx.notify();
                             })),
                     )
-                    .child(hint(format!(
-                        "Each runs from the ticket's checkout when the matching script above \
-is empty. Turn it on only for repositories you trust. {repo_hint}"
-                    ))),
+                    .child(
+                        div()
+                            .text_sm()
+                            .child("Use the repository's .girard/ scripts when these are empty"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(found),
+                    ),
             )
-            .when_some(invalid.clone(), |d, invalid| {
-                d.child(div().text_xs().text_color(theme.danger).child(invalid))
-            })
             .child(
                 h_flex()
                     .gap_2()
+                    .pt_1()
                     .child(div().flex_1())
                     .child(
                         crate::design::button("cancel-worktree-setup")
-                            .secondary()
+                            .ghost()
                             .label("Cancel")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if this.confirm_close(window, cx) {
@@ -318,8 +425,68 @@ is empty. Turn it on only for repositories you trust. {repo_hint}"
                             .primary()
                             .label("Save")
                             .disabled(invalid.is_some())
+                            .tooltip(if cfg!(target_os = "macos") {
+                                "⌘Enter"
+                            } else {
+                                "Ctrl+Enter"
+                            })
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WorktreeSetupDialog;
+    use crate::store::WorktreeConfig;
+    use gpui_kit::{
+        AppContext as _, Context, IntoElement, Render, Styled as _, TestAppContext, Window, div,
+    };
+
+    struct Host;
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full()
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_editors_make_the_config(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::design::init(cx);
+            crate::code_editor::init(cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| Host);
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let config = WorktreeConfig {
+            copy: vec![".env*".into()],
+            setup: "npm ci".into(),
+            ..Default::default()
+        };
+        let view = cx.update(|window, cx| {
+            cx.new(|cx| WorktreeSetupDialog::new(config.clone(), temp.path(), window, cx))
+        });
+        cx.update(|window, cx| {
+            assert!(!view.read(cx).has_unsaved_changes(cx));
+            let (copy, setup) = (view.read(cx).copy.clone(), view.read(cx).setup.clone());
+            // Blank lines and spaces around patterns don't count.
+            copy.update(cx, |e, cx| {
+                e.replace_text("  .env*\n\n/config/local.json ", window, cx)
+            });
+            setup.update(cx, |e, cx| e.insert(" && echo $GIRARD_BRANCH", window, cx));
+            let saved = view.read(cx).config(cx);
+            assert_eq!(saved.copy, [".env*", "/config/local.json"]);
+            assert!(saved.setup.contains("$GIRARD_BRANCH"), "{}", saved.setup);
+            assert!(view.read(cx).has_unsaved_changes(cx));
+            // A pattern that isn't one stops saving and says why.
+            copy.update(cx, |e, cx| e.replace_text("[unclosed", window, cx));
+            assert!(view.read(cx).invalid(cx).is_some());
+        });
     }
 }

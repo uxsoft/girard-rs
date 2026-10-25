@@ -3760,6 +3760,78 @@ fn marketplace_ui_preview() {
 }
 
 #[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/worktree-setup-ui-test"]
+fn worktree_setup_ui_preview() {
+    use crate::worktree_setup_dialog::WorktreeSetupDialog;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = crate::store::TestDataDir::new(temp.path().join("data"));
+    let main = temp.path().join("main");
+    std::fs::create_dir_all(main.join(".girard")).unwrap();
+    std::fs::write(main.join(".girard/setup.sh"), "npm ci\n").unwrap();
+    let output =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/worktree-setup-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let config = crate::store::WorktreeConfig {
+        copy: vec![".env*".into(), "/config/local.json".into()],
+        setup: "npm ci\ncp \"$GIRARD_MAIN_PATH/.env\" .".into(),
+        teardown: "docker compose down".into(),
+        ..Default::default()
+    };
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+            design::match_syntax_theme(cx);
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(1000.), px(900.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            workspace.update(cx, |_, cx| {
+                let view = cx.new(|cx| WorktreeSetupDialog::new(config.clone(), &main, window, cx));
+                WorktreeSetupDialog::open(view, window, cx);
+            })
+        })
+        .unwrap();
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.advance_clock(Duration::from_millis(250));
+            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        }
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("worktree-setup-{appearance}.png")))
+            .unwrap();
+        // The variable menu lists what each variable holds.
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.click("worktree-setup-variable", cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("worktree-setup-variables-{appearance}.png")))
+            .unwrap();
+    }
+}
+
+#[test]
 #[ignore = "requires Vulkan; writes isolated screenshots under target/settings-ui-test"]
 fn settings_ui_preview() {
     use crate::{movable_dialog::MovableDialogExt as _, settings_dialog};

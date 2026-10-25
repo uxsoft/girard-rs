@@ -284,6 +284,11 @@ tint, is too faint to tell on from off.
 - **Automation dialog.** The same document, the "# " line naming it. The chips are the project,
   the schedule (by its preset's name; "Custom cron…" shows a cron field above them) and an
   On/Paused switch, with Run now and Delete in `⋯`. The hint line gives the next runs.
+- **Worktree setup dialog.** A numbered timeline (22px `muted` circles joined by a 1px
+  `border` line): Copy files, Set up, a muted Bot line where the agent works, then Tear down.
+  Each step is a code editor under a 500 title and a muted note; the scripts' steps have a ghost
+  "Insert variable" menu that names what each `$GIRARD_…` holds. The repository-scripts switch
+  sits under a hairline above Cancel and Save.
 - **Popovers and menus.** `popover.background`, a 1px border, 11px corners and one soft shadow.
 - **Notices.** Tinted with the status color (8% fill, 50% border), with 7px corners.
 
