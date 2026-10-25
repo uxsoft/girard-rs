@@ -312,6 +312,9 @@ tint, is too faint to tell on from off.
   be used, with a file's stem selected; New file and New folder add such a row at the top of
   their folder. Enter commits, clicking away commits, Esc cancels. No buttons, no hints; menu
   items that start it have no "…".
+- **Settings popovers.** Labelled rows (a 96px muted `text_sm` label, then the control) that
+  apply as they change: no Cancel or Save. Choices git already knows (remotes, branches) are
+  outline pickers listing them, not text fields.
 - **Popovers and menus.** `popover.background`, a 1px border, 11px corners and one soft shadow.
 - **Notices.** Tinted with the status color (8% fill, 50% border), with 7px corners.
 
