@@ -1,5 +1,5 @@
 //! The agent form's Isolation section: the sandbox the agent's sessions
-//! each run a container of, or none; and the agent card's sandbox line.
+//! each run a container of, or none; and the saved sandbox's image status.
 
 use gpui_kit::component::spinner::Spinner;
 
@@ -109,7 +109,7 @@ impl AgentSettings {
         section.child(explanation).into_any_element()
     }
 
-    /// An agent card's sandbox line: its sandbox and that image's status.
+    /// A saved agent's sandbox and that image's status.
     pub(super) fn render_card_sandbox(
         &self,
         agent: &Agent,

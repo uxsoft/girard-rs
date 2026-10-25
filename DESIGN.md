@@ -265,6 +265,11 @@ tint, is too faint to tell on from off.
     the name, two lines of description, how many tools are on, and "Choose tools…". That opens
     the group's tools as a full-width `sidebar.background` panel under its row (each with its
     own switch, plus Web Search's provider or the browser's status), and turns into "Done".
+  - Agents follows Skills: a 200px list (20px icon, name, a pull-request mark on the agent that
+    reviews tickets, the Code review picker under it) beside an editor with the icon and
+    name, Runs on, Isolation (with the sandbox image's status), then "What it may use": one
+    line per allow-list (Girard tools, MCP servers, skills: what it allows and Change…) that
+    opens to its checklist one at a time. Revert and Save follow Skills.
 - **Popovers and menus.** `popover.background`, a 1px border, 11px corners and one soft shadow.
 - **Notices.** Tinted with the status color (8% fill, 50% border), with 7px corners.
 

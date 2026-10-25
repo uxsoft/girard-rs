@@ -131,6 +131,11 @@ impl SettingsDialog {
     }
 
     #[cfg(test)]
+    pub(crate) fn agents(&self) -> Entity<crate::agent_settings::AgentSettings> {
+        self.agents.clone()
+    }
+
+    #[cfg(test)]
     pub(crate) fn preview_sandboxes(&mut self) {
         self.tab = 7;
     }

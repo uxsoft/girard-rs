@@ -639,10 +639,15 @@ fn agents_ui_preview() {
             .unwrap();
         let workspace = workspace.unwrap();
         cx.run_until_parked();
+        let dialog = cx
+            .update_window(handle.into(), |_, window, cx| {
+                workspace.update(cx, |w, cx| {
+                    cx.new(|cx| SettingsDialog::new(w.hub.clone(), w.mcp.clone(), window, cx))
+                })
+            })
+            .unwrap();
         cx.update_window(handle.into(), |_, window, cx| {
-            let dialog = workspace.update(cx, |w, cx| {
-                cx.new(|cx| SettingsDialog::new(w.hub.clone(), w.mcp.clone(), window, cx))
-            });
+            let dialog = dialog.clone();
             dialog.update(cx, |s, _| s.preview_agents());
             window.open_dialog(cx, move |d, _, _| {
                 d.title("Settings")
@@ -677,21 +682,25 @@ fn agents_ui_preview() {
             window.render_frame(cx);
             window.click(edit.clone(), cx);
             window.render_frame(cx);
-        })
-        .unwrap();
-        shoot(&mut cx, "agent-form");
-        cx.update_window(handle.into(), |_, window, cx| {
-            // Wheel over a control inside the scrolling settings content.
-            window.scroll(
-                "agent-all-tools",
-                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-2000.))),
-                cx,
-            );
+            // An access list is one line until it's opened.
+            assert!(window.try_find("agent-all-skills").is_none());
+            window.click("agent-access-skills", cx);
             window.render_frame(cx);
         })
         .unwrap();
-        shoot(&mut cx, "agent-form-bottom");
+        shoot(&mut cx, "agent-form");
+        // A changed agent keeps the editor until it's saved or reverted.
+        let agents_view = cx.update(|cx| dialog.read(cx).agents());
         cx.update_window(handle.into(), |_, window, cx| {
+            agents_view.update(cx, |a, cx| {
+                a.rename("Reviewer", window, cx);
+                let other = agents::load().into_iter().find(|a| a.id != id).unwrap().id;
+                a.try_select(&other, window, cx);
+                assert_eq!(a.selected(), Some(Some(id.clone())));
+                assert!(a.form_error().unwrap().contains("Save or revert"));
+                a.rename("Code Reviewer", window, cx);
+            });
+            window.render_frame(cx);
             // Turning skills back to "All" and saving clears that list.
             window.click("agent-all-skills", cx);
             window.render_frame(cx);
@@ -699,6 +708,7 @@ fn agents_ui_preview() {
             window.render_frame(cx);
         })
         .unwrap();
+        cx.update(|cx| assert_eq!(agents_view.read(cx).selected(), Some(Some(id.clone()))));
         cx.run_until_parked();
         let saved = agents::load().into_iter().find(|a| a.id == id).unwrap();
         let saved = saved.config.unwrap();
