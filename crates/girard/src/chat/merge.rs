@@ -30,11 +30,14 @@ pub(super) fn merge_message(
         ChatPresentation::WakeupCall => "Wake-up call",
         ChatPresentation::AutomationRun { .. } => "Scheduled run",
         ChatPresentation::ReviewFindings => "Code review findings",
+        ChatPresentation::ProjectIdea => "Project idea",
     };
     let session = session.clone();
     let instructions = matches!(
         presentation,
-        ChatPresentation::MergeInstructions | ChatPresentation::ReviewFindings
+        ChatPresentation::MergeInstructions
+            | ChatPresentation::ReviewFindings
+            | ChatPresentation::ProjectIdea
     );
     let body = merge_message_body(&text, presentation);
     v_flex()

@@ -43,6 +43,7 @@ mod mcp_probe;
 mod mcp_settings;
 mod model_picker;
 mod movable_dialog;
+mod new_project_dialog;
 mod notifications;
 mod palette;
 mod perf;
