@@ -45,7 +45,7 @@ impl Pull {
     }
 }
 
-/// A pull request's checks, as far as they have run.
+/// A pull request's required checks, as far as they have run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Checks {
     Pending,
@@ -63,7 +63,8 @@ pub trait PullRequests {
     fn find_open(&self, branch: &str) -> Result<Option<Pull>>;
     fn create(&self, new: &NewPull) -> Result<Pull>;
     fn mark_ready(&self, pull: &PullRequest) -> Result<()>;
-    fn checks(&self, sha: &str) -> Result<Checks>;
+    /// The checks `base` requires, on commit `sha`.
+    fn checks(&self, sha: &str, base: &str) -> Result<Checks>;
     /// Squash-merges pull request `number` if its branch is still at `sha`;
     /// the commit it made on the base branch.
     fn merge_squash(&self, number: u64, sha: &str, title: &str) -> Result<String>;
@@ -171,7 +172,34 @@ impl PullRequests for Repo {
         .map(drop)
     }
 
-    fn checks(&self, sha: &str) -> Result<Checks> {
+    fn checks(&self, sha: &str, base: &str) -> Result<Checks> {
+        let branch = self.call(
+            "GET",
+            &format!("repos/{}/branches/{base}", self.path),
+            &[],
+            &[],
+        )?;
+        let rules = match self.call(
+            "GET",
+            &format!("repos/{}/rules/branches/{base}", self.path),
+            &[],
+            &[],
+        ) {
+            Ok(rules) => rules,
+            // Rulesets need a public repository or a paid plan.
+            Err(error)
+                if ["HTTP 403", "HTTP 404"]
+                    .iter()
+                    .any(|code| format!("{error:#}").contains(code)) =>
+            {
+                Value::Null
+            }
+            Err(error) => return Err(error),
+        };
+        let required = required_checks(&branch, &rules);
+        if required.is_empty() {
+            return Ok(Checks::Passed);
+        }
         let runs = self.pages(&format!(
             "repos/{}/commits/{sha}/check-runs?per_page=100",
             self.path
@@ -182,7 +210,7 @@ impl PullRequests for Repo {
             &[],
             &[],
         )?;
-        Ok(evaluate_checks(&runs, &status))
+        Ok(evaluate_checks(&runs, &status, &required))
     }
 
     fn merge_squash(&self, number: u64, sha: &str, title: &str) -> Result<String> {
@@ -208,10 +236,50 @@ pub fn merge_fields(number: u64, sha: &str, title: &str) -> Vec<(&'static str, S
     ]
 }
 
-/// The checks of a commit from its check-run pages and combined status:
-/// failed when any failed, pending while any still runs, else passed (also
-/// when there are none).
-pub fn evaluate_checks(run_pages: &[Value], status: &Value) -> Checks {
+/// The names of the checks a branch requires before merging, from the
+/// branch's protection and the rules on it.
+pub fn required_checks(branch: &Value, rules: &Value) -> Vec<String> {
+    let mut names = vec![];
+    let protection = &branch["protection"]["required_status_checks"];
+    if protection["enforcement_level"] != "off" {
+        names.extend(
+            protection["contexts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned),
+        );
+        names.extend(
+            protection["checks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|check| check["context"].as_str())
+                .map(str::to_owned),
+        );
+    }
+    for rule in rules.as_array().into_iter().flatten() {
+        if rule["type"] == "required_status_checks" {
+            names.extend(
+                rule["parameters"]["required_status_checks"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|check| check["context"].as_str())
+                    .map(str::to_owned),
+            );
+        }
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// The `required` checks of a commit from its check-run pages and combined
+/// status: failed when any failed, pending while any still runs or hasn't
+/// reported, else passed. Other checks don't count.
+pub fn evaluate_checks(run_pages: &[Value], status: &Value, required: &[String]) -> Checks {
     const FAILED: [&str; 5] = [
         "failure",
         "cancelled",
@@ -221,12 +289,17 @@ pub fn evaluate_checks(run_pages: &[Value], status: &Value) -> Checks {
     ];
     let mut failed = vec![];
     let mut pending = false;
+    let mut reported = std::collections::HashSet::new();
     for run in run_pages
         .iter()
         .filter_map(|page| page["check_runs"].as_array())
         .flatten()
     {
-        let name = run["name"].as_str().unwrap_or("check").to_owned();
+        let name = run["name"].as_str().unwrap_or_default().to_owned();
+        if !required.contains(&name) {
+            continue;
+        }
+        reported.insert(name.clone());
         if run["status"] != "completed" {
             pending = true;
         } else if FAILED.contains(&run["conclusion"].as_str().unwrap_or_default()) {
@@ -235,7 +308,11 @@ pub fn evaluate_checks(run_pages: &[Value], status: &Value) -> Checks {
     }
     // The combined state is "pending" when there are no statuses at all.
     for status in status["statuses"].as_array().into_iter().flatten() {
-        let name = status["context"].as_str().unwrap_or("status").to_owned();
+        let name = status["context"].as_str().unwrap_or_default().to_owned();
+        if !required.contains(&name) {
+            continue;
+        }
+        reported.insert(name.clone());
         match status["state"].as_str().unwrap_or_default() {
             "failure" | "error" => failed.push(name),
             "pending" => pending = true,
@@ -245,7 +322,7 @@ pub fn evaluate_checks(run_pages: &[Value], status: &Value) -> Checks {
     if !failed.is_empty() {
         failed.dedup();
         Checks::Failed(failed)
-    } else if pending {
+    } else if pending || required.iter().any(|name| !reported.contains(name)) {
         Checks::Pending
     } else {
         Checks::Passed
@@ -307,33 +384,77 @@ mod tests {
 
     #[test]
     fn checks_fail_then_wait_then_pass() {
+        let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
         let none = json!({"state": "pending", "statuses": []});
-        assert_eq!(evaluate_checks(&[], &none), Checks::Passed);
+        assert_eq!(evaluate_checks(&[], &none, &[]), Checks::Passed);
         let pages = [
             json!({"check_runs": [run("build", "completed", Some("success")), run("lint", "completed", Some("skipped"))]}),
             json!({"check_runs": [run("test", "in_progress", None)]}),
         ];
-        assert_eq!(evaluate_checks(&pages, &none), Checks::Pending);
+        let all = names(&["build", "lint", "test"]);
+        assert_eq!(evaluate_checks(&pages, &none, &all), Checks::Pending);
+        assert_eq!(
+            evaluate_checks(&pages, &none, &names(&["build", "lint"])),
+            Checks::Passed
+        );
         let pages = [json!({"check_runs": [
             run("build", "completed", Some("failure")),
             run("test", "queued", None),
             run("e2e", "completed", Some("timed_out")),
         ]})];
         assert_eq!(
-            evaluate_checks(&pages, &none),
+            evaluate_checks(&pages, &none, &names(&["build", "e2e", "test"])),
             Checks::Failed(vec!["build".into(), "e2e".into()])
+        );
+        // Checks the branch doesn't require don't hold the merge back.
+        assert_eq!(evaluate_checks(&pages, &none, &[]), Checks::Passed);
+        // A required check that hasn't reported yet is still to come.
+        assert_eq!(
+            evaluate_checks(&[], &none, &names(&["build"])),
+            Checks::Pending
         );
         let status = json!({"state": "failure", "statuses": [
             {"context": "ci/legacy", "state": "error"},
             {"context": "ci/ok", "state": "success"},
         ]});
         assert_eq!(
-            evaluate_checks(&[], &status),
+            evaluate_checks(&[], &status, &names(&["ci/legacy", "ci/ok"])),
             Checks::Failed(vec!["ci/legacy".into()])
+        );
+        assert_eq!(
+            evaluate_checks(&[], &status, &names(&["ci/ok"])),
+            Checks::Passed
         );
         let status =
             json!({"state": "pending", "statuses": [{"context": "ci", "state": "pending"}]});
-        assert_eq!(evaluate_checks(&[], &status), Checks::Pending);
+        assert_eq!(
+            evaluate_checks(&[], &status, &names(&["ci"])),
+            Checks::Pending
+        );
+    }
+
+    #[test]
+    fn required_checks_from_protection_and_rulesets() {
+        let branch = json!({"protection": {"enabled": true, "required_status_checks": {
+            "enforcement_level": "non_admins",
+            "contexts": ["build", "ci/legacy"],
+            "checks": [{"context": "build", "app_id": 15368}, {"context": "test"}],
+        }}});
+        let rules = json!([
+            {"type": "pull_request", "parameters": {}},
+            {"type": "required_status_checks", "parameters": {
+                "required_status_checks": [{"context": "lint"}, {"context": "test"}],
+            }},
+        ]);
+        assert_eq!(
+            required_checks(&branch, &rules),
+            vec!["build", "ci/legacy", "lint", "test"]
+        );
+        let off = json!({"protected": false, "protection": {"enabled": false, "required_status_checks": {
+            "enforcement_level": "off", "contexts": ["build"], "checks": [{"context": "build"}],
+        }}});
+        assert!(required_checks(&off, &Value::Null).is_empty());
+        assert!(required_checks(&json!({"name": "master"}), &json!([])).is_empty());
     }
 
     #[test]
