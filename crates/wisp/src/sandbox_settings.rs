@@ -23,7 +23,7 @@ pub(crate) use build::status_text;
 use crate::{
     agents::{self, AgentHub},
     code_editor::{self, CodeEditor, CodeEditorEvent},
-    containers::{self, ContainerRuntime, images},
+    containers::{self, ContainerRuntime, MountKind, SandboxMounts, images},
     sandboxes::{self, Sandbox, SandboxConfig, SandboxHub},
 };
 
@@ -33,6 +33,7 @@ struct SandboxForm {
     editing: Option<String>,
     name: Entity<InputState>,
     runtime: ContainerRuntime,
+    mounts: SandboxMounts,
     dockerfile: Entity<CodeEditor>,
     /// The image build's log is open.
     show_log: bool,
@@ -123,7 +124,8 @@ impl SandboxSettings {
         self.form = Some(SandboxForm {
             editing: existing.map(|s| s.id),
             name,
-            runtime: config.map(|c| c.runtime).unwrap_or_default(),
+            runtime: config.as_ref().map(|c| c.runtime).unwrap_or_default(),
+            mounts: config.map(|c| c.mounts).unwrap_or_default(),
             dockerfile,
             show_log: false,
             error: None,
@@ -157,6 +159,7 @@ impl SandboxSettings {
         let config = SandboxConfig {
             name: form.name.read(cx).value().to_string(),
             runtime: form.runtime,
+            mounts: form.mounts,
         };
         let runtime = form.runtime;
         let dockerfile = form.dockerfile.read(cx).text(cx);
@@ -222,6 +225,12 @@ impl SandboxSettings {
             Ok(config) => v_flex()
                 .gap_0p5()
                 .children(self.render_card_status(sandbox, config.runtime, busy, theme, cx))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(config.mounts.summary()),
+                )
                 .child(
                     div()
                         .text_xs()
@@ -371,6 +380,23 @@ impl SandboxSettings {
                     .child(runtime_button),
             )
             .child(
+                h_flex()
+                    .items_start()
+                    .gap_1()
+                    .child(label("Mounts"))
+                    .child(self.render_mounts(form, theme, cx)),
+            )
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap_1()
+                    .child(label("Network"))
+                    .child(div().flex_1().min_w_0().text_sm().child(
+                        "Host network: reaches the internet and every service on this \
+                         computer, including Wisp's tools and model proxy.",
+                    )),
+            )
+            .child(
                 v_flex()
                     .gap_1()
                     .child(
@@ -388,8 +414,7 @@ impl SandboxSettings {
                     .child(note(
                         "The image must install the CLIs of the agents that use it (claude, \
                          codex or copilot). Each session runs a container of its own from it, \
-                         which sees only the session's folder, its git repository and the \
-                         harness's sign-in folder, and shares this computer's network.",
+                         with the mounts and network above.",
                     ))
                     .child(form.dockerfile.clone()),
             )
@@ -433,6 +458,72 @@ impl SandboxSettings {
             .into_any_element()
     }
 
+    /// The form's mount list: each mount with its switch, access, host path
+    /// and what switching it off costs.
+    fn render_mounts(
+        &self,
+        form: &SandboxForm,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut rows = v_flex().flex_1().min_w_0().gap_2();
+        for kind in MountKind::ALL {
+            let on = form.mounts.enabled(kind);
+            let note = if kind.required() {
+                Some(("Required".to_string(), theme.muted_foreground))
+            } else if !on {
+                Some((format!("Off: {}.", kind.off_note()), theme.warning))
+            } else {
+                None
+            };
+            let id = format!("sandbox-mount-{kind:?}").to_lowercase();
+            rows = rows.child(
+                h_flex()
+                    .items_start()
+                    .gap_2()
+                    .child(
+                        crate::design::switch(SharedString::from(id))
+                            .checked(on)
+                            .small()
+                            .disabled(kind.required())
+                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                this.update_form(cx, |form| form.mounts.set(kind, *checked))
+                            })),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(div().text_sm().child(kind.label()))
+                                    .child(
+                                        div().text_xs().text_color(theme.muted_foreground).child(
+                                            if kind.read_only() {
+                                                "read-only"
+                                            } else {
+                                                "read-write"
+                                            },
+                                        ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_color(theme.muted_foreground)
+                                    .child(mount_source(kind)),
+                            )
+                            .when_some(note, |d, (text, color)| {
+                                d.child(div().text_xs().text_color(color).child(text))
+                            }),
+                    ),
+            );
+        }
+        rows.into_any_element()
+    }
+
     /// Why sandboxes can't run, with what to do about it.
     fn render_podman(&self, theme: &Theme) -> Option<AnyElement> {
         let note = |text: &'static str| div().text_xs().text_color(theme.danger).child(text);
@@ -457,6 +548,37 @@ impl SandboxSettings {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+/// Where mount `kind` comes from on this computer.
+fn mount_source(kind: MountKind) -> String {
+    use crate::workspace::display_path;
+    let home = dirs::home_dir().unwrap_or_default();
+    match kind {
+        MountKind::Session => "Each session's folder".into(),
+        MountKind::Git => "The main checkout's .git, for ticket worktrees".into(),
+        MountKind::Runtime => display_path(&crate::store::runtime_dir()),
+        MountKind::Images => display_path(&crate::store::images_dir()),
+        MountKind::GitConfig => containers::git_config_paths(&home)
+            .iter()
+            .map(|p| display_path(p))
+            .collect::<Vec<_>>()
+            .join(" · "),
+        MountKind::Harness => agent_core::HarnessKind::ALL
+            .iter()
+            .map(|h| {
+                let (dir, _) =
+                    containers::harness_config_dir(*h, &home, |name| std::env::var(name).ok());
+                display_path(&dir)
+            })
+            .collect::<Vec<_>>()
+            .join(" · "),
+        MountKind::Home => format!(
+            "Volume {} at {}, one per agent",
+            containers::home_volume("<agent>"),
+            display_path(&home)
+        ),
     }
 }
 

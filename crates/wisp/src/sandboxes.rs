@@ -10,7 +10,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
-use crate::containers::{ContainerRuntime, templates};
+use crate::containers::{ContainerRuntime, SandboxMounts, templates};
 use crate::store;
 
 const DIR: &str = "sandboxes";
@@ -26,6 +26,9 @@ pub struct SandboxConfig {
     pub name: String,
     #[serde(default)]
     pub runtime: ContainerRuntime,
+    /// The optional mounts its containers get.
+    #[serde(default)]
+    pub mounts: SandboxMounts,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -267,7 +270,14 @@ fn migrate_agent(
                 }
                 n += 1;
             };
-            create(SandboxConfig { name, runtime }, &dockerfile)?
+            create(
+                SandboxConfig {
+                    name,
+                    runtime,
+                    ..Default::default()
+                },
+                &dockerfile,
+            )?
         }
     };
     config.remove("container");
