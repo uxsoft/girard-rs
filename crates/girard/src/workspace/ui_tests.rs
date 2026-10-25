@@ -428,7 +428,7 @@ fn girard_tools_ui_preview() {
         });
         let mut workspace = None;
         let handle = cx
-            .open_window(size(px(900.), px(700.)), |window, cx| {
+            .open_window(size(px(1240.), px(1100.)), |window, cx| {
                 let view = cx.new(|cx| Workspace::new(window, cx));
                 workspace = Some(view.clone());
                 cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))

@@ -261,6 +261,10 @@ tint, is too faint to tell on from off.
     delete, the description, the instructions); Revert and Save enable once something
     changed, "Unsaved changes" shows beside them, and picking another skill waits until
     they're saved or reverted. Delete asks inline, in a danger-tinted row.
+  - Girard tools is a two-column grid of group cards: a 32px icon tile and the group switch,
+    the name, two lines of description, how many tools are on, and "Choose tools…". That opens
+    the group's tools as a full-width `sidebar.background` panel under its row (each with its
+    own switch, plus Web Search's provider or the browser's status), and turns into "Done".
 - **Popovers and menus.** `popover.background`, a 1px border, 11px corners and one soft shadow.
 - **Notices.** Tinted with the status color (8% fill, 50% border), with 7px corners.
 
