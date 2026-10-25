@@ -39,7 +39,7 @@ pub(crate) async fn initialize(rpc: &RpcClient) -> Result<()> {
     rpc.request(
         "initialize",
         json!({
-            "clientInfo": {"name": "wisp", "title": "Wisp", "version": env!("CARGO_PKG_VERSION")},
+            "clientInfo": {"name": "girard", "title": "Girard", "version": env!("CARGO_PKG_VERSION")},
             // For `collaborationMode` (plan mode) on `turn/start`.
             "capabilities": {"experimentalApi": true},
         }),

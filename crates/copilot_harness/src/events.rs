@@ -32,7 +32,8 @@ impl Driver {
             }
             Incoming::Request { id, method, .. } => {
                 tracing::debug!("copilot acp: unsupported request {method}");
-                self.rpc.respond_error(id, -32601, "not supported by Wisp");
+                self.rpc
+                    .respond_error(id, -32601, "not supported by Girard");
             }
             _ => {}
         }

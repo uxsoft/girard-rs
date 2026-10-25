@@ -1,0 +1,3544 @@
+use super::Workspace;
+use crate::{assets::Assets, design};
+use gpui_kit::component::{Theme, ThemeMode, WindowExt as _};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AppContext as _, HeadlessAppContext, ParentElement as _, px, size};
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/effort-ui-test"]
+fn effort_ui_preview() {
+    use crate::{kanban::Ticket, session::Session, store, ticket_dialog::TicketDialog};
+    use agent_core::HarnessKind;
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/effort-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Effort preview".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    for (width, height) in [(1240., 820.), (760., 600.)] {
+        for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+            let mut cx = HeadlessAppContext::with_platform(
+                Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+                Arc::new(Assets),
+                gpui_kit::platform::current_headless_renderer,
+            );
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                design::init(cx);
+                Theme::change(mode, None, cx);
+            });
+            let mut workspace = None;
+            let handle = cx
+                .open_window(size(px(width), px(height)), |window, cx| {
+                    let view = cx.new(|cx| Workspace::new(window, cx));
+                    view.update(cx, |w, cx| {
+                        w.hub.update(cx, |h, _| h.seed_effort_preview());
+                        let mut record = store::SessionRecord::new(
+                            &project,
+                            store::AgentSetup {
+                                agent: None,
+                                harness: HarnessKind::Codex,
+                                provider: providers::CHATGPT_ID.into(),
+                                model: Some("effort-model".into()),
+                                mode: "auto".into(),
+                                effort: None,
+                            },
+                        );
+                        record.project_orchestrator = true;
+                        record.title = "Model effort".into();
+                        let mut ticket = Ticket::new(
+                            &project,
+                            "Effort ticket".into(),
+                            "Prompt".into(),
+                            store::AgentSetup::default(),
+                        );
+                        ticket.session_id = record.id.clone();
+                        ticket.save().unwrap();
+                        w.workflow.tickets.push(ticket);
+                        let session = cx.new(|cx| Session::new(record, cx));
+                        w._subscriptions
+                            .extend(Workspace::watch_session(&session, window, cx));
+                        w.sessions.push(session.clone());
+                        w.active = Some(session);
+                        w.settings.active_board = None;
+                        cx.notify();
+                    });
+                    workspace = Some(view.clone());
+                    cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+                })
+                .unwrap();
+            let workspace = workspace.unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                assert_eq!(
+                    window.find("effort-picker").label(),
+                    Some("Effort: Default")
+                );
+                window.click("effort-picker", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("composer-menu-{appearance}-{width}.png")))
+                .unwrap();
+            cx.update_window(handle.into(), |_, window, cx| {
+                // A menu opening above its trigger can already have a hovered row.
+                let mut menu = window.within("popup-menu");
+                assert_eq!(menu.find(2usize).label(), Some("High"));
+                menu.click(2usize, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| {
+                workspace.update(cx, |w, cx| {
+                    assert_eq!(
+                        w.active
+                            .as_ref()
+                            .unwrap()
+                            .read(cx)
+                            .record
+                            .setup
+                            .effort
+                            .as_deref(),
+                        Some("high")
+                    );
+                    let id = &w.active.as_ref().unwrap().read(cx).record.id;
+                    assert_eq!(
+                        w.workflow
+                            .tickets
+                            .iter()
+                            .find(|t| &t.session_id == id)
+                            .unwrap()
+                            .setup
+                            .effort
+                            .as_deref(),
+                        Some("high")
+                    );
+                    assert_eq!(
+                        crate::kanban::load()
+                            .unwrap()
+                            .iter()
+                            .find(|t| &t.session_id == id)
+                            .unwrap()
+                            .setup
+                            .effort
+                            .as_deref(),
+                        Some("high")
+                    );
+                    assert!(w.defaults(cx).effort.is_none());
+                });
+                window.render_frame(cx);
+                assert_eq!(window.find("effort-picker").label(), Some("Effort: High"));
+            })
+            .unwrap();
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("composer-{appearance}-{width}.png")))
+                .unwrap();
+            cx.update_window(handle.into(), |_, window, cx| {
+                workspace.update(cx, |w, cx| {
+                    let ticket = Ticket::new(
+                        &project,
+                        "Configure model effort".into(),
+                        "Plan and implement this ticket.".into(),
+                        store::AgentSetup {
+                            agent: None,
+                            harness: HarnessKind::Codex,
+                            provider: providers::CHATGPT_ID.into(),
+                            model: Some("effort-model".into()),
+                            mode: "auto".into(),
+                            effort: Some("high".into()),
+                        },
+                    );
+                    let view =
+                        cx.new(|cx| TicketDialog::new(ticket, false, w.hub.clone(), window, cx));
+                    window.open_dialog(cx, move |dialog, _, _| {
+                        dialog.title("New ticket").w(px(640.)).child(view.clone())
+                    });
+                });
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                assert_eq!(window.find("ticket-effort").label(), Some("Effort: High"));
+                window.click("ticket-effort", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("ticket-menu-{appearance}-{width}.png")))
+                .unwrap();
+            cx.update_window(handle.into(), |_, window, cx| {
+                let mut menu = window.within("popup-menu");
+                assert_eq!(menu.find(0usize).label(), Some("Default"));
+                menu.click(0usize, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                assert_eq!(
+                    window.find("ticket-effort").label(),
+                    Some("Effort: Default")
+                );
+                window.close_dialog(cx);
+                workspace.update(cx, |w, cx| {
+                    w.apply_model(
+                        super::ModelKey {
+                            provider: providers::CHATGPT_ID.into(),
+                            model: "basic-model".into(),
+                        },
+                        cx,
+                    );
+                    assert!(
+                        w.active
+                            .as_ref()
+                            .unwrap()
+                            .read(cx)
+                            .record
+                            .setup
+                            .effort
+                            .is_none()
+                    );
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                assert!(window.try_find("effort-picker").is_none());
+            })
+            .unwrap();
+        }
+    }
+}
+
+/// The sidebar with a project, the footer's appearance toggle, and
+/// Settings' General and Shortcuts tabs, at two sizes in both appearances.
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/workspace-ui-test"]
+fn workspace_ui_preview() {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = crate::store::TestDataDir::new(temp.path().join("data"));
+    let checkout = temp.path().join("checkout");
+    std::fs::create_dir_all(&checkout).unwrap();
+    let mut project = crate::store::ProjectRecord::new("Girard".into(), checkout);
+    project.id = "preview-project".into();
+    crate::store::save_projects(std::slice::from_ref(&project)).unwrap();
+    for (ix, title) in [
+        "Orchestrator",
+        "Improve the sidebar",
+        "Fix local Markdown links",
+        "A long session title that should truncate neatly",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut session =
+            crate::store::SessionRecord::new(&project, crate::store::AgentSetup::default());
+        session.id = format!("preview-project-session-{ix}");
+        session.title = title.into();
+        session.project_orchestrator = ix == 0;
+        crate::store::save_session(&session).unwrap();
+    }
+    project.orchestrator_session_id = Some("preview-project-session-0".into());
+    crate::store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let mut settings = crate::store::Settings::default();
+    settings.active_session = Some("preview-project-session-1".into());
+    crate::store::save_settings(&settings).unwrap();
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/workspace-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    for (width, height) in [(1240., 820.), (760., 480.)] {
+        for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+            let mut cx = HeadlessAppContext::with_platform(
+                Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+                Arc::new(Assets),
+                gpui_kit::platform::current_headless_renderer,
+            );
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                design::init(cx);
+                Theme::change(mode, None, cx);
+            });
+            let mut workspace = None;
+            let handle = cx
+                .open_window(size(px(width), px(height)), |window, cx| {
+                    let view = cx.new(|cx| Workspace::new(window, cx));
+                    workspace = Some(view.clone());
+                    cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+                })
+                .unwrap();
+            let workspace = workspace.unwrap();
+            cx.run_until_parked();
+            cx.advance_clock(Duration::from_secs(4));
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| {
+                workspace.update(cx, |w, cx| {
+                    let id = w
+                        .active
+                        .as_ref()
+                        .unwrap()
+                        .read(cx)
+                        .record
+                        .setup
+                        .provider
+                        .clone();
+                    w.hub.update(cx, |h, _| h.seed_usage_preview(&id));
+                });
+                window.render_frame(cx);
+                let settings = window.find("settings").bounds();
+                let appearance_bounds = window.find("appearance-toggle").bounds();
+                assert_eq!(settings.size, size(px(32.), px(32.)));
+                assert_eq!(appearance_bounds.size, settings.size);
+                assert_eq!(appearance_bounds.top(), settings.top());
+                let board = window.find("board-preview-project").bounds();
+                assert_eq!(board.size.height, px(32.));
+                // Exercise the actual footer control in both directions.
+                window.click("appearance-toggle", cx);
+                assert_eq!(cx.global::<Theme>().is_dark(), appearance == "light");
+                window.render_frame(cx);
+                window.click("appearance-toggle", cx);
+                assert_eq!(cx.global::<Theme>().is_dark(), appearance == "dark");
+                design::init(cx);
+                assert_eq!(cx.global::<Theme>().is_dark(), appearance == "dark");
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("workspace-{appearance}-{width}.png")))
+                .unwrap();
+            cx.update_window(handle.into(), |_, window, cx| {
+                workspace.update(cx, |w, cx| {
+                    let settings = cx.new(|cx| {
+                        crate::settings_dialog::SettingsDialog::new(
+                            w.hub.clone(),
+                            w.mcp.clone(),
+                            window,
+                            cx,
+                        )
+                    });
+                    settings.update(cx, |s, _| s.preview_general());
+                    window.open_dialog(cx, move |d, _, _| {
+                        d.title("Settings").w(px(680.)).child(settings.clone())
+                    });
+                });
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("general-{appearance}-{width}.png")))
+                .unwrap();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.click("System", cx);
+                assert_eq!(design::preference(cx), design::Appearance::System);
+                window.close_dialog(cx);
+                Theme::change(mode, Some(window), cx);
+            })
+            .unwrap();
+            let settings = cx
+                .update_window(handle.into(), |_, window, cx| {
+                    let settings = workspace.update(cx, |w, cx| {
+                        cx.new(|cx| {
+                            crate::settings_dialog::SettingsDialog::new(
+                                w.hub.clone(),
+                                w.mcp.clone(),
+                                window,
+                                cx,
+                            )
+                        })
+                    });
+                    let dialog = settings.clone();
+                    window.open_dialog(cx, move |d, _, _| {
+                        d.title("Settings").w(px(680.)).child(dialog.clone())
+                    });
+                    settings
+                })
+                .unwrap();
+            for (name, query) in [("shortcuts", ""), ("shortcuts-search", "esc")] {
+                cx.update_window(handle.into(), |_, window, cx| {
+                    settings.update(cx, |s, cx| s.preview_shortcuts(query, window, cx));
+                    window.render_frame(cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.advance_clock(Duration::from_millis(250));
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.capture_screenshot(handle.into())
+                    .unwrap()
+                    .save(output.join(format!("{name}-{appearance}-{width}.png")))
+                    .unwrap();
+            }
+            cx.update_window(handle.into(), |_, window, cx| window.close_dialog(cx))
+                .unwrap();
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/girard-tools-ui-test"]
+fn girard_tools_ui_preview() {
+    use crate::{girard_tools, settings_dialog::SettingsDialog, store};
+    let output =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/girard-tools-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            girard_tools::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(900.), px(700.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        let settings = cx
+            .update_window(handle.into(), |_, window, cx| {
+                let dialog = workspace.update(cx, |w, cx| {
+                    cx.new(|cx| SettingsDialog::new(w.hub.clone(), w.mcp.clone(), window, cx))
+                });
+                dialog.update(cx, |s, _| s.preview_girard_tools(&[0]));
+                let shown = dialog.clone();
+                window.open_dialog(cx, move |d, _, _| {
+                    d.title("Settings").w(px(680.)).child(shown.clone())
+                });
+                dialog
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            // A tool's switch turns off only that tool.
+            window.click("tool-send_message", cx);
+            assert!(!girard_tools::enabled("send_message", cx));
+            assert!(girard_tools::any_enabled(cx));
+            // The group switch turns off its tools without collapsing it.
+            window.click(("tool-group", 0usize), cx);
+            assert!(!girard_tools::enabled("intercom", cx));
+            assert!(settings.read(cx).tools_open_contains(0));
+            // The other groups' tools stay on.
+            assert!(girard_tools::any_enabled(cx));
+            window.click(("tool-group", 1usize), cx);
+            window.click(("tool-group", 2usize), cx);
+            // Like the groups below the fold.
+            assert!(girard_tools::any_enabled(cx));
+            let below = ["search", "skills", "wakeups", "mcp"];
+            for id in below {
+                girard_tools::set_enabled(id, false, window, cx);
+            }
+            assert!(!girard_tools::any_enabled(cx));
+            for id in below {
+                girard_tools::set_enabled(id, true, window, cx);
+            }
+            window.click(("tool-group", 2usize), cx);
+            window.click(("tool-group", 1usize), cx);
+            assert!(girard_tools::enabled("tickets", cx));
+            assert!(girard_tools::enabled("canvas", cx));
+            assert!(girard_tools::enabled("mcp", cx));
+            window.render_frame(cx);
+        })
+        .unwrap();
+        for _ in 0..4 {
+            cx.advance_clock(Duration::from_millis(250));
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        }
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("girard-tools-{appearance}.png")))
+            .unwrap();
+        let saved = std::fs::read_to_string(store::data_dir().join("girard_tools.json")).unwrap();
+        assert!(saved.contains("intercom") && saved.contains("send_message"));
+        // The Web Search group picks the provider; Serper asks for its key.
+        let search = crate::local_server::TOOL_GROUPS
+            .iter()
+            .position(|g| g.id == crate::local_server::SEARCH_GROUP)
+            .unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            settings.update(cx, |s, _| s.preview_girard_tools(&[search]));
+            window.render_frame(cx);
+            window.click("serper", cx);
+            assert_eq!(
+                crate::search_tool::provider(cx),
+                web_search::Provider::Serper
+            );
+            window.render_frame(cx);
+        })
+        .unwrap();
+        for _ in 0..4 {
+            cx.advance_clock(Duration::from_millis(250));
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        }
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("web-search-{appearance}.png")))
+            .unwrap();
+        let saved = std::fs::read_to_string(store::data_dir().join("web_search.json")).unwrap();
+        assert!(saved.contains("serper"), "{saved}");
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.click("duckduckgo", cx);
+            assert_eq!(
+                crate::search_tool::provider(cx),
+                web_search::Provider::DuckDuckGo
+            );
+        })
+        .unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.click(("tool-group", 0usize), cx);
+            window.render_frame(cx);
+            window.click("tool-send_message", cx);
+            assert!(girard_tools::enabled("send_message", cx));
+            assert!(girard_tools::enabled("intercom", cx));
+        })
+        .unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/agents-ui-test"]
+fn agents_ui_preview() {
+    use crate::{agents, settings_dialog::SettingsDialog, skills, store};
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/agents-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    skills::save("release-notes", "Write release notes", "Do it").unwrap();
+    skills::save("triage", "Triage issues", "Do it").unwrap();
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect x="6" y="6" width="52" height="52" rx="14" fill="#2f6fde"/><circle cx="32" cy="32" r="12" fill="#fff"/></svg>"##;
+    let config = agents::AgentConfig {
+        name: "Code Reviewer".into(),
+        harness: agent_core::HarnessKind::Codex,
+        provider: "chatgpt".into(),
+        model: "gpt-5".into(),
+        effort: Some("high".into()),
+        girard_tools: Some(["list_sessions".to_string(), "browser".to_string()].into()),
+        mcp_servers: None,
+        skills: Some(["triage".to_string()].into()),
+        sandbox: None,
+    };
+    let icon = agents::Icon::from_bytes(svg.as_bytes().to_vec()).unwrap();
+    let id = agents::create(config, Some(icon)).unwrap();
+    let plain = agents::AgentConfig {
+        name: "Planner".into(),
+        harness: agent_core::HarnessKind::ClaudeCode,
+        provider: "claude".into(),
+        model: "opus".into(),
+        effort: None,
+        girard_tools: None,
+        mcp_servers: None,
+        skills: None,
+        sandbox: None,
+    };
+    agents::create(plain, None).unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            crate::girard_tools::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(900.), px(900.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            let dialog = workspace.update(cx, |w, cx| {
+                cx.new(|cx| SettingsDialog::new(w.hub.clone(), w.mcp.clone(), window, cx))
+            });
+            dialog.update(cx, |s, _| s.preview_agents());
+            window.open_dialog(cx, move |d, _, _| {
+                d.title("Settings").w(px(720.)).child(dialog.clone())
+            });
+        })
+        .unwrap();
+        let shoot = |cx: &mut HeadlessAppContext, name: &str| {
+            for _ in 0..4 {
+                cx.advance_clock(Duration::from_millis(250));
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        };
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("review-agent").label(), Some("Not set"));
+            crate::code_review::set(Some(id.clone()), window, cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("review-agent").label(), Some("Code Reviewer"));
+        })
+        .unwrap();
+        shoot(&mut cx, "agents");
+        let edit = gpui_kit::SharedString::from(format!("agent-edit-{id}"));
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(edit.clone(), cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        shoot(&mut cx, "agent-form");
+        cx.update_window(handle.into(), |_, window, cx| {
+            // Wheel over a control inside the scrolling settings content.
+            window.scroll(
+                "agent-all-tools",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-2000.))),
+                cx,
+            );
+            window.render_frame(cx);
+        })
+        .unwrap();
+        shoot(&mut cx, "agent-form-bottom");
+        cx.update_window(handle.into(), |_, window, cx| {
+            // Turning skills back to "All" and saving clears that list.
+            window.click("agent-all-skills", cx);
+            window.render_frame(cx);
+            window.click("agent-save", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let saved = agents::load().into_iter().find(|a| a.id == id).unwrap();
+        let saved = saved.config.unwrap();
+        assert_eq!(saved.skills, None);
+        assert_eq!(saved.name, "Code Reviewer");
+        assert!(
+            saved
+                .girard_tools
+                .as_ref()
+                .unwrap()
+                .contains("list_sessions")
+        );
+        // Restore the fixture for the next appearance.
+        let mut restored = saved.clone();
+        restored.skills = Some(["triage".to_string()].into());
+        agents::update(&id, restored, agents::IconChange::Keep).unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            crate::code_review::set(None, window, cx)
+        })
+        .unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/skills-ui-test"]
+fn skills_ui_preview() {
+    use crate::{git::git, settings_dialog::SettingsDialog, skills, store};
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/skills-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    skills::save(
+        "release-notes",
+        "Write release notes from merged work",
+        "Do it",
+    )
+    .unwrap();
+    skills::save("triage", "Triage new issues", "Do it").unwrap();
+    let files = std::collections::BTreeMap::from([
+        (
+            "scripts/changelog.sh".to_string(),
+            Some("git log".to_string()),
+        ),
+        ("template.md".to_string(), Some("# Release".to_string())),
+    ]);
+    skills::save_files("release-notes", &files).unwrap();
+    skills::set_enabled("triage", false).unwrap();
+    // A local remote, and the skills folder as a repository with an identity.
+    let remote = temp.path().join("skills.git");
+    git(
+        temp.path(),
+        &[
+            "init",
+            "--bare",
+            "--initial-branch=main",
+            remote.to_str().unwrap(),
+        ],
+    )
+    .unwrap();
+    std::fs::create_dir_all(skills::dir()).unwrap();
+    git(&skills::dir(), &["init", "--initial-branch=main"]).unwrap();
+    git(&skills::dir(), &["config", "user.name", "Skills Preview"]).unwrap();
+    git(
+        &skills::dir(),
+        &["config", "user.email", "skills@example.invalid"],
+    )
+    .unwrap();
+    // The conflict chat, listed under Automations.
+    let folder = store::ProjectRecord::new("Skills sync".into(), skills::dir());
+    let mut chat = store::SessionRecord::new(&folder, store::AgentSetup::default());
+    chat.project_id = None;
+    chat.skills_sync = true;
+    chat.title = "Skills sync".into();
+    store::save_session(&chat).unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            crate::girard_tools::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(900.), px(900.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        let shoot = |cx: &mut HeadlessAppContext, name: &str| {
+            for _ in 0..4 {
+                cx.advance_clock(Duration::from_millis(250));
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        };
+        shoot(&mut cx, "sidebar");
+        let hub = cx.update(skills::hub);
+        if appearance == "light" {
+            let url = remote.to_string_lossy().into_owned();
+            let task = cx.update(|cx| hub.update(cx, |h, cx| h.connect(url, cx)));
+            let mut task = Some(task);
+            cx.update(|cx| {
+                let task = task.take().unwrap();
+                cx.spawn(async move |_| task.await.unwrap()).detach();
+            });
+        }
+        // Git runs on background threads; wait for the sync to settle.
+        for _ in 0..200 {
+            cx.advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+            if cx.update(|cx| hub.read(cx).remote().is_some() && !hub.read(cx).syncing()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(cx.update(|cx| hub.read(cx).status().to_string()), "Synced");
+        cx.update_window(handle.into(), |_, window, cx| {
+            let dialog = workspace.update(cx, |w, cx| {
+                cx.new(|cx| SettingsDialog::new(w.hub.clone(), w.mcp.clone(), window, cx))
+            });
+            dialog.update(cx, |s, _| s.preview_skills());
+            window.open_dialog(cx, move |d, _, _| {
+                d.title("Settings").w(px(720.)).child(dialog.clone())
+            });
+        })
+        .unwrap();
+        shoot(&mut cx, "skills");
+    }
+    // The connected folder pushed its skills, supporting files included.
+    let check = temp.path().join("check");
+    git(
+        temp.path(),
+        &["clone", remote.to_str().unwrap(), check.to_str().unwrap()],
+    )
+    .unwrap();
+    assert!(check.join("release-notes/scripts/changelog.sh").is_file());
+}
+
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/agents-ui-test"]
+fn agent_composer_preview() {
+    use crate::{agents, session::Session, store};
+    use agent_core::HarnessKind;
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/agents-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Agents preview".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect x="6" y="6" width="52" height="52" rx="14" fill="#2f6fde"/><circle cx="32" cy="32" r="12" fill="#fff"/></svg>"##;
+    let reviewer = agents::create(
+        agents::AgentConfig {
+            name: "Code Reviewer".into(),
+            harness: HarnessKind::Codex,
+            provider: providers::CHATGPT_ID.into(),
+            model: "effort-model".into(),
+            effort: Some("high".into()),
+            girard_tools: Some(["list_sessions".to_string()].into()),
+            mcp_servers: Some(Default::default()),
+            skills: None,
+            sandbox: None,
+        },
+        Some(agents::Icon::from_bytes(svg.as_bytes().to_vec()).unwrap()),
+    )
+    .unwrap();
+    agents::create(
+        agents::AgentConfig {
+            name: "Planner".into(),
+            harness: HarnessKind::ClaudeCode,
+            provider: "claude".into(),
+            model: "opus".into(),
+            effort: None,
+            girard_tools: None,
+            mcp_servers: None,
+            skills: None,
+            sandbox: None,
+        },
+        None,
+    )
+    .unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(1240.), px(700.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                view.update(cx, |w, cx| {
+                    w.hub.update(cx, |h, _| h.seed_effort_preview());
+                    let mut record = store::SessionRecord::new(
+                        &project,
+                        store::AgentSetup {
+                            agent: None,
+                            harness: HarnessKind::Codex,
+                            provider: providers::CHATGPT_ID.into(),
+                            model: Some("basic-model".into()),
+                            mode: "auto".into(),
+                            effort: None,
+                        },
+                    );
+                    record.title = "Review the parser".into();
+                    let session = cx.new(|cx| Session::new(record, cx));
+                    w._subscriptions
+                        .extend(Workspace::watch_session(&session, window, cx));
+                    w.sessions.push(session.clone());
+                    w.active = Some(session);
+                    w.settings.active_board = None;
+                    cx.notify();
+                });
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        let shoot = |cx: &mut HeadlessAppContext, name: &str| {
+            for _ in 0..20 {
+                cx.advance_clock(Duration::from_millis(250));
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        };
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            // Without an agent, the picker shows the custom model.
+            assert_eq!(window.find("agent-picker").label(), Some("Basic model"));
+            // The icon survives the start-up migrations.
+            let icon = agents::hub(cx)
+                .read(cx)
+                .get(&reviewer)
+                .unwrap()
+                .icon
+                .clone();
+            assert!(icon.is_some_and(|p| p.is_file()));
+            window.click("agent-picker", cx);
+            window.render_frame(cx);
+            // The agents by name, a separator, then Custom, which opens
+            // Provider ▸ Model ▸ Harness.
+            window.within("popup-menu").hover(3usize, cx);
+            window.render_frame(cx);
+            for _ in 0..3 {
+                window.press("right", cx);
+            }
+        })
+        .unwrap();
+        shoot(&mut cx, "composer-agent-menu");
+        cx.update_window(handle.into(), |_, window, cx| {
+            // Back to Custom, then up past Planner to the first agent.
+            for key in ["left", "left", "left", "up", "up", "enter"] {
+                window.press(key, cx);
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            workspace.update(cx, |w, cx| {
+                let setup = w.active.as_ref().unwrap().read(cx).record.setup.clone();
+                assert_eq!(setup.agent.as_deref(), Some(reviewer.as_str()));
+                assert_eq!(setup.model.as_deref(), Some("effort-model"));
+                assert_eq!(setup.effort.as_deref(), Some("high"));
+            });
+            window.render_frame(cx);
+            assert_eq!(window.find("agent-picker").label(), Some("Code Reviewer"));
+            // The agent locks the effort: its menu doesn't open.
+            window.click("effort-picker", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("popup-menu").is_none());
+        })
+        .unwrap();
+        shoot(&mut cx, "composer-agent");
+        // A deleted agent stops the session from starting until another is picked.
+        cx.update_window(handle.into(), |_, _, cx| {
+            agents::change(cx, || agents::delete(&reviewer)).unwrap();
+            workspace.update(cx, |w, cx| {
+                let session = w.active.clone().unwrap();
+                let error = w.spawn_context(&session, cx).err().unwrap();
+                assert!(error.contains("no longer exists"), "{error}");
+                w.apply_agent(None, cx);
+                let error = w.spawn_context(&session, cx).err();
+                assert!(!error.is_some_and(|e| e.contains("agent")));
+            });
+        })
+        .unwrap();
+        // Restore the fixture for the next appearance.
+        let restored = agents::create(
+            agents::AgentConfig {
+                name: "Code Reviewer".into(),
+                harness: HarnessKind::Codex,
+                provider: providers::CHATGPT_ID.into(),
+                model: "effort-model".into(),
+                effort: Some("high".into()),
+                girard_tools: Some(["list_sessions".to_string()].into()),
+                mcp_servers: Some(Default::default()),
+                skills: None,
+                sandbox: None,
+            },
+            Some(agents::Icon::from_bytes(svg.as_bytes().to_vec()).unwrap()),
+        )
+        .unwrap();
+        assert_eq!(restored, reviewer);
+        // The next appearance starts without this run's session.
+        store::flush_session_saves();
+        std::fs::remove_dir_all(store::data_dir().join("sessions")).ok();
+    }
+}
+
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/mcp-card-ui-test"]
+fn mcp_card_ui_preview() {
+    use super::peer_mcp::PeerReply;
+    use crate::{
+        local_server::{McpCall, McpChange},
+        mcp::McpKind,
+        session::{Session, Status},
+        store::{self, ChatItem, Decision},
+    };
+    use futures::FutureExt as _;
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/mcp-card-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("MCP preview".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut parts = None;
+        let handle = cx
+            .open_window(size(px(1000.), px(760.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                let session = view.update(cx, |w, cx| {
+                    let mut record =
+                        store::SessionRecord::new(&project, store::AgentSetup::default());
+                    record.project_orchestrator = true;
+                    record.title = "Orchestrator".into();
+                    let session = cx.new(|cx| Session::new(record, cx));
+                    w._subscriptions
+                        .extend(Workspace::watch_session(&session, window, cx));
+                    w.sessions.push(session.clone());
+                    w.active = Some(session.clone());
+                    w.settings.active_board = None;
+                    w.settings.canvas_open = false;
+                    cx.notify();
+                    session
+                });
+                parts = Some((view.clone(), session));
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let (workspace, session) = parts.unwrap();
+        let shot = |cx: &mut HeadlessAppContext, name: &str| {
+            for _ in 0..6 {
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.advance_clock(Duration::from_millis(100));
+            }
+            cx.run_until_parked();
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        };
+        let create = || McpCall::Create {
+            id: None,
+            change: McpChange {
+                name: Some("GitHub".into()),
+                kind: Some(McpKind::Stdio),
+                command: Some("npx".into()),
+                args: Some(vec![
+                    "-y".into(),
+                    "@modelcontextprotocol/server-github".into(),
+                ]),
+                secret_names: Some(vec!["GITHUB_PERSONAL_ACCESS_TOKEN".into()]),
+                reason: Some("To read this repository's issues and pull requests.".into()),
+                ..Default::default()
+            },
+        };
+        let ask = |cx: &mut HeadlessAppContext| {
+            let reply = cx
+                .update_window(handle.into(), |_, _, cx| {
+                    workspace.update(cx, |w, cx| w.mcp_call(&session, create(), cx))
+                })
+                .unwrap();
+            let PeerReply::Later(answer) = reply else {
+                panic!("an approval request answers later");
+            };
+            cx.run_until_parked();
+            answer
+        };
+        let last = |cx: &mut HeadlessAppContext| {
+            cx.update(|cx| {
+                let s = session.read(cx);
+                (
+                    s.status(),
+                    s.record.items.len() - 1,
+                    s.record.items.last().cloned(),
+                )
+            })
+        };
+
+        // The request waits for the user in a card, naming the secret.
+        let mut answer = ask(&mut cx);
+        let (status, ix, item) = last(&mut cx);
+        assert_eq!(status, Status::NeedsInput);
+        let Some(ChatItem::McpRequest {
+            request, decision, ..
+        }) = item
+        else {
+            panic!("expected an MCP request card");
+        };
+        assert_eq!(decision, Decision::Pending);
+        assert_eq!(
+            request["secrets"],
+            serde_json::json!(["GITHUB_PERSONAL_ACCESS_TOKEN"])
+        );
+        assert_eq!(request["id"], "github");
+        assert!((&mut answer).now_or_never().is_none());
+        shot(&mut cx, "mcp-create");
+
+        // Denying answers the agent and changes nothing.
+        cx.update(|cx| session.update(cx, |s, cx| s.decide_mcp_request(ix, false, Vec::new(), cx)));
+        cx.run_until_parked();
+        let denied = (&mut answer).now_or_never().unwrap().unwrap();
+        assert_eq!(denied["status"], "denied");
+        assert!(cx.update(|cx| workspace.read(cx).mcp.read(cx).servers().is_empty()));
+        assert_ne!(last(&mut cx).0, Status::NeedsInput);
+        shot(&mut cx, "mcp-denied");
+
+        // A call the harness gives up on cancels its card.
+        drop(ask(&mut cx));
+        cx.run_until_parked();
+        let (status, _, item) = last(&mut cx);
+        assert!(matches!(
+            item,
+            Some(ChatItem::McpRequest {
+                decision: Decision::Cancelled,
+                ..
+            })
+        ));
+        assert_ne!(status, Status::NeedsInput);
+        assert!(cx.update(|cx| workspace.read(cx).pending_mcp.is_empty()));
+    }
+}
+
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/canvas-ui-test"]
+fn canvas_ui_preview() {
+    use crate::{canvas::CanvasTool, session::Session, store};
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/canvas-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Canvas preview".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(1240.), px(820.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                view.update(cx, |w, cx| {
+                    let mut record =
+                        store::SessionRecord::new(&project, store::AgentSetup::default());
+                    record.project_orchestrator = true;
+                    record.title = "Orchestrator".into();
+                    let session = cx.new(|cx| Session::new(record, cx));
+                    w.sessions.push(session.clone());
+                    w.active = Some(session);
+                    w.settings.active_board = None;
+                    w.settings.canvas_tabs.clear();
+                    w.settings.canvas_open = false;
+                    cx.notify();
+                });
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        let shot = |cx: &mut HeadlessAppContext, name: &str| {
+            // Headless windows draw only on request: render until the tab
+            // indicator's spring settles.
+            for _ in 0..10 {
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.advance_clock(Duration::from_millis(100));
+            }
+            cx.run_until_parked();
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        };
+        let tabs = |cx: &mut HeadlessAppContext| {
+            cx.update(|cx| {
+                workspace
+                    .read(cx)
+                    .settings
+                    .canvas_tabs
+                    .get(&project.id)
+                    .cloned()
+                    .unwrap_or_default()
+            })
+        };
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("canvas-toggle", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(cx.update(|cx| workspace.read(cx).settings.canvas_open));
+        shot(&mut cx, "empty");
+
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("canvas-empty-Diff", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("canvas-add-tab", cx);
+        })
+        .unwrap();
+        shot(&mut cx, "menu");
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.within("popup-menu").click(3usize, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let state = tabs(&mut cx);
+        assert_eq!(
+            state.tabs.iter().map(|t| t.tool).collect::<Vec<_>>(),
+            [CanvasTool::Diff, CanvasTool::Browser]
+        );
+        assert_eq!(state.active_tab().unwrap().tool, CanvasTool::Browser);
+        shot(&mut cx, "tabs");
+
+        let browser = state.tabs[1].id.clone();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(
+                gpui_kit::ElementId::Name(format!("canvas-close-{browser}").into()),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let state = tabs(&mut cx);
+        assert_eq!(state.tabs.len(), 1);
+        assert_eq!(state.active_tab().unwrap().tool, CanvasTool::Diff);
+        shot(&mut cx, "closed");
+
+        cx.update(|cx| {
+            workspace.update(cx, |w, cx| w.open_board(&project.id, cx));
+        });
+        shot(&mut cx, "board");
+        assert_eq!(tabs(&mut cx).tabs.len(), 1);
+
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("canvas-toggle", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(!cx.update(|cx| workspace.read(cx).settings.canvas_open));
+        shot(&mut cx, "hidden");
+    }
+}
+
+/// A terminal tab running the user's shell, in both appearances. Typed keys
+/// reach the shell, including Ctrl chords Girard otherwise binds.
+#[test]
+#[ignore = "requires Vulkan; starts a shell and writes screenshots under target/terminal-test"]
+fn terminal_preview() {
+    use crate::{canvas::CanvasTool, session::Session, store};
+    use gpui_kit::{KeyBinding, Keystroke, Modifiers};
+    use std::{cell::Cell, rc::Rc};
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/terminal-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let checkout = temp.path().join("checkout");
+    std::fs::create_dir_all(&checkout).unwrap();
+    let project = store::ProjectRecord::new("Terminal preview".into(), checkout.clone());
+    // A plain shell, not the user's prompt setup. SAFETY: this ignored test
+    // runs alone, before any shell thread starts.
+    unsafe { std::env::set_var("SHELL", "/bin/sh") };
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        let sidebar_toggled = Rc::new(Cell::new(false));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+            cx.bind_keys([KeyBinding::new(
+                crate::TOGGLE_SIDEBAR_KEY,
+                crate::ToggleSidebar,
+                None,
+            )]);
+            crate::canvas::terminal::init(cx, &[crate::TOGGLE_SIDEBAR_KEY]);
+            let toggled = sidebar_toggled.clone();
+            cx.on_action(move |_: &crate::ToggleSidebar, _| toggled.set(true));
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(1240.), px(820.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                view.update(cx, |w, cx| {
+                    let mut record =
+                        store::SessionRecord::new(&project, store::AgentSetup::default());
+                    record.project_orchestrator = true;
+                    record.title = "Orchestrator".into();
+                    let session = cx.new(|cx| Session::new(record, cx));
+                    w.sessions.push(session.clone());
+                    w.active = Some(session);
+                    w.settings.active_board = None;
+                    w.settings.canvas_tabs.clear();
+                    w.settings.canvas_open = true;
+                    w.settings.canvas_width = Some(620.);
+                    cx.notify();
+                });
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        // The shell runs on real threads: give it wall-clock time.
+        let settle = |cx: &mut HeadlessAppContext, rounds: usize| {
+            for _ in 0..rounds {
+                std::thread::sleep(Duration::from_millis(100));
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.advance_clock(Duration::from_millis(100));
+            }
+        };
+        let type_keys = |cx: &mut HeadlessAppContext, keys: &[(&str, Option<&str>, bool)]| {
+            cx.update_window(handle.into(), |_, window, cx| {
+                for (key, key_char, control) in keys {
+                    window.dispatch_keystroke(
+                        Keystroke {
+                            modifiers: Modifiers {
+                                control: *control,
+                                ..Default::default()
+                            },
+                            key: (*key).into(),
+                            key_char: key_char.map(Into::into),
+                        },
+                        cx,
+                    );
+                }
+            })
+            .unwrap();
+        };
+        let screen = |cx: &mut HeadlessAppContext| {
+            cx.update(|cx| {
+                let w = workspace.read(cx);
+                let terminal = w.terminals.values().next().expect("a terminal is open");
+                terminal.view.read(cx).screen_text()
+            })
+        };
+
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("canvas-empty-Terminal", cx);
+        })
+        .unwrap();
+        settle(&mut cx, 30);
+        let tabs = cx.update(|cx| workspace.read(cx).settings.canvas_tabs[&project.id].clone());
+        assert_eq!(tabs.active_tab().unwrap().tool, CanvasTool::Terminal);
+        assert_eq!(
+            tabs.active_tab().unwrap().path.as_deref(),
+            Some(checkout.as_path())
+        );
+
+        let mut keys: Vec<(&str, Option<&str>, bool)> = Vec::new();
+        for word in ["echo", "girard", "ok"] {
+            if !keys.is_empty() {
+                keys.push(("space", Some(" "), false));
+            }
+            keys.extend(
+                word.split("")
+                    .filter(|c| !c.is_empty())
+                    .map(|c| (c, Some(c), false)),
+            );
+        }
+        keys.push(("enter", None, false));
+        type_keys(&mut cx, &keys);
+        // Ctrl+B is Girard's sidebar shortcut, but the focused shell gets it.
+        type_keys(&mut cx, &[("b", None, true)]);
+        type_keys(&mut cx, &[("c", None, true)]);
+        settle(&mut cx, 20);
+        assert!(
+            !sidebar_toggled.get(),
+            "Ctrl+B reached the sidebar shortcut"
+        );
+        let text = screen(&mut cx);
+        assert!(text.matches("girard ok").count() >= 2, "{text}");
+        cx.update(|cx| {
+            let w = workspace.read(cx);
+            let terminal = w.terminals.values().next().unwrap();
+            terminal.view.read(cx).type_text(concat!(
+                "clear; printf '",
+                r"\033[31mred \033[1;32mbold-green\033[0m \033[4munderline\033[0m ",
+                r"\033[7minverse\033[0m \033[2mdim\033[0m \033[9mstrike\033[0m\n",
+                r"\033[38;5;208m256-orange \033[38;2;80;160;255mtruecolor \033[44;37m blue-bg \033[0m\n",
+                r"see https://example.com/docs and \033]8;;https://girard.dev\033\\a link\033]8;;\033\\\n",
+                r"wide: 日本語 ok\n",
+                "'\r"
+            ));
+        });
+        settle(&mut cx, 15);
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("terminal-{appearance}.png")))
+            .unwrap();
+
+        // A bigger font from Settings → General fits fewer cells.
+        let grid = |cx: &mut HeadlessAppContext| {
+            cx.update(|cx| {
+                let w = workspace.read(cx);
+                let terminal = w.terminals.values().next().unwrap();
+                terminal
+                    .view
+                    .read(cx)
+                    .grid_size()
+                    .expect("the grid was drawn")
+            })
+        };
+        let (cols, rows) = grid(&mut cx);
+        cx.update(|cx| {
+            cx.set_global(crate::canvas::terminal::font::TerminalFont {
+                family: None,
+                size: Some(24.),
+            })
+        });
+        settle(&mut cx, 5);
+        let (large_cols, large_rows) = grid(&mut cx);
+        assert!(
+            large_cols < cols && large_rows < rows,
+            "{cols}x{rows} -> {large_cols}x{large_rows}"
+        );
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("terminal-{appearance}-large.png")))
+            .unwrap();
+    }
+}
+
+/// The header's Launch button runs `mise run dev` in a canvas terminal in the
+/// session's folder; a second click shows that terminal instead of another.
+#[test]
+#[ignore = "requires Vulkan and mise; starts a shell"]
+fn launch_dev_runs_in_a_terminal() {
+    use crate::{canvas::CanvasTool, session::Session, store};
+    if std::process::Command::new("mise")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("mise isn't installed; skipping");
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let checkout = temp.path().join("checkout");
+    std::fs::create_dir_all(&checkout).unwrap();
+    std::fs::write(
+        checkout.join("mise.toml"),
+        "[tasks.dev]\nrun = \"echo launch-$((40 + 2))-ok\"\n",
+    )
+    .unwrap();
+    let project = store::ProjectRecord::new("Launch".into(), checkout.clone());
+    // SAFETY: this ignored test runs alone, before any shell thread starts.
+    unsafe {
+        std::env::set_var("SHELL", "/bin/sh");
+        std::env::set_var("MISE_TRUSTED_CONFIG_PATHS", &checkout);
+    }
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+        crate::canvas::terminal::init(cx, &[]);
+    });
+    let mut workspace = None;
+    let handle = cx
+        .open_window(size(px(1240.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            view.update(cx, |w, cx| {
+                let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
+                record.title = "Launch".into();
+                let session = cx.new(|cx| Session::new(record, cx));
+                w.sessions.push(session.clone());
+                w.active = Some(session);
+                w.settings.active_board = None;
+                w.settings.canvas_tabs.clear();
+                w.settings.canvas_open = false;
+                cx.notify();
+            });
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    let workspace = workspace.unwrap();
+    // mise and the shell run on real threads: give them wall-clock time.
+    let settle = |cx: &mut HeadlessAppContext, rounds: usize| {
+        for _ in 0..rounds {
+            std::thread::sleep(Duration::from_millis(100));
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.advance_clock(Duration::from_millis(100));
+        }
+    };
+    let click = |cx: &mut HeadlessAppContext| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("launch-dev", cx);
+        })
+        .unwrap();
+    };
+    let terminal_tabs = |cx: &mut HeadlessAppContext| {
+        cx.update(|cx| {
+            let w = workspace.read(cx);
+            w.settings
+                .canvas_tabs
+                .get(&project.id)
+                .map(|tabs| {
+                    tabs.tabs
+                        .iter()
+                        .filter(|t| t.tool == CanvasTool::Terminal)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        })
+    };
+
+    click(&mut cx);
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let mut text = String::new();
+    while std::time::Instant::now() < deadline {
+        settle(&mut cx, 5);
+        text = cx.update(|cx| {
+            workspace
+                .read(cx)
+                .terminals
+                .values()
+                .next()
+                .map(|t| t.view.read(cx).screen_text())
+                .unwrap_or_default()
+        });
+        if text.contains("launch-42-ok") {
+            break;
+        }
+    }
+    assert!(text.contains("launch-42-ok"), "{text}");
+    let tabs = terminal_tabs(&mut cx);
+    assert_eq!(tabs.len(), 1);
+    assert_eq!(tabs[0].path.as_deref(), Some(checkout.as_path()));
+    assert!(cx.update(|cx| workspace.read(cx).settings.canvas_open));
+
+    click(&mut cx);
+    settle(&mut cx, 10);
+    assert_eq!(
+        terminal_tabs(&mut cx).len(),
+        1,
+        "a second launch adds no tab"
+    );
+}
+
+/// A browser tab in the canvas: a page loads, takes a click and typing, and
+/// shows in both appearances. Needs Vulkan, and the girard binary built (CEF
+/// runs its subprocesses from it): `cargo build -p girard` first.
+#[test]
+#[ignore = "requires Vulkan and a built girard binary; writes screenshots under target/browser-test"]
+fn browser_preview() {
+    use crate::{canvas::CanvasTool, session::Session, store};
+    use gpui_kit::{Keystroke, Modifiers};
+    let target_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    let girard = target_dir.join("debug/girard");
+    if !girard.exists() {
+        eprintln!("build the girard binary first: {}", girard.display());
+        return;
+    }
+    let output = target_dir.join("browser-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Browser preview".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let page = "data:text/html,<title>Start</title><style>body{font:16px sans-serif}</style>\
+<button style='display:block;width:200px;height:60px' onclick=\"document.title='clicked'\">Press</button>\
+<input style='display:block;width:200px;height:30px' oninput=\"document.title='typed '+this.value\">\
+<p>Hello from the canvas browser.</p>";
+    // One app for both appearances: CEF starts once per process.
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+        crate::canvas::browser::init(cx);
+        gpui_web::init(
+            gpui_web::RuntimeOptions {
+                root_cache_dir: crate::canvas::browser::cef_dir(),
+                download_dir: None,
+                remote_debugging: gpui_web::RemoteDebugging::Off,
+                log_level: gpui_web::LogLevel::Warning,
+                log_file: None,
+                user_agent_product: None,
+                subprocess_path: Some(girard.clone()),
+            },
+            cx,
+        );
+    });
+    let mut workspace = None;
+    let handle = cx
+        .open_window(size(px(1240.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            view.update(cx, |w, cx| {
+                let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
+                record.project_orchestrator = true;
+                record.title = "Orchestrator".into();
+                let session = cx.new(|cx| Session::new(record, cx));
+                w.sessions.push(session.clone());
+                w.active = Some(session);
+                w.settings.active_board = None;
+                w.settings.canvas_tabs.clear();
+                w.settings.canvas_open = true;
+                w.settings.canvas_width = Some(620.);
+                cx.notify();
+            });
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    let workspace = workspace.unwrap();
+    // The browser runs on real threads: give it wall-clock time.
+    let settle = |cx: &mut HeadlessAppContext, rounds: usize| {
+        for _ in 0..rounds {
+            std::thread::sleep(Duration::from_millis(100));
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.advance_clock(Duration::from_millis(100));
+        }
+    };
+    let view = |cx: &mut HeadlessAppContext| {
+        cx.update(|cx| {
+            workspace
+                .read(cx)
+                .browsers
+                .values()
+                .next()
+                .expect("a browser tab is open")
+                .view
+                .clone()
+        })
+    };
+    let title = |cx: &mut HeadlessAppContext| {
+        let view = view(cx);
+        cx.update(|cx| view.read(cx).title(cx))
+    };
+    let wait_for_title = |cx: &mut HeadlessAppContext, want: &str| {
+        for _ in 0..150 {
+            if title(cx).as_deref() == Some(want) {
+                return;
+            }
+            settle(cx, 1);
+        }
+        panic!("title {:?}, wanted {want}", title(cx));
+    };
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("canvas-empty-Browser", cx);
+    })
+    .unwrap();
+    settle(&mut cx, 5);
+    let tabs = cx.update(|cx| workspace.read(cx).settings.canvas_tabs[&project.id].clone());
+    assert_eq!(tabs.active_tab().unwrap().tool, CanvasTool::Browser);
+
+    let browser = view(&mut cx);
+    cx.update_window(handle.into(), |_, window, cx| {
+        browser.update(cx, |view, cx| view.navigate(page.to_string(), window, cx))
+    })
+    .unwrap();
+    wait_for_title(&mut cx, "Start");
+    settle(&mut cx, 20);
+    let origin = cx
+        .update(|cx| browser.read(cx).page_origin())
+        .expect("the page is laid out");
+    let click = |cx: &mut HeadlessAppContext, x: f32, y: f32| {
+        let position = origin + gpui_kit::point(px(x), px(y));
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.dispatch_event(
+                gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                    position,
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                    button: gpui_kit::MouseButton::Left,
+                    position,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                    button: gpui_kit::MouseButton::Left,
+                    position,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+    };
+    click(&mut cx, 50., 30.);
+    wait_for_title(&mut cx, "clicked");
+    click(&mut cx, 50., 80.);
+    settle(&mut cx, 3);
+    cx.update_window(handle.into(), |_, window, cx| {
+        for key in ["h", "i"] {
+            window.dispatch_keystroke(
+                Keystroke {
+                    modifiers: Modifiers::default(),
+                    key: key.into(),
+                    key_char: Some(key.into()),
+                },
+                cx,
+            );
+        }
+    })
+    .unwrap();
+    wait_for_title(&mut cx, "typed hi");
+    // Copy and paste through the system clipboard.
+    let page = cx.update(|cx| browser.read(cx).page().clone());
+    cx.update(|cx| {
+        page.read(cx).select_all();
+        page.update(cx, |page, cx| page.copy(cx));
+    });
+    let mut copied = None;
+    for _ in 0..50 {
+        settle(&mut cx, 1);
+        copied = cx.update(|cx| cx.read_from_clipboard().and_then(|i| i.text()));
+        if copied.as_deref() == Some("hi") {
+            break;
+        }
+    }
+    assert_eq!(copied.as_deref(), Some("hi"));
+    cx.update(|cx| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("yo".into()));
+        page.read(cx).select_all();
+        page.update(cx, |page, cx| page.paste_from_clipboard(cx));
+    });
+    wait_for_title(&mut cx, "typed yo");
+    settle(&mut cx, 10);
+    let url = cx.update(|cx| {
+        workspace.read(cx).settings.canvas_tabs[&project.id]
+            .active_tab()
+            .unwrap()
+            .url
+            .clone()
+    });
+    assert!(url.unwrap().starts_with("data:text/html"));
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        cx.update(|cx| Theme::change(mode, None, cx));
+        settle(&mut cx, 10);
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("browser-{appearance}.png")))
+            .unwrap();
+    }
+    cx.update(|cx| {
+        crate::canvas::browser::hub::hub(cx)
+            .update(cx, |hub, _| hub.shutdown(Duration::from_secs(3)))
+    });
+}
+
+/// The real chrome-devtools-mcp, through Girard's peer server and CDP proxy,
+/// on the embedded browser: an agent sees and drives only its own pages,
+/// and the pages it opens become canvas tabs. Needs Vulkan, Node.js and the
+/// girard binary built; the first run downloads chrome-devtools-mcp.
+#[test]
+#[ignore = "requires Vulkan, npx and a built girard binary"]
+fn browser_agent_tools() {
+    use crate::canvas::browser::Owner;
+    use crate::{canvas::CanvasTool, session::Session, store};
+    use agent_core::McpTransport;
+    use serde_json::{Value, json};
+    use std::io::{BufRead as _, Write as _};
+
+    let target_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    let girard = target_dir.join("debug/girard");
+    let Some(npx) = crate::canvas::browser::npx() else {
+        eprintln!("no npx");
+        return;
+    };
+    if !girard.exists() {
+        eprintln!("build the girard binary first: {}", girard.display());
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Agent browser".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+        crate::canvas::browser::init(cx);
+        gpui_web::init(
+            gpui_web::RuntimeOptions {
+                root_cache_dir: crate::canvas::browser::cef_dir(),
+                download_dir: None,
+                // Tests can't reserve fds 3 and 4.
+                remote_debugging: gpui_web::RemoteDebugging::Port,
+                log_level: gpui_web::LogLevel::Warning,
+                log_file: None,
+                user_agent_product: None,
+                subprocess_path: Some(girard.clone()),
+            },
+            cx,
+        );
+    });
+    let mut workspace = None;
+    let mut session_id = String::new();
+    let handle = cx
+        .open_window(size(px(1240.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            view.update(cx, |w, cx| {
+                let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
+                record.project_orchestrator = true;
+                record.title = "Orchestrator".into();
+                session_id = record.id.clone();
+                let session = cx.new(|cx| Session::new(record, cx));
+                w.sessions.push(session.clone());
+                w.active = Some(session);
+                w.settings.active_board = None;
+                w.settings.canvas_tabs.clear();
+                w.settings.canvas_open = true;
+                // The user's own page, which the agent must not see.
+                let page = w.open_page(
+                    &project.id,
+                    "data:text/html,<title>User page</title>",
+                    Owner::User,
+                    cx,
+                );
+                w.add_browser_tab(project.id.clone(), page, "data:,".into(), None, cx);
+                cx.notify();
+            });
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    let workspace = workspace.unwrap();
+    let server = cx.update(|cx| {
+        workspace
+            .read(cx)
+            .peers
+            .as_ref()
+            .expect("the peer server runs")
+            .browser_mcp_server(&session_id, &npx)
+    });
+    let McpTransport::Stdio { command, args, env } = server.transport else {
+        panic!("chrome-devtools-mcp runs as a process")
+    };
+
+    // The agent's side runs on a thread while the app runs here.
+    let (done_tx, done) = std::sync::mpsc::channel::<Result<(), String>>();
+    std::thread::spawn(move || {
+        let result = std::panic::catch_unwind(move || {
+            let mut child = std::process::Command::new(command)
+                .args(args)
+                .envs(env)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::inherit())
+                .spawn()
+                .unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            let (lines_tx, lines) = std::sync::mpsc::channel::<String>();
+            let stdout = child.stdout.take().unwrap();
+            std::thread::spawn(move || {
+                for line in std::io::BufReader::new(stdout)
+                    .lines()
+                    .map_while(Result::ok)
+                {
+                    lines_tx.send(line).ok();
+                }
+            });
+            let mut next = 0;
+            let mut rpc = |method: &str, params: Value| -> Value {
+                if method.starts_with("notifications/") {
+                    writeln!(stdin, "{}", json!({ "jsonrpc": "2.0", "method": method })).unwrap();
+                    return Value::Null;
+                }
+                next += 1;
+                let id = next;
+                writeln!(
+                    stdin,
+                    "{}",
+                    json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
+                )
+                .unwrap();
+                loop {
+                    let line = lines
+                        .recv_timeout(Duration::from_secs(180))
+                        .expect("chrome-devtools-mcp answers");
+                    let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                        continue;
+                    };
+                    if message["id"] == json!(id) {
+                        return message;
+                    }
+                }
+            };
+            let tool =
+                |rpc: &mut dyn FnMut(&str, Value) -> Value, name: &str, args: Value| -> String {
+                    let reply = rpc("tools/call", json!({ "name": name, "arguments": args }));
+                    assert!(reply["result"]["isError"] != json!(true), "{name}: {reply}");
+                    reply["result"]["content"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(|c| c["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+            rpc(
+                "initialize",
+                json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "girard-test", "version": "0" } }),
+            );
+            rpc("notifications/initialized", Value::Null);
+            tool(
+                &mut rpc,
+                "new_page",
+                json!({ "url": "data:text/html,<title>Agent page</title><button onclick=\"document.title='clicked'\">Press</button>" }),
+            );
+            let pages = tool(&mut rpc, "list_pages", json!({}));
+            eprintln!("{pages}");
+            assert!(pages.contains("Agent page"), "{pages}");
+            assert!(!pages.contains("User page"), "{pages}");
+            let page_id: u64 = pages
+                .lines()
+                .find(|l| l.contains("Agent page"))
+                .and_then(|l| l.trim().split(':').next())
+                .and_then(|n| n.trim().parse().ok())
+                .unwrap_or_else(|| panic!("a page id in {pages}"));
+            let snapshot = tool(&mut rpc, "take_snapshot", json!({ "pageId": page_id }));
+            let uid = snapshot
+                .lines()
+                .find(|l| l.contains("button \"Press\""))
+                .and_then(|l| l.split_whitespace().find_map(|w| w.strip_prefix("uid=")))
+                .unwrap_or_else(|| panic!("a button in {snapshot}"))
+                .to_string();
+            tool(&mut rpc, "click", json!({ "uid": uid, "pageId": page_id }));
+            let title = tool(
+                &mut rpc,
+                "evaluate_script",
+                json!({ "function": "() => document.title", "pageId": page_id }),
+            );
+            assert!(title.contains("clicked"), "{title}");
+            drop(rpc);
+            child.kill().ok();
+            child.wait().ok();
+        });
+        done_tx
+            .send(result.map_err(|e| {
+                e.downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_default()
+            }))
+            .ok();
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(400);
+    let result = loop {
+        if let Ok(result) = done.try_recv() {
+            break result;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the agent finished in time"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.advance_clock(Duration::from_millis(50));
+    };
+    let tabs = cx.update(|cx| workspace.read(cx).settings.canvas_tabs[&project.id].clone());
+    let agent_tabs = tabs
+        .tabs
+        .iter()
+        .filter(|t| {
+            t.tool == CanvasTool::Browser && t.owner.as_deref() == Some(session_id.as_str())
+        })
+        .count();
+    cx.update(|cx| {
+        crate::canvas::browser::hub::hub(cx)
+            .update(cx, |hub, _| hub.shutdown(Duration::from_secs(3)))
+    });
+    result.unwrap();
+    // The blank page the agent got on connecting, and the one it opened.
+    assert_eq!(agent_tabs, 2, "{tabs:?}");
+}
+
+/// A Markdown file shown in the canvas, in both appearances, before and after
+/// it changes on disk.
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/markdown-viewer-test"]
+fn markdown_viewer_preview() {
+    use crate::{session::Session, store};
+    let output =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/markdown-viewer-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Viewer preview".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let file = temp.path().join("report.md");
+    std::fs::write(&file, MARKDOWN_FIXTURE).unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        std::fs::write(&file, MARKDOWN_FIXTURE).unwrap();
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(1400.), px(1000.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                view.update(cx, |w, cx| {
+                    let mut record =
+                        store::SessionRecord::new(&project, store::AgentSetup::default());
+                    record.title = "Report".into();
+                    let session = cx.new(|cx| Session::new(record, cx));
+                    w.sessions.push(session.clone());
+                    w.active = Some(session);
+                    w.settings.active_board = None;
+                    w.settings.canvas_width = Some(760.);
+                });
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        let settle = |cx: &mut HeadlessAppContext| {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.advance_clock(Duration::from_millis(1100));
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+        };
+        cx.update_window(handle.into(), |_, _, cx| {
+            workspace.update(cx, |w, cx| {
+                let scope = project.id.clone();
+                assert!(w.open_markdown(scope.clone(), file.clone(), cx));
+                // Opening it again reuses the tab.
+                assert!(w.open_markdown(scope.clone(), file.clone(), cx));
+                assert_eq!(w.settings.canvas_tabs[&scope].tabs.len(), 1);
+                assert!(w.settings.canvas_open);
+            });
+        })
+        .unwrap();
+        settle(&mut cx);
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("viewer-{appearance}.png")))
+            .unwrap();
+
+        std::fs::write(
+            &file,
+            "# Rewritten\n\nThe agent changed this file: $a^2+b^2=c^2$.\n",
+        )
+        .unwrap();
+        settle(&mut cx);
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("viewer-reloaded-{appearance}.png")))
+            .unwrap();
+    }
+}
+
+/// A conversation's pictures and diagrams in the image viewer, opened from a
+/// Markdown image, zoomed, and stepped to a Mermaid diagram, in both
+/// appearances.
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/image-viewer-test"]
+fn image_viewer_preview() {
+    use crate::{session::Session, store};
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/image-viewer-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Viewer preview".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let gradient = |name: &str, width: u32, height: u32| {
+        let path = temp.path().join(name);
+        image::RgbImage::from_fn(width, height, |x, y| {
+            let checker = ((x / 80) + (y / 80)) % 2 == 0;
+            let shade = if checker { 40 } else { 0 };
+            image::Rgb([
+                (x * 255 / width) as u8,
+                (y * 255 / height) as u8,
+                180u8.saturating_sub(shade),
+            ])
+        })
+        .save(&path)
+        .unwrap();
+        store::SavedImage {
+            path,
+            width,
+            height,
+        }
+    };
+    let screenshot = gradient("screenshot.png", 1600, 1000);
+    gradient("chart.png", 900, 500);
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let handle = cx
+            .open_window(size(px(1400.), px(1000.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                view.update(cx, |w, cx| {
+                    let mut record =
+                        store::SessionRecord::new(&project, store::AgentSetup::default());
+                    record.title = "Pictures".into();
+                    record.items.push(store::ChatItem::Tool {
+                        id: "t1".into(),
+                        name: "screenshot".into(),
+                        input: serde_json::json!({}),
+                        result: Some("ok".into()),
+                        images: vec![screenshot.clone()],
+                        is_error: false,
+                        nested: false,
+                    });
+                    record.items.push(store::ChatItem::Assistant {
+                        text: format!("Here is the chart:\n\n![Revenue chart](chart.png)\n\nAnd the flow:\n\n{}",
+                            "```mermaid\nflowchart LR\n    A[Plan] --> B{Approved?}\n    B -->|Yes| C[Implement]\n    B -->|No| A\n```\n"),
+                        presentation: None,
+                    });
+                    let session = cx.new(|cx| Session::new(record, cx));
+                    w.sessions.push(session.clone());
+                    w.active = Some(session);
+                    w.settings.active_board = None;
+                    w.settings.canvas_open = false;
+                });
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let settle = |cx: &mut HeadlessAppContext| {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.advance_clock(Duration::from_millis(1100));
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+        };
+        let shot = |cx: &mut HeadlessAppContext, name: &str| {
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        };
+        settle(&mut cx);
+        shot(&mut cx, "transcript");
+        cx.update_window(handle.into(), |_, window, cx| {
+            let chart = gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .filter_map(|snapshot| snapshot.path().last().cloned())
+                .find(|id| matches!(id, gpui_kit::ElementId::Name(name) if name.starts_with("markdown-image-")))
+                .expect("the Markdown image is clickable");
+            window.click(chart, cx);
+            assert!(window.has_active_dialog(cx));
+        })
+        .unwrap();
+        settle(&mut cx);
+        // The text view the image sits in must not keep focus, or the
+        // viewer's keys would go nowhere.
+        cx.update_window(handle.into(), |_, window, _| {
+            assert_eq!(window.find("image-viewer").focused(), Some(true));
+        })
+        .unwrap();
+        shot(&mut cx, "viewer-chart");
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.press("left", cx);
+            window.render_frame(cx);
+            window.double_click("image-stage", cx);
+        })
+        .unwrap();
+        settle(&mut cx);
+        shot(&mut cx, "viewer-screenshot-actual-size");
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.press("right", cx);
+            window.press("right", cx);
+        })
+        .unwrap();
+        settle(&mut cx);
+        shot(&mut cx, "viewer-mermaid");
+    }
+}
+
+const MARKDOWN_FIXTURE: &str = r#"# Quarterly report
+
+Some **bold**, *italic*, ~~struck~~ and `inline code`, a link to https://example.com
+and inline math $e^{i\pi} + 1 = 0$ next to a price of $5 and $10.
+
+- [x] Done task
+- [ ] Open task
+
+| Metric | Q1 | Q2 |
+|:-------|---:|---:|
+| Users  | 10 | 25 |
+| Churn  | 3% | 2% |
+
+```rust
+fn main() {
+    println!("Hello, {}!", "world");
+}
+```
+
+$$
+\int_0^1 x^2\,dx = \frac{1}{3}
+$$
+
+```mermaid
+flowchart LR
+    A[Plan] --> B{Approved?}
+    B -->|Yes| C[Implement]
+    B -->|No| A
+    C --> D[Merge]
+```
+
+```mermaid
+sequenceDiagram
+    Alice->>Bob: Hello Bob
+    Bob-->>Alice: Hi Alice
+```
+
+> A quote with a footnote.[^1]
+
+[^1]: The footnote.
+"#;
+
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/find-ui-test"]
+fn find_ui_preview() {
+    use crate::{
+        session::Session,
+        store::{self, ChatItem},
+    };
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/find-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Find preview".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
+        record.title = "Search".into();
+        record.items = crate::transcript::Transcript::from(vec![
+            ChatItem::User {
+                text: "Why does the parser drop the last token?".into(),
+                presentation: None,
+                attachments: Vec::new(),
+            },
+            ChatItem::Thinking {
+                text: "The parser loop exits before pushing the final token.".into(),
+            },
+            ChatItem::Tool {
+                id: "t1".into(),
+                name: "Bash".into(),
+                input: serde_json::json!({ "command": "grep -n token src/parser.rs" }),
+                result: Some("12: let token = next();\n40: tokens.push(token);".into()),
+                images: Vec::new(),
+                is_error: false,
+                nested: false,
+            },
+            ChatItem::Assistant {
+                text: "The **parser** returns early at line 38, so the final `token` is never \
+                       pushed.\n\n- Move the push before the `break`.\n- Add a test with a \
+                       trailing token."
+                    .into(),
+                presentation: None,
+            },
+        ]);
+        let mut parts = None;
+        let handle = cx
+            .open_window(size(px(1000.), px(760.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                view.update(cx, |w, cx| {
+                    let session = cx.new(|cx| Session::new(record, cx));
+                    w._subscriptions
+                        .extend(Workspace::watch_session(&session, window, cx));
+                    w.sessions.push(session.clone());
+                    w.active = Some(session);
+                    w.settings.active_board = None;
+                    w.settings.canvas_open = false;
+                    cx.notify();
+                });
+                parts = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = parts.unwrap();
+        let shot = |cx: &mut HeadlessAppContext, name: &str| {
+            for _ in 0..6 {
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.advance_clock(Duration::from_millis(100));
+            }
+            cx.run_until_parked();
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        };
+        cx.update(|cx| {
+            cx.bind_keys([
+                gpui_kit::KeyBinding::new(crate::FIND_KEY, crate::FindInConversation, None),
+                gpui_kit::KeyBinding::new(crate::FIND_NEXT_KEY, crate::FindNext, None),
+                gpui_kit::KeyBinding::new(crate::FIND_PREVIOUS_KEY, crate::FindPrevious, None),
+            ]);
+            super::register_find_actions(handle.into(), workspace.downgrade(), cx);
+        });
+        let press = |cx: &mut HeadlessAppContext, keys: &str| {
+            for key in keys.split(' ') {
+                cx.update_window(handle.into(), |_, window, cx| {
+                    window.dispatch_keystroke(gpui_kit::Keystroke::parse(key).unwrap(), cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+            }
+        };
+        let status = |cx: &mut HeadlessAppContext| {
+            cx.update(|cx| {
+                let w = workspace.read(cx);
+                (
+                    w.chat_search.is_some(),
+                    w.active.as_ref().unwrap().read(cx).search_status(),
+                )
+            })
+        };
+        // The find key reaches the workspace from the composer.
+        cx.update_window(handle.into(), |_, window, cx| {
+            workspace.update(cx, |w, cx| {
+                w.composer.update(cx, |c, cx| c.focus(window, cx))
+            })
+        })
+        .unwrap();
+        shot(&mut cx, "find-closed");
+        press(&mut cx, crate::FIND_KEY);
+        press(&mut cx, "t o k e n");
+        assert_eq!(status(&mut cx), (true, Some((Some(7), 8))));
+        shot(&mut cx, "find-newest");
+        press(&mut cx, "shift-enter shift-enter shift-enter enter");
+        assert_eq!(status(&mut cx), (true, Some((Some(5), 8))));
+        press(
+            &mut cx,
+            &format!("{} {}", crate::FIND_PREVIOUS_KEY, crate::FIND_PREVIOUS_KEY),
+        );
+        assert_eq!(status(&mut cx), (true, Some((Some(3), 8))));
+        shot(&mut cx, "find-tool");
+        cx.update_window(handle.into(), |_, window, cx| {
+            workspace.update(cx, |w, cx| {
+                let input = w.chat_search.as_ref().unwrap().input.clone();
+                input.update(cx, |i, cx| i.set_value("nothing here", window, cx));
+                w.run_chat_search(cx);
+            })
+        })
+        .unwrap();
+        shot(&mut cx, "find-none");
+        press(&mut cx, "escape");
+        assert_eq!(status(&mut cx), (false, None));
+        cx.update(|cx| {
+            let session = workspace.read(cx).active.clone().unwrap();
+            assert!(session.read(cx).expanded.is_empty());
+        });
+        shot(&mut cx, "find-closed-again");
+    }
+}
+
+/// A Diff tab on a checkout with staged, unstaged and untracked changes, in
+/// both appearances; an edit shows up on the next poll.
+#[test]
+#[ignore = "requires Vulkan; runs git and writes screenshots under target/diff-test"]
+fn diff_preview() {
+    use crate::{canvas::CanvasTool, git::git, session::Session, store};
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/diff-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let checkout = temp.path().join("checkout");
+    std::fs::create_dir_all(checkout.join("src")).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.email", "t@example.com"],
+        &["config", "user.name", "T"],
+        &["config", "commit.gpgsign", "false"],
+    ] {
+        git(&checkout, args).unwrap();
+    }
+    let main_rs: String = (1..=40)
+        .map(|n| format!("fn step_{n}() -> u32 {{\n    {n}\n}}\n"))
+        .collect();
+    std::fs::write(checkout.join("src/main.rs"), &main_rs).unwrap();
+    std::fs::write(checkout.join("old.txt"), "going away\n").unwrap();
+    std::fs::write(checkout.join("README.md"), "# Preview\n\nSome text.\n").unwrap();
+    git(&checkout, &["add", "."]).unwrap();
+    git(&checkout, &["commit", "-q", "-m", "init"]).unwrap();
+    std::fs::write(
+        checkout.join("src/main.rs"),
+        main_rs
+            .replace(
+                "fn step_2() -> u32 {\n    2",
+                "fn step_2() -> u32 {\n    // Doubled.\n    4",
+            )
+            .replace("    30\n", "    \"thirty\".len() as u32\n"),
+    )
+    .unwrap();
+    std::fs::remove_file(checkout.join("old.txt")).unwrap();
+    std::fs::write(checkout.join("src/lib.rs"), "pub mod staged;\n").unwrap();
+    git(&checkout, &["add", "src/lib.rs"]).unwrap();
+    std::fs::write(checkout.join("notes.md"), "# New\n\n- untracked\n").unwrap();
+    std::fs::write(checkout.join("logo.bin"), [0u8, 1, 2, 3]).unwrap();
+
+    let project = store::ProjectRecord::new("Diff preview".into(), checkout.clone());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(1240.), px(820.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                view.update(cx, |w, cx| {
+                    let mut record =
+                        store::SessionRecord::new(&project, store::AgentSetup::default());
+                    record.project_orchestrator = true;
+                    record.title = "Orchestrator".into();
+                    let session = cx.new(|cx| Session::new(record, cx));
+                    w.sessions.push(session.clone());
+                    w.active = Some(session);
+                    w.settings.active_board = None;
+                    w.settings.canvas_tabs.clear();
+                    w.settings.canvas_open = true;
+                    w.settings.canvas_width = Some(620.);
+                    cx.notify();
+                });
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        // git runs on real threads: give it wall-clock time.
+        let settle = |cx: &mut HeadlessAppContext, rounds: usize| {
+            for _ in 0..rounds {
+                std::thread::sleep(Duration::from_millis(50));
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.advance_clock(Duration::from_millis(150));
+            }
+        };
+        let files = |cx: &mut HeadlessAppContext| {
+            cx.update(|cx| {
+                let w = workspace.read(cx);
+                let viewer = w.diff_viewers.values().next().expect("a diff is open");
+                viewer.read(cx).file_paths()
+            })
+        };
+
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("canvas-empty-Diff", cx);
+        })
+        .unwrap();
+        settle(&mut cx, 20);
+        let tabs = cx.update(|cx| workspace.read(cx).settings.canvas_tabs[&project.id].clone());
+        assert_eq!(tabs.active_tab().unwrap().tool, CanvasTool::Diff);
+        assert_eq!(
+            tabs.active_tab().unwrap().path.as_deref(),
+            Some(checkout.as_path())
+        );
+        assert_eq!(
+            files(&mut cx),
+            [
+                "logo.bin",
+                "notes.md",
+                "old.txt",
+                "src/lib.rs",
+                "src/main.rs"
+            ]
+        );
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("diff-{appearance}.png")))
+            .unwrap();
+
+        std::fs::write(checkout.join("later.txt"), "added while shown\n").unwrap();
+        settle(&mut cx, 30);
+        assert!(files(&mut cx).contains(&"later.txt".to_string()));
+        std::fs::remove_file(checkout.join("later.txt")).unwrap();
+    }
+}
+
+/// A Files tab on a checkout with a change, an untracked file and an ignored
+/// folder, in both appearances; a file written meanwhile shows up on the next
+/// poll.
+#[test]
+#[ignore = "requires Vulkan; runs git and writes screenshots under target/files-test"]
+fn files_preview() {
+    use crate::{canvas::CanvasTool, git::git, session::Session, store};
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/files-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let checkout = temp.path().join("checkout");
+    std::fs::create_dir_all(checkout.join("src/canvas")).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.email", "t@example.com"],
+        &["config", "user.name", "T"],
+        &["config", "commit.gpgsign", "false"],
+    ] {
+        git(&checkout, args).unwrap();
+    }
+    std::fs::write(checkout.join("src/main.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(checkout.join("src/canvas/files.rs"), "// Files\n").unwrap();
+    std::fs::write(checkout.join("README.md"), "# Preview\n").unwrap();
+    std::fs::write(checkout.join(".gitignore"), "target/\n").unwrap();
+    git(&checkout, &["add", "."]).unwrap();
+    git(&checkout, &["commit", "-q", "-m", "init"]).unwrap();
+    std::fs::write(checkout.join("src/main.rs"), "fn main() { run() }\n").unwrap();
+    std::fs::write(checkout.join("notes.md"), "# New\n").unwrap();
+    std::fs::create_dir_all(checkout.join("target/debug")).unwrap();
+    std::fs::write(checkout.join("target/debug/girard"), "").unwrap();
+
+    let project = store::ProjectRecord::new("Files preview".into(), checkout.clone());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(1240.), px(820.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                view.update(cx, |w, cx| {
+                    let mut record =
+                        store::SessionRecord::new(&project, store::AgentSetup::default());
+                    record.project_orchestrator = true;
+                    record.title = "Orchestrator".into();
+                    let session = cx.new(|cx| Session::new(record, cx));
+                    w.sessions.push(session.clone());
+                    w.active = Some(session);
+                    w.settings.active_board = None;
+                    w.settings.canvas_tabs.clear();
+                    w.settings.canvas_open = true;
+                    w.settings.canvas_width = Some(520.);
+                    cx.notify();
+                });
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        // git runs on real threads: give it wall-clock time.
+        let settle = |cx: &mut HeadlessAppContext, rounds: usize| {
+            for _ in 0..rounds {
+                std::thread::sleep(Duration::from_millis(50));
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.advance_clock(Duration::from_millis(150));
+            }
+        };
+        let explorer = |cx: &mut HeadlessAppContext| {
+            cx.update(|cx| {
+                let w = workspace.read(cx);
+                w.file_explorers
+                    .values()
+                    .next()
+                    .expect("a file explorer is open")
+                    .view
+                    .clone()
+            })
+        };
+        let rows = |cx: &mut HeadlessAppContext| {
+            let explorer = explorer(cx);
+            cx.update(|cx| explorer.read(cx).row_summary())
+        };
+        let row = |name: &str, status: Option<&'static str>, ignored: bool| {
+            (name.to_string(), status, ignored)
+        };
+
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("canvas-empty-Files", cx);
+        })
+        .unwrap();
+        settle(&mut cx, 20);
+        let tabs = cx.update(|cx| workspace.read(cx).settings.canvas_tabs[&project.id].clone());
+        assert_eq!(tabs.active_tab().unwrap().tool, CanvasTool::Files);
+        assert_eq!(
+            tabs.active_tab().unwrap().path.as_deref(),
+            Some(checkout.as_path())
+        );
+        assert_eq!(
+            rows(&mut cx),
+            [
+                row("src/", None, false),
+                row("target/", None, true),
+                row(".gitignore", None, false),
+                row("notes.md", Some("U"), false),
+                row("README.md", None, false),
+            ]
+        );
+
+        let view = explorer(&mut cx);
+        cx.update(|cx| {
+            view.update(cx, |e, cx| {
+                e.toggle_folder(&checkout.join("src"), cx);
+                e.toggle_folder(&checkout.join("src/canvas"), cx);
+            })
+        });
+        settle(&mut cx, 10);
+        assert_eq!(
+            rows(&mut cx)[..4],
+            [
+                row("src/", None, false),
+                row("src/canvas/", None, false),
+                row("src/canvas/files.rs", None, false),
+                row("src/main.rs", Some("M"), false),
+            ]
+        );
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("files-{appearance}.png")))
+            .unwrap();
+
+        std::fs::write(checkout.join("src/later.rs"), "// added while shown\n").unwrap();
+        settle(&mut cx, 30);
+        assert!(rows(&mut cx).contains(&row("src/later.rs", Some("U"), false)));
+        std::fs::remove_file(checkout.join("src/later.rs")).unwrap();
+    }
+}
+
+/// The task list above the composer, collapsed and expanded, in both
+/// appearances; the navigation keys move between the project's sessions.
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/todos-ui-test"]
+fn todos_ui_preview() {
+    use crate::{
+        session::Session,
+        store::{self, ChatItem},
+    };
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/todos-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Todos preview".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let now = chrono::Utc::now();
+        let records: Vec<_> = ["Orchestrator", "Older ticket", "Newer ticket"]
+            .into_iter()
+            .enumerate()
+            .map(|(ix, title)| {
+                let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
+                record.title = title.into();
+                record.project_orchestrator = ix == 0;
+                record.updated_at = now - chrono::Duration::minutes(10 - ix as i64);
+                record
+            })
+            .collect();
+        let mut orchestrator = records[0].clone();
+        orchestrator.items = crate::transcript::Transcript::from(vec![
+            ChatItem::User {
+                text: "Fix the parser and add a test.".into(),
+                presentation: None,
+                attachments: Vec::new(),
+            },
+            ChatItem::Tool {
+                id: "todo-1".into(),
+                name: "TodoWrite".into(),
+                input: serde_json::json!({ "todos": [
+                    {"content": "Find where the last token is dropped", "status": "completed",
+                     "activeForm": "Finding where the last token is dropped"},
+                    {"content": "Move the push before the break", "status": "in_progress",
+                     "activeForm": "Moving the push before the break"},
+                    {"content": "Add a test with a trailing token", "status": "pending",
+                     "activeForm": "Adding a test with a trailing token"},
+                ]}),
+                result: Some(String::new()),
+                images: Vec::new(),
+                is_error: false,
+                nested: false,
+            },
+        ]);
+        let mut parts = None;
+        let handle = cx
+            .open_window(size(px(1000.), px(760.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                view.update(cx, |w, cx| {
+                    let sessions: Vec<_> = std::iter::once(orchestrator)
+                        .chain(records.into_iter().skip(1))
+                        .map(|record| cx.new(|cx| Session::new(record, cx)))
+                        .collect();
+                    for session in &sessions {
+                        w._subscriptions
+                            .extend(Workspace::watch_session(session, window, cx));
+                    }
+                    w.sessions.extend(sessions.iter().cloned());
+                    w.active = Some(sessions[0].clone());
+                    w.settings.active_board = None;
+                    w.settings.canvas_open = false;
+                    cx.notify();
+                });
+                parts = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = parts.unwrap();
+        let shot = |cx: &mut HeadlessAppContext, name: &str| {
+            for _ in 0..6 {
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.advance_clock(Duration::from_millis(100));
+            }
+            cx.run_until_parked();
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        };
+        shot(&mut cx, "todos-collapsed");
+        cx.update(|cx| {
+            workspace.update(cx, |w, cx| {
+                let id = w.active.as_ref().unwrap().read(cx).id().to_string();
+                w.todos_expanded.insert(id);
+                cx.notify();
+            })
+        });
+        shot(&mut cx, "todos-expanded");
+        cx.update(|cx| {
+            workspace.update(cx, |w, cx| {
+                let tabs = w
+                    .settings
+                    .canvas_tabs
+                    .entry(project.id.clone())
+                    .or_default();
+                tabs.ensure(crate::canvas::CanvasTool::Todos);
+                let id = tabs.tabs[0].id.clone();
+                tabs.select(&id);
+                w.settings.canvas_open = true;
+                cx.notify();
+            })
+        });
+        shot(&mut cx, "todos-canvas");
+        cx.update(|cx| {
+            workspace.update(cx, |w, cx| {
+                w.settings.canvas_open = false;
+                cx.notify();
+            })
+        });
+
+        cx.update(|cx| {
+            cx.bind_keys(crate::navigation_bindings());
+            crate::register_navigation_actions(handle.into(), &workspace.downgrade(), cx);
+        });
+        let press = |cx: &mut HeadlessAppContext, key: &str| {
+            cx.update_window(handle.into(), |_, window, cx| {
+                workspace.update(cx, |w, cx| {
+                    w.composer.update(cx, |c, cx| c.focus(window, cx))
+                });
+                window.dispatch_keystroke(gpui_kit::Keystroke::parse(key).unwrap(), cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let active = |cx: &mut HeadlessAppContext| {
+            cx.update(|cx| {
+                let w = workspace.read(cx);
+                w.active.as_ref().unwrap().read(cx).record.title.clone()
+            })
+        };
+        // Orchestrator first, then the most recently updated.
+        press(&mut cx, crate::NEXT_SESSION_KEY);
+        assert_eq!(active(&mut cx), "Newer ticket");
+        press(&mut cx, crate::NEXT_SESSION_ALT_KEY);
+        assert_eq!(active(&mut cx), "Older ticket");
+        press(&mut cx, crate::NEXT_SESSION_KEY);
+        assert_eq!(active(&mut cx), "Orchestrator", "wraps around");
+        press(&mut cx, crate::PREVIOUS_SESSION_KEY);
+        assert_eq!(active(&mut cx), "Older ticket");
+        press(&mut cx, crate::OPEN_SESSION_KEYS[1]);
+        assert_eq!(active(&mut cx), "Newer ticket");
+        press(&mut cx, crate::OPEN_SESSION_KEYS[8]);
+        assert_eq!(active(&mut cx), "Newer ticket", "no ninth session");
+        shot(&mut cx, "todos-other-session");
+    }
+}
+
+/// The command palette: recent targets first, a fuzzy query, Enter to open a
+/// ticket's session or a To Do ticket's form, Esc to close; in both
+/// appearances.
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/palette-ui-test"]
+fn palette_ui_preview() {
+    use crate::{
+        kanban::{Stage, Ticket},
+        session::Session,
+        store,
+    };
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/palette-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        // Each appearance starts from empty data, so restored tickets don't double up.
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().join("data"));
+        let girard = store::ProjectRecord::new("Girard".into(), temp.path().join("girard"));
+        let atlas = store::ProjectRecord::new("Atlas".into(), temp.path().join("atlas"));
+        store::save_projects(&[girard.clone(), atlas.clone()]).unwrap();
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut parts = None;
+        let handle = cx
+            .open_window(size(px(1100.), px(720.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                view.update(cx, |w, cx| {
+                    let mut started = Ticket::new(
+                        &girard,
+                        "Fix the login bug".into(),
+                        "Prompt".into(),
+                        store::AgentSetup::default(),
+                    );
+                    started.stage = Stage::InProgress;
+                    let mut record =
+                        store::SessionRecord::new(&girard, store::AgentSetup::default());
+                    record.title = started.title.clone();
+                    started.session_id = record.id.clone();
+                    let todo = Ticket::new(
+                        &atlas,
+                        "Write the README".into(),
+                        "Prompt".into(),
+                        store::AgentSetup::default(),
+                    );
+                    for ticket in [&started, &todo] {
+                        ticket.save().unwrap();
+                        w.workflow.tickets.push(ticket.clone());
+                    }
+                    let mut orchestrator =
+                        store::SessionRecord::new(&girard, store::AgentSetup::default());
+                    orchestrator.project_orchestrator = true;
+                    orchestrator.title = "Orchestrator".into();
+                    for record in [record, orchestrator] {
+                        let session = cx.new(|cx| Session::new(record, cx));
+                        w._subscriptions
+                            .extend(Workspace::watch_session(&session, window, cx));
+                        w.sessions.push(session.clone());
+                        w.active = Some(session);
+                    }
+                    w.settings.recent_targets = vec![format!("project:{}", atlas.id)];
+                    w.settings.active_board = None;
+                    w.settings.canvas_open = false;
+                    cx.notify();
+                });
+                parts = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = parts.unwrap();
+        cx.update(|cx| {
+            cx.bind_keys([gpui_kit::KeyBinding::new(
+                crate::COMMAND_PALETTE_KEY,
+                crate::OpenCommandPalette,
+                None,
+            )]);
+            crate::register_palette_action(handle.into(), &workspace.downgrade(), cx);
+        });
+        let shot = |cx: &mut HeadlessAppContext, name: &str| {
+            for _ in 0..6 {
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.advance_clock(Duration::from_millis(100));
+            }
+            cx.run_until_parked();
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        };
+        let press = |cx: &mut HeadlessAppContext, keys: &str| {
+            for key in keys.split(' ') {
+                cx.update_window(handle.into(), |_, window, cx| {
+                    window.dispatch_keystroke(gpui_kit::Keystroke::parse(key).unwrap(), cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+            }
+        };
+        let open = |cx: &mut HeadlessAppContext| {
+            cx.update_window(handle.into(), |_, window, cx| {
+                let palette = workspace
+                    .read(cx)
+                    .palette
+                    .as_ref()
+                    .is_some_and(|p| p.upgrade().is_some());
+                (palette, window.has_active_dialog(cx))
+            })
+            .unwrap()
+        };
+        let ticket = |cx: &mut HeadlessAppContext, title: &str| {
+            cx.update(|cx| {
+                workspace
+                    .read(cx)
+                    .workflow
+                    .tickets
+                    .iter()
+                    .find(|t| t.title == title)
+                    .cloned()
+                    .unwrap()
+            })
+        };
+        // The key reaches the workspace from the composer.
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.clear_notifications(cx);
+            workspace.update(cx, |w, cx| {
+                w.composer.update(cx, |c, cx| c.focus(window, cx))
+            })
+        })
+        .unwrap();
+        shot(&mut cx, "palette-closed");
+
+        press(&mut cx, crate::COMMAND_PALETTE_KEY);
+        assert_eq!(open(&mut cx), (true, true));
+        shot(&mut cx, "palette-recent");
+        // The same key closes it.
+        press(&mut cx, crate::COMMAND_PALETTE_KEY);
+        assert_eq!(open(&mut cx), (false, false));
+
+        press(&mut cx, crate::COMMAND_PALETTE_KEY);
+        press(&mut cx, "l o g i n");
+        shot(&mut cx, "palette-query");
+        press(&mut cx, "enter");
+        assert_eq!(open(&mut cx), (false, false));
+        let started = ticket(&mut cx, "Fix the login bug");
+        cx.update(|cx| {
+            let w = workspace.read(cx);
+            assert_eq!(
+                w.active.as_ref().map(|s| s.read(cx).id().to_string()),
+                Some(started.session_id.clone())
+            );
+            assert_eq!(
+                w.settings.recent_targets[0],
+                format!("ticket:{}", started.id)
+            );
+            assert_eq!(
+                w.settings.recent_targets[1],
+                format!("project:{}", atlas.id)
+            );
+        });
+
+        // Esc clears the query, then closes.
+        press(&mut cx, crate::COMMAND_PALETTE_KEY);
+        press(&mut cx, "x y z");
+        shot(&mut cx, "palette-empty");
+        press(&mut cx, "escape");
+        assert_eq!(open(&mut cx), (true, true));
+        press(&mut cx, "escape");
+        assert_eq!(open(&mut cx), (false, false));
+
+        // A To Do ticket opens its form.
+        press(&mut cx, crate::COMMAND_PALETTE_KEY);
+        press(&mut cx, "r e a d m e enter");
+        let (palette, dialog) = open(&mut cx);
+        assert!(!palette && dialog, "the ticket form is open");
+        let todo = ticket(&mut cx, "Write the README");
+        cx.update(|cx| {
+            assert_eq!(
+                workspace.read(cx).settings.recent_targets[0],
+                format!("ticket:{}", todo.id)
+            );
+        });
+        shot(&mut cx, "palette-todo-form");
+    }
+}
+
+/// Settings → Agents with agents in sandboxes, and Settings → Sandboxes: a
+/// build running with its log, a ready image, the agent form's sandbox
+/// picker and the sandbox form with its Dockerfile in the code editor, in
+/// both appearances.
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/container-ui-test"]
+fn container_ui_preview() {
+    use crate::containers::{
+        ContainerRuntime,
+        images::{self, ImageInfo, ImageStatus},
+        templates,
+    };
+    use crate::{agents, sandboxes, settings_dialog::SettingsDialog, store};
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/container-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let node_file = templates::default_dockerfile();
+    let vm_file =
+        "FROM docker.io/library/node:22-bookworm-slim\nRUN npm install -g @openai/codex\n";
+    let node = sandboxes::create(
+        sandboxes::SandboxConfig {
+            name: "Node tools".into(),
+            runtime: ContainerRuntime::Container,
+            ..Default::default()
+        },
+        &node_file,
+    )
+    .unwrap();
+    let vm = sandboxes::create(
+        sandboxes::SandboxConfig {
+            name: "Isolated VM".into(),
+            runtime: ContainerRuntime::MicroVm,
+            ..Default::default()
+        },
+        vm_file,
+    )
+    .unwrap();
+    let agent = |name: &str, harness, sandbox: Option<&str>| agents::AgentConfig {
+        name: name.into(),
+        harness,
+        provider: "claude".into(),
+        model: "opus".into(),
+        effort: None,
+        girard_tools: None,
+        mcp_servers: None,
+        skills: None,
+        sandbox: sandbox.map(String::from),
+    };
+    use agent_core::HarnessKind::{ClaudeCode, Codex};
+    let sandboxed = agents::create(agent("Sandboxed", ClaudeCode, Some(&node)), None).unwrap();
+    agents::create(agent("Reviewer", Codex, Some(&node)), None).unwrap();
+    agents::create(agent("VM worker", Codex, Some(&vm)), None).unwrap();
+    agents::create(agent("Local", ClaudeCode, None), None).unwrap();
+    let log = "$ podman build --pull=missing -t localhost/girard-sandbox-node-tools:0f3a…\n\
+STEP 1/4: FROM docker.io/library/node:22-bookworm-slim\n\
+STEP 2/4: RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git\n\
+Get:1 http://deb.debian.org/debian bookworm InRelease [151 kB]\n\
+Get:2 http://deb.debian.org/debian bookworm/main amd64 Packages [8792 kB]\n\
+Fetched 9198 kB in 2s (4120 kB/s)\n\
+Setting up git (1:2.39.5-0+deb12u2) ...\n\
+STEP 3/4: RUN npm install -g @anthropic-ai/claude-code @openai/codex @github/copilot\n\
+added 3 packages in 6s\n";
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            crate::code_editor::init(cx);
+            crate::girard_tools::init(cx);
+            Theme::change(mode, None, cx);
+            design::match_syntax_theme(cx);
+            images::hub(cx).update(cx, |hub, _| {
+                hub.preview(
+                    &node,
+                    &node_file,
+                    ImageStatus::Building {
+                        started: std::time::Instant::now() - Duration::from_secs(42),
+                    },
+                    log,
+                );
+                hub.preview(
+                    &vm,
+                    vm_file,
+                    ImageStatus::Ready(ImageInfo {
+                        created: chrono::Local::now().timestamp() - 600,
+                        size: 812 * 1024 * 1024,
+                    }),
+                    "Built.\n",
+                );
+            });
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(900.), px(1000.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        let mut dialog = None;
+        cx.update_window(handle.into(), |_, window, cx| {
+            let view = workspace.update(cx, |w, cx| {
+                cx.new(|cx| SettingsDialog::new(w.hub.clone(), w.mcp.clone(), window, cx))
+            });
+            view.update(cx, |s, _| s.preview_agents());
+            dialog = Some(view.clone());
+            window.open_dialog(cx, move |d, _, _| {
+                d.title("Settings").w(px(760.)).child(view.clone())
+            });
+        })
+        .unwrap();
+        let dialog = dialog.unwrap();
+        let shoot = |cx: &mut HeadlessAppContext, name: &str| {
+            for _ in 0..4 {
+                cx.advance_clock(Duration::from_millis(250));
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        };
+        shoot(&mut cx, "agents");
+        let edit = gpui_kit::SharedString::from(format!("agent-edit-{sandboxed}"));
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(edit.clone(), cx);
+            window.render_frame(cx);
+            window.scroll(
+                "agent-icon-choose",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-500.))),
+                cx,
+            );
+            window.render_frame(cx);
+        })
+        .unwrap();
+        shoot(&mut cx, "agent-isolation");
+        cx.update_window(handle.into(), |_, window, cx| {
+            dialog.update(cx, |s, _| s.preview_sandboxes());
+            window.render_frame(cx);
+        })
+        .unwrap();
+        shoot(&mut cx, "sandboxes");
+        let edit = gpui_kit::SharedString::from(format!("sandbox-edit-{node}"));
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(edit.clone(), cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        shoot(&mut cx, "sandbox-form");
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.scroll(
+                "sandbox-runtime",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-260.))),
+                cx,
+            );
+            window.render_frame(cx);
+            // A mount switched off shows what the agent loses.
+            window.click("sandbox-mount-gitconfig", cx);
+            window.render_frame(cx);
+            window.scroll(
+                "sandbox-mount-gitconfig",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-200.))),
+                cx,
+            );
+            window.render_frame(cx);
+        })
+        .unwrap();
+        shoot(&mut cx, "sandbox-mounts");
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.scroll(
+                "sandbox-mount-home",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-900.))),
+                cx,
+            );
+            window.render_frame(cx);
+            window.click("sandbox-build-log", cx);
+            window.render_frame(cx);
+            window.scroll(
+                "sandbox-build-log",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-900.))),
+                cx,
+            );
+            window.render_frame(cx);
+        })
+        .unwrap();
+        shoot(&mut cx, "sandbox-build-log");
+    }
+}
+
+/// A code file in the canvas's Editor tab: highlighted, then edited (the
+/// tab marks it unsaved), then changed on disk under the edits.
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/editor-ui-test"]
+fn editor_preview() {
+    use crate::{session::Session, store};
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/editor-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Editor preview".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let file = temp.path().join("Dockerfile");
+    let text = crate::containers::templates::default_dockerfile();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        std::fs::write(&file, &text).unwrap();
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            crate::code_editor::init(cx);
+            Theme::change(mode, None, cx);
+            design::match_syntax_theme(cx);
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(1400.), px(900.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                view.update(cx, |w, cx| {
+                    let record = store::SessionRecord::new(&project, store::AgentSetup::default());
+                    let session = cx.new(|cx| Session::new(record, cx));
+                    w.sessions.push(session.clone());
+                    w.active = Some(session);
+                    w.settings.active_board = None;
+                    w.settings.canvas_width = Some(760.);
+                });
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        let settle = |cx: &mut HeadlessAppContext| {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.advance_clock(Duration::from_millis(1100));
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+        };
+        cx.update_window(handle.into(), |_, _, cx| {
+            workspace.update(cx, |w, cx| {
+                assert!(w.open_markdown(project.id.clone(), file.clone(), cx));
+                let tabs = &w.settings.canvas_tabs[&project.id].tabs;
+                assert_eq!(tabs[0].tool, crate::canvas::CanvasTool::Editor);
+            });
+        })
+        .unwrap();
+        settle(&mut cx);
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("editor-{appearance}.png")))
+            .unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            let editor = workspace
+                .read(cx)
+                .file_editors
+                .values()
+                .next()
+                .unwrap()
+                .clone();
+            editor.update(cx, |editor, cx| {
+                editor.preview_edit(
+                    &format!("{text}\n# Tools the agent needs\nRUN npm install -g pnpm\n"),
+                    window,
+                    cx,
+                )
+            });
+        })
+        .unwrap();
+        settle(&mut cx);
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("editor-unsaved-{appearance}.png")))
+            .unwrap();
+        std::fs::write(&file, format!("{text}\nRUN echo changed by the agent\n")).unwrap();
+        settle(&mut cx);
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("editor-conflict-{appearance}.png")))
+            .unwrap();
+    }
+}
+
+/// A session's container cards: a failed build with its log and Retry, and
+/// a finished one, in both appearances.
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/container-card-test"]
+fn container_card_preview() {
+    use crate::session::Session;
+    use crate::store::{
+        AgentSetup, ChatItem, ContainerPhase, ProjectRecord, SessionRecord, SetupStatus,
+    };
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/container-card-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = crate::store::TestDataDir::new(temp.path().join("data"));
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let handle = cx
+            .open_window(size(px(760.), px(620.)), |window, cx| {
+                let project = ProjectRecord::new("Test".into(), temp.path().into());
+                let mut record = SessionRecord::new(&project, AgentSetup::default());
+                let started = chrono::Utc::now() - chrono::Duration::seconds(95);
+                record.items.push(ChatItem::ContainerPrep {
+                    status: SetupStatus::Done,
+                    sandbox: "Node tools".into(),
+                    phase: ContainerPhase::Starting,
+                    output: "STEP 1/4: FROM docker.io/library/node:22-bookworm-slim\nBuilt localhost/girard-sandbox-node-tools:0f3a.\n".into(),
+                    error: None,
+                    started_at: started,
+                    finished_at: Some(started + chrono::Duration::seconds(48)),
+                });
+                record.items.push(ChatItem::ContainerPrep {
+                    status: SetupStatus::Failed,
+                    sandbox: "Node tools".into(),
+                    phase: ContainerPhase::Building,
+                    output: "STEP 3/4: RUN npm install -g @anthropic-ai/claude-code\nnpm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/@anthropic-ai%2fclaude-cod\n".into(),
+                    error: Some("podman build failed with exit code 1".into()),
+                    started_at: started + chrono::Duration::seconds(60),
+                    finished_at: Some(started + chrono::Duration::seconds(80)),
+                });
+                let view = cx.new(|cx| Session::new(record, cx));
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.advance_clock(Duration::from_millis(250));
+        cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("cards-{appearance}.png")))
+            .unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/marketplace-ui-test"]
+fn marketplace_ui_preview() {
+    use crate::{marketplace, settings_dialog::SettingsDialog, store};
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/marketplace-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    // A local marketplace: one server added in a click, one asking for a
+    // key, one for a path, and one signing in with OAuth.
+    let fixture = temp.path().join("marketplace");
+    let tile = |color: &str, glyph: &str| {
+        format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="5.5" fill="#{color}"/><g fill="#fff">{glyph}</g></svg>"##
+        )
+    };
+    let servers = [
+        (
+            "playwright",
+            r#"{"name":"Playwright","description":"Drive a real browser: open pages, click, fill in forms and read page snapshots.","homepage":"https://github.com/microsoft/playwright-mcp","kind":"stdio","command":"npx","args":["-y","@playwright/mcp@latest"]}"#,
+            tile("2EAD33", r#"<path d="M8 5.5v13l10.5-6.5z"/>"#),
+        ),
+        (
+            "brave-search",
+            r#"{"name":"Brave Search","description":"Web, news, image and local search with the Brave Search API.","homepage":"https://github.com/brave/brave-search-mcp-server","kind":"stdio","command":"npx","args":["-y","@brave/brave-search-mcp-server"],"secrets":[{"name":"BRAVE_API_KEY","label":"API key","description":"A Brave Search API key. The free plan is enough to start.","link":"https://api-dashboard.search.brave.com/app/keys"}]}"#,
+            tile("FB542B", r#"<circle cx="12" cy="12" r="6"/>"#),
+        ),
+        (
+            "sqlite",
+            r#"{"name":"SQLite","description":"Query and change a local SQLite database file.","kind":"stdio","command":"uvx","args":["mcp-server-sqlite","--db-path","{db_path}"],"inputs":[{"id":"db_path","label":"Database file","placeholder":"/home/me/data/app.db","description":"The full path of the .db file."}]}"#,
+            tile(
+                "003B57",
+                r#"<rect x="7" y="6" width="10" height="12" rx="2"/>"#,
+            ),
+        ),
+        (
+            "linear",
+            r#"{"name":"Linear","description":"Find, create and update Linear issues, projects and comments.","homepage":"https://linear.app/docs/mcp","kind":"http","url":"https://mcp.linear.app/mcp","oauth":true}"#,
+            tile(
+                "5E6AD2",
+                r#"<path d="M6 13l5 5H8a2 2 0 0 1-2-2zM6 9l9 9h-2L6 11zM8 6l10 10v-2L10 6z"/>"#,
+            ),
+        ),
+    ];
+    for (id, json, icon) in &servers {
+        let folder = fixture.join("mcp").join(id);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("mcp.json"), json).unwrap();
+        std::fs::write(folder.join("icon.svg"), icon).unwrap();
+    }
+    let entries = marketplace::load(&fixture);
+    assert_eq!(entries.len(), servers.len());
+    assert!(entries.iter().all(|e| e.icon.is_some()));
+    // `MARKETPLACE_URL` shows a real marketplace instead, to check its icons.
+    let entries = match std::env::var("MARKETPLACE_URL") {
+        Ok(url) => {
+            let clone = temp.path().join("real");
+            crate::git::git(
+                temp.path(),
+                &["clone", "--depth", "1", &url, clone.to_str().unwrap()],
+            )
+            .unwrap();
+            marketplace::load(&clone)
+        }
+        Err(_) => entries,
+    };
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            crate::girard_tools::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(900.), px(900.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        let shown = entries.clone();
+        cx.update_window(handle.into(), |_, window, cx| {
+            let dialog = workspace.update(cx, |w, cx| {
+                cx.new(|cx| SettingsDialog::new(w.hub.clone(), w.mcp.clone(), window, cx))
+            });
+            dialog.update(cx, |s, cx| {
+                s.preview_marketplace(shown, Some("brave-search"), window, cx)
+            });
+            window.open_dialog(cx, move |d, _, _| {
+                d.title("Settings").w(px(760.)).child(dialog.clone())
+            });
+        })
+        .unwrap();
+        for _ in 0..4 {
+            cx.advance_clock(Duration::from_millis(250));
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        }
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("marketplace-{appearance}.png")))
+            .unwrap();
+    }
+}

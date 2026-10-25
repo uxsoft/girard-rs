@@ -21,8 +21,8 @@ use tokio::sync::mpsc;
 pub use account::{Account, AppServer};
 
 /// Env var holding the gateway secret for the custom model provider.
-const GATEWAY_KEY_ENV: &str = "WISP_GATEWAY_KEY";
-const PROVIDER_ID: &str = "wisp";
+const GATEWAY_KEY_ENV: &str = "GIRARD_GATEWAY_KEY";
+const PROVIDER_ID: &str = "girard";
 
 struct Mode {
     id: &'static str,

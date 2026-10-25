@@ -21,10 +21,10 @@ git rev-parse -q --verify "refs/tags/v$version" >/dev/null && { echo "v$version 
 
 # The first version line is [workspace.package]'s. (perl: same on macOS and Linux)
 perl -0pi -e "s/^version = \".*?\"/version = \"$version\"/m" Cargo.toml
-metainfo=crates/wisp/resources/dev.uxsoft.Wisp.metainfo.xml
+metainfo=crates/girard/resources/dev.uxsoft.Girard.metainfo.xml
 grep -q "release version=\"$version\"" "$metainfo" ||
   perl -pi -e "s|<releases>|<releases>\n    <release version=\"$version\" date=\"$(date +%F)\"/>|" "$metainfo"
 cargo update --workspace
 git commit -am "Release v$version"
-git tag -a "v$version" -m "Wisp $version"
+git tag -a "v$version" -m "Girard $version"
 echo "Tagged v$version. Publish with: git push --follow-tags"
