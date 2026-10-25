@@ -1,6 +1,7 @@
 //! The settings dialog: providers to sign in to, the installed harnesses, MCP
-//! servers, global skills, the tools Wisp itself gives agents, agent
-//! presets, the sandboxes agents run in, and general preferences
+//! servers and the marketplace of ready-made ones, global skills, the tools
+//! Wisp itself gives agents, agent presets, the sandboxes agents run in, and
+//! general preferences
 //! (appearance and the terminal font).
 
 use std::collections::HashSet;
@@ -28,10 +29,11 @@ use crate::{
     provider_hub::{self, ProviderHub, ProviderStatus},
 };
 
-const TABS: [&str; 9] = [
+const TABS: [&str; 10] = [
     "Providers",
     "Harnesses",
     "MCP servers",
+    "Marketplace",
     "Skills",
     "Wisp tools",
     "Agents",
@@ -68,6 +70,7 @@ struct BedrockForm {
 pub struct SettingsDialog {
     hub: Entity<ProviderHub>,
     mcp: Entity<McpSettings>,
+    marketplace: Entity<crate::marketplace_settings::MarketplaceSettings>,
     skills: Entity<crate::skill_settings::SkillSettings>,
     agents: Entity<crate::agent_settings::AgentSettings>,
     sandboxes: Entity<crate::sandbox_settings::SandboxSettings>,
@@ -87,28 +90,41 @@ pub struct SettingsDialog {
 impl SettingsDialog {
     #[cfg(test)]
     pub(crate) fn preview_general(&mut self) {
-        self.tab = 7;
+        self.tab = 8;
     }
 
     #[cfg(test)]
     pub(crate) fn preview_skills(&mut self) {
-        self.tab = 3;
+        self.tab = 4;
     }
 
     #[cfg(test)]
     pub(crate) fn preview_agents(&mut self) {
-        self.tab = 5;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn preview_sandboxes(&mut self) {
         self.tab = 6;
     }
 
     #[cfg(test)]
+    pub(crate) fn preview_sandboxes(&mut self) {
+        self.tab = 7;
+    }
+
+    #[cfg(test)]
     pub(crate) fn preview_wisp_tools(&mut self, open: &[usize]) {
-        self.tab = 4;
+        self.tab = 5;
         self.tools_open = open.iter().copied().collect();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preview_marketplace(
+        &mut self,
+        entries: Vec<crate::marketplace::Entry>,
+        open: Option<&str>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.tab = 3;
+        self.marketplace
+            .update(cx, |m, cx| m.preview(entries, open, window, cx));
     }
 
     #[cfg(test)]
@@ -118,7 +134,7 @@ impl SettingsDialog {
 
     #[cfg(test)]
     pub(crate) fn preview_shortcuts(&mut self, query: &str, window: &mut Window, cx: &mut App) {
-        self.tab = 8;
+        self.tab = 9;
         let query = query.to_owned();
         self.shortcut_search
             .update(cx, |input, cx| input.set_value(query, window, cx));
@@ -145,10 +161,20 @@ impl SettingsDialog {
             .unwrap_or(0);
         let agents =
             cx.new(|cx| crate::agent_settings::AgentSettings::new(hub.clone(), mcp.clone(), cx));
+        let marketplace = cx.new(|cx| {
+            crate::marketplace_settings::MarketplaceSettings::new(mcp.clone(), window, cx)
+        });
+        // A server just added shows under MCP servers, where it is checked
+        // and signed in to.
+        let added = cx.subscribe(&marketplace, |this, _, _, cx| {
+            this.tab = 2;
+            cx.notify();
+        });
         Self {
             hub,
             agents,
             sandboxes: cx.new(crate::sandbox_settings::SandboxSettings::new),
+            marketplace,
             mcp: cx.new(|cx| McpSettings::new(mcp, cx)),
             skills: cx.new(|cx| crate::skill_settings::SkillSettings::new(window, cx)),
             tab,
@@ -159,7 +185,7 @@ impl SettingsDialog {
             tools_open: HashSet::new(),
             terminal: terminal_rows::TerminalFontForm::new(window, cx),
             search: search_rows::SearchKeyForm::new(window, cx),
-            _subscriptions: vec![observe, search],
+            _subscriptions: vec![observe, search, added],
         }
     }
 
@@ -292,11 +318,12 @@ impl Render for SettingsDialog {
             0 => self.render_providers(&theme, cx),
             1 => self.render_harnesses(&theme, cx),
             2 => self.mcp.clone().into_any_element(),
-            3 => self.skills.clone().into_any_element(),
-            4 => self.render_wisp_tools(&theme, cx),
-            5 => self.agents.clone().into_any_element(),
-            6 => self.sandboxes.clone().into_any_element(),
-            7 => self.render_general(&theme, cx),
+            3 => self.marketplace.clone().into_any_element(),
+            4 => self.skills.clone().into_any_element(),
+            5 => self.render_wisp_tools(&theme, cx),
+            6 => self.agents.clone().into_any_element(),
+            7 => self.sandboxes.clone().into_any_element(),
+            8 => self.render_general(&theme, cx),
             _ => self.render_shortcuts(&theme, cx),
         };
         // Fills a dialog resized taller or shorter; otherwise as tall as its
