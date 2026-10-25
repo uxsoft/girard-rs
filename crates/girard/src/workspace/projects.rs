@@ -249,8 +249,10 @@ impl Workspace {
             }
         });
         self._subscriptions.push(sub);
-        window.open_movable_dialog(cx, "New Project from Idea", move |dialog, _, _| {
-            dialog.w(crate::design::layout_px(600.)).child(view.clone())
+        window.open_movable_dialog(cx, "New Project", move |dialog, _, _| {
+            dialog
+                .w(crate::design::layout_px(crate::new_project_dialog::WIDTH))
+                .child(view.clone())
         });
     }
 

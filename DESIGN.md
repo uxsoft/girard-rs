@@ -289,6 +289,11 @@ tint, is too faint to tell on from off.
   Each step is a code editor under a 500 title and a muted note; the scripts' steps have a ghost
   "Insert variable" menu that names what each `$GIRARD_…` holds. The repository-scripts switch
   sits under a hairline above Cancel and Save.
+- **New Project dialog.** The idea, then the name inside its path (the folder is a ghost
+  button prefixing the input, and a bad or taken name shows in `danger` as you type). Where it
+  lives is two cards, On GitHub (owner and visibility as ghost chips) or Only this computer;
+  the chosen one has an accent border on `sidebar_accent`. Progress and errors sit left of
+  Cancel and Create project.
 - **Popovers and menus.** `popover.background`, a 1px border, 11px corners and one soft shadow.
 - **Notices.** Tinted with the status color (8% fill, 50% border), with 7px corners.
 

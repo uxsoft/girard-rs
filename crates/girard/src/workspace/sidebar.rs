@@ -383,7 +383,7 @@ impl Workspace {
                     }),
             )
             .item(
-                PopupMenuItem::new("New Project from Idea…")
+                PopupMenuItem::new("New Project…")
                     .icon(Lucide::Lightbulb)
                     .on_click(move |_, window, cx| {
                         idea.update(cx, |this, cx| this.open_new_project_dialog(window, cx))
