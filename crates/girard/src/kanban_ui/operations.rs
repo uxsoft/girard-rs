@@ -88,7 +88,7 @@ impl Workspace {
                 ticket.error = Some(format!("{error:#}"));
             }
             if !merging && ticket.error.is_none() && ticket.stage == Stage::Todo {
-                ticket.stage = Stage::Planning;
+                ticket.set_stage(Stage::Planning);
             }
             if let Err(error) = ticket.save() {
                 ticket.error = Some(format!("Cannot save workflow: {error:#}"));
@@ -327,7 +327,7 @@ fn claim_issue(project: &ProjectRecord, ticket: &mut Ticket) -> bool {
                 ticket.error = Some(format!("Issue #{number} was closed on GitHub"));
             } else {
                 ticket.remote = true;
-                ticket.stage = issue.stage();
+                ticket.set_stage(issue.stage());
                 ticket.title = issue.title.clone();
                 ticket.prompt = issue.body.clone();
                 ticket.issue = Some(issue.link());

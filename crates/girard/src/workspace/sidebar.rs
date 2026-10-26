@@ -727,6 +727,11 @@ impl Workspace {
                     .on_click(action(Workspace::open_project_settings)),
             )
             .item(
+                PopupMenuItem::new("Analytics…")
+                    .icon(Icon::new(Lucide::ChartColumn))
+                    .on_click(action(Workspace::open_project_analytics)),
+            )
+            .item(
                 PopupMenuItem::new(crate::launch::REVEAL_LABEL)
                     .icon(IconName::FolderOpen)
                     .on_click(move |_, _, _| {
