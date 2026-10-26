@@ -4377,3 +4377,275 @@ fn project_settings_ui_preview() {
         assert!(!crate::store::project_dir(&project.id).exists());
     }
 }
+
+/// A project's Analytics dialog over tickets with stage logs, a chat with
+/// a month of turns, and both appearances.
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/project-analytics-ui-test"]
+fn project_analytics_preview() {
+    use crate::kanban::{Stage, StageEntry, Ticket};
+    use crate::store::{AgentSetup, ChatItem, ProjectRecord, SessionRecord, TurnTiming};
+    use crate::token_usage::{TicketSessionUsage, TimeTotal, UsageRole, UsageTotal};
+    use chrono::{Duration as Span, Utc};
+    use providers::api_cost::{Tally, TokenCount};
+
+    let output =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/project-analytics-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    // Prices from a cache file, as no download runs here.
+    let prices = tempfile::tempdir().unwrap();
+    std::fs::write(
+        prices.path().join("api-prices.json"),
+        r#"{
+            "claude-opus-4-5": {"input_cost_per_token": 5e-06, "output_cost_per_token": 2.5e-05, "cache_read_input_token_cost": 5e-07},
+            "claude-sonnet-4-5": {"input_cost_per_token": 3e-06, "output_cost_per_token": 1.5e-05, "cache_read_input_token_cost": 3e-07},
+            "gpt-5": {"input_cost_per_token": 1.25e-06, "output_cost_per_token": 1e-05, "cache_read_input_token_cost": 1.25e-07}
+        }"#,
+    )
+    .unwrap();
+    providers::api_cost::set_cache_dir(prices.path().to_path_buf());
+    let usage = |models: &[(&str, u64, u64, u64)], llm_ms: u64, tool_ms: u64, waiting_ms: u64| {
+        let mut tally = Tally::default();
+        for (model, input, output, cache_read) in models {
+            tally.add(
+                model,
+                TokenCount {
+                    input: *input,
+                    output: *output,
+                    cache_read: *cache_read,
+                    ..Default::default()
+                },
+            );
+        }
+        UsageTotal {
+            models: tally,
+            turns: 12,
+            time: TimeTotal {
+                llm_ms,
+                tool_ms,
+                waiting_ms,
+                unsplit_ms: 0,
+            },
+            ..Default::default()
+        }
+    };
+    let footer = |days_ago: i64, model: &str, input: u64, output: u64| ChatItem::Result {
+        is_error: false,
+        duration_ms: 200_000,
+        num_turns: 1,
+        input_tokens: input,
+        output_tokens: output,
+        cached_tokens: input / 2,
+        at: Some(Utc::now() - Span::days(days_ago)),
+        model: Some(model.into()),
+        harness: None,
+        timing: Some(TurnTiming {
+            llm_ms: 90_000 + days_ago as u64 * 3_000,
+            tool_ms: 60_000,
+            waiting_ms: 20_000,
+        }),
+    };
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = crate::store::TestDataDir::new(temp.path().join("data"));
+        let checkout = temp.path().join("checkout");
+        std::fs::create_dir_all(&checkout).unwrap();
+        let mut project = ProjectRecord::new("Girard".into(), checkout);
+        project.id = "preview-project".into();
+        crate::store::save_projects(std::slice::from_ref(&project)).unwrap();
+
+        let now = Utc::now();
+        let log = |entries: &[(Stage, i64)]| {
+            entries
+                .iter()
+                .map(|(stage, hours_ago)| StageEntry {
+                    stage: *stage,
+                    at: now - Span::hours(*hours_ago),
+                })
+                .collect::<Vec<_>>()
+        };
+        let tickets = [
+            (
+                "Add project analytics",
+                usage(
+                    &[("claude-opus-4-5", 2_400_000, 180_000, 9_000_000)],
+                    5_400_000,
+                    3_100_000,
+                    900_000,
+                ),
+                Some(usage(
+                    &[("gpt-5", 600_000, 40_000, 1_000_000)],
+                    1_200_000,
+                    600_000,
+                    0,
+                )),
+                log(&[
+                    (Stage::Todo, 80),
+                    (Stage::Planning, 60),
+                    (Stage::InProgress, 58),
+                    (Stage::CodeReview, 30),
+                    (Stage::Merge, 26),
+                    (Stage::Done, 25),
+                ]),
+            ),
+            (
+                "Fix sidebar truncation on narrow windows",
+                usage(
+                    &[("claude-sonnet-4-5", 900_000, 70_000, 3_000_000)],
+                    1_800_000,
+                    1_500_000,
+                    300_000,
+                ),
+                None,
+                log(&[
+                    (Stage::Todo, 50),
+                    (Stage::InProgress, 20),
+                    (Stage::Done, 12),
+                ]),
+            ),
+            (
+                "Markdown preview",
+                usage(
+                    &[("claude-opus-4-5", 1_100_000, 90_000, 4_000_000)],
+                    2_600_000,
+                    1_900_000,
+                    100_000,
+                ),
+                None,
+                Vec::new(),
+            ),
+        ];
+        for (title, work, review, stages) in tickets {
+            let mut ticket =
+                Ticket::new(&project, title.into(), String::new(), AgentSetup::default());
+            ticket.stage = Stage::Done;
+            ticket.stages = stages;
+            ticket.usage.insert(
+                ticket.session_id.clone(),
+                TicketSessionUsage {
+                    role: UsageRole::Implementation,
+                    usage: work,
+                },
+            );
+            if let Some(review) = review {
+                ticket.usage.insert(
+                    format!("{}-review", ticket.id),
+                    TicketSessionUsage {
+                        role: UsageRole::Review,
+                        usage: review,
+                    },
+                );
+            }
+            ticket.save().unwrap();
+        }
+        let todo = Ticket::new(
+            &project,
+            "Write docs".into(),
+            String::new(),
+            AgentSetup::default(),
+        );
+        todo.save().unwrap();
+
+        let mut chat = SessionRecord::new(&project, AgentSetup::default());
+        chat.title = "Orchestrator".into();
+        chat.items = crate::transcript::Transcript::from(
+            (0..28)
+                .filter(|d| d % 3 != 1)
+                .map(|d| {
+                    let model = if d % 2 == 0 {
+                        "claude-opus-4-5"
+                    } else {
+                        "gpt-5"
+                    };
+                    footer(d, model, 200_000 + d as u64 * 20_000, 12_000)
+                })
+                .collect::<Vec<_>>(),
+        );
+        chat.usage = Some(usage(
+            &[
+                ("claude-opus-4-5", 1_500_000, 120_000, 2_000_000),
+                ("local-qwen", 300_000, 20_000, 0),
+            ],
+            2_000_000,
+            1_000_000,
+            400_000,
+        ));
+        crate::store::save_session(&chat).unwrap();
+
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(1100.), px(900.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        let handle: gpui_kit::AnyWindowHandle = handle.into();
+        let shoot = |cx: &mut HeadlessAppContext, name: &str| {
+            for _ in 0..4 {
+                cx.run_until_parked();
+                cx.advance_clock(Duration::from_millis(500));
+                cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+            cx.capture_screenshot(handle)
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        };
+        cx.run_until_parked();
+        let view = cx
+            .update_window(handle, |_, window, cx| {
+                let view = workspace.update(cx, |w, cx| {
+                    let input = w.project_analytics_input(&project.id, cx).unwrap();
+                    assert_eq!(input.tickets.len(), 4);
+                    let workspace = cx.entity();
+                    cx.new(|cx| {
+                        super::project_analytics::ProjectAnalyticsView::new(
+                            &workspace,
+                            project.id.clone(),
+                            cx,
+                        )
+                    })
+                });
+                let dialog = view.clone();
+                window.open_dialog(cx, move |d, _, _| {
+                    d.title("Project analytics")
+                        .w(design::layout_px(super::project_analytics::WIDTH))
+                        .child(dialog.clone())
+                });
+                window.render_frame(cx);
+                view
+            })
+            .unwrap();
+        shoot(&mut cx, "top");
+        for (name, y, metric) in [
+            ("cost", 640., None),
+            ("time", 640., Some("analytics-metric-time")),
+            ("tokens", 640., Some("analytics-metric-tokens")),
+            ("bottom", 5000., None),
+        ] {
+            cx.update_window(handle, |_, window, cx| {
+                view.read(cx).preview_scroll(y);
+                window.render_frame(cx);
+                if let Some(metric) = metric {
+                    window.click(metric, cx);
+                }
+                window.render_frame(cx);
+            })
+            .unwrap();
+            shoot(&mut cx, name);
+        }
+    }
+}

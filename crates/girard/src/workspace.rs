@@ -835,6 +835,7 @@ mod launch_dev;
 mod main_view;
 #[cfg(all(test, target_os = "linux"))]
 mod perf_bench;
+mod project_analytics;
 mod project_settings;
 mod projects;
 mod resize_band;

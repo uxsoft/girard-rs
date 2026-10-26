@@ -644,7 +644,7 @@ fn cleanup(project: &ProjectRecord, ticket: &mut Ticket, path: &Path) -> Result<
         git(&project.path, &["branch", "-D", "--", &ticket.branch])
             .context("Deleting ticket branch")?;
     }
-    ticket.stage = Stage::Done;
+    ticket.set_stage(Stage::Done);
     ticket.error = None;
     checkpoint(ticket, MergeStep::Complete)?;
     Ok(())

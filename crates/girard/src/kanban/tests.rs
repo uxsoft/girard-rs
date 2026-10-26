@@ -24,6 +24,29 @@ fn ticket_effort_initializes_session_and_old_tickets_default() {
 }
 
 #[test]
+fn tickets_log_the_stages_they_enter() {
+    let project = ProjectRecord::new("Project".into(), "/project".into());
+    let mut ticket = Ticket::new(&project, "T".into(), "".into(), AgentSetup::default());
+    ticket.set_stage(Stage::Planning);
+    ticket.set_stage(Stage::Planning);
+    ticket.set_stage(Stage::InProgress);
+    let logged: Vec<Stage> = ticket.stages.iter().map(|e| e.stage).collect();
+    assert_eq!(logged, [Stage::Todo, Stage::Planning, Stage::InProgress]);
+    assert!(ticket.stages.windows(2).all(|w| w[0].at <= w[1].at));
+
+    let json = serde_json::to_value(&ticket).unwrap();
+    let loaded: Ticket = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(loaded.stages, ticket.stages);
+    // Tickets from before the log load without one.
+    let mut old = json;
+    old.as_object_mut().unwrap().remove("stages");
+    let mut old: Ticket = serde_json::from_value(old).unwrap();
+    assert!(old.stages.is_empty());
+    old.set_stage(Stage::CodeReview);
+    assert_eq!(old.stages.len(), 1);
+}
+
+#[test]
 fn merge_ready_marker_as_named_now_or_by_wisp() {
     assert_eq!(
         strip_merge_ready("Done.\n\n<girard_merge_ready/>\n"),
