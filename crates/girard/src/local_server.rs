@@ -192,7 +192,7 @@ impl LocalServer {
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
-        let secret = format!("zp-{}", uuid::Uuid::new_v4().simple());
+        let secret = format!("girard-{}", uuid::Uuid::new_v4().simple());
         let browser = Arc::new(OnceLock::new());
         let cdp_tokens = CdpTokens::default();
         let session_tools = SessionTools::default();
@@ -259,7 +259,7 @@ impl LocalServer {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .entry(session_id.to_string())
-            .or_insert_with(|| format!("zp-cdp-{}", uuid::Uuid::new_v4().simple()))
+            .or_insert_with(|| format!("girard-cdp-{}", uuid::Uuid::new_v4().simple()))
             .clone();
         let endpoint = format!(
             "{}/cdp/{session_id}",

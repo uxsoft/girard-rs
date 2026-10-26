@@ -291,7 +291,7 @@ mod tests {
                 Confirm::new("Delete “Fix the login redirect”?", "Delete")
                     .item(Lucide::MessageSquare, "Its session and chat history")
                     .item(Lucide::FolderGit2, "The worktree, with 3 uncommitted files")
-                    .item(Lucide::GitBranch, "Local branch wisp/fix-login")
+                    .item(Lucide::GitBranch, "Local branch girard/fix-login")
                     .item(Lucide::Github, "Closes issue #42 as not planned")
                     .option("Also close the pull request", Rc::new(Cell::new(true)))
                     .irreversible()

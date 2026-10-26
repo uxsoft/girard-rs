@@ -406,7 +406,7 @@ mod tests {
     #[test]
     fn parses_commands_and_reset() {
         let e = event(
-            r#"{"type":"control_response","response":{"subtype":"success","request_id":"zp_1","response":{"commands":[{"name":"compact","description":"Clear history but keep a summary","argumentHint":"<instructions>"},{"name":"clear","description":"Clear conversation"}],"pid":1}}}"#,
+            r#"{"type":"control_response","response":{"subtype":"success","request_id":"girard_1","response":{"commands":[{"name":"compact","description":"Clear history but keep a summary","argumentHint":"<instructions>"},{"name":"clear","description":"Clear conversation"}],"pid":1}}}"#,
         );
         let Event::Commands(cmds) = e else { panic!() };
         assert_eq!(cmds.len(), 2);
@@ -419,7 +419,7 @@ mod tests {
         );
         assert!(matches!(
             parse_line(
-                r#"{"type":"control_response","response":{"subtype":"success","request_id":"zp_2","response":{}}}"#
+                r#"{"type":"control_response","response":{"subtype":"success","request_id":"girard_2","response":{}}}"#
             ),
             Some(Parsed::ControlResponse { error: None, .. })
         ));
@@ -428,7 +428,7 @@ mod tests {
     #[test]
     fn parses_context_usage() {
         let Some(Parsed::ControlResponse { response, .. }) = parse_line(
-            r#"{"type":"control_response","response":{"subtype":"success","request_id":"zp_3","response":{"categories":[{"name":"System prompt","tokens":3000,"color":"promptBorder"},{"name":"MCP tools","tokens":900,"color":"x","isDeferred":true},{"name":"Messages","tokens":12000,"color":"y","kind":"used"},{"name":"Autocompact buffer","tokens":33000,"color":"z","kind":"buffer"},{"name":"Free space","tokens":152000,"color":"w"}],"totalTokens":15000,"maxTokens":200000,"percentage":7.5,"model":"claude-opus-5-5","memoryFiles":[{"path":"CLAUDE.md","type":"Project","tokens":400}],"mcpTools":[{"name":"click","serverName":"browser","tokens":120},{"name":"open","serverName":"browser","tokens":300}],"agents":[],"messageBreakdown":{"toolCallTokens":1,"toolResultTokens":2,"attachmentTokens":0,"assistantMessageTokens":0,"userMessageTokens":0,"toolCallsByType":[{"name":"Read","callTokens":50,"resultTokens":4000}]}}}}"#,
+            r#"{"type":"control_response","response":{"subtype":"success","request_id":"girard_3","response":{"categories":[{"name":"System prompt","tokens":3000,"color":"promptBorder"},{"name":"MCP tools","tokens":900,"color":"x","isDeferred":true},{"name":"Messages","tokens":12000,"color":"y","kind":"used"},{"name":"Autocompact buffer","tokens":33000,"color":"z","kind":"buffer"},{"name":"Free space","tokens":152000,"color":"w"}],"totalTokens":15000,"maxTokens":200000,"percentage":7.5,"model":"claude-opus-5-5","memoryFiles":[{"path":"CLAUDE.md","type":"Project","tokens":400}],"mcpTools":[{"name":"click","serverName":"browser","tokens":120},{"name":"open","serverName":"browser","tokens":300}],"agents":[],"messageBreakdown":{"toolCallTokens":1,"toolResultTokens":2,"attachmentTokens":0,"assistantMessageTokens":0,"userMessageTokens":0,"toolCallsByType":[{"name":"Read","callTokens":50,"resultTokens":4000}]}}}}"#,
         ) else {
             panic!()
         };

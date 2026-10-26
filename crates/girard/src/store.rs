@@ -610,7 +610,7 @@ fn resolve_data_dir(override_dir: Option<std::ffi::OsString>, home: Option<PathB
         .unwrap_or_else(|| home.unwrap_or_else(std::env::temp_dir).join(DATA_DIR_NAME))
 }
 
-/// Private directory for per-process Claude settings files (contain the proxy secret).
+/// Private directory for per-process Claude settings files (contain the gateway secret).
 pub fn runtime_dir() -> PathBuf {
     data_dir().join("run")
 }

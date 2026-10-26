@@ -437,7 +437,7 @@ impl Codec for Chat {
             message["tool_calls"] = Value::Array(tool_calls);
         }
         json!({
-            "id": if resp.id.is_empty() { "chatcmpl_proxy" } else { &resp.id },
+            "id": if resp.id.is_empty() { new_id("chatcmpl") } else { resp.id.clone() },
             "object": "chat.completion",
             "created": 0,
             "model": if ctx.model.is_empty() { &resp.model } else { &ctx.model },

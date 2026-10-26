@@ -1,5 +1,5 @@
 //! A process-wide tokio runtime. GPUI has its own executor, so networking,
-//! the proxy and child-process IO run here and are awaited from GPUI tasks
+//! the gateway and child-process IO run here and are awaited from GPUI tasks
 //! through their (executor-agnostic) join handles.
 
 use std::{future::Future, sync::OnceLock};

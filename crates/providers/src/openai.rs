@@ -3,14 +3,16 @@
 
 use std::sync::Arc;
 
-use agent_core::{ModelInfo, ProviderKind, WireApi};
+use agent_core::{ModelInfo, ProviderKind};
 use anyhow::{Context as _, Result};
 use futures::future::BoxFuture;
 use gateway::{CHAT_PATH, MESSAGES_PATH, OpenAiUpstream, RESPONSES_PATH};
+use serde::{Deserialize, Deserializer, de::DeserializeOwned};
+use serde_json::Value;
 
 use crate::{
-    Connection, DEV_ID, Provider, USAGE_TIMEOUT, Usage, model_info, registry::EndpointConfig,
-    upstream_model, usage,
+    Connection, DEV_ID, ListedModel, Provider, USAGE_TIMEOUT, Usage, catalog_effort,
+    registry::EndpointConfig, usage,
 };
 
 const KEY_ACCOUNT: &str = "api-key";
@@ -72,12 +74,12 @@ impl Provider for OpenAiCompatibleProvider {
             let upstream = Arc::new(OpenAiUpstream::new(
                 &self.config.base_url,
                 &key,
-                listed.iter().map(upstream_model).collect(),
+                listed.iter().map(ListedModel::upstream_model).collect(),
             ));
             Ok(Some(Connection {
                 account: host(&self.config.base_url),
                 detail: None,
-                models: listed.iter().map(model_info).collect(),
+                models: listed.iter().map(ListedModel::model_info).collect(),
                 upstream: Some(upstream),
                 direct: Some((self.config.base_url.clone(), key)),
                 env: Vec::new(),
@@ -128,7 +130,7 @@ async fn fetch_models(
     api_base: &str,
     api_key: &str,
     supports_responses: bool,
-) -> Result<Vec<copilot_auth::Model>> {
+) -> Result<Vec<ListedModel>> {
     let mut endpoints = vec![CHAT_PATH.to_string()];
     if supports_responses {
         endpoints.push(RESPONSES_PATH.to_string());
@@ -143,43 +145,103 @@ async fn fetch_models(
         let body = resp.text().await.unwrap_or_default();
         anyhow::bail!("listing models failed ({status}): {}", truncate(&body, 300));
     }
-    let body: serde_json::Value = resp.json().await?;
+    Ok(parse_models(&resp.json().await?, &endpoints))
+}
+
+/// The models in a `GET /models` response, sorted by id, each served on
+/// `endpoints`.
+fn parse_models(body: &Value, endpoints: &[String]) -> Vec<ListedModel> {
     let list = body["data"]
         .as_array()
         .or_else(|| body.as_array())
         .cloned()
         .unwrap_or_default();
-    let mut models: Vec<copilot_auth::Model> = list
+    let mut models: Vec<ListedModel> = list
         .into_iter()
         .filter_map(|m| {
-            let id = m["id"].as_str()?.to_string();
-            Some(copilot_auth::Model {
-                name: m["name"].as_str().unwrap_or(&id).to_string(),
+            let entry: ListingEntry = serde_json::from_value(m).ok()?;
+            let id = entry.id?;
+            let caps = entry.capabilities.unwrap_or_default();
+            let support = caps.supports.and_then(|s| s.reasoning_effort);
+            let levels = entry
+                .supported_reasoning_efforts
+                .or(caps.supported_reasoning_efforts)
+                .or(match &support {
+                    Some(EffortSupport::Levels(levels)) => Some(levels.clone()),
+                    _ => None,
+                });
+            Some(ListedModel {
+                name: entry.name.filter(|n| !n.is_empty()).unwrap_or(id.clone()),
                 vendor: id.split('/').next().unwrap_or_default().to_string(),
+                endpoints: endpoints.to_vec(),
+                enabled: true,
+                listed: true,
+                multiplier: None,
+                effort: catalog_effort(
+                    levels.as_deref(),
+                    entry.default_reasoning_effort.as_deref(),
+                    matches!(support, Some(EffortSupport::Flag(false))),
+                ),
                 id,
-                preview: false,
-                model_picker_enabled: true,
-                supported_endpoints: endpoints.clone(),
-                capabilities: serde_json::from_value(m["capabilities"].clone()).ok(),
-                supported_reasoning_efforts: serde_json::from_value(
-                    m.get("supported_reasoning_efforts")
-                        .or_else(|| m.get("supportedReasoningEfforts"))
-                        .cloned()
-                        .unwrap_or_default(),
-                )
-                .ok(),
-                default_reasoning_effort: m
-                    .get("default_reasoning_effort")
-                    .or_else(|| m.get("defaultReasoningEffort"))
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
-                policy: None,
-                billing: None,
             })
         })
         .collect();
     models.sort_by(|a, b| a.id.cmp(&b.id));
-    Ok(models)
+    models
+}
+
+/// An entry of a `GET /models` listing. A field of an unexpected shape reads
+/// as missing rather than dropping the model.
+#[derive(Deserialize)]
+struct ListingEntry {
+    #[serde(default, deserialize_with = "lenient")]
+    id: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    name: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        alias = "supportedReasoningEfforts"
+    )]
+    supported_reasoning_efforts: Option<Vec<String>>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        alias = "defaultReasoningEffort"
+    )]
+    default_reasoning_effort: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    capabilities: Option<ListingCapabilities>,
+}
+
+#[derive(Default, Deserialize)]
+struct ListingCapabilities {
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        alias = "supportedReasoningEfforts"
+    )]
+    supported_reasoning_efforts: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "lenient")]
+    supports: Option<ListingSupports>,
+}
+
+#[derive(Deserialize)]
+struct ListingSupports {
+    #[serde(default, deserialize_with = "lenient")]
+    reasoning_effort: Option<EffortSupport>,
+}
+
+/// `supports.reasoning_effort` is either a flag or the accepted levels.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum EffortSupport {
+    Flag(bool),
+    Levels(Vec<String>),
+}
+
+fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(d)?).ok())
 }
 
 fn http() -> reqwest::Client {
@@ -233,22 +295,21 @@ impl Provider for DevProvider {
 
     fn connect(&self) -> BoxFuture<'_, Result<Option<Connection>>> {
         Box::pin(async move {
-            let models: Vec<copilot_auth::Model> =
+            let models: Vec<ListedModel> =
                 ["claude-sonnet-4.5", "claude-opus-4.1", "claude-haiku-4.5"]
                     .iter()
-                    .map(|id| {
-                        serde_json::from_value(serde_json::json!({
-                            "id": id, "name": id, "vendor": "Anthropic",
-                            "model_picker_enabled": true,
-                            "supported_endpoints": [MESSAGES_PATH],
-                        }))
+                    .map(|id| ListedModel {
+                        id: id.to_string(),
+                        name: id.to_string(),
+                        vendor: "Anthropic".into(),
+                        endpoints: vec![MESSAGES_PATH.into()],
+                        enabled: true,
+                        listed: true,
+                        ..Default::default()
                     })
-                    .collect::<Result<_, _>>()?;
-            let mut infos: Vec<ModelInfo> = models.iter().map(model_info).collect();
+                    .collect();
+            let mut infos: Vec<ModelInfo> = models.iter().map(ListedModel::model_info).collect();
             infos[0].is_default = true;
-            for m in &mut infos {
-                m.wires = vec![WireApi::Messages];
-            }
             Ok(Some(Connection {
                 account: self.base_url.clone(),
                 detail: Some("offline fake".into()),
@@ -256,7 +317,7 @@ impl Provider for DevProvider {
                 upstream: Some(Arc::new(OpenAiUpstream::new(
                     &self.base_url,
                     "dev",
-                    models.iter().map(upstream_model).collect(),
+                    models.iter().map(ListedModel::upstream_model).collect(),
                 ))),
                 direct: None,
                 env: Vec::new(),
@@ -277,5 +338,49 @@ mod tests {
     fn extracts_host() {
         assert_eq!(host("https://openrouter.ai/api/v1"), "openrouter.ai");
         assert_eq!(host("http://localhost:11434/v1"), "localhost:11434");
+    }
+
+    #[test]
+    fn parses_listed_models() {
+        let body = serde_json::json!({"data": [
+            {"id": "openai/gpt-5", "name": "GPT-5",
+             "supported_reasoning_efforts": ["low", "high"], "default_reasoning_effort": "low"},
+            {"id": "anthropic/claude", "supportedReasoningEfforts": ["medium"],
+             "defaultReasoningEffort": "medium"},
+            {"id": "local", "name": "", "capabilities": {"supports": {"reasoning_effort": ["low", "xhigh"]}}},
+            {"id": "flagged", "capabilities": {"supports": {"reasoning_effort": false}}},
+            {"id": "ollama", "capabilities": ["completion", "tools"], "name": 7},
+            {"name": "no id"},
+        ]});
+        let endpoints = [CHAT_PATH.to_string()];
+        let models = parse_models(&body, &endpoints);
+        let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "anthropic/claude",
+                "flagged",
+                "local",
+                "ollama",
+                "openai/gpt-5"
+            ]
+        );
+        let info: Vec<ModelInfo> = models.iter().map(ListedModel::model_info).collect();
+        let [claude, flagged, local, ollama, gpt] = &info[..] else {
+            panic!("{info:?}");
+        };
+        let gpt_effort = gpt.effort.as_ref().unwrap();
+        assert!(gpt_effort.supports("high"));
+        assert_eq!(gpt_effort.default.as_deref(), Some("low"));
+        assert_eq!(gpt.name, "GPT-5");
+        assert_eq!(models[4].vendor, "openai");
+        assert!(claude.effort.as_ref().unwrap().supports("medium"));
+        assert!(local.effort.as_ref().unwrap().supports("xhigh"));
+        assert_eq!(local.name, "local");
+        assert!(flagged.effort.as_ref().unwrap().levels.is_empty());
+        assert!(ollama.effort.is_none());
+        assert_eq!(ollama.name, "ollama");
+        assert_eq!(gpt.wires, [agent_core::WireApi::ChatCompletions]);
+        assert!(models.iter().all(|m| m.enabled && m.listed));
     }
 }
