@@ -231,7 +231,261 @@ impl Workspace {
         self.forget_canvas_tabs(project_id, cx);
         self.projects.retain(|p| p.id != project_id);
         self.save_projects();
+        self.project_icons.remove(project_id);
+        let folder = store::project_dir(project_id);
+        if folder.exists()
+            && let Err(error) = std::fs::remove_dir_all(&folder)
+        {
+            tracing::warn!("Removing {}: {error}", folder.display());
+        }
         cx.notify();
+    }
+
+    /// The cached PNG of `project_id`'s icon, when it has one.
+    pub(super) fn project_icon(&self, project_id: &str) -> Option<PathBuf> {
+        self.project_icons.get(project_id).cloned()
+    }
+
+    /// Asks for an SVG or PNG and makes it `project_id`'s icon.
+    pub(super) fn pick_project_icon(
+        &mut self,
+        project_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose icon".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let read = crate::agents::Icon::read(&path);
+            this.update_in(cx, |this, window, cx| match read {
+                Ok(icon) => this.set_project_icon(
+                    &project_id,
+                    crate::agents::IconChange::Set(icon),
+                    window,
+                    cx,
+                ),
+                Err(error) => window.push_notification(format!("{error:#}"), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Saves `change` to `project_id`'s icon.
+    pub(super) fn set_project_icon(
+        &mut self,
+        project_id: &str,
+        change: crate::agents::IconChange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project(project_id).is_none() {
+            return;
+        }
+        use crate::agents::icons;
+        let folder = store::project_dir(project_id);
+        if let Err(error) = icons::write_folder_icon(&folder, &change) {
+            window.push_notification(format!("Could not save the icon: {error:#}"), cx);
+        }
+        match icons::read_folder_icon(&folder) {
+            (Some(icon), _) => {
+                self.project_icons.insert(project_id.to_string(), icon);
+            }
+            (None, error) => {
+                self.project_icons.remove(project_id);
+                if let Some(error) = error {
+                    window.push_notification(format!("Could not show the icon: {error}"), cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Asks for the folder `project_id`'s repository moved to and points the
+    /// project there.
+    pub(super) fn choose_project_folder(
+        &mut self,
+        project_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose folder".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(dir) = paths.into_iter().next() else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| {
+                this.relocate_project(&project_id, dir, window, cx)
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Why `project_id` can't move to `path`, if it can't, before its
+    /// repository is looked at.
+    pub(super) fn relocate_refusal(
+        &self,
+        project_id: &str,
+        path: &std::path::Path,
+        cx: &App,
+    ) -> Option<&'static str> {
+        if self
+            .projects
+            .iter()
+            .any(|p| p.id != project_id && p.path == path)
+        {
+            return Some("Another project uses this folder.");
+        }
+        if !path.is_dir() {
+            return Some("Choose a folder.");
+        }
+        let tickets = self
+            .workflow
+            .tickets
+            .iter()
+            .filter(|t| t.project_id == project_id);
+        let busy = self.sessions.iter().any(|s| {
+            let s = s.read(cx);
+            s.record.project_id.as_deref() == Some(project_id) && s.is_busy()
+        }) || self.settings_blocked(project_id)
+            || tickets.into_iter().any(|t| {
+                self.workflow.ticket_operations.contains(&t.id)
+                    || self.workflow.merge_assisting.contains(&t.id)
+                    || self.setup_running(&t.id)
+            });
+        busy.then_some("Wait for the project's agents and ticket operations to finish.")
+    }
+
+    /// Points `project_id` at `path`, where its repository moved: checks
+    /// the folder holds it, then moves the project's sessions along.
+    pub(super) fn relocate_project(
+        &mut self,
+        project_id: &str,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project(project_id).is_none_or(|p| p.path == path) {
+            return;
+        }
+        if let Some(refusal) = self.relocate_refusal(project_id, &path, cx) {
+            window.push_notification(refusal, cx);
+            return;
+        }
+        let tickets: Vec<_> = self
+            .workflow
+            .tickets
+            .iter()
+            .filter(|t| t.project_id == project_id && !t.remote)
+            .collect();
+        let needs_git = tickets.iter().any(|t| t.prepared || t.base.is_some());
+        let bases: Vec<String> = tickets.iter().filter_map(|t| t.base.clone()).collect();
+        let project_id = project_id.to_string();
+        cx.spawn_in(window, async move |this, cx| {
+            let checked = cx
+                .background_executor()
+                .spawn({
+                    let path = path.clone();
+                    async move { check_repository(&path, &bases, needs_git) }
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                if let Err(refusal) = checked {
+                    window.push_notification(refusal, cx);
+                    return;
+                }
+                // The project may have changed while git looked.
+                if let Some(refusal) = this.relocate_refusal(&project_id, &path, cx) {
+                    window.push_notification(refusal, cx);
+                    return;
+                }
+                let Some((old, worktrees)) = this.apply_relocation(&project_id, path.clone(), cx)
+                else {
+                    return;
+                };
+                cx.spawn_in(window, async move |_, cx| {
+                    let repaired = cx
+                        .background_executor()
+                        .spawn(async move {
+                            crate::legacy_migration::move_claude_conversations(&old, &path);
+                            crate::legacy_migration::repair_worktrees_in(&path, &worktrees)
+                        })
+                        .await;
+                    if let Err(error) = repaired {
+                        cx.update(|window, cx| {
+                            window.push_notification(
+                                format!("Could not repair the ticket worktrees: {error:#}"),
+                                cx,
+                            )
+                        })
+                        .ok();
+                    }
+                })
+                .detach();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Moves `project_id` and the sessions in its folder to `path`; returns
+    /// the old folder and the ticket worktrees git must find again.
+    pub(super) fn apply_relocation(
+        &mut self,
+        project_id: &str,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Option<(PathBuf, Vec<PathBuf>)> {
+        let project = self.projects.iter_mut().find(|p| p.id == project_id)?;
+        let old = std::mem::replace(&mut project.path, path.clone());
+        self.save_projects();
+        for session in &self.sessions {
+            session.update(cx, |s, cx| {
+                if s.record.project_id.as_deref() != Some(project_id) {
+                    return;
+                }
+                let Some(cwd) = crate::legacy_migration::rebased(&s.record.cwd, &old, &path) else {
+                    return;
+                };
+                s.record.cwd = cwd;
+                // A process started in the old folder can't move; the next
+                // message starts one in the new folder.
+                if s.has_process() && !s.is_busy() {
+                    s.stop(cx);
+                }
+                s.save();
+                cx.notify();
+            });
+        }
+        self.workflow.default_branches.remove(project_id);
+        let worktrees = self
+            .workflow
+            .tickets
+            .iter()
+            .filter(|t| t.project_id == project_id && !t.remote)
+            .map(|t| t.worktree.clone())
+            .collect();
+        cx.notify();
+        Some((old, worktrees))
     }
 
     /// Where new projects go: the folder last cloned or created into.
@@ -416,5 +670,84 @@ impl Workspace {
         }
         self.save_settings();
         cx.notify();
+    }
+}
+
+/// Whether `path` holds the repository a project's tickets were made in:
+/// its top folder, with each of their `bases`. Any folder will do when
+/// `needs_git` is false: the project has no tickets in git yet.
+pub(super) fn check_repository(
+    path: &std::path::Path,
+    bases: &[String],
+    needs_git: bool,
+) -> Result<(), &'static str> {
+    if !needs_git {
+        return Ok(());
+    }
+    let top = crate::git::git_stdout(path, &["rev-parse", "--show-toplevel"])
+        .map_err(|_| "This folder isn't a git repository.")?;
+    let top = PathBuf::from(String::from_utf8_lossy(&top).trim());
+    if top.canonicalize().ok() != path.canonicalize().ok() {
+        return Err("Choose the repository's top folder.");
+    }
+    for base in bases {
+        if crate::git::git(path, &["cat-file", "-e", &format!("{base}^{{commit}}")]).is_err() {
+            return Err("This folder holds a different repository.");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_repository;
+    use std::path::Path;
+
+    fn git(path: &Path, args: &[&str]) -> String {
+        let out = crate::git::git_stdout(path, args).unwrap();
+        String::from_utf8(out).unwrap().trim().to_string()
+    }
+
+    /// A repository with one commit; returns the commit.
+    fn repository(path: &Path) -> String {
+        std::fs::create_dir_all(path).unwrap();
+        git(path, &["init", "-q", "-b", "main"]);
+        git(path, &["config", "user.email", "t@example.com"]);
+        git(path, &["config", "user.name", "T"]);
+        git(path, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(path.join("a"), path.display().to_string()).unwrap();
+        git(path, &["add", "."]);
+        git(path, &["commit", "-q", "-m", "init"]);
+        git(path, &["rev-parse", "HEAD"])
+    }
+
+    #[::core::prelude::v1::test]
+    fn relocation_needs_the_same_repository() {
+        let temp = tempfile::tempdir().unwrap();
+        let (moved, other) = (temp.path().join("moved"), temp.path().join("other"));
+        let base = repository(&moved);
+        repository(&other);
+        let plain = temp.path().join("plain");
+        std::fs::create_dir_all(moved.join("src")).unwrap();
+        std::fs::create_dir_all(&plain).unwrap();
+
+        assert_eq!(check_repository(&plain, &[], false), Ok(()));
+        assert_eq!(
+            check_repository(&moved, std::slice::from_ref(&base), true),
+            Ok(())
+        );
+        assert_eq!(check_repository(&moved, &[], true), Ok(()));
+        assert_eq!(
+            check_repository(&plain, &[], true),
+            Err("This folder isn't a git repository.")
+        );
+        assert_eq!(
+            check_repository(&moved.join("src"), &[], true),
+            Err("Choose the repository's top folder.")
+        );
+        assert_eq!(
+            check_repository(&other, &[base], true),
+            Err("This folder holds a different repository.")
+        );
     }
 }
