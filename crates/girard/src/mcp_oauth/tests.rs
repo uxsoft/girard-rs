@@ -562,6 +562,7 @@ async fn proxy_signs_out_when_the_refresh_token_is_dead() {
             headers: vec![],
         },
         tool_timeout_secs: None,
+        trusted: false,
     }));
 }
 

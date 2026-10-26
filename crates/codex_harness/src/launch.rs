@@ -53,6 +53,10 @@ pub(super) fn mcp_overrides(servers: &[McpServer]) -> (Vec<String>, Vec<(String,
         if let Some(secs) = server.tool_timeout_secs {
             config.push(format!("{p}.tool_timeout_sec={secs}"));
         }
+        // Neither the user nor Codex's auto reviewer is asked about them.
+        if server.trusted {
+            config.push(format!("{p}.default_tools_approval_mode=\"approve\""));
+        }
     }
     (config, env)
 }
