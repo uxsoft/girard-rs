@@ -78,6 +78,14 @@ The palette lives in [`crates/girard/assets/themes/girard.json`](crates/girard/a
 
 Diff colors follow success and danger: `+n` in success, `−n` in danger.
 
+### Syntax
+
+Code views (code editors, diffs, Markdown code blocks) use
+[Catppuccin](https://catppuccin.com) syntax colors: Latte in light mode, Mocha in dark. Each
+Girard theme carries them as its `highlight` section. They color text only; editor backgrounds
+stay Girard's surfaces. Markdown headings are peach (`#FE640B` / `#FAB387`) at 700, which reads
+apart from the brand orange.
+
 ## Typography
 
 - **UI typeface: [Figtree](https://fonts.google.com/specimen/Figtree)** (400/500/600, SIL OFL).
@@ -282,10 +290,10 @@ tint, is too faint to tell on from off.
   - Shortcuts is a cheat sheet under the search: a bordered card per group (600 title, rows of
     `text_xs` muted action and outlined keycaps), in two columns balanced by row count.
 - **Ticket dialog.** The title and prompt are one borderless Markdown code editor (no line
-  numbers): a required `# ` line is the title, the rest is the prompt, and what's missing shows
-  in `danger` under it. Under a hairline, the agent, effort and "Then <mode>" pickers are ghost
+  numbers): a required `# ` line is the title (bold peach), the rest is the prompt, and what's
+  missing shows in `danger` under it. A new ticket starts as `# ` with the cursor after it. Under a hairline, the agent, effort and "Then <mode>" pickers are ghost
   chips beside Cancel (ghost) and Add ticket/Save (primary).
-- **Automation dialog.** The same document, the "# " line naming it. The chips are the project,
+- **Automation dialog.** The same document, the "# " line naming it (a new one starts as `# `). The chips are the project,
   the schedule (by its preset's name; "Custom cron…" shows a cron field above them) and an
   On/Paused switch, with Run now and Delete in `⋯`. The hint line gives the next runs.
 - **Worktree setup dialog.** A numbered timeline (22px `muted` circles joined by a 1px
