@@ -2277,9 +2277,9 @@ fn markdown_viewer_preview() {
         })
         .unwrap();
         settle(&mut cx);
-        cx.capture_screenshot(handle.into())
-            .unwrap()
-            .save(output.join(format!("viewer-{appearance}.png")))
+        let shot = cx.capture_screenshot(handle.into()).unwrap();
+        assert_canvas_drawn(&shot, "viewer");
+        shot.save(output.join(format!("viewer-{appearance}.png")))
             .unwrap();
 
         std::fs::write(
@@ -2288,11 +2288,25 @@ fn markdown_viewer_preview() {
         )
         .unwrap();
         settle(&mut cx);
-        cx.capture_screenshot(handle.into())
-            .unwrap()
-            .save(output.join(format!("viewer-reloaded-{appearance}.png")))
+        let shot = cx.capture_screenshot(handle.into()).unwrap();
+        assert_canvas_drawn(&shot, "reloaded viewer");
+        shot.save(output.join(format!("viewer-reloaded-{appearance}.png")))
             .unwrap();
     }
+}
+
+/// Fails when the canvas of a 1400px-wide window is blank below its tab and
+/// toolbar rows: rendered text leaves many shades where an empty body is one
+/// flat colour.
+fn assert_canvas_drawn(shot: &image::RgbaImage, what: &str) {
+    let scale = shot.width() / 1400;
+    // Clear of the chat column beside the canvas.
+    let canvas_left = 700 * scale;
+    let shades: std::collections::HashSet<_> = (canvas_left..shot.width())
+        .flat_map(|x| (110 * scale..shot.height()).map(move |y| (x, y)))
+        .map(|(x, y)| shot.get_pixel(x, y).0)
+        .collect();
+    assert!(shades.len() > 16, "the {what} body is blank");
 }
 
 /// A conversation's pictures and diagrams in the image viewer, opened from a
