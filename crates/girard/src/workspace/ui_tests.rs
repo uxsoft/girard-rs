@@ -4356,7 +4356,7 @@ fn project_settings_ui_preview() {
                 for session in w.project_sessions(&project.id, cx) {
                     session.update(cx, |s, cx| s.ensure_transcript(cx));
                 }
-                w.remove_project_now(&project.id, window, cx)
+                w.remove_project_now(&project.id, false, window, cx)
             })
         })
         .unwrap();
