@@ -188,7 +188,10 @@ async fn forwards_tool_calls_with_the_caller() {
 #[tokio::test]
 async fn server_requires_the_secret() {
     let server = LocalServer::start(echo(), none()).unwrap();
-    let McpTransport::Http { url, headers } = server.mcp_server("s1").transport else {
+    let girard = server.mcp_server("s1");
+    // Girard's own tools run without the harness asking for permission.
+    assert!(girard.trusted);
+    let McpTransport::Http { url, headers } = girard.transport else {
         panic!()
     };
     assert!(url.ends_with("/mcp/s1"));
@@ -909,6 +912,7 @@ fn browser_tools_reach_their_sessions_endpoint_with_its_own_token() {
         panic!("stdio server");
     };
     assert_eq!(first.name, BROWSER_SERVER_NAME);
+    assert!(first.trusted);
     assert_eq!(command, "/usr/bin/npx");
     assert_eq!(args[1], CHROME_DEVTOOLS_MCP);
     let endpoint = &args[args.iter().position(|a| a == "--wsEndpoint").unwrap() + 1];

@@ -89,6 +89,7 @@ fn passes_mcp_servers_over_acp() {
                 env: vec![("GITHUB_TOKEN".into(), "ghp_x".into())],
             },
             tool_timeout_secs: None,
+            trusted: false,
         },
         McpServer {
             name: "docs".into(),
@@ -97,6 +98,7 @@ fn passes_mcp_servers_over_acp() {
                 headers: vec![("Authorization".into(), "Bearer t".into())],
             },
             tool_timeout_secs: None,
+            trusted: false,
         },
     ];
     assert_eq!(
