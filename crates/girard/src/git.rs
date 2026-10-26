@@ -18,16 +18,42 @@ pub(crate) fn git_stdout(path: &Path, args: &[&str]) -> Result<Vec<u8>> {
     run(path, args, false)
 }
 
-/// The repository's remotes, each with its branches by name, sorted.
-pub(crate) fn remote_branches(
-    path: &Path,
-) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
+/// A repository's branches: its remotes', and its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RepoBranches {
+    /// Each remote's branches by name, sorted.
+    pub remotes: std::collections::BTreeMap<String, Vec<String>>,
+    /// The local branches, sorted.
+    pub local: Vec<String>,
+}
+
+/// The repository's remotes with their branches, and its local branches.
+pub(crate) fn repository_branches(path: &Path) -> Result<RepoBranches> {
     let remotes = String::from_utf8(git_stdout(path, &["remote"])?)?;
     let refs = String::from_utf8(git_stdout(
         path,
-        &["for-each-ref", "--format=%(refname)", "refs/remotes"],
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/remotes",
+            "refs/heads",
+        ],
     )?)?;
-    Ok(parse_remote_branches(&remotes, &refs))
+    Ok(RepoBranches {
+        remotes: parse_remote_branches(&remotes, &refs),
+        local: parse_local_branches(&refs),
+    })
+}
+
+/// The branch names of `refs/heads/<branch>` refs, sorted.
+fn parse_local_branches(refs: &str) -> Vec<String> {
+    let mut found: Vec<String> = refs
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("refs/heads/"))
+        .map(str::to_string)
+        .collect();
+    found.sort();
+    found
 }
 
 /// `git remote`'s names and `refs/remotes/<remote>/<branch>` refs, as each
@@ -161,5 +187,13 @@ mod tests {
         assert_eq!(found["upstream"], ["dev"]);
         assert!(found["empty"].is_empty());
         assert!(!found.contains_key("gone"));
+    }
+
+    #[test]
+    fn lists_local_branches() {
+        let found = super::parse_local_branches(
+            "refs/heads/main\nrefs/remotes/origin/main\nrefs/heads/feature/x\n",
+        );
+        assert_eq!(found, ["feature/x", "main"]);
     }
 }
