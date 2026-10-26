@@ -153,6 +153,8 @@ pub struct Workspace {
     chat_search: Option<chat_search::ChatSearch>,
     /// The command palette, alive while its dialog is open.
     palette: Option<WeakEntity<command_palette::PaletteView>>,
+    /// The cached PNGs of projects' icons, by project id.
+    project_icons: HashMap<String, PathBuf>,
     /// The project whose name is being typed in its sidebar row.
     renaming_project: Option<(String, Entity<crate::inline_name::InlineName>, Subscription)>,
     settings: Settings,
@@ -369,6 +371,19 @@ impl Workspace {
                 (project.id.clone(), order)
             })
             .collect();
+        let project_icons = projects
+            .iter()
+            .filter_map(|project| {
+                match crate::agents::icons::read_folder_icon(&store::project_dir(&project.id)) {
+                    (Some(icon), _) => Some((project.id.clone(), icon)),
+                    (None, Some(error)) => {
+                        tracing::warn!("Icon of project {}: {error}", project.name);
+                        None
+                    }
+                    (None, None) => None,
+                }
+            })
+            .collect();
         let this = Self {
             hub,
             mcp,
@@ -395,6 +410,7 @@ impl Workspace {
             active,
             chat_search: None,
             palette: None,
+            project_icons,
             renaming_project: None,
             settings,
             composer,
@@ -819,6 +835,7 @@ mod launch_dev;
 mod main_view;
 #[cfg(all(test, target_os = "linux"))]
 mod perf_bench;
+mod project_settings;
 mod projects;
 mod resize_band;
 mod selection;
