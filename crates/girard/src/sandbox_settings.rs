@@ -442,7 +442,7 @@ impl SandboxSettings {
             .small()
             .label(runtime.label())
             .dropdown_caret(true)
-            .tooltip("What isolates the sandbox's containers")
+            .tooltip("How the sandbox's containers run")
             .dropdown_menu(move |mut menu, _, _| {
                 menu = menu.check_side(Side::Right);
                 for (choice, label) in [
@@ -490,7 +490,7 @@ impl SandboxSettings {
         let network = form.open.contains(&Fold::Network).then(|| {
             note(
                 "Containers use the host network: they reach the internet and every service \
-                 on this computer, including Girard's tools and model proxy.",
+                 on this computer, including Girard's tools and model gateway.",
             )
             .pl(crate::design::layout_px(110.) + px(12.))
             .into_any_element()

@@ -482,7 +482,7 @@ impl Workspace {
 }
 
 /// Whether a reviewer is between turns with nothing pending, and not waiting
-/// for its agent's container.
+/// for its session's container.
 pub(super) fn reviewer_idle(reviewer: Option<&Session>) -> bool {
     reviewer.is_none_or(|s| {
         !s.is_busy()

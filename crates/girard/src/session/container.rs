@@ -1,6 +1,6 @@
-//! A session whose agent runs in a container holds its first message back
-//! until the container runs: the agent's image is built when it is missing,
-//! then the session's container starts. A card shows the build as it goes;
+//! A session whose agent has a sandbox holds its first message back until
+//! the session's container runs: the sandbox's image is built when it is
+//! missing, then the container starts. A card shows the build as it goes;
 //! the message never goes to a harness on the host instead.
 
 use std::time::Duration;

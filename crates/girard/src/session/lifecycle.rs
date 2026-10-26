@@ -113,7 +113,7 @@ impl Session {
         let container = match &spawn.container {
             Some(spec) => Some(
                 Self::running_container(spec, cx)
-                    .ok_or_else(|| anyhow::anyhow!("the agent's container isn't running"))?,
+                    .ok_or_else(|| anyhow::anyhow!("the session's container isn't running"))?,
             ),
             None => None,
         };

@@ -78,7 +78,7 @@ pub fn secret_var(ix: usize, name: &str) -> String {
             }
         })
         .collect();
-    format!("ZP_MCP_{ix}_{name}")
+    format!("GIRARD_MCP_{ix}_{name}")
 }
 
 /// Disambiguates servers whose [`McpServer::key`]s collide.
@@ -103,8 +103,8 @@ mod tests {
 
     #[test]
     fn names_secret_vars_and_keys() {
-        assert_eq!(secret_var(0, "GITHUB_TOKEN"), "ZP_MCP_0_GITHUB_TOKEN");
-        assert_eq!(secret_var(2, "X-Api-Key"), "ZP_MCP_2_X_API_KEY");
+        assert_eq!(secret_var(0, "GITHUB_TOKEN"), "GIRARD_MCP_0_GITHUB_TOKEN");
+        assert_eq!(secret_var(2, "X-Api-Key"), "GIRARD_MCP_2_X_API_KEY");
         let s = |name: &str| McpServer {
             name: name.into(),
             transport: McpTransport::Http {

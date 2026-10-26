@@ -19,7 +19,7 @@ use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-/// What isolates a sandbox's containers.
+/// How a sandbox's containers run.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContainerRuntime {
@@ -158,7 +158,7 @@ pub enum MountKind {
     Session,
     /// The git folder of the checkout a worktree session belongs to.
     Git,
-    /// Girard's per-process files: harness settings and the proxy secret.
+    /// Girard's per-process files: harness settings and the gateway secret.
     Runtime,
     /// Images Girard saved for the model to see.
     Images,

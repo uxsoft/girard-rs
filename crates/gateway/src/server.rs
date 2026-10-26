@@ -25,14 +25,14 @@ use crate::{
 };
 
 /// A running gateway. Dropping it shuts the server down.
-pub struct ProxyHandle {
+pub struct GatewayHandle {
     pub base_url: String,
     pub secret: String,
     state: Shared,
     task: tokio::task::JoinHandle<()>,
 }
 
-impl ProxyHandle {
+impl GatewayHandle {
     /// Serves `upstream` under `/p/<id>/`, replacing any previous one.
     pub fn set_upstream(&self, id: &str, upstream: Arc<dyn Upstream>) {
         self.state
@@ -75,7 +75,7 @@ impl ProxyHandle {
     }
 }
 
-impl Drop for ProxyHandle {
+impl Drop for GatewayHandle {
     fn drop(&mut self) {
         self.task.abort();
     }
@@ -114,8 +114,8 @@ fn http_client() -> reqwest::Client {
 const MAX_REQUEST_BYTES: usize = 64 * 1024 * 1024;
 
 /// Binds the gateway on a random localhost port. Must be called inside a tokio runtime.
-pub async fn start() -> Result<ProxyHandle> {
-    let secret = format!("zp-{}", uuid::Uuid::new_v4().simple());
+pub async fn start() -> Result<GatewayHandle> {
+    let secret = format!("girard-{}", uuid::Uuid::new_v4().simple());
     let state = Arc::new(AppState {
         upstreams: Default::default(),
         http: http_client(),
@@ -138,7 +138,7 @@ pub async fn start() -> Result<ProxyHandle> {
         }
     });
     tracing::info!("model gateway listening on http://{addr}");
-    Ok(ProxyHandle {
+    Ok(GatewayHandle {
         base_url: format!("http://{addr}"),
         secret,
         state,
@@ -331,7 +331,7 @@ async fn fallback(req: axum::extract::Request) -> Response {
     )
 }
 
-/// Fields Claude Code sends that Copilot's Messages endpoint never accepts.
+/// Fields Claude Code sends that upstream Messages endpoints reject.
 const UNSUPPORTED_FIELDS: &[&str] = &["safeguards"];
 
 mod prepare;
