@@ -794,7 +794,6 @@ fn skills_ui_preview() {
             design::init(cx);
             crate::girard_tools::init(cx);
             Theme::change(mode, None, cx);
-            design::match_syntax_theme(cx);
         });
         let mut workspace = None;
         let handle = cx
@@ -3332,7 +3331,6 @@ added 3 packages in 6s\n";
             crate::code_editor::init(cx);
             crate::girard_tools::init(cx);
             Theme::change(mode, None, cx);
-            design::match_syntax_theme(cx);
             images::hub(cx).update(cx, |hub, _| {
                 hub.preview(
                     &node,
@@ -3489,7 +3487,6 @@ fn editor_preview() {
             design::init(cx);
             crate::code_editor::init(cx);
             Theme::change(mode, None, cx);
-            design::match_syntax_theme(cx);
         });
         let mut workspace = None;
         let handle = cx
@@ -3890,7 +3887,6 @@ fn worktree_setup_ui_preview() {
             gpui_kit::init(cx);
             design::init(cx);
             Theme::change(mode, None, cx);
-            design::match_syntax_theme(cx);
         });
         let mut workspace = None;
         let handle = cx

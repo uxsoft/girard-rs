@@ -107,18 +107,6 @@ fn apply(window: Option<&mut Window>, cx: &mut App) {
         Appearance::Light => Theme::change(ThemeMode::Light, window, cx),
         Appearance::Dark => Theme::change(ThemeMode::Dark, window, cx),
     }
-    match_syntax_theme(cx);
-}
-
-/// Gives code editors syntax colors made for the appearance: the Girard
-/// themes have none of their own, which would leave dark mode with light
-/// editors.
-pub fn match_syntax_theme(cx: &mut App) {
-    let fitting = crate::code_editor::highlight_theme(cx);
-    let theme = Theme::global_mut(cx);
-    if !std::sync::Arc::ptr_eq(&theme.highlight_theme, &fitting) {
-        theme.highlight_theme = fitting;
-    }
 }
 
 pub fn set_appearance(value: Appearance, window: &mut Window, cx: &mut App) {
@@ -234,5 +222,33 @@ mod tests {
             .map(|t| t["name"].as_str().unwrap())
             .collect();
         assert_eq!(names, [super::LIGHT, super::DARK]);
+        for theme in set["themes"].as_array().unwrap() {
+            assert!(theme["highlight"]["syntax"]["title"].is_object());
+        }
+    }
+
+    /// Each appearance brings its own Catppuccin syntax colors, the title
+    /// a bold peach.
+    #[gpui_kit::test]
+    fn appearances_bring_their_syntax_colors(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
+        use gpui_kit::{FontWeight, Hsla, rgb};
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            super::init(cx);
+            for (mode, name, peach) in [
+                (ThemeMode::Light, super::LIGHT, 0xfe640b),
+                (ThemeMode::Dark, super::DARK, 0xfab387),
+                (ThemeMode::Light, super::LIGHT, 0xfe640b),
+            ] {
+                Theme::change(mode, None, cx);
+                let highlight = &cx.theme().highlight_theme;
+                assert_eq!(highlight.name, name);
+                assert_eq!(highlight.appearance, mode);
+                let title = highlight.style("title").unwrap();
+                assert_eq!(title.color, Some(Hsla::from(rgb(peach))));
+                assert_eq!(title.font_weight, Some(FontWeight::BOLD));
+            }
+        });
     }
 }
