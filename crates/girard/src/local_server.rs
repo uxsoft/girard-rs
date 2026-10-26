@@ -282,6 +282,7 @@ impl LocalServer {
                 env: vec![("CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS".into(), "1".into())],
             },
             tool_timeout_secs: None,
+            trusted: true,
         }
     }
 
@@ -294,6 +295,7 @@ impl LocalServer {
                 headers: vec![("Authorization".into(), format!("Bearer {}", self.secret))],
             },
             tool_timeout_secs: Some(TOOL_TIMEOUT_SECS),
+            trusted: true,
         }
     }
 }

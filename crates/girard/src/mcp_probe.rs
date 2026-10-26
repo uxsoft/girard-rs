@@ -454,6 +454,7 @@ mod tests {
                 env: Vec::new(),
             },
             tool_timeout_secs: None,
+            trusted: false,
         }
     }
 
@@ -468,6 +469,7 @@ mod tests {
                 headers: Vec::new(),
             },
             tool_timeout_secs: None,
+            trusted: false,
         }
     }
 
@@ -556,6 +558,7 @@ mod tests {
                 env: vec![("TOKEN".into(), "sk-live-123456".into())],
             },
             tool_timeout_secs: None,
+            trusted: false,
         };
         let script = r#"
             read l
