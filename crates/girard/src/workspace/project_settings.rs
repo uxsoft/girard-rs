@@ -2,13 +2,12 @@
 //! settings and issue sync the board's popovers also hold (the rows are
 //! shared), and a summary of its worktree setup.
 
-use std::{cell::RefCell, collections::BTreeMap};
+use std::cell::RefCell;
 
 use super::kanban_ui::SyncPresentation;
 use super::*;
 
-/// Each remote's branches, by remote.
-pub(super) type RemoteBranches = BTreeMap<String, Vec<String>>;
+pub(super) use crate::git::RepoBranches;
 
 /// The dialog's width; a smaller window narrows it.
 const WIDTH: f32 = 560.;
@@ -27,7 +26,7 @@ pub(super) struct ProjectSettingsModel {
 pub(super) struct ProjectSettings {
     workspace: WeakEntity<Workspace>,
     project: String,
-    branches: Rc<RefCell<Option<RemoteBranches>>>,
+    branches: Rc<RefCell<Option<RepoBranches>>>,
     _workspace_changed: Subscription,
 }
 
@@ -39,7 +38,7 @@ impl ProjectSettings {
         cx: &mut Context<Self>,
     ) -> Self {
         let branches = Rc::default();
-        load_remote_branches(path, Rc::clone(&branches), cx.weak_entity(), cx);
+        load_repository_branches(path, Rc::clone(&branches), cx.weak_entity(), cx);
         Self {
             workspace: workspace.downgrade(),
             project,
@@ -297,6 +296,7 @@ impl Workspace {
         let Some(path) = self.project(&project_id).map(|p| p.path.clone()) else {
             return;
         };
+        self.refresh_repository(&project_id, cx);
         let workspace = cx.entity();
         let view = cx.new(|cx| ProjectSettings::new(&workspace, project_id, path, cx));
         window.open_movable_dialog(cx, "Project settings", move |dialog, _, _| {
@@ -307,22 +307,22 @@ impl Workspace {
     }
 }
 
-/// Lists `path`'s remote branches into `branches` in the background, then
-/// redraws `view`.
-pub(super) fn load_remote_branches<T: 'static>(
+/// Lists `path`'s remote and local branches into `branches` in the
+/// background, then redraws `view`.
+pub(super) fn load_repository_branches<T: 'static>(
     path: PathBuf,
-    branches: Rc<RefCell<Option<RemoteBranches>>>,
+    branches: Rc<RefCell<Option<RepoBranches>>>,
     view: WeakEntity<T>,
     cx: &mut App,
 ) {
     cx.spawn(async move |cx| {
         let found = cx
             .background_executor()
-            .spawn(async move { crate::git::remote_branches(&path) })
+            .spawn(async move { crate::git::repository_branches(&path) })
             .await;
         match found {
             Ok(found) => *branches.borrow_mut() = Some(found),
-            Err(error) => tracing::warn!("listing remote branches: {error:#}"),
+            Err(error) => tracing::warn!("listing branches: {error:#}"),
         }
         view.update(cx, |_, cx| cx.notify()).ok();
     })
@@ -337,12 +337,15 @@ pub(super) struct RepositoryRows {
     pub remote: String,
     pub target: Option<String>,
     pub pull_requests: bool,
-    /// The merge target the remote default stands for.
+    /// The merge target the default stands for.
     pub branch: String,
+    /// Tickets merge into a local branch: there is no remote, or none was
+    /// chosen.
+    pub local: bool,
     /// Why the settings can't change now.
     pub blocked: Option<String>,
-    /// The remotes' branches; `None` while they load.
-    pub branches: Option<RemoteBranches>,
+    /// The repository's branches; `None` while they load.
+    pub branches: Option<RepoBranches>,
 }
 
 /// The remote, the branch tickets merge into and whether through pull
@@ -355,6 +358,7 @@ pub(super) fn repository_rows(rows: RepositoryRows, cx: &App) -> AnyElement {
         target,
         pull_requests,
         branch,
+        local,
         blocked,
         branches: found,
     } = rows;
@@ -372,8 +376,14 @@ pub(super) fn repository_rows(rows: RepositoryRows, cx: &App) -> AnyElement {
                 .ok();
         },
     );
+    let default_name = if local {
+        "Current branch"
+    } else {
+        "Remote default"
+    };
     let default_label = match &target {
-        Some(_) => "Remote default".to_string(),
+        Some(_) => default_name.to_string(),
+        None if local => format!("{branch} (current)"),
         None => format!("{branch} (default)"),
     };
     let locked = blocked.is_some();
@@ -387,25 +397,38 @@ pub(super) fn repository_rows(rows: RepositoryRows, cx: &App) -> AnyElement {
             .dropdown_caret(true)
             .disabled(locked)
     };
-    let remotes = picker("settings-remote", Lucide::Cloud, remote.clone())
+    let (remote_icon, remote_label) = if local {
+        (Lucide::Laptop, "None".to_string())
+    } else {
+        (Lucide::Cloud, remote.clone())
+    };
+    let remotes = picker("settings-remote", remote_icon, remote_label)
         .dropdown_menu({
             let (found, save, remote) = (found.clone(), save.clone(), remote.clone());
             move |mut menu, _, _| {
                 let Some(found) = &found else {
                     return menu.item(PopupMenuItem::new("Loading…").disabled(true));
                 };
-                for name in found.keys() {
+                for name in found.remotes.keys() {
                     let (save, name) = (save.clone(), name.clone());
                     // Another remote merges into its own default.
                     menu = menu.item(
                         PopupMenuItem::new(name.clone())
-                            .checked(name == remote)
+                            .checked(!local && name == remote)
                             .on_click(move |_, window, cx| {
                                 save(&name, "", pull_requests, window, cx)
                             }),
                     );
                 }
-                menu
+                if !found.remotes.is_empty() {
+                    menu = menu.separator();
+                }
+                let save = save.clone();
+                menu.item(
+                    PopupMenuItem::new("None (this computer only)")
+                        .checked(local)
+                        .on_click(move |_, window, cx| save("", "", false, window, cx)),
+                )
             }
         })
         .into_any_element();
@@ -419,12 +442,19 @@ pub(super) fn repository_rows(rows: RepositoryRows, cx: &App) -> AnyElement {
         move |menu, _, _| {
             let default = {
                 let (save, remote) = (save.clone(), remote.clone());
-                PopupMenuItem::new("Remote default")
+                PopupMenuItem::new(default_name)
                     .checked(target.is_none())
                     .on_click(move |_, window, cx| save(&remote, "", pull_requests, window, cx))
             };
             let mut menu = menu.item(default).separator();
-            let Some(branches) = found.as_ref().and_then(|f| f.get(&remote)) else {
+            let branches = found.as_ref().and_then(|f| {
+                if local {
+                    Some(&f.local)
+                } else {
+                    f.remotes.get(&remote)
+                }
+            });
+            let Some(branches) = branches else {
                 return menu.item(PopupMenuItem::new("Loading…").disabled(true));
             };
             for branch in branches {
@@ -445,9 +475,9 @@ pub(super) fn repository_rows(rows: RepositoryRows, cx: &App) -> AnyElement {
         .gap_2()
         .child(
             crate::design::switch("merge-pull-requests")
-                .checked(pull_requests)
+                .checked(pull_requests && !local)
                 .xsmall()
-                .disabled(locked)
+                .disabled(locked || local)
                 .on_click({
                     let (save, remote, target) = (save.clone(), remote.clone(), target.clone());
                     move |checked: &bool, window, cx| {
@@ -467,7 +497,11 @@ pub(super) fn repository_rows(rows: RepositoryRows, cx: &App) -> AnyElement {
                 .min_w_0()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child("Squash-merged once checks pass"),
+                .child(if local {
+                    "Needs a GitHub remote"
+                } else {
+                    "Squash-merged once checks pass"
+                }),
         )
         .into_any_element();
     v_flex()
@@ -518,6 +552,8 @@ pub(super) fn sync_rows(
                 crate::design::switch("sync-issues")
                     .checked(sync.on)
                     .xsmall()
+                    // A sync that is on can still be turned off.
+                    .disabled(sync.local && !sync.on)
                     .on_click({
                         let (workspace, project) = (workspace.clone(), project.clone());
                         move |checked: &bool, _, cx| {
@@ -558,10 +594,18 @@ pub(super) fn sync_rows(
                         }),
                 ),
         )
-        .child(div().text_xs().text_color(theme.muted_foreground).child(
-            "Shares the board with your other computers through issues labelled \
-             “girard”. A ticket runs on the computer that starts it.",
-        ))
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(if sync.local {
+                    "Needs a GitHub remote. Shares the board with your other computers \
+                 through issues labelled “girard”."
+                } else {
+                    "Shares the board with your other computers through issues labelled \
+                 “girard”. A ticket runs on the computer that starts it."
+                }),
+        )
         .into_any_element()
 }
 
