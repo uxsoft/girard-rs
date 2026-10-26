@@ -88,7 +88,7 @@ pub(super) struct CardAgent {
     pub editable: bool,
 }
 
-use crate::workspace::project_settings::RemoteBranches;
+use crate::workspace::project_settings::RepoBranches;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct BoardModel {
@@ -104,6 +104,8 @@ pub(super) struct BoardModel {
     pub pull_requests: bool,
     /// The merge target the header's branch button shows.
     pub branch: String,
+    /// Tickets merge into a local branch.
+    pub local: bool,
     /// Why the repository settings can't change now.
     pub settings_blocked: Option<String>,
     pub error: Option<String>,
@@ -497,7 +499,7 @@ pub(crate) struct Board {
     drag_generation: u64,
     /// The repository's remotes and their branches, for the settings'
     /// pickers; loaded each time the popover opens.
-    remote_branches: Rc<RefCell<Option<RemoteBranches>>>,
+    remote_branches: Rc<RefCell<Option<RepoBranches>>>,
     _theme: Subscription,
 }
 
@@ -890,7 +892,7 @@ impl Board {
     /// it's picked.
     fn render_settings(&mut self, cx: &mut Context<Self>) -> Popover {
         use crate::workspace::project_settings::{
-            RepositoryRows, load_remote_branches, repository_rows,
+            RepositoryRows, load_repository_branches, repository_rows,
         };
         let model = &self.model;
         let rows = RepositoryRows {
@@ -900,11 +902,13 @@ impl Board {
             target: model.target_branch.clone(),
             pull_requests: model.pull_requests,
             branch: model.branch.clone(),
+            local: model.local,
             blocked: model.settings_blocked.clone(),
             branches: None,
         };
         let branches = self.remote_branches.clone();
         let (path, board) = (model.path.clone(), cx.weak_entity());
+        let (workspace, project) = (self.workspace.clone(), model.project.clone());
         Popover::new("board-settings")
             .anchor(Anchor::TopRight)
             .w(crate::design::layout_px(320.))
@@ -912,7 +916,10 @@ impl Board {
                 let branches = branches.clone();
                 move |open, _, cx| {
                     if *open {
-                        load_remote_branches(path.clone(), branches.clone(), board.clone(), cx);
+                        load_repository_branches(path.clone(), branches.clone(), board.clone(), cx);
+                        workspace
+                            .update(cx, |w, cx| w.refresh_repository(&project, cx))
+                            .ok();
                     }
                 }
             })
@@ -1315,6 +1322,7 @@ mod tests {
             target_branch: None,
             pull_requests: false,
             branch: "main".into(),
+            local: false,
             settings_blocked: None,
             error: None,
             sync: Default::default(),
@@ -1546,6 +1554,46 @@ mod tests {
             cx.capture_screenshot(handle.into())
                 .unwrap()
                 .save(output.join(format!("settings-branches-{appearance}.png")))
+                .unwrap();
+
+            // Without a remote: None, local branches and no pull requests.
+            let (mut local, _) = self::model(Stage::Todo);
+            local.path = repo.path().to_path_buf();
+            local.remote = String::new();
+            local.local = true;
+            local.pull_requests = true;
+            let handle = cx
+                .open_window(size(px(900.), px(420.)), |window, cx| {
+                    let view = cx.new(|cx| Board::new(local, WeakEntity::new_invalid(), cx));
+                    cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+                })
+                .unwrap();
+            let settle = |cx: &mut HeadlessAppContext| {
+                for _ in 0..4 {
+                    cx.run_until_parked();
+                    cx.advance_clock(std::time::Duration::from_millis(200));
+                    cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                        .unwrap();
+                }
+            };
+            settle(&mut cx);
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.click("board-settings", cx)
+            })
+            .unwrap();
+            settle(&mut cx);
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("settings-local-{appearance}.png")))
+                .unwrap();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.click("settings-remote", cx)
+            })
+            .unwrap();
+            settle(&mut cx);
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("settings-local-remotes-{appearance}.png")))
                 .unwrap();
 
             // The sync popover, in the same rows.

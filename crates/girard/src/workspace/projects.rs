@@ -476,7 +476,7 @@ impl Workspace {
                 cx.notify();
             });
         }
-        self.workflow.default_branches.remove(project_id);
+        self.workflow.repositories.remove(project_id);
         let worktrees = self
             .workflow
             .tickets

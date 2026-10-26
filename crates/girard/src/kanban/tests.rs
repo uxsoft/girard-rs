@@ -1150,3 +1150,165 @@ mod worktree_hooks {
         assert!(ran_in.trim().ends_with(&t.id), "{ran_in}");
     }
 }
+
+/// A repository without a remote, as a project made on this computer only.
+fn local_repo() -> Repo {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().to_path_buf();
+    let data = store::TestDataDir::new(root.join("data"));
+    let checkout = root.join("checkout");
+    git(
+        &root,
+        &["init", "--initial-branch=main", checkout.to_str().unwrap()],
+    )
+    .unwrap();
+    git(&checkout, &["config", "user.name", "Girard test"]).unwrap();
+    git(&checkout, &["config", "user.email", "test@example.invalid"]).unwrap();
+    std::fs::write(checkout.join("file.txt"), "original\n").unwrap();
+    git(&checkout, &["add", "."]).unwrap();
+    git(&checkout, &["commit", "-m", "initial"]).unwrap();
+    let project = ProjectRecord::new("Test".into(), checkout);
+    Repo {
+        _temp: temp,
+        _data: data,
+        project,
+        remote: root.join("no-remote"),
+    }
+}
+
+#[test]
+fn local_project_runs_the_full_workflow() {
+    let r = local_repo();
+    assert!(local(&r.project));
+    let mut t = r.ticket();
+    prepare(&r.project, &mut t).unwrap();
+    assert_eq!(
+        t.base.as_deref(),
+        Some(head(&r.project.path).unwrap().as_str())
+    );
+    std::fs::write(t.worktree.join("feature.txt"), "done").unwrap();
+    t.stage = Stage::Merge;
+    merge(&r.project, &mut t).unwrap();
+    assert_eq!(t.stage, Stage::Done);
+    assert_eq!(t.step, MergeStep::Complete);
+    assert!(!t.worktree.exists());
+    assert!(
+        text(&r.project.path, &["branch", "--list", &t.branch])
+            .unwrap()
+            .is_empty()
+    );
+    assert!(r.project.path.join("feature.txt").exists());
+    assert_eq!(
+        t.integration.as_deref(),
+        Some(head(&r.project.path).unwrap().as_str())
+    );
+    assert!(
+        git(&r.project.path, &["status", "--porcelain"])
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn local_merge_integrates_orchestrator_commits_made_since_start() {
+    let r = local_repo();
+    let mut t = r.ticket();
+    prepare(&r.project, &mut t).unwrap();
+    std::fs::write(t.worktree.join("feature.txt"), "ticket").unwrap();
+    std::fs::write(r.project.path.join("target.txt"), "target").unwrap();
+    git(&r.project.path, &["add", "."]).unwrap();
+    git(&r.project.path, &["commit", "-m", "Target advances"]).unwrap();
+    let advanced = head(&r.project.path).unwrap();
+    t.stage = Stage::Merge;
+    merge(&r.project, &mut t).unwrap();
+    assert_eq!(t.stage, Stage::Done);
+    git(
+        &r.project.path,
+        &["merge-base", "--is-ancestor", &advanced, "HEAD"],
+    )
+    .unwrap();
+    assert!(r.project.path.join("feature.txt").exists());
+    assert!(r.project.path.join("target.txt").exists());
+}
+
+#[test]
+fn explicit_local_project_never_pushes() {
+    let mut r = Repo::new();
+    r.project.remote = String::new();
+    r.project.pull_requests = true;
+    let published = text(&r.remote, &["rev-parse", "main"]).unwrap();
+    let mut t = r.ticket();
+    assert!(!via_pull_request(&r.project, &t));
+    prepare(&r.project, &mut t).unwrap();
+    std::fs::write(t.worktree.join("feature.txt"), "done").unwrap();
+    t.stage = Stage::Merge;
+    merge(&r.project, &mut t).unwrap();
+    assert_eq!(t.stage, Stage::Done);
+    assert!(r.project.path.join("feature.txt").exists());
+    assert_eq!(text(&r.remote, &["rev-parse", "main"]).unwrap(), published);
+}
+
+#[test]
+fn local_target_defaults_to_orchestrator_branch() {
+    let mut r = local_repo();
+    assert_eq!(target(&r.project).unwrap(), "main");
+    git(&r.project.path, &["switch", "-c", "next"]).unwrap();
+    assert_eq!(target(&r.project).unwrap(), "next");
+    assert_eq!(
+        destination(&r.project),
+        Destination {
+            local: true,
+            branch: Some("next".into())
+        }
+    );
+    r.project.target_branch = Some("main".into());
+    assert_eq!(target(&r.project).unwrap(), "main");
+    // A remote added later switches to it.
+    let bare = r.project.path.parent().unwrap().join("remote.git");
+    git(
+        &r.project.path,
+        &["init", "--bare", "--quiet", bare.to_str().unwrap()],
+    )
+    .unwrap();
+    git(
+        &r.project.path,
+        &["remote", "add", "origin", bare.to_str().unwrap()],
+    )
+    .unwrap();
+    assert!(!local(&r.project));
+}
+
+#[test]
+fn local_merge_base_uses_local_branch() {
+    let r = local_repo();
+    let mut t = r.ticket();
+    prepare(&r.project, &mut t).unwrap();
+    std::fs::write(t.worktree.join("feature.txt"), "ticket").unwrap();
+    git(&t.worktree, &["add", "."]).unwrap();
+    git(&t.worktree, &["commit", "-m", "Ticket work"]).unwrap();
+    std::fs::write(r.project.path.join("target.txt"), "target").unwrap();
+    git(&r.project.path, &["add", "."]).unwrap();
+    git(&r.project.path, &["commit", "-m", "Target advances"]).unwrap();
+    assert_eq!(merge_base(&r.project, &t).unwrap(), t.base.clone().unwrap());
+    // The ticket takes the target in: the fork point moves with it.
+    git(&t.worktree, &["merge", "--no-edit", "main"]).unwrap();
+    assert_eq!(
+        merge_base(&r.project, &t).unwrap(),
+        head(&r.project.path).unwrap()
+    );
+}
+
+#[test]
+fn local_merge_prompt_mentions_no_remote() {
+    let r = local_repo();
+    let mut t = r.ticket();
+    prepare(&r.project, &mut t).unwrap();
+    let prompt = merge_prompt(&r.project, &t).unwrap();
+    assert!(prompt.contains("local branch \"main\""));
+    assert!(prompt.contains("no remote"));
+    assert!(!prompt.contains("on remote"));
+    assert!(prompt.contains("<girard_merge_ready/>"));
+    let idea = project_idea_message("An app", None);
+    assert!(idea.contains("without a remote"));
+    assert!(!idea.contains("can only start"));
+}
