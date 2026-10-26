@@ -9,6 +9,7 @@ use crate::{
     store::{self, AgentSetup, ChatItem, ProjectRecord, SessionRecord},
 };
 use anyhow::{Context, Result, bail, ensure};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -229,9 +230,19 @@ pub struct Ticket {
     /// Its worktree's setup, once one was due; `prepared` waits for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_setup: Option<SetupState>,
+    /// When it entered each stage, oldest first, for the time it spent in
+    /// them. Tickets from before Girard logged stages have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<StageEntry>,
     /// The user chose to remove the worktree without its teardown.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skip_teardown: bool,
+}
+/// The ticket entered `stage` at `at`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StageEntry {
+    pub stage: Stage,
+    pub at: DateTime<Utc>,
 }
 /// A ticket worktree's setup run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -392,6 +403,20 @@ impl Ticket {
             usage: BTreeMap::new(),
             worktree_setup: None,
             skip_teardown: false,
+            stages: vec![StageEntry {
+                stage: Stage::Todo,
+                at: Utc::now(),
+            }],
+        }
+    }
+    /// Moves the ticket to `stage`, logging when it entered it.
+    pub fn set_stage(&mut self, stage: Stage) {
+        self.stage = stage;
+        if self.stages.last().map(|e| e.stage) != Some(stage) {
+            self.stages.push(StageEntry {
+                stage,
+                at: Utc::now(),
+            });
         }
     }
     pub fn save(&self) -> Result<()> {

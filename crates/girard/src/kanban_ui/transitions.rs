@@ -96,7 +96,7 @@ impl Workspace {
                     );
                 }
                 let mut changed = ticket;
-                changed.stage = Stage::InProgress;
+                changed.set_stage(Stage::InProgress);
                 if let Err(error) = changed.save() {
                     window.push_notification(format!("Cannot save transition: {error:#}"), cx);
                     return;
@@ -114,7 +114,7 @@ impl Workspace {
             }
             Stage::CodeReview => {
                 let mut changed = ticket;
-                changed.stage = Stage::CodeReview;
+                changed.set_stage(Stage::CodeReview);
                 if let Err(error) = changed.save() {
                     window.push_notification(format!("Cannot save transition: {error:#}"), cx);
                     return;
@@ -149,7 +149,7 @@ impl Workspace {
                 else {
                     return;
                 };
-                changed.stage = Stage::Merge;
+                changed.set_stage(Stage::Merge);
                 if let Err(error) = changed.save() {
                     window.push_notification(format!("Cannot save transition: {error:#}"), cx);
                     return;

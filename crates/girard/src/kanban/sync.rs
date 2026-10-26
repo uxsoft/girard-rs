@@ -148,7 +148,7 @@ pub fn plan(
         ticket.issue = Some(issue.link());
         if issue.stage() != Stage::Todo {
             ticket.remote = true;
-            ticket.stage = issue.stage();
+            ticket.set_stage(issue.stage());
         }
         plan.imported.push(ticket);
     }
@@ -165,7 +165,7 @@ fn mirror(plan: &mut Plan, ticket: &Ticket, open: Option<&Issue>) {
     let mut changed = ticket.clone();
     changed.title = issue.title.clone();
     changed.prompt = issue.body.clone();
-    changed.stage = issue.stage();
+    changed.set_stage(issue.stage());
     changed.remote = changed.stage != Stage::Todo;
     changed.issue = Some(issue.link());
     if changed.title != ticket.title
@@ -246,7 +246,7 @@ fn own(plan: &mut Plan, ticket: &Ticket, link: &IssueLink, seen: Option<Option<&
         Stage::Todo if issue.stage() != Stage::Todo && issue.stage() != link.stage => {
             let mut changed = with_link(ticket, issue.link());
             changed.remote = true;
-            changed.stage = issue.stage();
+            changed.set_stage(issue.stage());
             changed.title = issue.title.clone();
             changed.prompt = issue.body.clone();
             plan.changed.push(changed);

@@ -498,7 +498,7 @@ mod tests {
         let mut tickets: Vec<Ticket> = (0..2)
             .map(|_| {
                 let mut t = Ticket::new(&project, "T".into(), "P".into(), Default::default());
-                t.stage = Stage::Planning;
+                t.set_stage(Stage::Planning);
                 t.worktree_setup = Some(running.clone());
                 t
             })

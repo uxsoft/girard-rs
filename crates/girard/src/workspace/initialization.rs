@@ -223,7 +223,7 @@ mod tests {
     fn finished_tickets_keep_their_reviewer() {
         let project = ProjectRecord::new("P".into(), "/tmp/p".into());
         let mut ticket = Ticket::new(&project, "T".into(), "".into(), AgentSetup::default());
-        ticket.stage = Stage::Done;
+        ticket.set_stage(Stage::Done);
         let mut reviewer = SessionRecord::new(&project, AgentSetup::default());
         reviewer.review_of = Some(ticket.id.clone());
         let mut replaced = reviewer.clone();
