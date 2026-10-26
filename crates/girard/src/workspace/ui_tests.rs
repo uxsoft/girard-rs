@@ -4214,3 +4214,156 @@ fn mcp_settings_ui_preview() {
         shoot(&mut cx, "add-server");
     }
 }
+
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/project-settings-ui-test"]
+fn project_settings_ui_preview() {
+    use crate::agents::{Icon, IconChange};
+    const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" rx="5" fill="#E8590C"/><circle cx="12" cy="12" r="6" fill="white"/></svg>"##;
+    let output =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/project-settings-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = crate::store::TestDataDir::new(temp.path().join("data"));
+        let (checkout, moved) = (temp.path().join("checkout"), temp.path().join("moved"));
+        std::fs::create_dir_all(checkout.join("src")).unwrap();
+        std::fs::create_dir_all(&moved).unwrap();
+        let mut project = crate::store::ProjectRecord::new("Girard".into(), checkout.clone());
+        project.id = "preview-project".into();
+        project.orchestrator_session_id = Some("in-folder".into());
+        let mut other = crate::store::ProjectRecord::new("Other".into(), temp.path().join("other"));
+        std::fs::create_dir_all(&other.path).unwrap();
+        let mut orchestrator =
+            crate::store::SessionRecord::new(&other, crate::store::AgentSetup::default());
+        orchestrator.project_orchestrator = true;
+        other.orchestrator_session_id = Some(orchestrator.id.clone());
+        crate::store::save_session(&orchestrator).unwrap();
+        crate::store::save_projects(&[project.clone(), other.clone()]).unwrap();
+        // A chat in the folder, one in a folder inside it, and one elsewhere,
+        // as a ticket's in its worktree.
+        let worktree = temp.path().join("data/worktrees/preview-project/t");
+        for (id, cwd) in [
+            ("in-folder", checkout.clone()),
+            ("in-src", checkout.join("src")),
+            ("in-worktree", worktree.clone()),
+        ] {
+            let mut session =
+                crate::store::SessionRecord::new(&project, crate::store::AgentSetup::default());
+            session.id = id.into();
+            session.title = id.into();
+            session.project_orchestrator = id == "in-folder";
+            session.cwd = cwd;
+            crate::store::save_session(&session).unwrap();
+        }
+
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(1100.), px(900.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        let handle: gpui_kit::AnyWindowHandle = handle.into();
+        let shoot = |cx: &mut HeadlessAppContext, name: &str| {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.advance_clock(Duration::from_millis(250));
+                cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+            cx.capture_screenshot(handle)
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        };
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, window, cx| {
+            workspace.update(cx, |w, cx| {
+                // An icon shows in the sidebar and survives a restart.
+                let icon = Icon::from_bytes(SVG.as_bytes().to_vec()).unwrap();
+                w.set_project_icon(&project.id, IconChange::Set(icon), window, cx);
+                assert!(w.project_icon(&project.id).is_some_and(|p| p.is_file()));
+                assert!(
+                    crate::store::project_dir(&project.id)
+                        .join("icon.svg")
+                        .is_file()
+                );
+
+                // Moving to a folder another project uses, or to no folder.
+                assert_eq!(
+                    w.relocate_refusal(&project.id, &other.path, cx),
+                    Some("Another project uses this folder.")
+                );
+                assert_eq!(
+                    w.relocate_refusal(&project.id, &temp.path().join("missing"), cx),
+                    Some("Choose a folder.")
+                );
+                assert_eq!(w.relocate_refusal(&project.id, &moved, cx), None);
+                let (old, _) = w.apply_relocation(&project.id, moved.clone(), cx).unwrap();
+                assert_eq!(old, checkout);
+                assert_eq!(w.project(&project.id).unwrap().path, moved);
+                let cwd = |id: &str| w.session_by_id(id, cx).unwrap().read(cx).record.cwd.clone();
+                assert_eq!(cwd("in-folder"), moved);
+                assert_eq!(cwd("in-src"), moved.join("src"));
+                assert_eq!(cwd("in-worktree"), worktree);
+                let saved = crate::store::load_projects();
+                assert_eq!(
+                    saved.iter().find(|p| p.id == project.id).unwrap().path,
+                    moved
+                );
+
+                w.open_project_settings(project.id.clone(), window, cx);
+            })
+        })
+        .unwrap();
+        shoot(&mut cx, "dialog");
+        cx.update_window(handle, |_, window, cx| {
+            assert!(window.find("project-icon-remove").bounds().size.width > px(0.));
+            assert!(window.find("project-folder-change").bounds().size.width > px(0.));
+            window.close_dialog(cx);
+            workspace.update(cx, |w, cx| {
+                w.set_project_icon(&project.id, IconChange::Remove, window, cx);
+                assert_eq!(w.project_icon(&project.id), None);
+                w.open_project_settings(project.id.clone(), window, cx);
+            })
+        })
+        .unwrap();
+        shoot(&mut cx, "dialog-no-icon");
+        cx.update_window(handle, |_, window, cx| {
+            window.close_dialog(cx);
+            workspace.update(cx, |w, cx| {
+                let icon = Icon::from_bytes(SVG.as_bytes().to_vec()).unwrap();
+                w.set_project_icon(&project.id, IconChange::Set(icon), window, cx);
+            })
+        })
+        .unwrap();
+        shoot(&mut cx, "sidebar");
+
+        // Removing the project removes its icon.
+        cx.update_window(handle, |_, window, cx| {
+            workspace.update(cx, |w, cx| {
+                // Removing stops each session, which reads its transcript.
+                for session in w.project_sessions(&project.id, cx) {
+                    session.update(cx, |s, cx| s.ensure_transcript(cx));
+                }
+                w.remove_project_now(&project.id, window, cx)
+            })
+        })
+        .unwrap();
+        assert!(!crate::store::project_dir(&project.id).exists());
+    }
+}

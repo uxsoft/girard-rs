@@ -295,6 +295,34 @@ impl Workspace {
         true
     }
 
+    /// What `project_id`'s settings dialog shows; `None` once it's removed.
+    pub(in crate::workspace) fn project_settings_model(
+        &mut self,
+        project_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<crate::workspace::project_settings::ProjectSettingsModel> {
+        let project = self.project(project_id)?.clone();
+        Some(crate::workspace::project_settings::ProjectSettingsModel {
+            repository: crate::workspace::project_settings::RepositoryRows {
+                workspace: cx.entity().downgrade(),
+                project: project.id.clone(),
+                remote: project.remote.clone(),
+                target: project.target_branch.clone(),
+                pull_requests: project.pull_requests,
+                branch: self.branch_label(&project, cx),
+                blocked: self
+                    .settings_blocked(project_id)
+                    .then(|| SETTINGS_BLOCKED.into()),
+                branches: None,
+            },
+            sync: self.workflow.issue_sync.status(&project),
+            icon: self.project_icon(project_id),
+            name: project.name,
+            path: project.path,
+            worktree: project.worktree,
+        })
+    }
+
     /// Opens the form for `project_id`'s worktree setup and teardown.
     pub(in crate::workspace) fn open_worktree_setup(
         &mut self,

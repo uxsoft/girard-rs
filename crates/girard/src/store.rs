@@ -1376,6 +1376,11 @@ pub fn save_projects(projects: &[ProjectRecord]) -> Result<()> {
     write_json(&data_dir().join("projects.json"), &projects)
 }
 
+/// The folder of project `id`'s own files: its icon.
+pub fn project_dir(id: &str) -> PathBuf {
+    data_dir().join("projects").join(id)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
