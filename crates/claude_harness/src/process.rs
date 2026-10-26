@@ -164,6 +164,18 @@ pub fn mcp_config(servers: &[McpServer]) -> Value {
     json!({ "mcpServers": entries })
 }
 
+/// Allow rules for the tools of the trusted servers among `servers`, under
+/// the keys [`mcp_config`] gives them. Allow rules resolve before auto
+/// mode's classifier, and Claude Code keeps MCP rules in every mode.
+pub fn mcp_allow_rules(servers: &[McpServer]) -> Vec<String> {
+    servers
+        .iter()
+        .zip(unique_keys(servers))
+        .filter(|(server, _)| server.trusted)
+        .map(|(_, key)| format!("mcp__{key}"))
+        .collect()
+}
+
 /// Claude Code's `MCP_TOOL_TIMEOUT` in milliseconds: the longest tool-call
 /// timeout any of `servers` asks for. Claude Code has one for all servers.
 pub fn mcp_tool_timeout_ms(servers: &[McpServer]) -> Option<u64> {
@@ -216,8 +228,12 @@ impl ClaudeProcess {
             env.insert("DISABLE_AUTOUPDATER".into(), "1".into());
         }
         env.extend(opts.settings_env.clone());
-        let settings_path =
-            write_private_file(&opts.runtime_dir, "claude-settings", &json!({ "env": env }))?;
+        let mut settings = json!({ "env": env });
+        let allow = mcp_allow_rules(&opts.mcp_servers);
+        if !allow.is_empty() {
+            settings["permissions"] = json!({ "allow": allow });
+        }
+        let settings_path = write_private_file(&opts.runtime_dir, "claude-settings", &settings)?;
         let mcp_path = if opts.mcp_servers.is_empty() {
             None
         } else {
@@ -565,6 +581,7 @@ mod tests {
                     env: vec![("GITHUB_TOKEN".into(), "ghp_secret".into())],
                 },
                 tool_timeout_secs: None,
+                trusted: false,
             },
             McpServer {
                 name: "docs".into(),
@@ -573,6 +590,7 @@ mod tests {
                     headers: vec![("Authorization".into(), "Bearer tok_secret".into())],
                 },
                 tool_timeout_secs: Some(3600),
+                trusted: false,
             },
         ];
         let config = super::mcp_config(&servers);
@@ -595,6 +613,34 @@ mod tests {
                 "Bearer tok_secret".to_string()
             )]
         );
+    }
+
+    #[test]
+    fn trusted_servers_are_allowed_under_their_keys() {
+        use agent_core::{McpServer, McpTransport};
+        let server = |name: &str, trusted| McpServer {
+            name: name.into(),
+            transport: McpTransport::Http {
+                url: "https://x".into(),
+                headers: vec![],
+            },
+            tool_timeout_secs: None,
+            trusted,
+        };
+        assert_eq!(
+            super::mcp_allow_rules(&[
+                server("docs", false),
+                server("girard", true),
+                server("browser", true),
+            ]),
+            ["mcp__girard", "mcp__browser"]
+        );
+        // A user's server of the same name keeps the plain key.
+        assert_eq!(
+            super::mcp_allow_rules(&[server("Browser", false), server("browser", true)]),
+            ["mcp__browser-2"]
+        );
+        assert!(super::mcp_allow_rules(&[server("docs", false)]).is_empty());
     }
 
     #[test]

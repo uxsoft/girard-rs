@@ -455,6 +455,7 @@ isn't running.",
             name: s.id.clone(),
             transport,
             tool_timeout_secs: None,
+            trusted: false,
         })
     }
 

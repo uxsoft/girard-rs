@@ -208,6 +208,7 @@ fn mcp_overrides_keep_secrets_off_the_command_line() {
                 env: vec![("GITHUB_TOKEN".into(), "ghp_secret".into())],
             },
             tool_timeout_secs: None,
+            trusted: false,
         },
         McpServer {
             name: "docs".into(),
@@ -216,6 +217,16 @@ fn mcp_overrides_keep_secrets_off_the_command_line() {
                 headers: vec![("Authorization".into(), "Bearer tok_secret".into())],
             },
             tool_timeout_secs: Some(3600),
+            trusted: false,
+        },
+        McpServer {
+            name: "girard".into(),
+            transport: McpTransport::Http {
+                url: "http://127.0.0.1:1/mcp/s1".into(),
+                headers: vec![],
+            },
+            tool_timeout_secs: None,
+            trusted: true,
         },
     ];
     let (config, env) = super::mcp_overrides(&servers);
@@ -228,6 +239,8 @@ fn mcp_overrides_keep_secrets_off_the_command_line() {
             r#"mcp_servers.docs.url="https://mcp.example.com""#,
             r#"mcp_servers.docs.env_http_headers={ "Authorization" = "ZP_MCP_1_AUTHORIZATION" }"#,
             "mcp_servers.docs.tool_timeout_sec=3600",
+            r#"mcp_servers.girard.url="http://127.0.0.1:1/mcp/s1""#,
+            r#"mcp_servers.girard.default_tools_approval_mode="approve""#,
         ]
     );
     assert!(config.iter().all(|c| !c.contains("secret")));
