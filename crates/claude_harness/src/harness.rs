@@ -9,7 +9,7 @@ use agent_core::{
 };
 use anyhow::{Result, bail};
 
-use crate::{ClaudeProcess, PermissionMode, ProxyEndpoint, SpawnOptions};
+use crate::{ClaudeProcess, ModelEndpoint, PermissionMode, SpawnOptions};
 
 #[derive(Default)]
 pub struct ClaudeHarness;
@@ -52,7 +52,7 @@ impl Harness for ClaudeHarness {
         // The small model, when it isn't the session's: Claude Code's
         // helper requests (WebFetch's summaries) go to it.
         let mut small = None;
-        let proxy = match &req.binding {
+        let endpoint = match &req.binding {
             Binding::Native => {
                 // A Claude subscription: don't let a global Bedrock/Vertex
                 // setup take over.
@@ -79,7 +79,7 @@ impl Harness for ClaudeHarness {
                 small = small_model
                     .clone()
                     .filter(|s| Some(s) != req.model.as_ref());
-                Some(ProxyEndpoint {
+                Some(ModelEndpoint {
                     base_url: base_url.clone(),
                     secret: api_key.clone(),
                 })
@@ -87,11 +87,11 @@ impl Harness for ClaudeHarness {
         };
         let mut extra_args = effort_settings(
             req.effort.as_deref(),
-            proxy.is_some(),
+            endpoint.is_some(),
             small.as_deref(),
             &mut settings_env,
         );
-        if proxy.is_some() {
+        if endpoint.is_some() {
             extra_args.extend(gateway_args());
         }
         let (process, events) = ClaudeProcess::spawn(SpawnOptions {
@@ -100,7 +100,7 @@ impl Harness for ClaudeHarness {
             model: req.model,
             mode: PermissionMode::parse(&req.mode).unwrap_or_default(),
             resume: req.resume,
-            proxy,
+            endpoint,
             settings_env,
             runtime_dir: req.runtime_dir,
             mcp_servers: req.mcp_servers,

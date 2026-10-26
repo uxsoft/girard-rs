@@ -945,7 +945,7 @@ fn browser_tools_reach_their_sessions_endpoint_with_its_own_token() {
         token["Authorization"]
             .as_str()
             .unwrap()
-            .starts_with("Bearer zp-cdp-")
+            .starts_with("Bearer girard-cdp-")
     );
 }
 

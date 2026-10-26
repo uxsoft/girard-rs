@@ -922,7 +922,7 @@ impl Workspace {
                                 .child(Icon::new(Lucide::Container).xsmall())
                                 .tooltip(|window, cx| {
                                     gpui_kit::component::tooltip::Tooltip::new(
-                                        "Runs in the agent's container",
+                                        "Runs in the session's container",
                                     )
                                     .build(window, cx)
                                 }),

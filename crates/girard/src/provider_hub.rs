@@ -12,7 +12,7 @@ use std::{
 use agent_core::{HarnessKind, ModelInfo, ProviderKind};
 use anyhow::Result;
 use futures::{FutureExt as _, StreamExt as _, channel::mpsc};
-use gateway::ProxyHandle;
+use gateway::GatewayHandle;
 use gpui_kit::*;
 use providers::{
     BedrockConfig, Connection, EndpointConfig, LoginPrompt, PromptFn, Provider, Registry, Usage,
@@ -67,7 +67,7 @@ pub enum HubEvent {
 
 pub struct ProviderHub {
     registry: Registry,
-    gateway: Option<ProxyHandle>,
+    gateway: Option<GatewayHandle>,
     gateway_error: Option<String>,
     status: HashMap<String, ProviderStatus>,
     tasks: HashMap<String, Task<()>>,
@@ -687,9 +687,9 @@ impl ProviderHub {
         self.connection(provider).is_some()
     }
 
-    /// How to launch `harness` with `provider`'s `model`, or why it can't be.
-    /// How to launch `harness` against `provider`; `containerized` when it
-    /// runs in an agent's container rather than on the host.
+    /// How to launch `harness` against `provider`'s `model`, or why it can't
+    /// be; `containerized` when it runs in its session's container rather than
+    /// on the host.
     pub fn spawn_context(
         &self,
         harness: HarnessKind,

@@ -237,7 +237,7 @@ fn mcp_overrides_keep_secrets_off_the_command_line() {
             r#"mcp_servers.github.args=["-y","@x/github"]"#,
             r#"mcp_servers.github.env_vars=["GITHUB_TOKEN"]"#,
             r#"mcp_servers.docs.url="https://mcp.example.com""#,
-            r#"mcp_servers.docs.env_http_headers={ "Authorization" = "ZP_MCP_1_AUTHORIZATION" }"#,
+            r#"mcp_servers.docs.env_http_headers={ "Authorization" = "GIRARD_MCP_1_AUTHORIZATION" }"#,
             "mcp_servers.docs.tool_timeout_sec=3600",
             r#"mcp_servers.girard.url="http://127.0.0.1:1/mcp/s1""#,
             r#"mcp_servers.girard.default_tools_approval_mode="approve""#,
@@ -249,7 +249,7 @@ fn mcp_overrides_keep_secrets_off_the_command_line() {
         [
             ("GITHUB_TOKEN".to_string(), "ghp_secret".to_string()),
             (
-                "ZP_MCP_1_AUTHORIZATION".to_string(),
+                "GIRARD_MCP_1_AUTHORIZATION".to_string(),
                 "Bearer tok_secret".to_string()
             ),
         ]

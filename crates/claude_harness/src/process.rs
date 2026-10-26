@@ -91,7 +91,7 @@ impl PermissionMode {
 }
 
 #[derive(Clone, Debug)]
-pub struct ProxyEndpoint {
+pub struct ModelEndpoint {
     pub base_url: String,
     pub secret: String,
 }
@@ -104,8 +104,9 @@ pub struct SpawnOptions {
     pub mode: PermissionMode,
     /// Claude Code session id to resume.
     pub resume: Option<String>,
-    /// Routes all model traffic through the Copilot proxy.
-    pub proxy: Option<ProxyEndpoint>,
+    /// Sends all model traffic to this Anthropic-compatible endpoint (the
+    /// gateway, or a provider's own) instead of Anthropic's.
+    pub endpoint: Option<ModelEndpoint>,
     /// Extra environment injected through `--settings` (highest precedence
     /// after managed policy, so it beats `env` in the user's settings.json).
     pub settings_env: BTreeMap<String, String>,
@@ -211,9 +212,9 @@ impl ClaudeProcess {
     /// Spawns Claude Code. Must be called from within a tokio runtime context.
     pub fn spawn(opts: SpawnOptions) -> Result<(Self, fmpsc::UnboundedReceiver<Event>)> {
         let mut env = BTreeMap::new();
-        if let Some(proxy) = &opts.proxy {
-            env.insert("ANTHROPIC_BASE_URL".into(), proxy.base_url.clone());
-            env.insert("ANTHROPIC_AUTH_TOKEN".into(), proxy.secret.clone());
+        if let Some(endpoint) = &opts.endpoint {
+            env.insert("ANTHROPIC_BASE_URL".into(), endpoint.base_url.clone());
+            env.insert("ANTHROPIC_AUTH_TOKEN".into(), endpoint.secret.clone());
             for flag in [
                 "CLAUDE_CODE_USE_BEDROCK",
                 "CLAUDE_CODE_USE_VERTEX",
@@ -274,7 +275,7 @@ impl ClaudeProcess {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        if opts.proxy.is_some() {
+        if opts.endpoint.is_some() {
             cmd.env_remove("ANTHROPIC_API_KEY");
             for (k, v) in &env {
                 cmd.env(k, v);
@@ -411,7 +412,7 @@ impl ClaudeProcess {
     }
 
     fn control(&self, request: Value) -> String {
-        let id = format!("zp_{}", self.next_id.fetch_add(1, Ordering::Relaxed));
+        let id = format!("girard_{}", self.next_id.fetch_add(1, Ordering::Relaxed));
         self.send(json!({ "type": "control_request", "request_id": id, "request": request }));
         id
     }
@@ -598,9 +599,9 @@ mod tests {
             config,
             json!({"mcpServers": {
                 "github": {"type": "stdio", "command": "npx", "args": ["-y", "@x/github"],
-                           "env": {"GITHUB_TOKEN": "${ZP_MCP_0_GITHUB_TOKEN}"}},
+                           "env": {"GITHUB_TOKEN": "${GIRARD_MCP_0_GITHUB_TOKEN}"}},
                 "docs": {"type": "http", "url": "https://mcp.example.com",
-                         "headers": {"Authorization": "${ZP_MCP_1_AUTHORIZATION}"}},
+                         "headers": {"Authorization": "${GIRARD_MCP_1_AUTHORIZATION}"}},
             }})
         );
         assert!(!config.to_string().contains("secret"));
@@ -609,7 +610,7 @@ mod tests {
         assert_eq!(
             servers[1].secret_env(1),
             [(
-                "ZP_MCP_1_AUTHORIZATION".to_string(),
+                "GIRARD_MCP_1_AUTHORIZATION".to_string(),
                 "Bearer tok_secret".to_string()
             )]
         );
