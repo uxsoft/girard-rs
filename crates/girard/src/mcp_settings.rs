@@ -11,7 +11,7 @@ use gpui_kit::component::{
     spinner::Spinner,
     v_flex,
 };
-use gpui_kit::component::{Disableable as _, StyledExt as _};
+use gpui_kit::component::{Disableable as _, StyledExt as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -50,6 +50,22 @@ pub fn keychain_warning(theme: &Theme) -> Option<AnyElement> {
             ))
             .into_any_element(),
     )
+}
+
+/// Why a settings file couldn't be read, so changes aren't saved.
+pub fn file_warning(error: &str, theme: &Theme) -> AnyElement {
+    h_flex()
+        .gap_2()
+        .items_start()
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .child(
+            Icon::new(IconName::TriangleAlert)
+                .size(px(14.))
+                .text_color(theme.warning),
+        )
+        .child(div().flex_1().min_w_0().child(error.to_string()))
+        .into_any_element()
 }
 
 /// One env var (stdio) or header (HTTP) in the form.
@@ -380,8 +396,10 @@ impl McpSettings {
             alert = alert.item(Lucide::Lock, "Its sign-in");
         }
         let hub = self.hub.downgrade();
-        alert.open(window, cx, move |_, cx| {
-            hub.update(cx, |hub, cx| hub.remove(&id, cx)).ok();
+        alert.open(window, cx, move |window, cx| {
+            if let Ok(Err(err)) = hub.update(cx, |hub, cx| hub.remove(&id, cx)) {
+                window.push_notification(format!("Couldn't remove the server: {err:#}"), cx);
+            }
             true
         });
     }
@@ -628,9 +646,13 @@ impl McpSettings {
                     .small()
                     .disabled(busy)
                     .tooltip(if s.enabled { "On" } else { "Off" })
-                    .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                        this.hub
+                    .on_click(cx.listener(move |this, checked: &bool, window, cx| {
+                        if let Err(err) = this
+                            .hub
                             .update(cx, |h, cx| h.set_enabled(&toggle_id, *checked, cx))
+                        {
+                            window.push_notification(format!("Couldn't save: {err:#}"), cx);
+                        }
                     })),
             )
             .child(menu);
@@ -1056,6 +1078,12 @@ impl Render for McpSettings {
                         .child("No servers yet. Add one, or find one in the Marketplace."),
                 )
             })
+            .children(
+                self.hub
+                    .read(cx)
+                    .load_error()
+                    .map(|error| file_warning(error, &theme)),
+            )
             .children((!secrets::is_persistent()).then(|| {
                 h_flex()
                     .gap_2()

@@ -444,6 +444,71 @@ impl Ticket {
             .any(|prefix| self.branch.strip_prefix(prefix) == Some(self.id.as_str()))
     }
 }
+/// What a ticket operation (preparing, merging, claiming its issue) may
+/// change, carried back to the board's ticket so the rest of it, changed
+/// meanwhile (flag, usage, review), stays.
+#[derive(Clone, Debug)]
+pub struct WorkflowFields {
+    title: String,
+    prompt: String,
+    remote: bool,
+    stage: Stage,
+    stages: Vec<StageEntry>,
+    base: Option<String>,
+    prepared: bool,
+    worktree_setup: Option<SetupState>,
+    step: MergeStep,
+    target: Option<String>,
+    integration: Option<String>,
+    error: Option<String>,
+    issue: Option<IssueLink>,
+    pull_request: Option<PullRequest>,
+}
+impl WorkflowFields {
+    pub fn of(ticket: &Ticket) -> Self {
+        Self {
+            title: ticket.title.clone(),
+            prompt: ticket.prompt.clone(),
+            remote: ticket.remote,
+            stage: ticket.stage,
+            stages: ticket.stages.clone(),
+            base: ticket.base.clone(),
+            prepared: ticket.prepared,
+            worktree_setup: ticket.worktree_setup.clone(),
+            step: ticket.step,
+            target: ticket.target.clone(),
+            integration: ticket.integration.clone(),
+            error: ticket.error.clone(),
+            issue: ticket.issue.clone(),
+            pull_request: ticket.pull_request.clone(),
+        }
+    }
+    /// Sets them on `ticket`. Links the operation didn't find stay, as an
+    /// issue sync or pull request check may have made them meanwhile; the
+    /// title and prompt change only for an issue started elsewhere.
+    pub fn apply(self, ticket: &mut Ticket) {
+        if self.remote {
+            ticket.remote = true;
+            ticket.title = self.title;
+            ticket.prompt = self.prompt;
+        }
+        ticket.stage = self.stage;
+        ticket.stages = self.stages;
+        ticket.base = self.base;
+        ticket.prepared = self.prepared;
+        ticket.worktree_setup = self.worktree_setup;
+        ticket.step = self.step;
+        ticket.target = self.target;
+        ticket.integration = self.integration;
+        ticket.error = self.error;
+        if self.issue.is_some() {
+            ticket.issue = self.issue;
+        }
+        if self.pull_request.is_some() {
+            ticket.pull_request = self.pull_request;
+        }
+    }
+}
 /// What ticket branches are named with, before the ticket's ID: the first
 /// for new tickets, then as Wisp named them.
 // 2026-10-27: kept; tickets on wisp/<id> branches may remain (T5).
@@ -451,22 +516,38 @@ const BRANCH_PREFIXES: [&str; 2] = ["girard/", "wisp/"];
 fn ticket_path(id: &str) -> PathBuf {
     store::data_dir().join("tickets").join(format!("{id}.json"))
 }
-pub fn load() -> Result<Vec<Ticket>> {
+/// The tickets on disk, and the IDs of those that couldn't be read.
+#[derive(Default)]
+pub struct Loaded {
+    pub tickets: Vec<Ticket>,
+    /// Left out and logged, as unreadable sessions are; their files stay.
+    pub skipped: Vec<String>,
+}
+pub fn load() -> Result<Loaded> {
     let dir = store::data_dir().join("tickets");
     if !dir.exists() {
-        return Ok(vec![]);
+        return Ok(Loaded::default());
     }
-    let mut out = vec![];
+    let mut out = Loaded::default();
     for entry in std::fs::read_dir(dir)? {
         let p = entry?.path();
-        if p.extension().is_some_and(|e| e == "json") {
-            out.push(
-                serde_json::from_slice(&std::fs::read(&p)?)
-                    .with_context(|| format!("Reading {}", p.display()))?,
-            );
+        if p.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        let read = std::fs::read(&p)
+            .map_err(anyhow::Error::from)
+            .and_then(|bytes| Ok(serde_json::from_slice::<Ticket>(&bytes)?));
+        match read {
+            Ok(ticket) => out.tickets.push(ticket),
+            Err(error) => {
+                tracing::warn!("Skipping ticket {}: {error:#}", p.display());
+                let id = p.file_stem().unwrap_or_default().to_string_lossy();
+                out.skipped.push(id.into_owned());
+            }
         }
     }
-    out.sort_by(|a: &Ticket, b| a.id.cmp(&b.id));
+    out.tickets.sort_by(|a, b| a.id.cmp(&b.id));
+    out.skipped.sort();
     Ok(out)
 }
 pub fn remove(id: &str) -> Result<()> {

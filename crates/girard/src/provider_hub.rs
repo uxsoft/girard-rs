@@ -316,6 +316,11 @@ impl ProviderHub {
         self.gateway_error.as_deref()
     }
 
+    /// Why `providers.json` couldn't be read, if it couldn't.
+    pub fn config_error(&self) -> Option<&str> {
+        self.registry.load_error()
+    }
+
     fn set_status(&mut self, id: &str, status: ProviderStatus, cx: &mut Context<Self>) {
         if let Some(gateway) = &self.gateway {
             match &status {

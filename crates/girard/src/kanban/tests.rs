@@ -111,6 +111,66 @@ fn tickets_from_before_issue_sync_load_unlinked() {
 }
 
 #[test]
+fn unreadable_ticket_files_are_skipped_and_kept() {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().to_path_buf());
+    let project = ProjectRecord::new("Project".into(), "/project".into());
+    let ticket = Ticket::new(&project, "T".into(), "P".into(), AgentSetup::default());
+    ticket.save().unwrap();
+    let bad = temp.path().join("tickets").join("x.json");
+    std::fs::write(&bad, b"{ not a ticket").unwrap();
+    let loaded = load().unwrap();
+    assert_eq!(loaded.tickets.len(), 1);
+    assert_eq!(loaded.tickets[0].id, ticket.id);
+    assert_eq!(loaded.skipped, ["x"]);
+    assert_eq!(std::fs::read(&bad).unwrap(), b"{ not a ticket");
+}
+
+#[test]
+fn an_operation_keeps_what_changed_meanwhile() {
+    use crate::token_usage::{TicketSessionUsage, UsageRole, UsageTotal};
+    let project = ProjectRecord::new("Project".into(), "/project".into());
+    let mut live = Ticket::new(&project, "T".into(), "P".into(), AgentSetup::default());
+    live.pull_request = Some(PullRequest {
+        number: 4,
+        url: "https://example.invalid/4".into(),
+        node_id: String::new(),
+    });
+    // The operation works on a copy and prepares the ticket.
+    let mut copy = live.clone();
+    copy.base = Some("abc".into());
+    copy.prepared = true;
+    copy.set_stage(Stage::Planning);
+    copy.pull_request = None;
+    copy.title = "Not this".into();
+    // Meanwhile the board's ticket is flagged, reviewed and used.
+    live.flagged = true;
+    live.review = Some(Review::running("reviewer".into()));
+    let usage = TicketSessionUsage {
+        role: UsageRole::Implementation,
+        usage: UsageTotal::default(),
+    };
+    live.usage.insert("s".into(), usage.clone());
+
+    WorkflowFields::of(&copy).apply(&mut live);
+    assert!(live.flagged);
+    assert_eq!(live.review, Some(Review::running("reviewer".into())));
+    assert_eq!(live.usage.get("s"), Some(&usage));
+    assert_eq!(live.base.as_deref(), Some("abc"));
+    assert!(live.prepared);
+    assert_eq!(live.stage, Stage::Planning);
+    assert_eq!(live.stages.len(), 2);
+    // A link the operation didn't see stays; the title changes only for an
+    // issue started elsewhere.
+    assert_eq!(live.pull_request.as_ref().map(|p| p.number), Some(4));
+    assert_eq!(live.title, "T");
+    copy.remote = true;
+    WorkflowFields::of(&copy).apply(&mut live);
+    assert!(live.remote);
+    assert_eq!(live.title, "Not this");
+}
+
+#[test]
 fn stage_ids_round_trip() {
     for stage in Stage::ALL {
         assert_eq!(Stage::from_id(stage.id()), Some(stage));
@@ -262,7 +322,7 @@ fn deletion_discards_dirty_worktree_and_branch_but_preserves_orchestrator() {
         .is_empty()
     );
     assert!(store::load_sessions().is_empty());
-    assert!(load().unwrap().is_empty());
+    assert!(load().unwrap().tickets.is_empty());
     assert_eq!(head(&r.project.path).unwrap(), orchestrator_head);
     assert_eq!(head(&r.remote).unwrap(), orchestrator_head);
     delete_ticket(&r.project, &t).unwrap();
@@ -284,7 +344,7 @@ fn deletion_handles_unprepared_and_completed_tickets() {
     t.stage = Stage::Done;
     mark_for_deletion(&mut t);
     delete_ticket(&r.project, &t).unwrap();
-    assert!(load().unwrap().is_empty());
+    assert!(load().unwrap().tickets.is_empty());
 }
 
 #[test]
@@ -323,7 +383,7 @@ fn deletion_failure_remains_pending_and_can_retry_after_restart() {
     .unwrap();
     assert!(delete_ticket(&r.project, &t).is_err());
     assert!(t.worktree.exists());
-    let mut restored = load().unwrap().pop().unwrap();
+    let mut restored = load().unwrap().tickets.pop().unwrap();
     assert!(restored.deletion_pending);
     assert!(prepare(&r.project, &mut restored).is_err());
     assert!(merge(&r.project, &mut restored).is_err());
@@ -339,10 +399,10 @@ fn deletion_failure_remains_pending_and_can_retry_after_restart() {
     std::fs::create_dir_all(&session_path).unwrap();
     assert!(delete_ticket(&r.project, &restored).is_err());
     assert!(!t.worktree.exists());
-    assert!(load().unwrap()[0].deletion_pending);
+    assert!(load().unwrap().tickets[0].deletion_pending);
     std::fs::remove_dir(session_path).unwrap();
     delete_ticket(&r.project, &restored).unwrap();
-    assert!(load().unwrap().is_empty());
+    assert!(load().unwrap().tickets.is_empty());
 }
 
 #[test]
@@ -436,7 +496,7 @@ fn full_workflow_is_isolated_and_retryable() {
     );
     merge(&r.project, &mut t).unwrap();
     assert_eq!(head(&r.project.path).unwrap(), merged);
-    assert_eq!(load().unwrap()[0].stage, Stage::Done);
+    assert_eq!(load().unwrap().tickets[0].stage, Stage::Done);
 }
 #[test]
 fn dirty_orchestrator_blocks_without_touching_work() {

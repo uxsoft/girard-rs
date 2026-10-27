@@ -276,6 +276,7 @@ impl Workspace {
             records,
             tickets,
             workflow_error,
+            skipped_tickets,
         } = initialization::restore();
         let sessions_new = crate::perf::span("sessions_new");
         let sessions: Vec<Entity<Session>> = records
@@ -313,6 +314,30 @@ impl Workspace {
             .ok();
         })
         .detach();
+
+        // Files that couldn't be read are kept as they are, not saved over.
+        let mut unreadable: Vec<String> = [
+            hub.read(cx).config_error(),
+            mcp.read(cx).load_error(),
+            wakeup_store.read(cx).load_error(),
+            automation_store.read(cx).load_error(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::to_string)
+        .collect();
+        if skipped_tickets > 0 {
+            unreadable.push(format!(
+                "Couldn't read {skipped_tickets} ticket file(s); they are left out of the \
+                 board. See the log."
+            ));
+        }
+        for message in unreadable {
+            // Workspace is constructed before the window's Root exists.
+            cx.defer_in(window, move |_, window, cx| {
+                window.push_notification(message, cx)
+            });
+        }
 
         if crate::crash::take_pending() {
             let message = format!(

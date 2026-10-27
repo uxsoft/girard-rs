@@ -196,7 +196,12 @@ impl Workspace {
                 return;
             }
             PlannedChange::Delete { id } => {
-                hub.update(cx, |h, cx| h.remove(&id, cx));
+                if let Err(err) = hub.update(cx, |h, cx| h.remove(&id, cx)) {
+                    reply
+                        .send(Err(format!("Girard couldn't save the change: {err:#}")))
+                        .ok();
+                    return;
+                }
                 mcp_changed(&session, cx);
                 reply
                     .send(Ok(json!({
@@ -263,8 +268,13 @@ impl Workspace {
                         .ok();
                     return;
                 }
-                if let Some(enabled) = enable {
-                    hub.update(cx, |h, cx| h.set_enabled(&id, enabled, cx));
+                if let Some(enabled) = enable
+                    && let Err(err) = hub.update(cx, |h, cx| h.set_enabled(&id, enabled, cx))
+                {
+                    reply
+                        .send(Err(format!("Girard couldn't save the change: {err:#}")))
+                        .ok();
+                    return;
                 }
                 mcp_changed(&session, cx);
                 let (set, missing) = secret_names(hub.read(cx), &id);

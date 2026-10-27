@@ -531,13 +531,14 @@ fn kanban_ui_preview() {
                             .unwrap()
                             .id
                             .clone();
-                        let mut prepared = w
+                        let live = w
                             .workflow
                             .tickets
-                            .iter()
+                            .iter_mut()
                             .find(|t| t.stage == Stage::Todo)
-                            .unwrap()
-                            .clone();
+                            .unwrap();
+                        live.initial_sent = true;
+                        let mut prepared = live.clone();
                         let id = prepared.id.clone();
                         w.workflow.pending_board_moves.insert(
                             id.clone(),
@@ -549,10 +550,15 @@ fn kanban_ui_preview() {
                         w.workflow.background_tickets.insert(id.clone());
                         w.workflow.ticket_operations.insert(id.clone());
                         prepared.prepared = true;
-                        prepared.initial_sent = true;
                         prepared.stage = Stage::Planning;
-                        prepared.save().unwrap();
-                        w.ticket_operation_finished(prepared, false, false, window, cx);
+                        w.ticket_operation_finished(
+                            &id,
+                            WorkflowFields::of(&prepared),
+                            false,
+                            false,
+                            window,
+                            cx,
+                        );
                         assert_eq!(
                             w.workflow.board_orders[&project.id].column(Stage::Planning)[0],
                             id
@@ -1289,6 +1295,7 @@ fn card_picker_sets_the_ticket_agent() {
     let saved = |id: &str| {
         kanban::load()
             .unwrap()
+            .tickets
             .into_iter()
             .find(|t| t.id == id)
             .unwrap()
@@ -1341,6 +1348,80 @@ fn card_picker_sets_the_ticket_agent() {
 }
 
 #[::core::prelude::v1::test]
+#[ignore = "requires Vulkan"]
+fn a_finished_operation_keeps_changes_made_while_it_ran() {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Girard".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let ticket = Ticket::new(&project, "T".into(), "P".into(), AgentSetup::default());
+    ticket.save().unwrap();
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(crate::assets::Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::design::init(cx);
+    });
+    let mut workspace = None;
+    let handle = cx
+        .open_window(size(px(1100.), px(700.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let workspace = workspace.unwrap();
+    let id = ticket.id.clone();
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            // The operation's copy, taken when it started.
+            let mut copy = w
+                .workflow
+                .tickets
+                .iter()
+                .find(|t| t.id == id)
+                .unwrap()
+                .clone();
+            w.workflow.ticket_operations.insert(id.clone());
+            // While it runs, the ticket is flagged and reviewed.
+            w.set_ticket_flagged(&id, true, window, cx);
+            let live = w.ticket_mut(&id).unwrap();
+            live.review = Some(kanban::Review::running("reviewer".into()));
+            live.save().unwrap();
+            copy.base = Some("abc".into());
+            copy.error = Some("boom".into());
+            w.ticket_operation_finished(&id, WorkflowFields::of(&copy), false, false, window, cx);
+            assert!(!w.workflow.ticket_operations.contains(&id));
+        });
+    })
+    .unwrap();
+    let live = workspace.read_with(&cx, |w, _| {
+        w.workflow
+            .tickets
+            .iter()
+            .find(|t| t.id == id)
+            .unwrap()
+            .clone()
+    });
+    let saved = kanban::load()
+        .unwrap()
+        .tickets
+        .into_iter()
+        .find(|t| t.id == id)
+        .unwrap();
+    for ticket in [live, saved] {
+        assert!(ticket.flagged);
+        assert!(ticket.review.is_some());
+        assert_eq!(ticket.base.as_deref(), Some("abc"));
+        assert_eq!(ticket.error.as_deref(), Some("boom"));
+    }
+}
+
+#[::core::prelude::v1::test]
 fn a_refused_retry_keeps_the_error() {
     let temp = tempfile::tempdir().unwrap();
     let _data = store::TestDataDir::new(temp.path().join("data"));
@@ -1351,6 +1432,7 @@ fn a_refused_retry_keeps_the_error() {
     let saved_error = |id: &str| {
         crate::kanban::load()
             .unwrap()
+            .tickets
             .into_iter()
             .find(|t| t.id == id)
             .unwrap()
