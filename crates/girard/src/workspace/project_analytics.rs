@@ -10,10 +10,10 @@ use gpui_kit::component::chart::{BarChart, PieChart};
 use providers::api_cost::Prices;
 
 use super::*;
-use crate::chat::{format_elapsed, human_tokens};
 use crate::project_analytics::{
     self as analytics, AnalyticsInput, DAYS, ProjectAnalytics, SessionInput, Source, TicketInput,
 };
+use crate::text::{duration_ms, human_tokens};
 use crate::token_usage::{self, UsageTotal};
 
 /// The dialog's width; a smaller window narrows it.
@@ -293,7 +293,7 @@ fn tiles(a: &ProjectAnalytics, prices: Option<&Prices>, theme: &Theme) -> AnyEle
     let time = &a.total.time;
     let waiting = match time.waiting_ms {
         0 => format!("{} turns", a.total.turns),
-        ms => format!("+ {} waiting on you", duration(ms)),
+        ms => format!("+ {} waiting on you", duration_ms(ms)),
     };
     let ticket_usd: Option<f64> = a
         .tickets
@@ -306,7 +306,7 @@ fn tiles(a: &ProjectAnalytics, prices: Option<&Prices>, theme: &Theme) -> AnyEle
     };
     let lead = a
         .lead_time_ms
-        .map_or_else(String::new, |ms| format!("avg {} to Done", duration(ms)));
+        .map_or_else(String::new, |ms| format!("avg {} to Done", duration_ms(ms)));
     h_flex()
         .flex_wrap()
         .gap_3()
@@ -321,7 +321,7 @@ fn tiles(a: &ProjectAnalytics, prices: Option<&Prices>, theme: &Theme) -> AnyEle
         .child(tile(
             "analytics-tile-time",
             "Agent time",
-            duration(time.agent_ms()),
+            duration_ms(time.agent_ms()),
             waiting,
             None,
             theme,
@@ -339,9 +339,8 @@ fn tiles(a: &ProjectAnalytics, prices: Option<&Prices>, theme: &Theme) -> AnyEle
             "Per ticket",
             per_ticket,
             format!(
-                "over {} ticket{}",
-                a.tickets.len(),
-                if a.tickets.len() == 1 { "" } else { "s" }
+                "over {}",
+                crate::text::count(a.tickets.len(), "ticket", "tickets")
             ),
             None,
             theme,
@@ -447,7 +446,7 @@ fn agent_time(total: &UsageTotal, theme: &Theme, cx: &App) -> AnyElement {
         .inner_radius(40.)
         .pad_angle(0.02)
         .tooltip_name(|p| p.0.into())
-        .tooltip_value(|p, _, share| format!("{} ({share:.0}%)", duration(p.1)).into());
+        .tooltip_value(|p, _, share| format!("{} ({share:.0}%)", duration_ms(p.1)).into());
     let mut legend = v_flex().flex_1().min_w_0().gap_1p5();
     for (label, ms, color) in &parts {
         legend = legend.child(
@@ -464,7 +463,7 @@ fn agent_time(total: &UsageTotal, theme: &Theme, cx: &App) -> AnyElement {
                         .border_color(surface),
                 )
                 .child(div().flex_1().min_w_0().truncate().child(*label))
-                .child(div().child(duration(*ms)))
+                .child(div().child(duration_ms(*ms)))
                 .child(
                     div()
                         .w(px(44.))
@@ -484,7 +483,7 @@ fn agent_time(total: &UsageTotal, theme: &Theme, cx: &App) -> AnyElement {
             .font_medium()
             .child(div().w(px(10.)))
             .child(div().flex_1().child("Total"))
-            .child(div().child(duration(all)))
+            .child(div().child(duration_ms(all)))
             .child(div().w(px(44.))),
     );
     h_flex()
@@ -513,7 +512,7 @@ fn sources(a: &ProjectAnalytics, prices: Option<&Prices>, theme: &Theme, cx: &Ap
             source.label().to_string(),
             share,
             accent,
-            duration(usage.time.agent_ms()),
+            duration_ms(usage.time.agent_ms()),
             usd.map_or("—".into(), money),
             theme,
         ));
@@ -536,7 +535,7 @@ fn stages(a: &ProjectAnalytics, theme: &Theme, cx: &App) -> AnyElement {
     for s in &a.stages {
         let average = match s.tickets {
             0 => "—".to_string(),
-            n => format!("avg {}", duration(s.total_ms / n as u64)),
+            n => format!("avg {}", duration_ms(s.total_ms / n as u64)),
         };
         list = list.child(bar_row(
             SharedString::from(format!("analytics-stage-{:?}", s.stage)),
@@ -544,7 +543,7 @@ fn stages(a: &ProjectAnalytics, theme: &Theme, cx: &App) -> AnyElement {
             s.total_ms as f32 / all as f32,
             color,
             average,
-            duration(s.total_ms),
+            duration_ms(s.total_ms),
             theme,
         ));
     }
@@ -552,7 +551,7 @@ fn stages(a: &ProjectAnalytics, theme: &Theme, cx: &App) -> AnyElement {
         d.child(caption(
             &format!(
                 "Tickets take {} on average from To Do to Done.",
-                duration(ms)
+                duration_ms(ms)
             ),
             theme,
         ))
@@ -599,7 +598,7 @@ fn top_tickets(
             title.to_string(),
             share,
             accent,
-            duration(usage.time.agent_ms()),
+            duration_ms(usage.time.agent_ms()),
             usd.map_or_else(|| token_usage::tokens_text(usage), money),
             theme,
         ));
@@ -683,10 +682,6 @@ fn caption(text: &str, theme: &Theme) -> Div {
         .child(text.to_string())
 }
 
-fn duration(ms: u64) -> String {
-    format_elapsed(Duration::from_millis(ms))
-}
-
 /// `$3.18`, or `<$0.01` for a cost that rounds to nothing.
 fn money(usd: f64) -> String {
     if usd > 0. && usd < 0.01 {
@@ -715,7 +710,7 @@ fn tick(metric: Metric, v: f64) -> String {
 fn value_text(metric: Metric, v: f64) -> String {
     match metric {
         Metric::Cost => money(v),
-        Metric::Time => duration((v * 60_000.) as u64),
+        Metric::Time => duration_ms((v * 60_000.) as u64),
         Metric::Tokens => format!("{} tokens", human_tokens(v as u64)),
     }
 }

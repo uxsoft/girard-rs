@@ -249,7 +249,7 @@ impl Render for McpCard {
         if view.changes.is_empty() || view.action != McpAction::Update {
             body = body.child(muted(kind.into())).child(mono_block(
                 SharedString::from(format!("mcp-target-{key}")),
-                crate::local_server::excerpt(&view.target, 2000),
+                crate::text::excerpt(&view.target, 2000),
                 cx,
             ));
         }

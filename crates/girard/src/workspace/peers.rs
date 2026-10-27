@@ -303,10 +303,10 @@ impl Workspace {
         if let Some(ticket) = ticket {
             entry["stage"] = ticket.stage.id().into();
             entry["branch"] = ticket.branch.clone().into();
-            entry["description"] = local_server::excerpt(&ticket.prompt, 1000).into();
+            entry["description"] = crate::text::excerpt(&ticket.prompt, 1000).into();
         }
         if let Some(plan) = session_plan(r) {
-            entry["plan"] = local_server::excerpt(&plan, 1500).into();
+            entry["plan"] = crate::text::excerpt(&plan, 1500).into();
         }
         if let Some(request) = last_request(r) {
             entry["last_request"] = request.into();
@@ -421,7 +421,7 @@ pub(super) fn status_name(status: Status) -> &'static str {
 pub(super) fn last_request(r: &store::SessionRecord) -> Option<String> {
     r.items
         .last_request()
-        .map(|text| local_server::excerpt(local_server::message_body(text), 300))
+        .map(|text| crate::text::excerpt(local_server::message_body(text), 300))
 }
 
 fn delivery_name(delivery: Delivery) -> &'static str {

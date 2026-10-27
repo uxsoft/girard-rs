@@ -7,10 +7,12 @@
 //! their wire protocol into the common [`Event`] stream.
 
 mod attachments;
+pub mod cli_login;
 pub mod container;
 mod effort;
 mod events;
 mod harness_spec;
+pub mod http;
 pub use attachments::{Attachment, files_note, with_files_note};
 pub use effort::{EffortCapabilities, EffortLevel};
 mod mcp;
@@ -30,7 +32,7 @@ pub use events::{
     ImageData, PermissionDecision, PermissionRequest, ResultInfo, SlashCommand, ToolResult, Usage,
     todo_write_events,
 };
-pub use harness_spec::HarnessSpec;
+pub use harness_spec::{CLAUDE_PROVIDER_FLAGS, HarnessSpec};
 pub use mcp::{McpServer, McpTransport, secret_var, unique_keys};
 pub use tools::find_tool;
 

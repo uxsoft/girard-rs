@@ -2,13 +2,13 @@
 //! at public API prices, and where the agent's time went.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use gpui_kit::component::tooltip::Tooltip;
 use providers::api_cost::Prices;
 
 use super::*;
+use crate::text::duration_ms;
 use crate::token_usage::{self, TicketSessionUsage, TimeTotal, UsageRole, UsageTotal};
 
 /// What the card shows, worked out from the saved summary.
@@ -34,10 +34,6 @@ pub(super) struct TimeView {
     pub unsplit: Option<String>,
 }
 
-fn duration(ms: u64) -> String {
-    format_elapsed(Duration::from_millis(ms))
-}
-
 fn cost_of(total: &UsageTotal, prices: Option<&Prices>) -> Option<(String, String, String)> {
     if total.is_empty() {
         return None;
@@ -60,15 +56,15 @@ fn time_of(time: &TimeTotal) -> Option<TimeView> {
     }
     let split = time.llm_ms + time.tool_ms;
     Some(TimeView {
-        agent: duration(time.agent_ms()),
-        llm: duration(time.llm_ms),
-        tool: duration(time.tool_ms),
+        agent: duration_ms(time.agent_ms()),
+        llm: duration_ms(time.llm_ms),
+        tool: duration_ms(time.tool_ms),
         llm_share: if split == 0 {
             0.
         } else {
             time.llm_ms as f32 / split as f32
         },
-        unsplit: (time.unsplit_ms > 0).then(|| duration(time.unsplit_ms)),
+        unsplit: (time.unsplit_ms > 0).then(|| duration_ms(time.unsplit_ms)),
     })
 }
 
@@ -95,7 +91,7 @@ pub(super) fn view(
                     bits.push(cost);
                 }
                 if e.usage.time.agent_ms() > 0 {
-                    bits.push(duration(e.usage.time.agent_ms()));
+                    bits.push(duration_ms(e.usage.time.agent_ms()));
                 }
                 line.push_str(&if bits.is_empty() {
                     "nothing counted".to_string()
@@ -109,8 +105,8 @@ pub(super) fn view(
     SummaryView {
         cost: cost_of(&total, prices),
         time: time_of(&total.time),
-        waiting: (total.time.waiting_ms > 0).then(|| duration(total.time.waiting_ms)),
-        elapsed: duration(
+        waiting: (total.time.waiting_ms > 0).then(|| duration_ms(total.time.waiting_ms)),
+        elapsed: duration_ms(
             (finished_at - started_at)
                 .to_std()
                 .unwrap_or_default()

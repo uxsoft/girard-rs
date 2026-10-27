@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::{
     kanban::{Stage, Ticket},
-    local_server::{self, ToolCall},
+    local_server::ToolCall,
 };
 
 impl Workspace {
@@ -134,12 +134,12 @@ fn ticket_entry(ticket: &Ticket, editable: bool) -> Value {
         entry["issue"] = link.number.into();
     }
     if ticket.remote {
-        entry["description"] = local_server::excerpt(&ticket.prompt, 1000).into();
+        entry["description"] = crate::text::excerpt(&ticket.prompt, 1000).into();
         entry["started_elsewhere"] = true.into();
     } else if ticket.stage == Stage::Todo {
         entry["description"] = ticket.prompt.clone().into();
     } else {
-        entry["description"] = local_server::excerpt(&ticket.prompt, 1000).into();
+        entry["description"] = crate::text::excerpt(&ticket.prompt, 1000).into();
         entry["session_id"] = ticket.session_id.clone().into();
         entry["branch"] = ticket.branch.clone().into();
     }

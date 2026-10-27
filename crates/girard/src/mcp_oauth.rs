@@ -106,8 +106,7 @@ pub fn now() -> u64 {
 fn client() -> &'static reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .user_agent(concat!("girard/", env!("CARGO_PKG_VERSION")))
+        agent_core::http::builder()
             .timeout(REQUEST_TIMEOUT)
             .build()
             .unwrap_or_default()

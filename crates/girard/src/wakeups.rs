@@ -28,16 +28,15 @@ pub struct Wakeup {
     pub message: String,
 }
 
-#[derive(Default, Serialize, Deserialize)]
-struct Saved {
-    #[serde(default)]
-    wakeups: Vec<Wakeup>,
+impl store::Keyed for Wakeup {
+    fn key(&self) -> &str {
+        &self.id
+    }
 }
 
 /// The pending wake-up calls of every session, saved after each change.
 pub struct WakeupStore {
-    path: PathBuf,
-    wakeups: Vec<Wakeup>,
+    list: store::JsonList<Wakeup>,
 }
 
 impl WakeupStore {
@@ -46,49 +45,28 @@ impl WakeupStore {
     }
 
     fn load(path: PathBuf) -> Self {
-        let wakeups = store::read_json::<Saved>(&path)
-            .map(|saved| saved.wakeups)
-            .unwrap_or_default();
-        Self { path, wakeups }
-    }
-
-    fn save(&self) -> Result<()> {
-        let saved = Saved {
-            wakeups: self.wakeups.clone(),
-        };
-        let result = store::write_json(&self.path, &saved);
-        if let Err(err) = &result {
-            tracing::warn!("saving wake-up calls: {err:#}");
+        Self {
+            list: store::JsonList::load(path, "wakeups", "wake-up calls"),
         }
-        result
     }
 
     /// Adds `wakeup` if it can be saved, so it is never only in memory.
     pub fn add(&mut self, wakeup: Wakeup, cx: &mut Context<Self>) -> Result<()> {
-        self.wakeups.push(wakeup);
-        if let Err(err) = self.save() {
-            self.wakeups.pop();
-            return Err(err);
-        }
+        self.list.add(wakeup)?;
         cx.notify();
         Ok(())
     }
 
     pub fn remove(&mut self, id: &str, cx: &mut Context<Self>) -> Option<Wakeup> {
-        let ix = self.wakeups.iter().position(|w| w.id == id)?;
-        let removed = self.wakeups.remove(ix);
+        let removed = self.list.remove(id)?;
         cx.notify();
-        self.save().ok();
         Some(removed)
     }
 
     /// Drops every wake-up call matching `drop`; saves only if one went.
     pub fn remove_where(&mut self, drop: impl Fn(&Wakeup) -> bool, cx: &mut Context<Self>) {
-        let before = self.wakeups.len();
-        self.wakeups.retain(|w| !drop(w));
-        if self.wakeups.len() != before {
+        if !self.list.remove_where(drop).is_empty() {
             cx.notify();
-            self.save().ok();
         }
     }
 
@@ -97,17 +75,17 @@ impl WakeupStore {
     }
 
     pub fn all(&self) -> &[Wakeup] {
-        &self.wakeups
+        self.list.all()
     }
 
     pub fn get(&self, id: &str) -> Option<&Wakeup> {
-        self.wakeups.iter().find(|w| w.id == id)
+        self.list.get(id)
     }
 
     /// The session's wake-up calls, soonest first.
     pub fn for_session(&self, session_id: &str) -> Vec<Wakeup> {
         let mut list: Vec<Wakeup> = self
-            .wakeups
+            .all()
             .iter()
             .filter(|w| w.session_id == session_id)
             .cloned()
@@ -451,9 +429,10 @@ mod tests {
         let mut store = WakeupStore::load(path.clone());
         assert!(store.all().is_empty());
         let w = wakeup("a", "2026-10-09T14:02:00Z", "2026-10-10T09:00:00Z", "Note");
-        store.wakeups.push(w.clone());
-        store.save().unwrap();
+        store.list.add(w.clone()).unwrap();
         assert_eq!(WakeupStore::load(path.clone()).all(), [w]);
+        let saved: serde_json::Value = store::read_json(&path).unwrap();
+        assert_eq!(saved["wakeups"][0]["id"], "a");
         std::fs::write(&path, b"not json").unwrap();
         assert!(WakeupStore::load(path).all().is_empty());
     }

@@ -198,10 +198,50 @@ async fn token_for(account: &Account) -> Result<String> {
         .output()
         .await
         .context("running gh")?;
-    if !out.status.success() {
-        bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+    Ok(String::from_utf8_lossy(&check(out)?).trim().to_string())
+}
+
+/// A `gh` call that failed: gh's message, and the HTTP status it names
+/// (`… (HTTP 404)`) when the API answered.
+#[derive(Debug)]
+pub struct GhError {
+    pub status: Option<u16>,
+    message: String,
+}
+
+impl std::fmt::Display for GhError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+impl std::error::Error for GhError {}
+
+impl GhError {
+    fn new(stderr: &[u8]) -> Self {
+        let message = String::from_utf8_lossy(stderr).trim().to_string();
+        let status = message.rfind("(HTTP ").and_then(|at| {
+            let code = &message[at + "(HTTP ".len()..];
+            code.split(')').next()?.parse().ok()
+        });
+        Self { status, message }
+    }
+}
+
+/// The HTTP status of a failed `gh api` call somewhere in `error`.
+pub fn status(error: &anyhow::Error) -> Option<u16> {
+    error
+        .chain()
+        .find_map(|e| e.downcast_ref::<GhError>())
+        .and_then(|e| e.status)
+}
+
+/// `out`'s stdout, or a [`GhError`] when gh failed.
+fn check(out: std::process::Output) -> Result<Vec<u8>> {
+    if !out.status.success() {
+        return Err(GhError::new(&out.stderr).into());
+    }
+    Ok(out.stdout)
 }
 
 /// An account `gh` is signed in to, with its token, to copy into a sandbox.
@@ -339,23 +379,16 @@ pub struct CloneOptions {
 /// Repositories `account` can see, including organization ones, most
 /// recently pushed first. Must run on the tokio runtime.
 pub async fn list_repos(account: &Account) -> Result<Vec<Repo>> {
-    let token = token_for(account).await?;
-    let mut cmd = gh()?;
-    account.apply(&mut cmd, &token);
-    let out = cmd
-        .args([
-            "api",
-            "--paginate",
-            "--slurp",
-            "user/repos?per_page=100&sort=pushed&affiliation=owner,collaborator,organization_member",
-        ])
-        .output()
-        .await
-        .context("running gh")?;
-    if !out.status.success() {
-        bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
-    }
-    let pages: Vec<Vec<Repo>> = serde_json::from_slice(&out.stdout)?;
+    let auth = ApiAuth {
+        account: account.clone(),
+        token: token_for(account).await?,
+    };
+    let out = api_pages(
+        &auth,
+        "user/repos?per_page=100&sort=pushed&affiliation=owner,collaborator,organization_member",
+    )
+    .await?;
+    let pages: Vec<Vec<Repo>> = serde_json::from_slice(&out)?;
     Ok(pages.into_iter().flatten().collect())
 }
 
@@ -390,20 +423,10 @@ pub async fn repo_auth(repo: &Path, remote: &str) -> Result<(ApiAuth, String)> {
     Ok((ApiAuth { account, token }, path))
 }
 
-/// `gh api -X method path -f key=value…`: the response body. Errors carry
-/// gh's message, which names the HTTP status (`… (HTTP 404)`). Must run on
-/// the tokio runtime.
-pub async fn api(
-    auth: &ApiAuth,
-    method: &str,
-    path: &str,
-    fields: &[(&str, String)],
-) -> Result<Vec<u8>> {
-    api_typed(auth, method, path, fields, &[]).await
-}
-
-/// [`api`] with `typed` fields too, sent with `-F` so `true`, `false` and
-/// numbers keep their JSON type.
+/// `gh api -X method path -f key=value… -F key=value…`: the response body.
+/// `typed` fields go with `-F`, so `true`, `false` and numbers keep their
+/// JSON type. Errors are a [`GhError`]; [`status`] reads its HTTP status.
+/// Must run on the tokio runtime.
 pub async fn api_typed(
     auth: &ApiAuth,
     method: &str,
@@ -420,11 +443,7 @@ pub async fn api_typed(
     for (key, value) in typed {
         cmd.arg("-F").arg(format!("{key}={value}"));
     }
-    let out = cmd.output().await.context("running gh")?;
-    if !out.status.success() {
-        bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
-    }
-    Ok(out.stdout)
+    check(cmd.output().await.context("running gh")?)
 }
 
 /// Every page of a GET list, as one JSON array of pages. Must run on the
@@ -437,10 +456,7 @@ pub async fn api_pages(auth: &ApiAuth, path: &str) -> Result<Vec<u8>> {
         .output()
         .await
         .context("running gh")?;
-    if !out.status.success() {
-        bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
-    }
-    Ok(out.stdout)
+    check(out)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -634,7 +650,9 @@ fn pin_value(account: &Account) -> String {
     format!("{}@{}", account.login, account.host)
 }
 
-fn write_pin(repo: &Path, account: &Account) -> Result<()> {
+/// Makes every https Git operation in `repo` (and its worktrees) authenticate
+/// as `account`, instead of the account `gh` has active.
+pub fn pin_account(repo: &Path, account: &Account) -> Result<()> {
     let helper = credential_helper(account)?;
     let key = helper_key(account);
     // Fails when nothing is set yet.
@@ -651,13 +669,7 @@ fn write_pin(repo: &Path, account: &Account) -> Result<()> {
     Ok(())
 }
 
-/// Makes every https Git operation in `repo` (and its worktrees) authenticate
-/// as `account`, instead of the account `gh` has active.
-pub fn pin_account(repo: &Path, account: &Account) -> Result<()> {
-    write_pin(repo, account)
-}
-
-/// Whether `repo` is pinned to `account` with the helper [`write_pin`] writes
+/// Whether `repo` is pinned to `account` with the helper [`pin_account`] writes
 /// today; older pins named a versioned `gh` path that upgrades remove.
 fn pin_is_current(repo: &Path, account: &Account) -> bool {
     let config = |args: &[&str]| {
@@ -882,6 +894,23 @@ mod tests {
     }
 
     #[test]
+    fn gh_errors_carry_the_http_status() {
+        let error = |stderr: &str| anyhow::Error::from(GhError::new(stderr.as_bytes()));
+        let gone = error("gh: Not Found (HTTP 404)\n").context("Reading the issue");
+        assert_eq!(status(&gone), Some(404));
+        assert_eq!(
+            format!("{gone:#}"),
+            "Reading the issue: gh: Not Found (HTTP 404)"
+        );
+        assert_eq!(
+            status(&error("gh: Validation Failed (HTTP 422)")),
+            Some(422)
+        );
+        assert_eq!(status(&error("error connecting to api.github.com")), None);
+        assert_eq!(status(&anyhow::anyhow!("HTTP 404")), None);
+    }
+
+    #[test]
     fn parses_clone_targets() {
         let gh = |s: &str| Some((s.to_string(), "girard".to_string()));
         assert_eq!(
@@ -1066,9 +1095,9 @@ mod tests {
         )
         .unwrap();
         assert!(!pin_is_current(repo, &me));
-        write_pin(repo, &account("github.com", "work")).unwrap();
+        pin_account(repo, &account("github.com", "work")).unwrap();
         assert!(!pin_is_current(repo, &me));
-        write_pin(repo, &me).unwrap();
+        pin_account(repo, &me).unwrap();
         assert!(pin_is_current(repo, &me));
         let expected = credential_helper(&me).unwrap();
         assert_eq!(helpers(), format!("\n{expected}\n"));
@@ -1088,7 +1117,7 @@ mod tests {
         let repo = temp.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
         git(&repo, &["init", "--quiet"]).unwrap();
-        write_pin(&repo, &account("github.com", "me")).unwrap();
+        pin_account(&repo, &account("github.com", "me")).unwrap();
         let fake_gh = |dir: &Path| {
             std::fs::create_dir_all(dir).unwrap();
             let path = dir.join("gh");

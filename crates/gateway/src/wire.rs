@@ -381,7 +381,7 @@ trait Decoder: Send + 'static {
 
 fn decode_with(mut input: ByteStream, mut decoder: impl Decoder) -> EventStream {
     async_stream::stream! {
-        let mut lines = agent_core::sse::Lines::default();
+        let mut events = agent_core::sse::Events::default();
         let mut out = Vec::new();
         while let Some(chunk) = input.next().await {
             let chunk = match chunk {
@@ -391,12 +391,16 @@ fn decode_with(mut input: ByteStream, mut decoder: impl Decoder) -> EventStream 
                     return;
                 }
             };
-            for line in lines.push(&chunk) {
-                let Some(data) = line.strip_prefix("data:").map(str::trim) else { continue };
-                let complete = decoder.data(data, &mut out);
+            for data in events.push(&chunk) {
+                let complete = decoder.data(data.trim(), &mut out);
                 for e in out.drain(..) { yield e; }
                 if complete { return; }
             }
+        }
+        if let Some(data) = events.finish() {
+            let complete = decoder.data(data.trim(), &mut out);
+            for e in out.drain(..) { yield e; }
+            if complete { return; }
         }
         decoder.end(&mut out);
         for e in out.drain(..) { yield e; }

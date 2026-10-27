@@ -58,11 +58,11 @@ impl BoardOrder {
     }
 
     pub fn save(&self, project: &str) -> Result<()> {
-        store::write_atomic(
+        store::write_json(
             &store::data_dir()
                 .join("board-order")
                 .join(format!("{project}.json")),
-            &serde_json::to_vec_pretty(self)?,
+            self,
         )
     }
 

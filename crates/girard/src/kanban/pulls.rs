@@ -1,7 +1,8 @@
 //! The GitHub pull requests tickets merge through, through `gh`.
 //! Blocking: call from the background executor, never the tokio runtime.
+pub use super::repo::Repo;
+use super::repo::answered;
 use super::*;
-use crate::github::{self, ApiAuth};
 use serde_json::Value;
 
 /// A pull request as GitHub has it now.
@@ -79,54 +80,23 @@ pub struct NewPull {
     pub draft: bool,
 }
 
-/// A project's GitHub repository, with the account to call it as.
-pub struct Repo {
-    auth: ApiAuth,
-    path: String,
-}
-
-impl Repo {
-    pub fn open(project: &ProjectRecord) -> Result<Self> {
-        let (auth, path) =
-            crate::runtime::rt().block_on(github::repo_auth(&project.path, &project.remote))?;
-        Ok(Self { auth, path })
-    }
-
-    fn call(
-        &self,
-        method: &str,
-        path: &str,
-        fields: &[(&str, String)],
-        typed: &[(&str, String)],
-    ) -> Result<Value> {
-        let out = crate::runtime::rt()
-            .block_on(github::api_typed(&self.auth, method, path, fields, typed))?;
-        Ok(serde_json::from_slice(&out)?)
-    }
-
-    fn pages(&self, path: &str) -> Result<Vec<Value>> {
-        let pages = crate::runtime::rt().block_on(github::api_pages(&self.auth, path))?;
-        Ok(serde_json::from_slice(&pages)?)
-    }
-}
-
 impl PullRequests for Repo {
     fn get(&self, number: u64) -> Result<Option<Pull>> {
-        match self.call(
+        match self.call_typed(
             "GET",
             &format!("repos/{}/pulls/{number}", self.path),
             &[],
             &[],
         ) {
             Ok(value) => Ok(Pull::parse(&value)),
-            Err(error) if format!("{error:#}").contains("HTTP 404") => Ok(None),
+            Err(error) if answered(&error, &[404]) => Ok(None),
             Err(error) => Err(error),
         }
     }
 
     fn find_open(&self, branch: &str) -> Result<Option<Pull>> {
         let owner = self.path.split('/').next().unwrap_or_default();
-        let value = self.call(
+        let value = self.call_typed(
             "GET",
             &format!(
                 "repos/{}/pulls?head={owner}:{branch}&state=open&per_page=1",
@@ -142,7 +112,7 @@ impl PullRequests for Repo {
     }
 
     fn create(&self, new: &NewPull) -> Result<Pull> {
-        let value = self.call(
+        let value = self.call_typed(
             "POST",
             &format!("repos/{}/pulls", self.path),
             &[
@@ -157,7 +127,7 @@ impl PullRequests for Repo {
     }
 
     fn mark_ready(&self, pull: &PullRequest) -> Result<()> {
-        self.call(
+        self.call_typed(
             "POST",
             "graphql",
             &[
@@ -173,13 +143,13 @@ impl PullRequests for Repo {
     }
 
     fn checks(&self, sha: &str, base: &str) -> Result<Checks> {
-        let branch = self.call(
+        let branch = self.call_typed(
             "GET",
             &format!("repos/{}/branches/{base}", self.path),
             &[],
             &[],
         )?;
-        let rules = match self.call(
+        let rules = match self.call_typed(
             "GET",
             &format!("repos/{}/rules/branches/{base}", self.path),
             &[],
@@ -187,24 +157,18 @@ impl PullRequests for Repo {
         ) {
             Ok(rules) => rules,
             // Rulesets need a public repository or a paid plan.
-            Err(error)
-                if ["HTTP 403", "HTTP 404"]
-                    .iter()
-                    .any(|code| format!("{error:#}").contains(code)) =>
-            {
-                Value::Null
-            }
+            Err(error) if answered(&error, &[403, 404]) => Value::Null,
             Err(error) => return Err(error),
         };
         let required = required_checks(&branch, &rules);
         if required.is_empty() {
             return Ok(Checks::Passed);
         }
-        let runs = self.pages(&format!(
+        let runs = self.pages::<Value>(&format!(
             "repos/{}/commits/{sha}/check-runs?per_page=100",
             self.path
         ))?;
-        let status = self.call(
+        let status = self.call_typed(
             "GET",
             &format!("repos/{}/commits/{sha}/status", self.path),
             &[],
@@ -214,7 +178,7 @@ impl PullRequests for Repo {
     }
 
     fn merge_squash(&self, number: u64, sha: &str, title: &str) -> Result<String> {
-        let value = self.call(
+        let value = self.call_typed(
             "PUT",
             &format!("repos/{}/pulls/{number}/merge", self.path),
             &merge_fields(number, sha, title),

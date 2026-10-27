@@ -14,13 +14,9 @@ pub struct ReqwestHttpClient {
 
 impl ReqwestHttpClient {
     pub fn new() -> Self {
-        let user_agent = concat!("girard/", env!("CARGO_PKG_VERSION"));
         Self {
-            client: reqwest::Client::builder()
-                .user_agent(user_agent)
-                .build()
-                .unwrap_or_default(),
-            user_agent: HeaderValue::from_static(user_agent),
+            client: agent_core::http::builder().build().unwrap_or_default(),
+            user_agent: HeaderValue::from_static(agent_core::http::USER_AGENT),
         }
     }
 }

@@ -5,7 +5,7 @@ use serde_json::Value;
 
 /// A named event, as Anthropic and the Responses API frame them.
 pub(super) fn event(kind: &str, data: &Value) -> Bytes {
-    Bytes::from(format!("event: {kind}\ndata: {data}\n\n"))
+    Bytes::from(agent_core::sse::frame(kind, data))
 }
 
 /// An unnamed event, as Chat Completions frames them.

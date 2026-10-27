@@ -83,12 +83,24 @@ pub struct ImageHub {
     _refresh: Option<Task<()>>,
 }
 
-struct GlobalImages(Entity<ImageHub>);
-impl Global for GlobalImages {}
-
 pub fn init(cx: &mut App) {
     let hub = cx.new(|cx| {
-        let mut hub = ImageHub {
+        let mut hub = ImageHub::new();
+        hub.refresh(true, cx);
+        hub
+    });
+    crate::hub::set(cx, hub);
+}
+
+/// The shared hub; created on first use when [`init`] wasn't called
+/// (tests), without asking podman for its images.
+pub fn hub(cx: &mut App) -> Entity<ImageHub> {
+    crate::hub::get_or_init(cx, |cx| cx.new(|_| ImageHub::new()))
+}
+
+impl ImageHub {
+    fn new() -> Self {
+        ImageHub {
             podman: super::podman_path(),
             images: HashMap::new(),
             refreshed: false,
@@ -97,33 +109,9 @@ pub fn init(cx: &mut App) {
             running: None,
             waiters: HashMap::new(),
             _refresh: None,
-        };
-        hub.refresh(true, cx);
-        hub
-    });
-    cx.set_global(GlobalImages(hub));
-}
-
-/// The shared hub; created on first use when [`init`] wasn't called (tests).
-pub fn hub(cx: &mut App) -> Entity<ImageHub> {
-    if let Some(hub) = cx.try_global::<GlobalImages>() {
-        return hub.0.clone();
+        }
     }
-    let hub = cx.new(|_| ImageHub {
-        podman: super::podman_path(),
-        images: HashMap::new(),
-        refreshed: false,
-        builds: HashMap::new(),
-        queue: VecDeque::new(),
-        running: None,
-        waiters: HashMap::new(),
-        _refresh: None,
-    });
-    cx.set_global(GlobalImages(hub.clone()));
-    hub
-}
 
-impl ImageHub {
     /// Where the image for sandbox `sandbox_id`'s `dockerfile` stands.
     pub fn status(&self, sandbox_id: &str, dockerfile: &str) -> ImageStatus {
         let hash = dockerfile_hash(dockerfile);
@@ -308,10 +296,30 @@ impl ImageHub {
                 let dockerfile = sandbox.dockerfile.clone()?;
                 Some((sandbox.id.clone(), dockerfile, config.runtime))
             })
-            .filter(|(id, dockerfile, _)| self.status(id, dockerfile) == ImageStatus::NotBuilt)
             .collect();
         for (id, dockerfile, runtime) in missing {
-            self.build(&id, &dockerfile, runtime, false, cx);
+            self.prebuild(&id, &dockerfile, runtime, false, cx);
+        }
+    }
+
+    /// Builds sandbox `sandbox_id`'s image ahead of its first session, when
+    /// it was never built; with `retry_failed` also when its last build
+    /// failed or was cancelled, or podman wasn't asked yet.
+    pub fn prebuild(
+        &mut self,
+        sandbox_id: &str,
+        dockerfile: &str,
+        runtime: ContainerRuntime,
+        retry_failed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let wanted = match self.status(sandbox_id, dockerfile) {
+            ImageStatus::NotBuilt => true,
+            ImageStatus::Unknown | ImageStatus::Failed(_) | ImageStatus::Cancelled => retry_failed,
+            _ => false,
+        };
+        if wanted {
+            self.build(sandbox_id, dockerfile, runtime, false, cx);
         }
     }
 

@@ -3,7 +3,7 @@
 //! what the plan costs and what its use is worth in a line or two.
 
 use agent_core::ProviderKind;
-use chrono::{DateTime, Local, Utc};
+use chrono::Local;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::{
@@ -14,7 +14,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use providers::{Provider, Usage, UsageMeter, api_cost, money};
 
-use crate::{assets::BrandIcon, chat::human_tokens, design, provider_hub::ProviderHub};
+use crate::{assets::BrandIcon, design, provider_hub::ProviderHub, text::human_tokens};
 
 /// The provider's logo: the brand for subscriptions, a cloud for Bedrock,
 /// a globe for endpoints.
@@ -25,26 +25,6 @@ pub fn provider_icon(provider: &dyn Provider) -> Icon {
         ProviderKind::Copilot => Icon::new(BrandIcon::Copilot),
         ProviderKind::Bedrock => Icon::new(Lucide::Cloud),
         _ => Icon::new(Lucide::Globe),
-    }
-}
-
-/// "in 3 h 12 m", "in 4 min", or "Oct 10" when days away.
-fn until(at: DateTime<Utc>) -> String {
-    let secs = (at - Utc::now()).num_seconds();
-    match secs {
-        ..=59 => "soon".into(),
-        60..3_600 => format!("in {} min", secs / 60),
-        3_600..86_400 => format!("in {} h {} m", secs / 3_600, secs % 3_600 / 60),
-        86_400..172_800 => format!("tomorrow {}", at.with_timezone(&Local).format("%H:%M")),
-        _ => at.with_timezone(&Local).format("%b %-d").to_string(),
-    }
-}
-
-fn ago(at: DateTime<Utc>) -> String {
-    match (Utc::now() - at).num_seconds() {
-        ..=59 => "just now".into(),
-        s if s < 3_600 => format!("{} min ago", s / 60),
-        s => format!("{} h ago", s / 3_600),
     }
 }
 
@@ -77,7 +57,7 @@ impl UsagePanel {
             None => format!("{:.0}%", meter.used_percent),
         };
         if let Some(at) = meter.resets_at {
-            status.push_str(&format!(" · resets {}", until(at)));
+            status.push_str(&format!(" · resets {}", crate::text::until_long(at)));
         }
         v_flex()
             .gap_1()
@@ -269,8 +249,11 @@ impl Render for UsagePanel {
             .text_xs()
             .text_color(theme.muted_foreground)
             .child(div().flex_1().child(match &usage {
-                Some(u) if entry.loading => format!("Updated {} · refreshing…", ago(u.fetched_at)),
-                Some(u) => format!("Updated {}", ago(u.fetched_at)),
+                Some(u) if entry.loading => format!(
+                    "Updated {} · refreshing…",
+                    crate::text::ago_long(u.fetched_at)
+                ),
+                Some(u) => format!("Updated {}", crate::text::ago_long(u.fetched_at)),
                 None => String::new(),
             }))
             .child(

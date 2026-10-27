@@ -454,9 +454,6 @@ const CHECK: Duration = Duration::from_secs(60);
 /// How often the remote is fetched.
 const FETCH: Duration = Duration::from_secs(300);
 
-struct GlobalSkills(Entity<SkillHub>);
-impl Global for GlobalSkills {}
-
 impl SkillHub {
     fn new(cx: &mut Context<Self>) -> Self {
         let remote = remote();
@@ -712,23 +709,19 @@ impl SkillHub {
 
 pub fn init(cx: &mut App) {
     let hub = cx.new(SkillHub::new);
-    cx.set_global(GlobalSkills(hub));
+    crate::hub::set(cx, hub);
 }
 
 /// The shared hub; created on first use when [`init`] wasn't called (tests).
 pub fn hub(cx: &mut App) -> Entity<SkillHub> {
-    if let Some(hub) = cx.try_global::<GlobalSkills>() {
-        return hub.0.clone();
-    }
-    init(cx);
-    cx.global::<GlobalSkills>().0.clone()
+    crate::hub::get_or_init(cx, |cx| cx.new(SkillHub::new))
 }
 
 /// The context block for a new session, from the shared hub, limited to
 /// the skills in `allowed` (`None` allows every skill).
 pub fn context_for(cx: &App, allowed: Option<&BTreeSet<String>>) -> String {
-    cx.try_global::<GlobalSkills>()
-        .map(|hub| context_block(&allowed_skills(hub.0.read(cx).skills(), allowed)))
+    crate::hub::try_get::<SkillHub>(cx)
+        .map(|hub| context_block(&allowed_skills(hub.read(cx).skills(), allowed)))
         .unwrap_or_default()
 }
 

@@ -3,10 +3,8 @@
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
-const FILE: &str = "pinned_models.json";
+use crate::store::SettingFile;
 
-/// Kept in its own file, like the code review settings, so stale workspace
-/// saves can't undo a pin made from a dialog's picker.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PinnedModels {
@@ -14,6 +12,11 @@ pub struct PinnedModels {
     pub models: Vec<PinnedModel>,
 }
 impl Global for PinnedModels {}
+
+impl SettingFile for PinnedModels {
+    const FILE: &'static str = "pinned_models.json";
+    const WHAT: &'static str = "the pinned models";
+}
 
 /// A model of a particular provider.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,8 +48,7 @@ impl PinnedModels {
 }
 
 pub fn init(cx: &mut App) {
-    let saved = crate::store::read_json(&crate::store::data_dir().join(FILE)).unwrap_or_default();
-    cx.set_global::<PinnedModels>(saved);
+    cx.set_global(PinnedModels::load());
 }
 
 pub fn pinned(cx: &App) -> Vec<PinnedModel> {
@@ -66,8 +68,7 @@ pub fn toggle(provider: &str, model: &str, window: &mut Window, cx: &mut App) {
         .cloned()
         .unwrap_or_default()
         .toggled(provider, model);
-    crate::store::save_setting(FILE, &value, "the pinned models", window, cx);
-    cx.set_global(value);
+    value.save(window, cx);
 }
 
 #[cfg(test)]

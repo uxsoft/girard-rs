@@ -78,16 +78,15 @@ pub fn folder(id: &str) -> PathBuf {
     store::data_dir().join("automations").join(id)
 }
 
-#[derive(Default, Serialize, Deserialize)]
-struct Saved {
-    #[serde(default)]
-    automations: Vec<Automation>,
+impl store::Keyed for Automation {
+    fn key(&self) -> &str {
+        &self.id
+    }
 }
 
 /// Every automation, saved after each change.
 pub struct AutomationStore {
-    path: PathBuf,
-    automations: Vec<Automation>,
+    list: store::JsonList<Automation>,
 }
 
 impl AutomationStore {
@@ -96,68 +95,48 @@ impl AutomationStore {
     }
 
     fn load(path: PathBuf) -> Self {
-        let automations = store::read_json::<Saved>(&path)
-            .map(|saved| saved.automations)
-            .unwrap_or_default();
-        Self { path, automations }
-    }
-
-    fn save(&self) -> Result<()> {
-        let saved = Saved {
-            automations: self.automations.clone(),
-        };
-        let result = store::write_json(&self.path, &saved);
-        if let Err(err) = &result {
-            tracing::warn!("saving automations: {err:#}");
+        Self {
+            list: store::JsonList::load(path, "automations", "automations"),
         }
-        result
     }
 
     /// Adds `automation` if it can be saved, so it is never only in memory.
     pub fn add(&mut self, automation: Automation, cx: &mut Context<Self>) -> Result<()> {
-        self.automations.push(automation);
-        if let Err(err) = self.save() {
-            self.automations.pop();
-            return Err(err);
-        }
+        self.list.add(automation)?;
         cx.notify();
         Ok(())
     }
 
     /// Replaces the automation with `automation`'s id, if it can be saved.
     pub fn update(&mut self, automation: Automation, cx: &mut Context<Self>) -> Result<()> {
-        let Some(ix) = self.automations.iter().position(|a| a.id == automation.id) else {
+        if self.list.get(&automation.id).is_none() {
             anyhow::bail!("This automation no longer exists.");
-        };
-        let before = std::mem::replace(&mut self.automations[ix], automation);
-        if let Err(err) = self.save() {
-            self.automations[ix] = before;
-            return Err(err);
         }
+        self.list.replace(automation)?;
         cx.notify();
         Ok(())
     }
 
     pub fn remove(&mut self, id: &str, cx: &mut Context<Self>) -> Option<Automation> {
-        let ix = self.automations.iter().position(|a| a.id == id)?;
-        let removed = self.automations.remove(ix);
+        let removed = self.list.remove(id)?;
         cx.notify();
-        self.save().ok();
         Some(removed)
     }
 
     pub fn all(&self) -> &[Automation] {
-        &self.automations
+        self.list.all()
     }
 
     pub fn get(&self, id: &str) -> Option<&Automation> {
-        self.automations.iter().find(|a| a.id == id)
+        self.list.get(id)
     }
 }
 
 /// The automations on disk, for restoring sessions before the store exists.
 pub fn load() -> Vec<Automation> {
-    AutomationStore::load(store::data_dir().join(FILE)).automations
+    AutomationStore::load(store::data_dir().join(FILE))
+        .all()
+        .to_vec()
 }
 
 /// Reads a cron expression: five fields (minute, hour, day of month, month,
@@ -380,9 +359,10 @@ mod tests {
         let mut store = AutomationStore::load(path.clone());
         assert!(store.all().is_empty());
         let a = automation("a", Some("2026-10-20T07:00:00Z"));
-        store.automations.push(a.clone());
-        store.save().unwrap();
+        store.list.add(a.clone()).unwrap();
         assert_eq!(AutomationStore::load(path.clone()).all(), [a]);
+        let saved: serde_json::Value = store::read_json(&path).unwrap();
+        assert_eq!(saved["automations"][0]["id"], "a");
         std::fs::write(&path, b"not json").unwrap();
         assert!(AutomationStore::load(path).all().is_empty());
     }

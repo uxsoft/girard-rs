@@ -187,9 +187,7 @@ pub struct McpHub {
 impl McpHub {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let path = store::data_dir().join("mcp.json");
-        let servers = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<McpFile>(&bytes).ok())
+        let servers = store::read_json::<McpFile>(&path)
             .unwrap_or_default()
             .servers;
         let ids = load_list(&servers);
@@ -650,30 +648,15 @@ isn't running.",
         let file = McpFile {
             servers: self.servers.clone(),
         };
-        store::write_atomic(&self.path, &serde_json::to_vec_pretty(&file)?)
+        store::write_json(&self.path, &file)
             .with_context(|| format!("saving {}", self.path.display()))
     }
 
     pub(crate) fn new_id(&self, name: &str) -> String {
-        let slug = name
-            .to_lowercase()
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("-");
-        let slug = if slug.is_empty() {
-            "server".into()
-        } else {
-            slug
-        };
-        let taken = |id: &str| self.servers.iter().any(|s| s.id == id);
-        if !taken(&slug) {
-            return slug;
-        }
-        (2..)
-            .map(|n| format!("{slug}-{n}"))
-            .find(|id| !taken(id))
-            .expect("unbounded")
+        let slug = crate::agents::slug_or(name, "server");
+        crate::text::numbered(&slug, "-")
+            .find(|id| !self.servers.iter().any(|s| s.id == *id))
+            .expect("numbered names never run out")
     }
 }
 
@@ -710,7 +693,7 @@ pub fn validate_file(file: &McpFile) -> Result<()> {
                     server.name
                 ),
                 McpKind::Http => anyhow::ensure!(
-                    server.url.starts_with("https://") || server.url.starts_with("http://"),
+                    crate::text::is_http_url(&server.url),
                     "MCP server {} needs an HTTP URL.",
                     server.name
                 ),

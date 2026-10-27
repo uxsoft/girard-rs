@@ -1,7 +1,8 @@
 //! The GitHub issues a project's tickets are synced with, through `gh`.
 //! Blocking: call from the background executor, never the tokio runtime.
+pub use super::repo::Repo;
+use super::repo::answered;
 use super::*;
-use crate::github::{self, ApiAuth};
 use serde_json::Value;
 
 /// Marks the issues on the board.
@@ -146,41 +147,15 @@ pub struct Change {
 
 /// Whether `error` is GitHub saying the issue doesn't exist (any more).
 fn gone(error: &anyhow::Error) -> bool {
-    let message = format!("{error:#}");
-    message.contains("HTTP 404") || message.contains("HTTP 410")
-}
-
-/// A project's GitHub repository, with the account to call it as.
-pub struct Repo {
-    auth: ApiAuth,
-    path: String,
+    answered(error, &[404, 410])
 }
 
 impl Repo {
-    pub fn open(project: &ProjectRecord) -> Result<Self> {
-        let (auth, path) =
-            crate::runtime::rt().block_on(github::repo_auth(&project.path, &project.remote))?;
-        Ok(Self { auth, path })
-    }
-
-    /// `owner/repo`.
-    pub fn path(&self) -> &str {
-        &self.path
-    }
-
-    fn call(&self, method: &str, path: &str, fields: &[(&str, String)]) -> Result<Value> {
-        let out = crate::runtime::rt().block_on(github::api(&self.auth, method, path, fields))?;
-        Ok(serde_json::from_slice(&out)?)
-    }
-
     /// Creates Girard's labels the repository lacks, renaming Wisp's
     /// instead where it has those, so their issues carry Girard's.
     pub fn ensure_labels(&self) -> Result<()> {
-        let pages = crate::runtime::rt().block_on(github::api_pages(
-            &self.auth,
-            &format!("repos/{}/labels?per_page=100", self.path),
-        ))?;
-        let pages: Vec<Vec<Value>> = serde_json::from_slice(&pages)?;
+        let pages: Vec<Vec<Value>> =
+            self.pages(&format!("repos/{}/labels?per_page=100", self.path))?;
         let existing: Vec<&str> = pages
             .iter()
             .flatten()
@@ -213,7 +188,7 @@ impl Repo {
             );
             match result {
                 // Another computer created it meanwhile.
-                Err(error) if format!("{error:#}").contains("HTTP 422") => {}
+                Err(error) if answered(&error, &[422]) => {}
                 result => {
                     result.with_context(|| format!("Creating label {name}"))?;
                 }
@@ -224,14 +199,10 @@ impl Repo {
 
     /// The open issues labelled [`LABEL`].
     pub fn list_open(&self) -> Result<Vec<Issue>> {
-        let pages = crate::runtime::rt().block_on(github::api_pages(
-            &self.auth,
-            &format!(
-                "repos/{}/issues?labels={LABEL}&state=open&per_page=100",
-                self.path
-            ),
+        let pages: Vec<Vec<Value>> = self.pages(&format!(
+            "repos/{}/issues?labels={LABEL}&state=open&per_page=100",
+            self.path
         ))?;
-        let pages: Vec<Vec<Value>> = serde_json::from_slice(&pages)?;
         Ok(pages.iter().flatten().filter_map(Issue::parse).collect())
     }
 

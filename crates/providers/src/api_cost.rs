@@ -12,6 +12,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use agent_core::HarnessKind;
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Datelike as _, Local, TimeZone as _, Utc};
 use serde::{Deserialize, Serialize};
@@ -165,7 +166,8 @@ pub async fn prices() -> Result<Arc<Prices>> {
 }
 
 async fn fetch_prices() -> Result<Vec<u8>> {
-    Ok(reqwest::Client::new()
+    Ok(agent_core::http::builder()
+        .build()?
         .get(PRICES_URL)
         .timeout(Duration::from_secs(20))
         .send()
@@ -303,17 +305,11 @@ fn lines(path: &Path) -> impl Iterator<Item = Value> {
         .filter_map(|l| serde_json::from_str(&l).ok())
 }
 
-fn home(var: &str, default: &str) -> Option<PathBuf> {
-    std::env::var_os(var)
-        .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|h| h.join(default)))
-}
-
 /// Claude Code's token use since `since`, from its transcripts. Messages are
 /// logged once per content block, so each is counted once by id.
 pub fn claude_code_tally(since: DateTime<Utc>) -> Tally {
     let mut files = Vec::new();
-    if let Some(dir) = home("CLAUDE_CONFIG_DIR", ".claude") {
+    if let Some(dir) = HarnessKind::ClaudeCode.spec().config_dir() {
         logs_since(&dir.join("projects"), since, &mut files);
     }
     let mut seen = HashSet::new();
@@ -328,7 +324,7 @@ pub fn claude_code_tally(since: DateTime<Utc>) -> Tally {
 /// `None` unless every transcript is on this computer. A message a resumed
 /// conversation repeats is counted once.
 pub fn claude_code_conversations_tally(ids: &[&str]) -> Option<Tally> {
-    claude_code_conversations_tally_in(&home("CLAUDE_CONFIG_DIR", ".claude")?, ids)
+    claude_code_conversations_tally_in(&HarnessKind::ClaudeCode.spec().config_dir()?, ids)
 }
 
 fn claude_code_conversations_tally_in(config_dir: &Path, ids: &[&str]) -> Option<Tally> {
@@ -540,7 +536,7 @@ fn claude_scanned(path: &Path, seen: &mut HashSet<String>, tally: &mut Tally) {
 /// each session's running total, under the model of the turn it's in.
 pub fn codex_tally(since: DateTime<Utc>) -> Tally {
     let mut files = Vec::new();
-    if let Some(dir) = home("CODEX_HOME", ".codex") {
+    if let Some(dir) = HarnessKind::Codex.spec().config_dir() {
         logs_since(&dir.join("sessions"), since, &mut files);
     }
     let mut tally = Tally::default();
@@ -553,7 +549,7 @@ pub fn codex_tally(since: DateTime<Utc>) -> Tally {
 /// Codex's token use in threads `ids`; `None` unless every log is on this
 /// computer.
 pub fn codex_threads_tally(ids: &[&str]) -> Option<Tally> {
-    codex_threads_tally_in(&home("CODEX_HOME", ".codex")?, ids)
+    codex_threads_tally_in(&HarnessKind::Codex.spec().config_dir()?, ids)
 }
 
 fn codex_threads_tally_in(codex_home: &Path, ids: &[&str]) -> Option<Tally> {

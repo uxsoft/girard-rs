@@ -386,16 +386,5 @@ pub fn message_body(text: &str) -> &str {
     }
 }
 
-/// `text` cut to at most `max` characters, marking the cut.
-pub fn excerpt(text: &str, max: usize) -> String {
-    let text = text.trim();
-    if text.chars().count() <= max {
-        return text.to_string();
-    }
-    let mut cut: String = text.chars().take(max).collect();
-    cut.push('…');
-    cut
-}
-
 #[cfg(test)]
 mod tests;

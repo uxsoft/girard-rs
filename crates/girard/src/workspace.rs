@@ -67,30 +67,6 @@ fn mode_icon(id: &str) -> Icon {
     })
 }
 
-/// Compact age of a timestamp for the sidebar: "now", "5m", "3h", "2d", "4w".
-pub(crate) fn ago(at: chrono::DateTime<chrono::Utc>) -> String {
-    let secs = (chrono::Utc::now() - at).num_seconds().max(0);
-    match secs {
-        0..60 => "now".into(),
-        60..3_600 => format!("{}m", secs / 60),
-        3_600..86_400 => format!("{}h", secs / 3_600),
-        86_400..604_800 => format!("{}d", secs / 86_400),
-        _ => format!("{}w", secs / 604_800),
-    }
-}
-
-/// Compact time until `at` for the sidebar: "soon", "in 5m", "in 3h", "in 2d".
-pub(crate) fn until(at: chrono::DateTime<chrono::Utc>) -> String {
-    let secs = (at - chrono::Utc::now()).num_seconds().max(0);
-    match secs {
-        0..60 => "soon".into(),
-        60..3_600 => format!("in {}m", secs / 60),
-        3_600..86_400 => format!("in {}h", secs / 3_600),
-        86_400..604_800 => format!("in {}d", secs / 86_400),
-        _ => format!("in {}w", secs / 604_800),
-    }
-}
-
 /// How to use the composer, after whom it addresses.
 const COMPOSER_HINT: &str = "/ for commands · Shift+Enter for a new line";
 

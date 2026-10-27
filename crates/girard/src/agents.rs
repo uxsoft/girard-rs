@@ -173,22 +173,7 @@ fn validate(config: &mut AgentConfig, id: Option<&str>) -> Result<()> {
 /// Creates an agent in a new folder named after it; returns its id.
 pub fn create(mut config: AgentConfig, icon: Option<Icon>) -> Result<String> {
     validate(&mut config, None)?;
-    let base = slug(&config.name);
-    std::fs::create_dir_all(dir())?;
-    let mut n = 1;
-    let (id, folder) = loop {
-        let id = if n == 1 {
-            base.clone()
-        } else {
-            format!("{base}-{n}")
-        };
-        let folder = dir().join(&id);
-        match std::fs::create_dir(&folder) {
-            Ok(()) => break (id, folder),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
-            Err(e) => return Err(e).context("Creating the agent folder"),
-        }
-    };
+    let (id, folder) = store::create_unique_dir(&dir(), &slug(&config.name), "agent")?;
     let written = store::write_json(&folder.join(CONFIG), &config).and_then(|()| {
         icons::write_folder_icon(&folder, &icon.map_or(IconChange::Keep, IconChange::Set))
     });
@@ -360,9 +345,6 @@ pub struct AgentsChanged {
 
 impl EventEmitter<AgentsChanged> for AgentHub {}
 
-struct GlobalAgents(Entity<AgentHub>);
-impl Global for GlobalAgents {}
-
 impl AgentHub {
     pub fn agents(&self) -> &[Agent] {
         &self.agents
@@ -401,23 +383,23 @@ impl AgentHub {
     }
 }
 
+fn new_hub(cx: &mut App) -> Entity<AgentHub> {
+    cx.new(|_| AgentHub { agents: load() })
+}
+
 pub fn init(cx: &mut App) {
-    let hub = cx.new(|_| AgentHub { agents: load() });
-    cx.set_global(GlobalAgents(hub));
+    let hub = new_hub(cx);
+    crate::hub::set(cx, hub);
 }
 
 /// The shared hub; created on first use when [`init`] wasn't called (tests).
 pub fn hub(cx: &mut App) -> Entity<AgentHub> {
-    if let Some(hub) = cx.try_global::<GlobalAgents>() {
-        return hub.0.clone();
-    }
-    init(cx);
-    cx.global::<GlobalAgents>().0.clone()
+    crate::hub::get_or_init(cx, new_hub)
 }
 
 /// The shared hub when it exists, for code that only reads.
 pub fn try_hub(cx: &App) -> Option<Entity<AgentHub>> {
-    cx.try_global::<GlobalAgents>().map(|h| h.0.clone())
+    crate::hub::try_get(cx)
 }
 
 /// Runs `change` and refreshes the hub, whatever the outcome.

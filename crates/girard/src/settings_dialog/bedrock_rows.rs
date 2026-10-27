@@ -16,12 +16,7 @@ impl SettingsDialog {
         let profiles = bedrock::profiles();
         let first = profiles.first();
         let mut input = |placeholder: &str, value: String, cx: &mut Context<Self>| {
-            let placeholder = placeholder.to_string();
-            cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(placeholder)
-                    .default_value(value)
-            })
+            crate::form::input(placeholder, value, false, window, cx)
         };
         let name = input(
             "Name, e.g. AWS Bedrock",
@@ -52,16 +47,13 @@ impl SettingsDialog {
         let subscriptions = [&name, &profile, &region]
             .into_iter()
             .map(|state| {
-                cx.subscribe_in(state, window, |this, _, event, window, cx| match event {
-                    InputEvent::Change => {
-                        if let Some(form) = &mut this.bedrock {
-                            form.error = None;
-                            cx.notify();
-                        }
-                    }
-                    InputEvent::PressEnter { .. } => this.save_bedrock_form(window, cx),
-                    _ => {}
-                })
+                crate::form::watch(
+                    state,
+                    |this: &mut Self| this.bedrock.as_mut().map(|f| f.error = None).is_some(),
+                    Some(Self::save_bedrock_form),
+                    window,
+                    cx,
+                )
             })
             .collect();
         name.update(cx, |i, cx| i.focus(window, cx));
@@ -171,33 +163,15 @@ impl SettingsDialog {
                     theme,
                 ))),
         )
-        .when_some(form.error.clone(), |d, err| {
-            d.child(div().text_xs().text_color(theme.danger).child(err))
-        })
-        .child(
-            h_flex()
-                .gap_2()
-                .justify_end()
-                .child(
-                    crate::design::button("bedrock-cancel")
-                        .label("Cancel")
-                        .small()
-                        .secondary()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.bedrock = None;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    crate::design::button("bedrock-save")
-                        .label(if editing { "Save" } else { "Add and connect" })
-                        .small()
-                        .primary()
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.save_bedrock_form(window, cx)),
-                        ),
-                ),
-        )
+        .children(form_footer(
+            "bedrock",
+            editing,
+            form.error.clone(),
+            theme,
+            cx,
+            |this| this.bedrock = None,
+            Self::save_bedrock_form,
+        ))
         .into_any_element()
     }
 }
