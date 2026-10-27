@@ -178,6 +178,16 @@ fn required_mounts_stay_on() {
 }
 
 #[::core::prelude::v1::test]
+fn a_harness_switch_changes_a_containers_fingerprint_but_not_its_image() {
+    let codex = ContainerSpec {
+        harness: HarnessKind::Codex,
+        ..spec()
+    };
+    assert_eq!(codex.image(), spec().image());
+    assert_ne!(codex.fingerprint(), spec().fingerprint());
+}
+
+#[::core::prelude::v1::test]
 fn mounts_change_a_containers_fingerprint_but_not_its_image() {
     let mut off = SandboxMounts::default();
     off.set(MountKind::Images, false);

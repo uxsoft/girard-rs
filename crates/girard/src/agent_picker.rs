@@ -125,7 +125,6 @@ struct Choice {
     id: String,
     name: String,
     icon: Option<PathBuf>,
-    harness: HarnessKind,
 }
 
 /// A button showing the selected agent, or the custom model, that lists the
@@ -139,8 +138,6 @@ pub struct AgentPicker {
     choices: Vec<Choice>,
     /// Offers Custom, with the current custom choice.
     custom: Option<(Entity<ProviderHub>, CustomPick)>,
-    /// The session's harness when it can't change any more.
-    harness_locked: Option<HarnessKind>,
     ghost: bool,
     /// What the button and the first item say when no agent is picked; no
     /// such item while Custom is offered, unless set.
@@ -167,7 +164,6 @@ impl AgentPicker {
                     id: a.id.clone(),
                     name: config.name.clone(),
                     icon: a.icon.clone(),
-                    harness: config.harness,
                 })
             })
             .collect();
@@ -177,7 +173,6 @@ impl AgentPicker {
             agents: hub.cloned(),
             choices,
             custom: None,
-            harness_locked: None,
             ghost: false,
             none_label: None,
             tooltip: None,
@@ -208,13 +203,6 @@ impl AgentPicker {
     /// Offers no agent as a first item called `label`.
     pub fn none_label(mut self, label: &'static str) -> Self {
         self.none_label = Some(label);
-        self
-    }
-
-    /// Only agents and harnesses matching `harness` can be picked: the
-    /// session started.
-    pub fn harness_locked(mut self, harness: Option<HarnessKind>) -> Self {
-        self.harness_locked = harness;
         self
     }
 
@@ -253,7 +241,6 @@ impl RenderOnce for AgentPicker {
             agents,
             choices,
             custom,
-            harness_locked,
             ghost,
             none_label,
             tooltip,
@@ -284,7 +271,6 @@ impl RenderOnce for AgentPicker {
         let custom = custom.map(|(providers, pick)| CustomMenu {
             providers,
             current: selected.is_none().then_some(pick),
-            harness_locked,
             on_custom,
         });
         button(id, label, icon)
@@ -306,14 +292,8 @@ impl RenderOnce for AgentPicker {
                     );
                 }
                 for choice in &choices {
-                    let enabled = harness_locked.is_none_or(|h| h == choice.harness);
-                    let (id, name, icon) =
+                    let (id, title, icon) =
                         (choice.id.clone(), choice.name.clone(), choice.icon.clone());
-                    let title = if enabled {
-                        name.clone()
-                    } else {
-                        format!("{name} (different harness than this session)")
-                    };
                     let on_select = on_select.clone();
                     menu = menu.item(
                         PopupMenuItem::element(move |_, _| {
@@ -325,7 +305,6 @@ impl RenderOnce for AgentPicker {
                                 .child(title.clone())
                         })
                         .checked(selected.as_deref() == Some(id.as_str()))
-                        .disabled(!enabled)
                         .on_click(move |_, window, cx| {
                             if let Some(f) = &on_select {
                                 f(Some(id.clone()), window, cx);
@@ -436,7 +415,6 @@ struct CustomMenu {
     providers: Entity<ProviderHub>,
     /// The custom choice while no agent is picked, to check.
     current: Option<CustomPick>,
-    harness_locked: Option<HarnessKind>,
     on_custom: Option<OnCustom>,
 }
 
@@ -522,17 +500,12 @@ impl CustomMenu {
             model: Some(model.model.id.clone()),
         };
         let installed = harnesses::binary(kind).is_some();
-        let locked = self.harness_locked.is_some_and(|h| h != kind);
-        let title = if locked {
-            format!("{} (different harness than this session)", kind.label())
-        } else {
-            crate::harness_picker::title(kind, installed, true)
-        };
+        let title = crate::harness_picker::title(kind, installed, true);
         let on_custom = self.on_custom.clone();
         PopupMenuItem::new(title)
             .icon(harness_icon(kind))
             .checked(self.current.as_ref() == Some(&pick))
-            .disabled(!installed || locked)
+            .disabled(!installed)
             .on_click(move |_, window, cx| {
                 if let Some(f) = &on_custom {
                     f(&pick, window, cx);

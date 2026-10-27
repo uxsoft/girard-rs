@@ -1519,12 +1519,16 @@ fn fake_spawn(kind: HarnessKind, observed: &Arc<Mutex<Observed>>) -> SpawnContex
 }
 
 #[gpui_kit::test]
-fn started_project_sessions_keep_their_harness(cx: &mut TestAppContext) {
+fn started_sessions_switch_harness_after_the_turn_into_a_new_conversation(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let _data = TestDataDir::new(temp.path().join("data"));
     let project = ProjectRecord::new("Project".into(), temp.path().into());
-    let observed = Arc::new(Mutex::new(Observed::default()));
-    let claude = fake_spawn(HarnessKind::ClaudeCode, &observed);
+    let (old, new) = (
+        Arc::new(Mutex::new(Observed::default())),
+        Arc::new(Mutex::new(Observed::default())),
+    );
+    let claude = fake_spawn(HarnessKind::ClaudeCode, &old);
+    let codex = fake_spawn(HarnessKind::Codex, &new);
     let record = SessionRecord::new(
         &project,
         AgentSetup {
@@ -1535,12 +1539,81 @@ fn started_project_sessions_keep_their_harness(cx: &mut TestAppContext) {
     let session = cx.new(|cx| Session::new(record, cx));
     session.update(cx, |s, cx| {
         s.send("Hello", &claude, cx);
-        s.handle_event(init("conversation"), cx);
-        s.handle_event(result(false), cx);
+        s.handle_event(init("claude-conversation"), cx);
+        assert!(!s.record.handoff_pending);
+
+        // Mid-turn, the switch shows at once but leaves the old process alone.
         s.set_harness(HarnessKind::Codex, "test".into(), cx);
-        assert_eq!(s.record.setup.harness, HarnessKind::ClaudeCode);
-        assert_eq!(s.record.harness_session_id.as_deref(), Some("conversation"));
-        assert_eq!(observed.lock().unwrap().kills, 0);
+        let provider = s.record.setup.provider.clone();
+        s.set_model(provider, "codex-model".into(), cx);
+        assert_eq!(s.record.setup.harness, HarnessKind::Codex);
+        assert!(s.record.harness_session_id.is_none());
+        assert!(s.record.handoff_pending);
+        assert_eq!(old.lock().unwrap().kills, 0);
+        assert!(s.record.items.iter().any(|i| matches!(
+            i,
+            ChatItem::Notice { text, .. }
+                if text.starts_with("Switched to Codex. It starts a new conversation after this turn")
+        )));
+        // The old CLI's conversation can't be resumed by the new one.
+        s.handle_event(init("claude-conversation"), cx);
+        assert!(s.record.harness_session_id.is_none());
+        assert!(s.record.handoff_pending);
+
+        s.handle_event(result(false), cx);
+        assert_eq!(old.lock().unwrap().kills, 1);
+        assert!(s.record.items.iter().any(|i| matches!(
+            i,
+            ChatItem::Result {
+                harness: Some(HarnessKind::ClaudeCode),
+                ..
+            }
+        )));
+
+        s.send("Next", &codex, cx);
+        let request = new.lock().unwrap().requests.last().cloned().unwrap();
+        assert!(request.resume.is_none());
+        assert_eq!(request.model.as_deref(), Some("codex-model"));
+        s.handle_event(init("codex-conversation"), cx);
+        assert_eq!(
+            s.record.harness_session_id.as_deref(),
+            Some("codex-conversation")
+        );
+        assert!(!s.record.handoff_pending);
+        s.handle_event(result(false), cx);
+
+        // Idle, the switch ends the process right away.
+        s.set_harness(HarnessKind::ClaudeCode, "test".into(), cx);
+        assert_eq!(new.lock().unwrap().kills, 1);
+        assert!(s.record.harness_session_id.is_none());
+        assert!(s.record.handoff_pending);
+    });
+}
+
+#[gpui_kit::test]
+fn planning_sessions_switch_into_the_new_harness_plan_mode(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Project".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let claude = fake_spawn(HarnessKind::ClaudeCode, &observed);
+    let mut record = SessionRecord::new(
+        &project,
+        AgentSetup {
+            harness: HarnessKind::ClaudeCode,
+            ..Default::default()
+        },
+    );
+    record.ticket = Some(crate::session::TicketPhase::Planning);
+    let session = cx.new(|cx| Session::new(record, cx));
+    session.update(cx, |s, cx| {
+        s.send("Plan it", &claude, cx);
+        s.set_harness(HarnessKind::Codex, "test".into(), cx);
+        assert_eq!(s.record.setup.harness, HarnessKind::Codex);
+        assert_eq!(
+            Some(s.record.setup.mode.clone()),
+            crate::harnesses::get(HarnessKind::Codex).plan_mode()
+        );
     });
 }
 

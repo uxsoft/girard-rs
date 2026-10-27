@@ -165,10 +165,7 @@ fn applies_to_setups() {
         mode: "plan".into(),
         ..Default::default()
     };
-    let err = apply("coder", &config, &mut setup, true).unwrap_err();
-    assert!(err.contains("runs Codex"), "{err}");
-    assert_eq!(setup.agent, None);
-    apply("coder", &config, &mut setup, false).unwrap();
+    apply("coder", &config, &mut setup);
     assert_eq!(setup.harness, HarnessKind::Codex);
     assert_eq!(
         setup.mode,
@@ -185,7 +182,7 @@ fn applies_to_setups() {
     assert_eq!(setup.agent.as_deref(), Some("coder"));
     // Same harness: the mode stays.
     setup.mode = "custom".into();
-    apply("coder", &config, &mut setup, true).unwrap();
+    apply("coder", &config, &mut setup);
     assert_eq!(setup.mode, "custom");
 }
 

@@ -290,6 +290,10 @@ pub struct SessionRecord {
     /// The harness's own conversation id, used to resume it.
     #[serde(alias = "claude_session_id")]
     pub harness_session_id: Option<String>,
+    /// The harness was switched mid-conversation: the new one's first turn
+    /// gets the chat so far, until its conversation starts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub handoff_pending: bool,
     /// Every harness conversation the session has had, cleared ones and
     /// earlier review attempts included, for its token use.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -313,7 +317,8 @@ fn default_provider() -> String {
 /// store it under these field names.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AgentSetup {
-    /// The agent CLI; fixed once a session's conversation has started.
+    /// The agent CLI; switching it once a session's conversation has started
+    /// starts a new harness conversation.
     #[serde(default)]
     pub harness: HarnessKind,
     /// The provider id the model comes from (sessions predating providers
@@ -356,6 +361,7 @@ impl SessionRecord {
             review_done: false,
             setup,
             harness_session_id: None,
+            handoff_pending: false,
             conversations: Vec::new(),
             usage: None,
             created_at: now,
@@ -476,7 +482,8 @@ pub fn assign_projects(
 }
 
 impl SessionRecord {
-    /// Whether the conversation has started, which fixes its harness.
+    /// Whether the conversation has started: switching its harness then
+    /// starts a new harness conversation.
     pub fn started(&self) -> bool {
         self.harness_session_id.is_some() || self.items.flags().has_user
     }
@@ -1745,6 +1752,25 @@ mod tests {
             serde_json::from_value::<SessionRecord>(json)
                 .unwrap()
                 .flagged
+        );
+    }
+
+    #[test]
+    fn pending_handoffs_are_saved_only_when_set() {
+        let mut record = session("/p", None);
+        let json = serde_json::to_value(&record).unwrap();
+        assert!(json.get("handoff_pending").is_none());
+        assert!(
+            !serde_json::from_value::<SessionRecord>(json)
+                .unwrap()
+                .handoff_pending
+        );
+        record.handoff_pending = true;
+        let json = serde_json::to_value(&record).unwrap();
+        assert!(
+            serde_json::from_value::<SessionRecord>(json)
+                .unwrap()
+                .handoff_pending
         );
     }
 

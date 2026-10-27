@@ -335,7 +335,9 @@ impl Session {
         cx.notify();
     }
 
-    /// Switches to another harness, until the conversation has started.
+    /// Switches to another harness. Once the conversation has started, the
+    /// new harness starts a new conversation (after the current turn), whose
+    /// first turn gets the chat so far.
     pub fn set_harness(
         &mut self,
         harness: agent_core::HarnessKind,
@@ -345,13 +347,30 @@ impl Session {
         if self.record.setup.harness == harness || self.read_only() {
             return;
         }
-        if self.record.started() {
-            return;
-        }
         if self.busy {
             self.restart_after_turn = true;
         } else {
             self.restart();
+        }
+        // Planning holds every harness in its plan mode.
+        let mode = match harnesses::get(harness).plan_mode() {
+            Some(plan) if self.record.ticket == Some(TicketPhase::Planning) => plan,
+            _ => mode,
+        };
+        if self.record.started() {
+            self.ensure_transcript(cx);
+            // Different CLIs can't share a harness conversation.
+            self.record.harness_session_id = None;
+            self.record.handoff_pending = true;
+            let when = if self.busy { " after this turn" } else { "" };
+            self.notice(
+                NoticeKind::Info,
+                format!(
+                    "Switched to {}. It starts a new conversation{when} with this chat as context.",
+                    harness.label()
+                ),
+            );
+            self.changed(cx);
         }
         self.record.setup.harness = harness;
         self.record.setup.mode = mode;

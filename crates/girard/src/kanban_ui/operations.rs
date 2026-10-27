@@ -197,7 +197,7 @@ impl Workspace {
                 && let Some(hub) = crate::agents::try_hub(cx)
                 && let Some(config) = hub.read(cx).config(&id)
             {
-                crate::agents::apply(&id, config, &mut setup, false).ok();
+                crate::agents::apply(&id, config, &mut setup);
             }
             let mut record = SessionRecord::new(project, setup);
             record.id = ticket.session_id.clone();
