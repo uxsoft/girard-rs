@@ -1383,7 +1383,7 @@ mod tests {
                         me,
                         Some(Ok(vec![
                             listed("uxsoft/girard", "Kanban for coding agents", false, 1),
-                            listed("uxsoft/zedpilot", "An agent beside your editor", true, 2),
+                            listed("uxsoft/weather-kit", "Forecasts in the terminal", true, 2),
                             listed("uxsoft/dotfiles", "", false, 30),
                             listed("uxsoft/meal-planner", "Weekly plans", true, 80),
                         ])),
@@ -1418,10 +1418,10 @@ mod tests {
 
     #[test]
     fn fuzzy_matches_in_order() {
-        assert!(fuzzy_score("zp", "uxsoft/zedpilot").is_some());
-        assert!(fuzzy_score("pz", "uxsoft/zedpilot").is_none());
+        assert!(fuzzy_score("wk", "uxsoft/weather-kit").is_some());
+        assert!(fuzzy_score("kw", "uxsoft/weather-kit").is_none());
         // Substrings and segment starts beat scattered letters.
-        assert!(fuzzy_score("pilot", "uxsoft/zedpilot") > fuzzy_score("pilot", "a/p-xixlxoxt"));
-        assert!(fuzzy_score("zed", "uxsoft/zedpilot") > fuzzy_score("zed", "a/fizzled"));
+        assert!(fuzzy_score("kit", "uxsoft/weather-kit") > fuzzy_score("kit", "a/k-xixxt"));
+        assert!(fuzzy_score("wea", "uxsoft/weather-kit") > fuzzy_score("wea", "a/twelve-a"));
     }
 }

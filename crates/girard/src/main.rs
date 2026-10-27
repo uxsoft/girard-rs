@@ -51,6 +51,7 @@ mod palette;
 mod perf;
 mod pinned_models;
 mod plan_text;
+mod project_analytics;
 mod provider_hub;
 mod question_card;
 mod review_card;

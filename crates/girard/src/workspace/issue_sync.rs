@@ -34,7 +34,8 @@ pub(super) struct IssueSync {
 }
 
 impl IssueSync {
-    /// What the board header's sync button shows about `project`'s sync.
+    /// What the board header's sync button shows about `project`'s sync;
+    /// the workspace tells whether it has a remote.
     pub(super) fn status(&self, project: &ProjectRecord) -> SyncPresentation {
         if !project.sync_issues {
             return SyncPresentation {
@@ -54,6 +55,7 @@ impl IssueSync {
             status,
             failed: error.is_some(),
             running: self.running.contains(&project.id),
+            local: false,
         }
     }
 }

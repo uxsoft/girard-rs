@@ -9,11 +9,12 @@ use crate::{
     store::{self, AgentSetup, ChatItem, ProjectRecord, SessionRecord},
 };
 use anyhow::{Context, Result, bail, ensure};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub const MERGE_INSTRUCTIONS: &str = "Prepare this ticket for merging in its current worktree. Commit the ticket changes, fetch the configured target branch, and merge that target into the current checkout. If a merge is already pending, resolve it and commit it first. Run relevant checks. Discuss ambiguous conflicts with the user in this chat and wait for their answer. Do not push, switch branches, modify the Orchestrator checkout, or remove the worktree; Girard handles final integration and synchronization. Only when all conflicts are resolved, checks pass, and the worktree is clean, finish your response with <girard_merge_ready/>.";
+pub const MERGE_INSTRUCTIONS: &str = "Prepare this ticket for merging in its current worktree. Commit the ticket changes and merge the target branch named in the merge prompt into the current checkout, fetching it first when it is on a remote. If a merge is already pending, resolve it and commit it first. Run relevant checks. Discuss ambiguous conflicts with the user in this chat and wait for their answer. Do not push, switch branches, modify the Orchestrator checkout, or remove the worktree; Girard handles final integration and synchronization. Only when all conflicts are resolved, checks pass, and the worktree is clean, finish your response with <girard_merge_ready/>.";
 
 /// The merge preparation the ticket's agent does before Girard pushes a pull
 /// request ticket's branch and merges its pull request.
@@ -33,7 +34,7 @@ pub fn project_idea_message(idea: &str, remote: Option<&str>) -> String {
         Some(remote) => format!(
             "This project was just created from the idea below and pushed to GitHub as {remote}."
         ),
-        None => "This project was just created from the idea below as a local Git repository without a remote. Tickets can only start once the user adds one, so mention that when you finish.".into(),
+        None => "This project was just created from the idea below as a local Git repository without a remote; tickets merge into its local branch.".into(),
     };
     format!(
         "{created} {PROJECT_IDEA_INSTRUCTIONS}\n\nIdea:\n{}",
@@ -41,10 +42,10 @@ pub fn project_idea_message(idea: &str, remote: Option<&str>) -> String {
     )
 }
 
-/// Whether `ticket` merges through a pull request: the project does so, or
-/// the ticket already has one.
+/// Whether `ticket` merges through a pull request: the project does so and
+/// has a remote, or the ticket already has one.
 pub fn via_pull_request(project: &ProjectRecord, ticket: &Ticket) -> bool {
-    project.pull_requests || ticket.pull_request.is_some()
+    (project.pull_requests && !project.remote.is_empty()) || ticket.pull_request.is_some()
 }
 
 /// The merge preparation instructions for `ticket`.
@@ -62,11 +63,18 @@ pub fn merge_prompt(project: &ProjectRecord, ticket: &Ticket) -> Result<String> 
         .clone()
         .map(Ok)
         .unwrap_or_else(|| target(project))?;
-    let mut prompt = format!(
-        "Merge this ticket using this chat. The target is branch {branch:?} on remote {:?}. You are working in {}.",
-        project.remote,
-        ticket.worktree.display()
-    );
+    let mut prompt = if local(project) {
+        format!(
+            "Merge this ticket using this chat. The target is local branch {branch:?}; the repository has no remote, so there is nothing to fetch or push. You are working in {}.",
+            ticket.worktree.display()
+        )
+    } else {
+        format!(
+            "Merge this ticket using this chat. The target is branch {branch:?} on remote {:?}. You are working in {}.",
+            project.remote,
+            ticket.worktree.display()
+        )
+    };
     if via_pull_request(project, ticket) {
         prompt.push_str(&format!(
             " The ticket branch is {:?}; push it with `git push {} HEAD:{}`.",
@@ -222,9 +230,19 @@ pub struct Ticket {
     /// Its worktree's setup, once one was due; `prepared` waits for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_setup: Option<SetupState>,
+    /// When it entered each stage, oldest first, for the time it spent in
+    /// them. Tickets from before Girard logged stages have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<StageEntry>,
     /// The user chose to remove the worktree without its teardown.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skip_teardown: bool,
+}
+/// The ticket entered `stage` at `at`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StageEntry {
+    pub stage: Stage,
+    pub at: DateTime<Utc>,
 }
 /// A ticket worktree's setup run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -385,6 +403,20 @@ impl Ticket {
             usage: BTreeMap::new(),
             worktree_setup: None,
             skip_teardown: false,
+            stages: vec![StageEntry {
+                stage: Stage::Todo,
+                at: Utc::now(),
+            }],
+        }
+    }
+    /// Moves the ticket to `stage`, logging when it entered it.
+    pub fn set_stage(&mut self, stage: Stage) {
+        self.stage = stage;
+        if self.stages.last().map(|e| e.stage) != Some(stage) {
+            self.stages.push(StageEntry {
+                stage,
+                at: Utc::now(),
+            });
         }
     }
     pub fn save(&self) -> Result<()> {
@@ -455,7 +487,10 @@ pub mod hooks;
 pub mod issues;
 pub mod pulls;
 pub mod sync;
+pub use git_workflow::Destination;
+pub use git_workflow::destination;
 use git_workflow::head;
+pub use git_workflow::local;
 pub use git_workflow::merge;
 pub use git_workflow::merge_base;
 pub use git_workflow::open_pull_request;

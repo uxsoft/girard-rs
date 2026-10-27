@@ -2,9 +2,10 @@ use std::collections::BTreeSet;
 
 use agent_core::HarnessKind;
 
+use super::icons::{IconKind, MAX_PNG_BYTES, PNG_MAGIC};
 use super::{
-    AgentConfig, AgentSetup, Icon, IconChange, IconKind, MAX_PNG_BYTES, PNG_MAGIC, apply, create,
-    delete, dir, load, slug, store, update, valid_id,
+    AgentConfig, AgentSetup, Icon, IconChange, apply, create, delete, dir, load, slug, store,
+    update, valid_id,
 };
 
 const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>"#;
@@ -198,4 +199,36 @@ fn svg_does_not_load_external_or_embedded_images() {
         render_icon(empty.as_bytes()).unwrap()
     );
     assert!(render_icon(b"not SVG").is_err());
+}
+
+#[test]
+fn folder_icons_round_trip() {
+    use super::icons::{read_folder_icon, write_folder_icon};
+    let tmp = tempfile::tempdir().unwrap();
+    let _dir = store::TestDataDir::new(tmp.path().join("data"));
+    let folder = tmp.path().join("project");
+    assert_eq!(read_folder_icon(&folder), (None, None));
+
+    let svg = Icon::from_bytes(SVG.as_bytes().to_vec()).unwrap();
+    write_folder_icon(&folder, &IconChange::Set(svg)).unwrap();
+    let (preview, error) = read_folder_icon(&folder);
+    assert!(preview.is_some_and(|p| p.is_file()));
+    assert_eq!(error, None);
+
+    // A PNG replaces the SVG.
+    let png = Icon::from_bytes(super::icons::render_icon(SVG.as_bytes()).unwrap()).unwrap();
+    write_folder_icon(&folder, &IconChange::Set(png)).unwrap();
+    assert!(!folder.join("icon.svg").exists());
+    assert!(folder.join("icon.png").is_file());
+    assert!(read_folder_icon(&folder).0.is_some());
+
+    write_folder_icon(&folder, &IconChange::Keep).unwrap();
+    assert!(folder.join("icon.png").is_file());
+    write_folder_icon(&folder, &IconChange::Remove).unwrap();
+    assert_eq!(read_folder_icon(&folder), (None, None));
+
+    std::fs::write(folder.join("icon.svg"), "not SVG").unwrap();
+    let (preview, error) = read_folder_icon(&folder);
+    assert_eq!(preview, None);
+    assert!(error.is_some());
 }

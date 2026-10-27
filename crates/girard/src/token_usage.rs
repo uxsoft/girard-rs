@@ -97,7 +97,7 @@ impl TimeTotal {
         self.llm_ms + self.tool_ms + self.unsplit_ms
     }
 
-    fn turn(&mut self, duration_ms: u64, timing: Option<&TurnTiming>) {
+    pub(crate) fn turn(&mut self, duration_ms: u64, timing: Option<&TurnTiming>) {
         match timing {
             Some(t) => {
                 self.llm_ms += t.llm_ms;
@@ -134,10 +134,48 @@ pub struct TicketSessionUsage {
 
 /// A turn footer's counts.
 #[derive(Clone, Debug)]
-struct Turn {
+pub(crate) struct Turn {
     harness: HarnessKind,
-    model: String,
-    tokens: TokenCount,
+    pub model: String,
+    pub tokens: TokenCount,
+}
+
+/// What turn footer `item` of `record` counted: `None` when the turn used
+/// nothing, `Some(None)` when it reported no counts.
+pub(crate) fn footer_turn(item: &ChatItem, record: &SessionRecord) -> Option<Option<Turn>> {
+    let ChatItem::Result {
+        is_error,
+        num_turns,
+        input_tokens,
+        output_tokens,
+        cached_tokens,
+        model,
+        harness,
+        ..
+    } = item
+    else {
+        return None;
+    };
+    let reported = *input_tokens > 0 || *output_tokens > 0;
+    // A turn that failed before the model ran used nothing.
+    if *num_turns == 0 || !reported && *is_error {
+        return None;
+    }
+    Some(reported.then(|| {
+        Turn {
+            harness: harness.unwrap_or(record.setup.harness),
+            model: model
+                .clone()
+                .or_else(|| record.setup.model.clone())
+                .unwrap_or_else(|| "unknown".into()),
+            tokens: TokenCount {
+                input: input_tokens.saturating_sub(*cached_tokens),
+                output: *output_tokens,
+                cache_read: *cached_tokens,
+                ..Default::default()
+            },
+        }
+    }))
 }
 
 /// What [`tally`] reads of a session, taken on the UI thread.
@@ -172,40 +210,7 @@ impl UsageInput {
         let turns = record
             .items
             .results()
-            .filter_map(|item| match item {
-                ChatItem::Result {
-                    is_error,
-                    num_turns,
-                    input_tokens,
-                    output_tokens,
-                    cached_tokens,
-                    model,
-                    harness,
-                    ..
-                } => {
-                    let reported = *input_tokens > 0 || *output_tokens > 0;
-                    // A turn that failed before the model ran used nothing.
-                    if *num_turns == 0 || !reported && *is_error {
-                        return None;
-                    }
-                    Some(reported.then(|| {
-                        Turn {
-                            harness: harness.unwrap_or(record.setup.harness),
-                            model: model
-                                .clone()
-                                .or_else(|| record.setup.model.clone())
-                                .unwrap_or_else(|| "unknown".into()),
-                            tokens: TokenCount {
-                                input: input_tokens.saturating_sub(*cached_tokens),
-                                output: *output_tokens,
-                                cache_read: *cached_tokens,
-                                ..Default::default()
-                            },
-                        }
-                    }))
-                }
-                _ => None,
-            })
+            .filter_map(|item| footer_turn(item, record))
             .collect();
         Self {
             conversations,
@@ -443,7 +448,7 @@ pub fn cost(total: &UsageTotal, prices: Option<&Prices>) -> (String, Vec<String>
     (cost, notes)
 }
 
-fn breakdown(t: TokenCount) -> String {
+pub(crate) fn breakdown(t: TokenCount) -> String {
     format!(
         "Input {} · output {} · cache read {} · cache write {}",
         human_tokens(t.input),

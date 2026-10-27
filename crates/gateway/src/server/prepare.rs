@@ -83,8 +83,9 @@ pub(super) async fn prepare(
     })
 }
 
-/// Copilot bills a premium request only for user-initiated turns; follow-up
-/// turns that merely carry tool results are agent-initiated.
+/// Whether a turn is user- or agent-initiated: follow-up turns that only carry
+/// tool results are the agent's. Upstreams that bill per user turn (Copilot)
+/// send it from `request_headers`.
 pub(super) fn initiator(req: &Value) -> &'static str {
     let last = req["messages"].as_array().and_then(|m| m.last());
     let Some(last) = last else { return "user" };

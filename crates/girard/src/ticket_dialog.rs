@@ -23,9 +23,10 @@ const WORDS: titled_doc::Words = titled_doc::Words {
     body: "what the agent should do",
 };
 
-/// A ticket's title and prompt as one Markdown document.
+/// A ticket's title and prompt as one Markdown document; a new ticket's
+/// starts with the title marker.
 fn ticket_document(ticket: &Ticket) -> String {
-    titled_doc::compose(&ticket.title, &ticket.prompt)
+    titled_doc::initial(&ticket.title, &ticket.prompt)
 }
 
 pub struct TicketDialog {
@@ -181,6 +182,7 @@ impl TicketDialog {
     /// Opens `view` in a dialog that saves on Enter and asks before
     /// discarding unsaved changes.
     pub fn open(view: Entity<Self>, title: &'static str, window: &mut Window, cx: &mut App) {
+        let document = view.read(cx).document.clone();
         window.open_movable_dialog(cx, title, move |dialog, _, _| {
             let submit = view.clone();
             let cancel = view.clone();
@@ -198,6 +200,13 @@ impl TicketDialog {
                     cancel.update(cx, |dialog, cx| dialog.confirm_close(window, cx))
                 })
         });
+        // A new ticket's title goes right after its "# ". The dialog took focus as
+        // it opened, so this comes after.
+        document.update(cx, |editor, cx| {
+            if editor.text(cx) == titled_doc::START {
+                editor.move_to_end(window, cx);
+            }
+        });
     }
     pub fn has_unsaved_changes(&self, cx: &App) -> bool {
         let text = self.document.read(cx).text(cx);
@@ -205,8 +214,8 @@ impl TicketDialog {
             Ok((title, prompt)) => {
                 title == self.ticket.title.trim() && prompt == self.ticket.prompt.trim()
             }
-            // A new ticket's empty document is no change.
-            Err(_) => text.trim() == ticket_document(&self.ticket),
+            // A new ticket's untouched document is no change.
+            Err(_) => text.trim() == ticket_document(&self.ticket).trim(),
         };
         !unchanged || self.ticket.setup != self.opened
     }
@@ -459,6 +468,15 @@ mod tests {
         cx: &mut TestAppContext,
         defaults: store::AgentSetup,
     ) -> (Entity<TicketDialog>, &mut VisualTestContext) {
+        open_ticket(cx, defaults, "Title", "Prompt")
+    }
+
+    fn open_ticket<'a>(
+        cx: &'a mut TestAppContext,
+        defaults: store::AgentSetup,
+        title: &str,
+        prompt: &str,
+    ) -> (Entity<TicketDialog>, &'a mut VisualTestContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::design::init(cx);
@@ -472,9 +490,10 @@ mod tests {
         cx.simulate_resize(size(px(1000.), px(800.)));
         let view = cx.update(|window, cx| {
             let project = store::ProjectRecord::new("Project".into(), "/tmp".into());
-            let ticket = Ticket::new(&project, "Title".into(), "Prompt".into(), defaults);
+            let editing = !title.is_empty();
+            let ticket = Ticket::new(&project, title.into(), prompt.into(), defaults);
             let hub = cx.new(ProviderHub::empty);
-            let view = cx.new(|cx| TicketDialog::new(ticket, true, hub, window, cx));
+            let view = cx.new(|cx| TicketDialog::new(ticket, editing, hub, window, cx));
             TicketDialog::open(view.clone(), "Edit ticket", window, cx);
             view
         });
@@ -512,6 +531,13 @@ mod tests {
             document.update(cx, |editor, cx| {
                 editor.replace_text(format!("# {text}\n\nPrompt"), window, cx)
             });
+        });
+    }
+
+    fn edit_document(view: &Entity<TicketDialog>, text: &str, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            let document = view.read(cx).document.clone();
+            document.update(cx, |editor, cx| editor.replace_text(text, window, cx));
         });
     }
 
@@ -594,6 +620,24 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|_, cx| assert_eq!(view.read(cx).error, None));
+    }
+
+    #[gpui_kit::test]
+    fn a_new_ticket_starts_at_its_title(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().into());
+        let (view, cx) = open_ticket(cx, defaults(), "", "");
+        let text = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).document.read(cx).text(cx))
+        };
+        assert_eq!(text(cx), "# ");
+        cx.simulate_input("Fix it");
+        assert_eq!(text(cx), "# Fix it");
+        // Typing a title is a change; the marker alone isn't.
+        assert!(cx.update(|_, cx| view.read(cx).has_unsaved_changes(cx)));
+        edit_document(&view, "# ", cx);
+        press(cx, "escape");
+        assert_eq!(dialogs(cx), 0);
     }
 
     #[gpui_kit::test]

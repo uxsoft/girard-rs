@@ -88,7 +88,9 @@ impl crate::wire::Decoder for Decoder {
         if !self.started {
             self.started = true;
             out.push(Event::Start {
-                id: chunk["id"].as_str().unwrap_or("chatcmpl_proxy").into(),
+                id: chunk["id"]
+                    .as_str()
+                    .map_or_else(|| new_id("chatcmpl"), str::to_string),
                 model: chunk["model"].as_str().unwrap_or_default().into(),
             });
         }
@@ -182,7 +184,7 @@ impl Encoder {
         Self {
             model: ctx.model.clone(),
             ctx,
-            id: "chatcmpl_proxy".into(),
+            id: new_id("chatcmpl"),
             started: false,
             tools: HashMap::new(),
             held: HashMap::new(),

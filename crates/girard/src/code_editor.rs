@@ -6,6 +6,7 @@
 use std::path::Path;
 use std::sync::{Arc, Once};
 
+use gpui_kit::base::input::RopeExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::highlighter::{GrammarConfig, HighlightTheme, LanguageRegistry};
 use gpui_kit::component::input::{Editor, EditorState, InputEvent};
@@ -256,6 +257,14 @@ impl CodeEditor {
         });
         cx.emit(CodeEditorEvent::Changed);
         cx.notify();
+    }
+
+    /// Puts the cursor after the text and focuses the editor.
+    pub fn move_to_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            let end = state.text().offset_to_position(state.text().len());
+            state.set_cursor_position(end, window, cx);
+        });
     }
 
     /// The text as last loaded or saved.
