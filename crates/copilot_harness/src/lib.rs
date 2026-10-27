@@ -100,8 +100,16 @@ impl Harness for CopilotHarness {
                 .collect(),
             mcp_file,
         };
+        // Off its own sign-in, the model is set at launch (`COPILOT_MODEL`).
+        let native = matches!(req.binding, Binding::Native);
         tokio::spawn(driver.run(req, incoming, cmd_rx));
-        Ok((Box::new(ChannelProcess::new(rpc, cmd_tx)), events_rx))
+        let process = ChannelProcess::new(rpc, cmd_tx);
+        let process = if native {
+            process
+        } else {
+            process.fixed_model()
+        };
+        Ok((Box::new(process), events_rx))
     }
 }
 

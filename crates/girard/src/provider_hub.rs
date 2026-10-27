@@ -2,7 +2,7 @@
 //! local gateway that serves their models to harnesses that can't reach them
 //! natively.
 
-use agent_core::models::claude_family;
+use agent_core::models::{claude_family, cmp_newest};
 use std::{
     collections::HashMap,
     sync::Arc,
@@ -765,7 +765,7 @@ fn harness_preferred<'a>(
     let family = harness.spec().preferred_family?;
     choices
         .filter(|c| claude_family(&c.model.id) == Some(family))
-        .max_by(|a, b| a.model.id.cmp(&b.model.id))
+        .max_by(|a, b| cmp_newest(&a.model.id, &b.model.id))
 }
 
 #[cfg(test)]
@@ -796,6 +796,10 @@ mod tests {
         ]);
         let pick = harness_preferred(HarnessKind::ClaudeCode, copilot.iter());
         assert_eq!(pick.map(|c| c.model.id.as_str()), Some("claude-opus-4.5"));
+
+        let versions = choices(&["claude-opus-4.10", "claude-opus-4.5"]);
+        let pick = harness_preferred(HarnessKind::ClaudeCode, versions.iter());
+        assert_eq!(pick.map(|c| c.model.id.as_str()), Some("claude-opus-4.10"));
 
         let none = choices(&["gpt-5"]);
         assert!(harness_preferred(HarnessKind::ClaudeCode, none.iter()).is_none());

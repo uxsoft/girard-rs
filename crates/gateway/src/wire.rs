@@ -375,8 +375,18 @@ fn carrier_from_encrypted(id: &str, content: &str) -> Option<Carrier> {
 trait Decoder: Send + 'static {
     /// Handles one payload; true once the stream is complete.
     fn data(&mut self, data: &str, out: &mut Vec<Event>) -> bool;
-    /// The body ended without saying it was complete.
+    /// The body ended without saying it was complete: the connection
+    /// dropped, unless the wire lets a finished answer omit its end marker.
     fn end(&mut self, out: &mut Vec<Event>);
+}
+
+/// What a decoder reports for a body that ended before the answer did, so
+/// a dropped connection doesn't pass for a finished answer.
+fn truncated() -> Event {
+    Event::Error {
+        status: 502,
+        message: "upstream stream ended before the response was complete".into(),
+    }
 }
 
 fn decode_with(mut input: ByteStream, mut decoder: impl Decoder) -> EventStream {

@@ -9,7 +9,7 @@ use super::{finish_reason, read_usage, reasoning_text, stop_from, usage_json};
 use crate::{
     error_type,
     ir::{CallKind, CallKindTag, Event, PartKind, Stop, Usage},
-    wire::{ClientContext, call_arguments, new_id, sse},
+    wire::{ClientContext, call_arguments, new_id, sse, truncated},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -154,7 +154,12 @@ impl crate::wire::Decoder for Decoder {
     }
 
     fn end(&mut self, out: &mut Vec<Event>) {
-        self.finish(out);
+        // Some compatible servers stop after `finish_reason` without `[DONE]`.
+        if self.finish.is_some() {
+            self.finish(out);
+        } else {
+            out.push(truncated());
+        }
     }
 }
 

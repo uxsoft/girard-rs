@@ -105,6 +105,23 @@ fn resolves_anthropic_ids_to_copilot_ids() {
 }
 
 #[test]
+fn resolves_aliases_to_the_newest_version() {
+    let bedrock = vec![
+        model("global.anthropic.claude-sonnet-5-5-v1:0"),
+        model("us.anthropic.claude-sonnet-4-5-20250929-v1:0"),
+    ];
+    assert_eq!(
+        resolve_claude_model("sonnet", &bedrock).as_deref(),
+        Some("global.anthropic.claude-sonnet-5-5-v1:0")
+    );
+    let copilot = vec![model("claude-sonnet-4.10"), model("claude-sonnet-4.5")];
+    assert_eq!(
+        resolve_claude_model("sonnet", &copilot).as_deref(),
+        Some("claude-sonnet-4.10")
+    );
+}
+
+#[test]
 fn initiator_detects_tool_results() {
     let user = json!({"messages": [{"role": "user", "content": "hi"}]});
     assert_eq!(initiator(&user), "user");
