@@ -6,7 +6,7 @@ use crate::session::TicketPhase;
 use crate::token_usage::TicketSessionUsage;
 use crate::{
     git::{git, git_stdout},
-    store::{self, AgentSetup, ChatItem, ProjectRecord, SessionRecord},
+    store::{self, AgentSetup, ProjectRecord},
 };
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Utc};
@@ -192,7 +192,6 @@ pub enum MergeStep {
     Push,
     /// Waiting for the pull request's required checks, then merging it.
     PullRequest,
-    #[serde(alias = "UpdateMaster")]
     UpdateOrchestrator,
     Cleanup,
     Complete,
@@ -448,6 +447,7 @@ impl Ticket {
 }
 /// What ticket branches are named with, before the ticket's ID: the first
 /// for new tickets, then as Wisp named them.
+// 2026-10-27: kept; tickets on wisp/<id> branches may remain (T5).
 const BRANCH_PREFIXES: [&str; 2] = ["girard/", "wisp/"];
 fn ticket_path(id: &str) -> PathBuf {
     store::data_dir().join("tickets").join(format!("{id}.json"))
@@ -486,14 +486,11 @@ pub const PLAN_INSTRUCTIONS: &str = concat!(
 /// What a merge preparation reply ends with once the ticket is ready to
 /// merge; the instructions ask for it.
 pub const MERGE_READY: &str = merge_ready!();
-/// [`MERGE_READY`] as Wisp asked for it, in replies from before.
-const LEGACY_MERGE_READY: &str = "<wisp_merge_ready/>";
 
 /// `text` without the [`MERGE_READY`] marker it ends with, if it does.
 pub fn strip_merge_ready(text: &str) -> Option<&str> {
     let text = text.trim_end();
     text.strip_suffix(MERGE_READY)
-        .or_else(|| text.strip_suffix(LEGACY_MERGE_READY))
 }
 
 /// Starts the implementation message sent when a ticket moves to In Progress.
@@ -511,7 +508,6 @@ mod repo;
 pub mod sync;
 pub use git_workflow::Destination;
 pub use git_workflow::destination;
-use git_workflow::head;
 pub use git_workflow::local;
 pub use git_workflow::merge;
 pub use git_workflow::merge_base;
@@ -522,7 +518,5 @@ pub use git_workflow::start_commit;
 pub use git_workflow::target;
 use git_workflow::text;
 pub use git_workflow::waiting_for_checks;
-mod migration;
-pub use migration::migrate;
 #[cfg(test)]
 mod tests;

@@ -9,29 +9,10 @@ pub(super) struct Restored {
 }
 pub(super) fn restore() -> Restored {
     let _span = crate::perf::span("restore");
-    let mut settings = store::load_settings();
-    for tabs in settings.canvas_tabs.values_mut() {
-        tabs.route_files();
-    }
+    let settings = store::load_settings();
     let mut projects = store::load_projects();
     let (mut records, load_stats) =
         store::load_sessions_measured(store::Load::Only(settings.active_session.as_deref()));
-    let migrated = crate::assistant_migration::migrate(&mut settings, &mut projects, &mut records);
-    for record in records.iter().filter(|r| migrated.sessions.contains(&r.id)) {
-        if let Err(err) = store::save_session(record) {
-            tracing::warn!("{err:#}");
-        }
-    }
-    if migrated.projects
-        && let Err(err) = store::save_projects(&projects)
-    {
-        tracing::warn!("{err:#}");
-    }
-    if migrated.settings
-        && let Err(err) = store::save_settings(&settings)
-    {
-        tracing::warn!("{err:#}");
-    }
     restore_automation_sessions(&settings, &projects, &mut records);
     let changed = store::assign_projects(&mut projects, &mut records);
     if !changed.is_empty() {
@@ -47,20 +28,14 @@ pub(super) fn restore() -> Restored {
     let kanban_load = crate::perf::span("kanban_load");
     let loaded_tickets = crate::kanban::load();
     drop(kanban_load);
-    let (mut tickets, mut workflow_error) = match loaded_tickets {
+    let (mut tickets, workflow_error) = match loaded_tickets {
         Ok(tickets) => (tickets, None),
         Err(error) => (
             Vec::new(),
             Some(format!("Cannot load Kanban records: {error:#}")),
         ),
     };
-    let defaults = settings.fallback_setup();
-    if workflow_error.is_none()
-        && let Err(error) =
-            crate::kanban::migrate(&mut projects, &mut records, &mut tickets, defaults)
-    {
-        workflow_error = Some(format!("Kanban migration failed: {error:#}"));
-    }
+    add_missing_orchestrators(&mut projects, &mut records, settings.fallback_setup());
     // Tickets keep their sessions' token use, including that of the
     // sessions dropped below.
     if workflow_error.is_none() {
@@ -80,13 +55,6 @@ pub(super) fn restore() -> Restored {
     for record in &mut records {
         if record.project_orchestrator {
             record.workflow_blocked = false;
-            // Earlier versions titled the Orchestrator "Master".
-            if record.title == "Master" {
-                record.title = "Orchestrator".into();
-                if let Err(e) = store::save_session(record) {
-                    tracing::warn!("Cannot rename Master session: {e:#}");
-                }
-            }
         }
         if let Some(ticket) = tickets.iter().find(|t| t.session_id == record.id) {
             record.ticket = ticket.stage.phase();
@@ -111,6 +79,34 @@ pub(super) fn restore() -> Restored {
         records,
         tickets,
         workflow_error,
+    }
+}
+
+/// Gives each project without an Orchestrator a new one, such as a project
+/// [`store::assign_projects`] made for a session of an unknown folder.
+fn add_missing_orchestrators(
+    projects: &mut [ProjectRecord],
+    records: &mut Vec<SessionRecord>,
+    defaults: AgentSetup,
+) {
+    let mut changed = false;
+    for project in projects
+        .iter_mut()
+        .filter(|p| p.orchestrator_session_id.is_none())
+    {
+        let mut record = SessionRecord::new(project, defaults.clone());
+        record.project_orchestrator = true;
+        record.title = "Orchestrator".into();
+        if let Err(e) = store::save_session(&record) {
+            tracing::warn!("Cannot save Orchestrator: {e:#}");
+            continue;
+        }
+        project.orchestrator_session_id = Some(record.id.clone());
+        records.push(record);
+        changed = true;
+    }
+    if changed && let Err(e) = store::save_projects(projects) {
+        tracing::warn!("{e:#}");
     }
 }
 

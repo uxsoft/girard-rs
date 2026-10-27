@@ -18,7 +18,7 @@ impl Generation {
     }
 
     /// Before Claude 3.7 there was no extended thinking.
-    pub(super) fn legacy(self) -> bool {
+    pub(super) fn before_extended_thinking(self) -> bool {
         self.version.is_some_and(|v| v < (3, 7))
     }
 

@@ -397,8 +397,10 @@ pub fn generate(dir: &Path, spec: &Spec) -> Fixture {
         }
     }
     let active = large.first().cloned().expect("a large session");
-    let mut settings = Settings::default();
-    settings.active_session = Some(active.clone());
+    let settings = Settings {
+        active_session: Some(active.clone()),
+        ..Default::default()
+    };
     store::save_settings(&settings).unwrap();
     Fixture {
         sessions,

@@ -107,19 +107,16 @@ pub fn prompt(
 /// The findings of the last complete `<girard_review>` block outside code
 /// fences; `None` when there is none or it is not a JSON array of findings.
 pub fn parse(text: &str) -> Option<Vec<Finding>> {
-    /// The block's markers, and as Wisp asked for them.
-    const TAGS: [(&str, &str); 2] = [
-        ("<girard_review>", "</girard_review>"),
-        ("<wisp_review>", "</wisp_review>"),
-    ];
+    const OPEN: &str = "<girard_review>";
+    const CLOSE: &str = "</girard_review>";
     let mut fence: Option<(u8, usize)> = None;
-    let mut block: Option<(String, &str)> = None;
+    let mut block: Option<String> = None;
     let mut last = None;
     for line in text.lines() {
-        if let Some((body, close)) = &mut block {
-            if let Some(end) = line.find(*close) {
+        if let Some(body) = &mut block {
+            if let Some(end) = line.find(CLOSE) {
                 body.push_str(&line[..end]);
-                last = block.take().map(|(body, _)| body);
+                last = block.take();
             } else {
                 body.push_str(line);
                 body.push('\n');
@@ -139,15 +136,12 @@ pub fn parse(text: &str) -> Option<Vec<Finding>> {
             fence = Some((marker, run));
             continue;
         }
-        if let Some((start, (open, close))) = TAGS
-            .iter()
-            .find_map(|tags| Some((line.find(tags.0)?, *tags)))
-        {
-            let rest = &line[start + open.len()..];
-            if let Some(end) = rest.find(close) {
+        if let Some(start) = line.find(OPEN) {
+            let rest = &line[start + OPEN.len()..];
+            if let Some(end) = rest.find(CLOSE) {
                 last = Some(rest[..end].to_string());
             } else {
-                block = Some((format!("{rest}\n"), close));
+                block = Some(format!("{rest}\n"));
             }
         }
     }
@@ -223,12 +217,5 @@ mod tests {
         assert!(!text.contains("push"));
         let text = message("Codex · gpt-5", &["First".into()], true);
         assert!(text.contains("commit and push the fixes to the ticket branch"));
-    }
-
-    #[test]
-    fn reads_findings_wisp_asked_for() {
-        assert_eq!(parse("<wisp_review>[]</wisp_review>"), Some(vec![]));
-        assert_eq!(parse("<wisp_review>\n[]\n</wisp_review>"), Some(vec![]));
-        assert_eq!(parse("<wisp_review>[]</girard_review>"), None);
     }
 }

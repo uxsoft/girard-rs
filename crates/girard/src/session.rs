@@ -384,10 +384,6 @@ impl Session {
             process_in_container: false,
         };
         session.plan_ui = session.plan_ui_state();
-        // Sessions predating token totals count theirs once.
-        if session.record.usage.is_none() && session.record.started() {
-            session.refresh_usage(cx);
-        }
         session
     }
 

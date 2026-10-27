@@ -406,9 +406,7 @@ pub async fn repo_auth(repo: &Path, remote: &str) -> Result<(ApiAuth, String)> {
     let url = String::from_utf8(git_stdout(repo, &["remote", "get-url", remote])?)?;
     let (host, path) =
         repo_path(url.trim()).with_context(|| format!("Remote {remote} is not on GitHub"))?;
-    let pinned = [ACCOUNT_KEY, LEGACY_ACCOUNT_KEY]
-        .iter()
-        .find_map(|key| git_stdout(repo, &["config", "--local", "--get", key]).ok())
+    let pinned = git_stdout(repo, &["config", "--local", "--get", ACCOUNT_KEY])
         .map(|b| String::from_utf8_lossy(&b).trim().to_string())
         .unwrap_or_default();
     let accounts = list_accounts().await?;
@@ -610,8 +608,6 @@ pub async fn clone(
 
 /// Repository config naming the account [`pin_account`] set up.
 const ACCOUNT_KEY: &str = "girard.githubAccount";
-/// [`ACCOUNT_KEY`] as Wisp named it, read until the pin is written again.
-const LEGACY_ACCOUNT_KEY: &str = "wisp.githubAccount";
 
 fn shell_safe(value: &str) -> bool {
     !value.is_empty()
@@ -664,8 +660,6 @@ pub fn pin_account(repo: &Path, account: &Account) -> Result<()> {
         repo,
         &["config", "--local", ACCOUNT_KEY, &pin_value(account)],
     )?;
-    // Fails when Wisp never pinned the repository.
-    let _ = git(repo, &["config", "--local", "--unset", LEGACY_ACCOUNT_KEY]);
     Ok(())
 }
 

@@ -173,17 +173,6 @@ impl CanvasTabs {
         true
     }
 
-    /// Points Markdown tabs saved before code files had an editor at one.
-    pub fn route_files(&mut self) {
-        for tab in &mut self.tabs {
-            if tab.tool == CanvasTool::Markdown
-                && let Some(path) = &tab.path
-            {
-                tab.tool = tool_for_file(path);
-            }
-        }
-    }
-
     /// Appends a terminal tab starting in `cwd` and activates it.
     pub fn add_terminal(&mut self, cwd: PathBuf) -> String {
         self.add_at(CanvasTool::Terminal, cwd)
@@ -425,20 +414,6 @@ mod tests {
         assert_eq!(
             tool_for_file(Path::new("/r/Dockerfile")),
             CanvasTool::Editor
-        );
-        let mut tabs = CanvasTabs::default();
-        tabs.open_file(CanvasTool::Markdown, PathBuf::from("/r/notes.md"));
-        tabs.open_file(CanvasTool::Markdown, PathBuf::from("/r/main.rs"));
-        tabs.add(CanvasTool::Markdown);
-        tabs.route_files();
-        let tools: Vec<_> = tabs.tabs.iter().map(|t| t.tool).collect();
-        assert_eq!(
-            tools,
-            [
-                CanvasTool::Markdown,
-                CanvasTool::Editor,
-                CanvasTool::Markdown
-            ]
         );
         assert!(!CanvasTool::ALL.contains(&CanvasTool::Editor));
         assert_eq!(

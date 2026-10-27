@@ -37,7 +37,7 @@ pub struct AgentConfig {
     /// Tool names of [`crate::local_server::TOOL_GROUPS`], plus the ids of
     /// groups without tools of their own (the browser). `None` allows every
     /// tool, including ones added later; this applies to all three lists.
-    #[serde(default, alias = "wisp_tools", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub girard_tools: Option<BTreeSet<String>>,
     /// Global MCP server ids.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -138,9 +138,7 @@ pub fn load() -> Vec<Agent> {
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|e| {
             let id = e.file_name().to_string_lossy().into_owned();
-            // Folders without a config aren't agents: older versions kept
-            // other checkouts in `agents/`.
-            (valid_id(&id) && e.path().join(CONFIG).exists()).then(|| read_agent(id, &e.path()))
+            valid_id(&id).then(|| read_agent(id, &e.path()))
         })
         .collect();
     agents.sort_by(|a, b| {

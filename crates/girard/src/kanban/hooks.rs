@@ -74,17 +74,9 @@ pub fn resolve(project: &ProjectRecord, worktree: &Path, hook: Hook) -> Option<S
     (project.worktree.repo_scripts && file.is_file()).then_some(Script::File(file))
 }
 
-/// Where a checkout keeps the script for `hook`: in `.girard`, or in
-/// `.wisp` when only Wisp's is there.
+/// Where a checkout keeps the script for `hook`.
 pub fn repo_script(checkout: &Path, hook: Hook) -> PathBuf {
-    let file = format!("{}.sh", hook.name());
-    let script = checkout.join(".girard").join(&file);
-    let legacy = checkout.join(".wisp").join(&file);
-    if !script.is_file() && legacy.is_file() {
-        legacy
-    } else {
-        script
-    }
+    checkout.join(".girard").join(format!("{}.sh", hook.name()))
 }
 
 /// The project's copy patterns, without blank lines and comments.
@@ -220,55 +212,27 @@ fn copy_path(from: &Path, to: &Path) -> Result<()> {
 }
 
 /// The variables a hook's script gets.
-/// Each comes twice: as named now and, for scripts written for Wisp, as
-/// Wisp named it.
 pub fn env(project: &ProjectRecord, ticket: &Ticket, hook: Hook) -> Vec<(&'static str, OsString)> {
-    let mut vars: Vec<([&'static str; 2], OsString)> = vec![
-        (["GIRARD_HOOK", "WISP_HOOK"], hook.name().into()),
+    let mut vars: Vec<(&'static str, OsString)> = vec![
+        ("GIRARD_HOOK", hook.name().into()),
+        ("GIRARD_MAIN_PATH", project.path.clone().into_os_string()),
         (
-            ["GIRARD_MAIN_PATH", "WISP_MAIN_PATH"],
-            project.path.clone().into_os_string(),
-        ),
-        (
-            ["GIRARD_WORKTREE_PATH", "WISP_WORKTREE_PATH"],
+            "GIRARD_WORKTREE_PATH",
             ticket.worktree.clone().into_os_string(),
         ),
-        (
-            ["GIRARD_PROJECT_ID", "WISP_PROJECT_ID"],
-            project.id.clone().into(),
-        ),
-        (
-            ["GIRARD_PROJECT_NAME", "WISP_PROJECT_NAME"],
-            project.name.clone().into(),
-        ),
-        (
-            ["GIRARD_TICKET_ID", "WISP_TICKET_ID"],
-            ticket.id.clone().into(),
-        ),
-        (
-            ["GIRARD_TICKET_TITLE", "WISP_TICKET_TITLE"],
-            ticket.title.clone().into(),
-        ),
-        (
-            ["GIRARD_BRANCH", "WISP_BRANCH"],
-            ticket.branch.clone().into(),
-        ),
+        ("GIRARD_PROJECT_ID", project.id.clone().into()),
+        ("GIRARD_PROJECT_NAME", project.name.clone().into()),
+        ("GIRARD_TICKET_ID", ticket.id.clone().into()),
+        ("GIRARD_TICKET_TITLE", ticket.title.clone().into()),
+        ("GIRARD_BRANCH", ticket.branch.clone().into()),
     ];
     if let Some(base) = &ticket.base {
-        vars.push((
-            ["GIRARD_BASE_COMMIT", "WISP_BASE_COMMIT"],
-            base.clone().into(),
-        ));
+        vars.push(("GIRARD_BASE_COMMIT", base.clone().into()));
     }
     if let Some(target) = ticket.target.as_ref().or(project.target_branch.as_ref()) {
-        vars.push((
-            ["GIRARD_TARGET_BRANCH", "WISP_TARGET_BRANCH"],
-            target.clone().into(),
-        ));
+        vars.push(("GIRARD_TARGET_BRANCH", target.clone().into()));
     }
-    vars.into_iter()
-        .flat_map(|(names, value)| names.map(|name| (name, value.clone())))
-        .collect()
+    vars
 }
 
 /// The shell scripts run with: `sh`, which Git for Windows brings along on

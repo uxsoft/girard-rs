@@ -1,7 +1,7 @@
 use super::*;
 
 impl Workspace {
-    pub(in crate::workspace) fn prepare_migrated_tickets(
+    pub(in crate::workspace) fn prepare_pending_tickets(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,

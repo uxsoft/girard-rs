@@ -47,14 +47,10 @@ fn tickets_log_the_stages_they_enter() {
 }
 
 #[test]
-fn merge_ready_marker_as_named_now_or_by_wisp() {
+fn merge_ready_marker_ends_the_reply() {
     assert_eq!(
         strip_merge_ready("Done.\n\n<girard_merge_ready/>\n"),
         Some("Done.\n\n")
-    );
-    assert_eq!(
-        strip_merge_ready("Done.\n<wisp_merge_ready/>"),
-        Some("Done.\n")
     );
     assert_eq!(
         strip_merge_ready("Not yet: <girard_merge_ready/> later."),
@@ -160,6 +156,8 @@ fn tickets_from_before_code_review_load_unreviewed() {
 }
 
 use super::*;
+use crate::store::SessionRecord;
+use git_workflow::head;
 struct Repo {
     _temp: tempfile::TempDir,
     _data: store::TestDataDir,
@@ -615,52 +613,6 @@ fn two_tickets_integrate_sequentially_from_the_same_base() {
     assert!(r.project.path.join("b").exists());
 }
 #[test]
-fn migration_preserves_history_and_uncommitted_files() {
-    let r = Repo::new();
-    let mut old = SessionRecord::new(&r.project, AgentSetup::default());
-    old.title = "Old task".into();
-    old.items.push(ChatItem::User {
-        presentation: None,
-        text: "task".into(),
-        attachments: Vec::new(),
-    });
-    old.harness_session_id = Some("old-resume".into());
-    let recent = SessionRecord::new(&r.project, AgentSetup::default());
-    let orchestrator_id = recent.id.clone();
-    let old_id = old.id.clone();
-    let mut records = vec![old, recent];
-    let mut projects = vec![r.project.clone()];
-    let mut tickets = vec![];
-    std::fs::write(r.project.path.join("dirty"), "preserve").unwrap();
-    migrate(
-        &mut projects,
-        &mut records,
-        &mut tickets,
-        AgentSetup::default(),
-    )
-    .unwrap();
-    assert_eq!(
-        projects[0].orchestrator_session_id.as_ref(),
-        Some(&orchestrator_id)
-    );
-    assert_eq!(tickets.len(), 1);
-    assert_eq!(tickets[0].session_id, old_id);
-    assert_eq!(records[0].items.len(), 1);
-    assert_eq!(records[0].harness_session_id, None);
-    prepare(&projects[0], &mut tickets[0]).unwrap();
-    assert!(!tickets[0].worktree.join("dirty").exists());
-    assert!(r.project.path.join("dirty").exists());
-    migrate(
-        &mut projects,
-        &mut records,
-        &mut tickets,
-        AgentSetup::default(),
-    )
-    .unwrap();
-    assert_eq!(tickets.len(), 1);
-    assert!(store::data_dir().join("backups/pre-kanban.json").exists());
-}
-#[test]
 fn explicit_plan_only() {
     let extract_plan = |text| crate::plan_text::parse(text, false).plan;
     assert_eq!(extract_plan("ordinary response"), None);
@@ -1012,16 +964,11 @@ mod worktree_hooks {
     }
 
     #[test]
-    fn wisps_repository_scripts_still_run() {
+    fn repository_scripts_run_from_the_girard_folder() {
         let mut r = Repo::new();
         let checkout = r.project.path.clone();
         r.project.worktree.repo_scripts = true;
-        std::fs::create_dir_all(checkout.join(".wisp")).unwrap();
-        std::fs::write(checkout.join(".wisp/teardown.sh"), "true\n").unwrap();
-        assert_eq!(
-            hooks::resolve(&r.project, &checkout, Hook::Teardown),
-            Some(Script::File(checkout.join(".wisp/teardown.sh")))
-        );
+        assert_eq!(hooks::resolve(&r.project, &checkout, Hook::Teardown), None);
         std::fs::create_dir_all(checkout.join(".girard")).unwrap();
         std::fs::write(checkout.join(".girard/teardown.sh"), "true\n").unwrap();
         assert_eq!(

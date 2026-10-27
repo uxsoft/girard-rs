@@ -113,9 +113,8 @@ fn flags_broken_configs_and_icons() {
     std::fs::create_dir_all(dir().join("bad-icon")).unwrap();
     store::write_json(&dir().join("bad-icon/config.json"), &config("Bad icon")).unwrap();
     std::fs::write(dir().join("bad-icon/icon.svg"), "not SVG").unwrap();
-    // Folders that couldn't be slugs, or have no config, are ignored.
+    // Folders that couldn't be slugs are ignored.
     std::fs::create_dir_all(dir().join("Upper Case")).unwrap();
-    std::fs::create_dir_all(dir().join("old-checkout/.git")).unwrap();
     let agents = load();
     assert_eq!(agents.len(), 2);
     let broken = agents.iter().find(|a| a.id == "broken").unwrap();

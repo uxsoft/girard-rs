@@ -32,7 +32,7 @@ impl Harness for ClaudeHarness {
     }
 
     fn normalize_mode(&self, mode: &str) -> String {
-        PermissionMode::parse(mode)
+        PermissionMode::from_cli(mode)
             .unwrap_or_default()
             .cli_value()
             .to_string()
@@ -95,7 +95,7 @@ impl Harness for ClaudeHarness {
             claude_path,
             cwd: req.cwd,
             model: req.model,
-            mode: PermissionMode::parse(&req.mode).unwrap_or_default(),
+            mode: PermissionMode::from_cli(&req.mode).unwrap_or_default(),
             resume: req.resume,
             endpoint,
             settings_env,
@@ -188,7 +188,7 @@ impl AgentProcess for ClaudeProcess {
     }
 
     fn set_mode(&self, mode: &str) {
-        if let Some(mode) = PermissionMode::parse(mode) {
+        if let Some(mode) = PermissionMode::from_cli(mode) {
             self.set_permission_mode(mode);
         }
     }
