@@ -1,7 +1,7 @@
 //! End-to-end check of the Copilot CLI harness (native sign-in), including a
 //! resume via `session/load`.
 //!
-//! `cargo run -p copilot_harness --example smoke -- [model] [prompt]`
+//! `cargo run -p copilot_harness --example copilot_smoke -- [model] [prompt]`
 
 use agent_core::{Binding, Event, EventStream, Harness, PermissionDecision, SpawnRequest};
 use futures::StreamExt;

@@ -5,7 +5,6 @@ mod stream;
 
 use std::collections::HashMap;
 
-use agent_core::WireApi;
 use anyhow::Result;
 use bytes::Bytes;
 use futures::stream::BoxStream;
@@ -332,10 +331,6 @@ fn output_json(content: &[Part], is_error: bool) -> Value {
 }
 
 impl Codec for Responses {
-    fn wire(&self) -> WireApi {
-        WireApi::Responses
-    }
-
     fn path(&self) -> &'static str {
         RESPONSES_PATH
     }

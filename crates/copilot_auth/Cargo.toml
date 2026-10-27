@@ -15,4 +15,3 @@ tracing.workspace = true
 secrets.workspace = true
 
 [dev-dependencies]
-tracing-subscriber.workspace = true

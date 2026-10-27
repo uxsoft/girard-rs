@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use gpui_kit::component::{
-    Disableable as _, Sizable as _, StyledExt as _, Theme, checkbox::Checkbox, h_flex, v_flex,
+    Sizable as _, StyledExt as _, Theme, checkbox::Checkbox, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -23,8 +23,6 @@ pub struct Item {
 
 /// What the checklist shows, beside its rows.
 pub struct AllowList<'a> {
-    /// Prefixes the element ids, like `agent`.
-    pub id: &'static str,
     /// Names the list in element ids, like `skills`.
     pub key: &'static str,
     pub title: &'static str,
@@ -32,7 +30,6 @@ pub struct AllowList<'a> {
     pub list: &'a Option<BTreeSet<String>>,
     /// Shown instead of the rows when there are none.
     pub empty: &'static str,
-    pub disabled: bool,
 }
 
 pub fn render<V: 'static>(
@@ -44,13 +41,11 @@ pub fn render<V: 'static>(
     on_items: impl Fn(&mut V, Vec<String>, bool, &mut Window, &mut Context<V>) + Clone + 'static,
 ) -> AnyElement {
     let AllowList {
-        id,
         key,
         title,
         all_label,
         list,
         empty,
-        disabled,
     } = list;
     let all = list.is_none();
     let header = h_flex()
@@ -67,10 +62,9 @@ pub fn render<V: 'static>(
                         .child(all_label),
                 )
                 .child(
-                    crate::design::switch(SharedString::from(format!("{id}-all-{key}")))
+                    crate::design::switch(SharedString::from(format!("agent-all-{key}")))
                         .checked(all)
                         .small()
-                        .disabled(disabled)
                         .on_click(cx.listener(move |this, checked: &bool, window, cx| {
                             on_all(this, *checked, window, cx)
                         })),
@@ -103,9 +97,8 @@ pub fn render<V: 'static>(
                         .gap_2()
                         .when(indented, |d| d.pl_6())
                         .child(
-                            Checkbox::new(SharedString::from(format!("{id}-{key}-{ix}")))
+                            Checkbox::new(SharedString::from(format!("agent-{key}-{ix}")))
                                 .checked(checked)
-                                .disabled(disabled)
                                 .label(label)
                                 .when(muted, |c| c.text_color(theme.muted_foreground))
                                 .on_click({

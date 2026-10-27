@@ -64,8 +64,13 @@ impl Session {
 
     #[cfg(test)]
     pub fn can_continue_queue(&self) -> bool {
-        self.queue_ready
-            && !self.busy
+        self.queue_ready && self.can_send_queued()
+    }
+
+    /// A queued message can go out: nothing is running and the queue isn't
+    /// empty.
+    fn can_send_queued(&self) -> bool {
+        !self.busy
             && !self.workflow_running
             && !self.preparing_container()
             && !self.queue.is_empty()
@@ -74,11 +79,7 @@ impl Session {
     /// Sends the next queued message.
     pub fn send_queued(&mut self, spawn: &SpawnContext, cx: &mut Context<Self>) {
         self.ensure_transcript(cx);
-        if !self.busy
-            && !self.workflow_running
-            && !self.preparing_container()
-            && !self.queue.is_empty()
-        {
+        if self.can_send_queued() {
             let text = self.queue.remove(0);
             self.dispatch(text, spawn, cx);
         }

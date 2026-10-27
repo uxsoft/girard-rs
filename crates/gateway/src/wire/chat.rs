@@ -3,7 +3,6 @@
 
 mod stream;
 
-use agent_core::WireApi;
 use anyhow::Result;
 use bytes::Bytes;
 use futures::stream::BoxStream;
@@ -93,7 +92,7 @@ fn finish_reason(stop: Stop) -> &'static str {
         Stop::ToolUse => "tool_calls",
         Stop::MaxTokens => "length",
         Stop::Refusal => "content_filter",
-        Stop::EndTurn | Stop::StopSequence => "stop",
+        Stop::EndTurn | Stop::Sequence => "stop",
     }
 }
 
@@ -155,10 +154,6 @@ fn content_json(parts: &[Part]) -> Option<Value> {
 }
 
 impl Codec for Chat {
-    fn wire(&self) -> WireApi {
-        WireApi::ChatCompletions
-    }
-
     fn path(&self) -> &'static str {
         CHAT_PATH
     }

@@ -51,7 +51,7 @@ fn kanban_ui_preview() {
             let mut r = SessionRecord::new(&project, ticket.setup.clone());
             r.id = ticket.session_id.clone();
             r.title = ticket.title.clone();
-            r.ticket = stage.phase();
+            r.ticket = Some(stage.phase());
             r.items.push(store::ChatItem::Assistant {
                 presentation: None,
                 text: "Ready for review.".into(),
@@ -84,7 +84,7 @@ fn kanban_ui_preview() {
                     let mut record = SessionRecord::new(&project, ticket.setup.clone());
                     record.id = ticket.session_id.clone();
                     record.title = ticket.title.clone();
-                    record.ticket = ticket.stage.phase();
+                    record.ticket = Some(ticket.stage.phase());
                     if ticket.stage == Stage::Planning {
                         record.final_plan = Some("Benchmark plan".into());
                     }

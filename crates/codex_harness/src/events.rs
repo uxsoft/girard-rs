@@ -88,19 +88,10 @@ impl Driver {
                 self.usage.input_tokens += grown.input_tokens;
                 self.usage.output_tokens += grown.output_tokens;
                 self.usage.cache_read_input_tokens += grown.cache_read_input_tokens;
-                // The thread total grows by what each response produced;
-                // the first update of a turn has only `last` to go on.
-                let output = t["outputTokens"].as_u64().unwrap_or(0);
-                let total = params["tokenUsage"]["total"]["outputTokens"].as_u64();
-                let tokens = match (self.output_total, total) {
-                    (Some(prev), Some(total)) => total.saturating_sub(prev),
-                    _ => output,
-                };
-                self.output_total = total;
-                if tokens > 0 {
+                if grown.output_tokens > 0 {
                     self.emit(Event::OutputTokens {
                         parent_tool_use_id: None,
-                        tokens,
+                        tokens: grown.output_tokens,
                     });
                 }
                 if let Some(usage) = context_usage(&params["tokenUsage"]) {
@@ -288,8 +279,6 @@ impl Driver {
     }
 }
 
-/// The context window from `thread/tokenUsage/updated`: the latest request's
-/// size against the model's window.
 /// A `tokenUsage` breakdown; OpenAI counts cached input within input.
 fn split_usage(t: &Value) -> Usage {
     let cached = t["cachedInputTokens"].as_u64().unwrap_or(0);
@@ -304,6 +293,8 @@ fn split_usage(t: &Value) -> Usage {
     }
 }
 
+/// The context window from `thread/tokenUsage/updated`: the latest request's
+/// size against the model's window.
 pub(super) fn context_usage(token_usage: &Value) -> Option<agent_core::ContextUsage> {
     let last = &token_usage["last"];
     let used = last["totalTokens"].as_u64().or_else(|| {

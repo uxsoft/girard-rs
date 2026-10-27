@@ -21,7 +21,6 @@ use std::{
 
 use crate::perf::{self, Counter};
 
-#[path = "perf_bench/fixture.rs"]
 mod fixture;
 
 // MARK: Allocation counting

@@ -73,7 +73,6 @@ const CREDENTIALS_MARGIN: Duration = Duration::from_secs(300);
 pub struct ServiceError {
     /// `None` when the call never got an answer (a network failure).
     pub status: Option<u16>,
-    pub code: Option<String>,
     pub message: String,
 }
 
@@ -111,10 +110,6 @@ impl Session {
 
     pub fn profile(&self) -> &str {
         &self.profile
-    }
-
-    pub fn region(&self) -> &str {
-        &self.region
     }
 
     async fn config(&self) -> &SdkConfig {
@@ -416,13 +411,12 @@ where
     R: std::fmt::Debug,
 {
     let code = match &err {
-        SdkError::ServiceError(_) => err.code().map(str::to_string),
+        SdkError::ServiceError(_) => err.code(),
         _ => None,
     };
     anyhow::Error::new(ServiceError {
-        status: code.as_deref().map(status_for),
+        status: code.map(status_for),
         message: DisplayErrorContext(&err).to_string(),
-        code,
     })
 }
 

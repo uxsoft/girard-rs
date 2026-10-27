@@ -12,8 +12,8 @@ use futures::channel::oneshot;
 use serde_json::{Value, json};
 
 use super::{
-    AppState, BROWSER_GROUP, DisabledTools, PROTOCOL_VERSIONS, SERVER_NAME, TOOL_GROUPS, ToolCall,
-    ToolRequest, ToolSender, agent_allows, browser_tools_on, enabled_now,
+    AppState, BROWSER_GROUP, DisabledTools, PROTOCOL_VERSIONS, SERVER_NAME, ToolCall, ToolRequest,
+    ToolSender, agent_allows, browser_tools_on, enabled_now,
     tools::{Tool, instructions, tool},
 };
 
@@ -137,9 +137,8 @@ pub async fn handle_session_rpc(
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            let group = TOOL_GROUPS.iter().find(|g| g.has(name));
-            let outcome = match (group, tool(name)) {
-                (Some(_), Some(tool)) => {
+            let outcome = match tool(name) {
+                Some(tool) => {
                     if !enabled_now(disabled).contains(&name) {
                         Err("This tool is turned off in Girard settings.".into())
                     } else if !agent_allows(allowed, name) {
@@ -151,7 +150,7 @@ pub async fn handle_session_rpc(
                         }
                     }
                 }
-                _ => Err(format!("Unknown tool: {name}")),
+                None => Err(format!("Unknown tool: {name}")),
             };
             result(id, tool_result(outcome))
         }

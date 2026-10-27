@@ -190,9 +190,10 @@ impl McpHub {
         let servers = store::read_json::<McpFile>(&path)
             .unwrap_or_default()
             .servers;
-        let ids = load_list(&servers);
+        // Each server's id and whether it signs in with OAuth.
+        let ids = servers.iter().map(|s| (s.id.clone(), s.oauth)).collect();
         cx.spawn(async move |this, cx| {
-            let (values, grants) = cx
+            let loaded = cx
                 .background_executor()
                 .spawn(async move {
                     // Finds out whether secrets will survive a reboot.
@@ -201,8 +202,8 @@ impl McpHub {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                this.values.extend(values);
-                this.sign_in_loaded(grants);
+                this.values.extend(loaded.values);
+                this.sign_in_loaded(loaded.grants);
                 this.loaded = true;
                 this.revision += 1;
                 cx.notify();
@@ -703,20 +704,17 @@ pub fn validate_file(file: &McpFile) -> Result<()> {
     Ok(())
 }
 
-/// Each server's id and whether it signs in with OAuth, for [`load_all`].
-fn load_list(servers: &[McpServerConfig]) -> Vec<(String, bool)> {
-    servers.iter().map(|s| (s.id.clone(), s.oauth)).collect()
+/// What [`load_all`] read from the keychain.
+struct Loaded {
+    /// Each server's secret values, or why they couldn't be read.
+    values: HashMap<String, Result<Values, String>>,
+    /// The sign-ins of the servers that use OAuth, by server id.
+    grants: Vec<(String, mcp_oauth::Grant)>,
 }
 
 /// Reads the secret values of `servers`, and the sign-ins of those that
 /// use OAuth. Blocks on the keychain.
-#[allow(clippy::type_complexity)]
-fn load_all(
-    servers: Vec<(String, bool)>,
-) -> (
-    HashMap<String, Result<Values, String>>,
-    Vec<(String, mcp_oauth::Grant)>,
-) {
+fn load_all(servers: Vec<(String, bool)>) -> Loaded {
     let mut values = HashMap::new();
     let mut grants = Vec::new();
     for (id, oauth) in servers {
@@ -730,7 +728,7 @@ fn load_all(
         let loaded = load_values(&id).map_err(|e| format!("{e:#}"));
         values.insert(id, loaded);
     }
-    (values, grants)
+    Loaded { values, grants }
 }
 
 fn load_values(id: &str) -> Result<Values> {

@@ -126,10 +126,6 @@ impl CopilotSession {
         &self.http
     }
 
-    pub fn oauth_token(&self) -> &str {
-        &self.oauth_token
-    }
-
     /// Returns a valid Copilot API token, refreshing it if it is about to expire.
     pub async fn token(&self) -> Result<CopilotToken> {
         let mut guard = self.token.lock().await;

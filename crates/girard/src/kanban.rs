@@ -1,5 +1,4 @@
 //! Persisted ticket state and restartable Git operations. No UI or model calls.
-#[path = "kanban_order.rs"]
 pub mod order;
 
 use crate::session::TicketPhase;
@@ -372,15 +371,15 @@ mod ticket_setup {
 
 impl Stage {
     /// What the stage allows its ticket's session.
-    pub fn phase(self) -> Option<TicketPhase> {
-        Some(match self {
+    pub fn phase(self) -> TicketPhase {
+        match self {
             // A ticket has no session before it is planned.
             Self::Todo | Self::Planning => TicketPhase::Planning,
             // The ticket's agent fixes review findings in the same chat.
             Self::InProgress | Self::CodeReview => TicketPhase::Implementing,
             Self::Merge => TicketPhase::Merging,
             Self::Done => TicketPhase::Done,
-        })
+        }
     }
 }
 

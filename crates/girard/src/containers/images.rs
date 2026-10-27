@@ -15,7 +15,7 @@ use futures::channel::{mpsc, oneshot};
 use gpui_kit::*;
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 
-use super::{ContainerRuntime, HASH_LABEL, SANDBOX_LABEL, dockerfile_hash, image_tag};
+use super::{ContainerRuntime, SANDBOX_LABEL, dockerfile_hash, image_tag};
 use crate::kanban::hooks::OutputTail;
 use crate::runtime;
 
@@ -539,8 +539,6 @@ async fn build_image(podman: &Path, job: &Job, log: mpsc::UnboundedSender<String
         tag.clone(),
         "--label".into(),
         format!("{SANDBOX_LABEL}={}", job.sandbox_id),
-        "--label".into(),
-        format!("{HASH_LABEL}={}", dockerfile_hash(&job.dockerfile)),
         "-f".into(),
         file.display().to_string(),
     ];

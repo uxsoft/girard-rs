@@ -196,7 +196,7 @@ pub enum Stop {
     EndTurn,
     ToolUse,
     MaxTokens,
-    StopSequence,
+    Sequence,
     Refusal,
 }
 
