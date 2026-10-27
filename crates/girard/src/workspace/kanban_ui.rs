@@ -211,7 +211,6 @@ impl ActivityPresentation {
     }
 }
 
-#[path = "kanban_board.rs"]
 mod board;
 pub(super) use board::Board;
 use board::{BoardModel, CardAction, CardAgent, CardPresentation, DragTicket};
@@ -688,28 +687,17 @@ impl Workspace {
 }
 
 #[cfg(test)]
-#[path = "kanban_ui/activity_tests.rs"]
 mod activity_tests;
-#[path = "kanban_ui/deletion.rs"]
 mod deletion;
-#[path = "kanban_ui/navigation.rs"]
 mod navigation;
-#[path = "kanban_ui/operations.rs"]
 mod operations;
-#[path = "kanban_ui/ordering.rs"]
 mod ordering;
-#[path = "kanban_ui/pull_requests.rs"]
 mod pull_requests;
-#[path = "kanban_ui/review.rs"]
 mod review;
 #[cfg(all(test, target_os = "linux"))]
-#[path = "kanban_ui/tests.rs"]
 mod tests;
-#[path = "kanban_ui/transitions.rs"]
 mod transitions;
-#[path = "kanban_ui/usage.rs"]
 pub(super) mod usage;
-#[path = "kanban_ui/worktree_setup.rs"]
 pub(super) mod worktree_setup;
 
 #[derive(Default)]

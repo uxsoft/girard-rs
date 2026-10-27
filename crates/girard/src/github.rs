@@ -1,5 +1,7 @@
-//! Cloning projects from GitHub with the user's own `git` and `gh` setup
-//! (Copilot's sign-in token can't be relied on for private repositories).
+//! GitHub through the user's own `git` and `gh` setup (Copilot's sign-in
+//! token can't be relied on for private repositories): `gh` accounts and
+//! their tokens, API calls, listing, cloning, creating and publishing
+//! repositories, and pinning a repository to an account.
 
 use std::{path::Path, process::Stdio};
 

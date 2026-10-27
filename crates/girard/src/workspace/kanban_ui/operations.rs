@@ -203,7 +203,7 @@ impl Workspace {
             record.id = ticket.session_id.clone();
             record.title = ticket.title.clone();
             record.cwd = ticket.worktree.clone();
-            record.ticket = ticket.stage.phase();
+            record.ticket = Some(ticket.stage.phase());
             if ticket.stage == Stage::Planning {
                 record.setup.mode = harnesses::get(record.setup.harness)
                     .plan_mode()
@@ -224,7 +224,7 @@ impl Workspace {
         if let Some(session) = &session {
             session.update(cx, |s, cx| {
                 s.workflow_running = false;
-                s.record.ticket = ticket.stage.phase();
+                s.record.ticket = Some(ticket.stage.phase());
                 s.record.workflow_blocked = !ticket.prepared || ticket.stage == Stage::Done;
                 s.save();
                 cx.notify();

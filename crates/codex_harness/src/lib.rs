@@ -10,7 +10,7 @@ use agent_core::{
     AgentProcess, Attachment, Binding, ContentBlock, Event, EventStream, Harness, HarnessKind,
     McpServer, McpTransport, ModeInfo, PermissionDecision, PermissionRequest, ResultInfo,
     SlashCommand, SpawnRequest, ToolResult, Usage, WireApi,
-    rpc::{ChannelProcess, Incoming, ProcessCommand, RpcClient},
+    rpc::{ChannelProcess, Driver as _, Incoming, ProcessCommand, RpcClient},
     secret_var, unique_keys,
 };
 use anyhow::{Result, bail};
@@ -143,7 +143,6 @@ impl Harness for CodexHarness {
             next_request: 0,
             files: HashMap::new(),
             usage: Usage::default(),
-            output_total: None,
             usage_total: None,
             last_text: None,
             last_error: None,
@@ -184,8 +183,6 @@ struct Driver {
     /// fileChange item id → (paths, diff), for approvals.
     files: HashMap<String, Value>,
     usage: Usage,
-    /// The thread's output token total at the last usage update this turn.
-    output_total: Option<u64>,
     /// The thread's token totals at the last usage update this turn.
     usage_total: Option<Usage>,
     last_text: Option<String>,

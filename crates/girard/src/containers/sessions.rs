@@ -259,7 +259,6 @@ pub fn prepare(spec: ContainerSpec, cx: &mut App) -> Task<Result<ContainerExec, 
 
 /// Removes session `session_id`'s container, if it has one, when the
 /// session is deleted.
-#[cfg_attr(test, allow(dead_code))]
 pub fn remove_container(session_id: &str) {
     let Some(podman) = super::podman_path() else {
         return;

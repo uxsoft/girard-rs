@@ -191,7 +191,7 @@ With **MCP Servers** on (Settings → Girard tools), agents set up the global MC
 
 Agents name secrets (`GITHUB_TOKEN`, `Authorization`); you type the values into the card. They go straight to the keychain and are never written to the transcript or returned to the agent, which only learns which names are set. Change cards show what would change, including the command or URL the secrets will be sent to. The agent's tool call waits for your answer for up to 55 minutes (Girard raises Claude Code's and Codex's MCP tool timeouts to an hour; Copilot CLI has no setting for it, so a long wait there may time out). After an approved change, the session's harness restarts after its turn, so the server's tools arrive from its next turn.
 
-On Linux without a Secret Service (no GNOME Keyring, or KWallet without its Secret Service enabled), secrets fall back to the kernel keyring: in memory only, forgotten on reboot. Settings shows a warning when that happens. Keys saved by versions before the Secret Service switch were in the kernel keyring and need to be entered again.
+On Linux without a Secret Service (no GNOME Keyring, or KWallet without its Secret Service enabled), secrets fall back to files encrypted by `systemd-creds` (systemd 256 or later), and failing that to the kernel keyring: in memory only, forgotten on reboot. Settings shows a warning when that happens. Keys saved by versions before the Secret Service switch were in the kernel keyring and need to be entered again.
 
 ## Features
 
@@ -224,9 +224,9 @@ flowchart LR
 
 | Crate | Purpose |
 |---|---|
-| `agent_core` | Shared vocabulary: `HarnessKind`, `ProviderKind`, the `route(harness, provider)` compatibility matrix, the `Harness`/`Session` traits, models, modes, and the agent event stream. |
+| `agent_core` | Shared vocabulary: `HarnessKind`, `ProviderKind`, the `route(harness, provider)` compatibility matrix, the `Harness`/`AgentProcess` traits, models, modes, and the agent event stream. |
 | `providers` | The `Provider` trait (sign in/out, connect → account + models + optional gateway `Upstream`), the five implementations, the endpoint and Bedrock `Registry`, and `launch`, which turns a provider connection plus a route into a harness `Binding`. |
-| `secrets` | The OS keychain (`keyring`), with the Linux kernel-keyring fallback. |
+| `secrets` | The OS keychain (`keyring`), with Linux fallbacks to `systemd-creds` encrypted files and the kernel keyring. |
 | `copilot_auth` | GitHub device-flow login, keychain storage, Copilot token exchange/refresh, user and model listing. |
 | `bedrock` | One AWS profile and region: credentials through the AWS SDK, `aws sso login`, Claude model discovery, and `InvokeModel` with Anthropic's own request body. |
 | `gateway` | The local gateway (secret-protected). Serves `/v1/messages`, `/v1/responses` and `/v1/chat/completions` for every connected upstream. A request passes through when the upstream serves the model in the client's format; otherwise its format's codec (`wire`) decodes it into a wire-neutral representation (`ir`) and another codec encodes it in a format the upstream serves, preferring Messages for Claude models and Responses for the rest, and the answer comes back the same way, streamed or whole. Each format has one codec, so a harness speaking a new format needs only a codec for it. Signed reasoning (Anthropic's thinking signatures, OpenAI's encrypted reasoning) crosses formats inside the other format's opaque field, so a tool loop keeps its reasoning. Upstream rejections are repaired and retried on every route. An upstream that isn't a plain HTTP endpoint (Bedrock) answers the request itself through `Upstream::send`. |
@@ -236,7 +236,7 @@ flowchart LR
 | `web_search` | The search providers behind the `web_search` tool: DuckDuckGo's HTML page and Serper's API. |
 | `girard` | The GPUI application, including `ProviderHub` (provider status and the gateway) and the settings dialog. |
 
-Through the gateway, Claude Code is configured with a private `--settings` file (so a user's own `~/.claude/settings.json`, e.g. Bedrock config, can't override it) and the `ANTHROPIC_DEFAULT_*_MODEL` variables. Codex gets a `model_provider` override. Each harness is spawned with a per-session gateway key.
+Through the gateway, Claude Code is configured with a private `--settings` file (so a user's own `~/.claude/settings.json`, e.g. Bedrock config, can't override it) and the `ANTHROPIC_DEFAULT_*_MODEL` variables. Codex gets a `model_provider` override. Each harness is spawned with the gateway's key, made once per launch.
 
 ## Configuration
 
@@ -265,8 +265,8 @@ mise run test             # unit tests
 mise run fake-upstream    # offline fake Anthropic API on :8765
 mise run dev              # app wired to the fake upstream (no sign-in needed)
 mise run perf <base-ref>  # headless benches on <base-ref> and this tree, compared in target/perf/compare.md
-cargo run -p claude_harness --example smoke -- --fake http://127.0.0.1:8765   # headless harness test
-cargo run -p claude_harness --example smoke -- --model claude-sonnet-4.5       # same, live via Copilot
+cargo run -p claude_harness --example claude_smoke -- --fake http://127.0.0.1:8765   # headless harness test
+cargo run -p claude_harness --example claude_smoke -- --model claude-sonnet-4.5       # same, live via Copilot
 ```
 
 The canvas browser's Chromium comes from [`gpui_web`](https://github.com/uxsoft/gpui-web), whose build downloads CEF. Where that can't be downloaded, build without it: `cargo build -p girard --no-default-features` (or `cargo test --workspace --no-default-features`). Everything but the browser works; browser tabs say it isn't built in.

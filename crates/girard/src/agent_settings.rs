@@ -664,42 +664,6 @@ impl AgentSettings {
         )
     }
 
-    /// A section's "All" switch and, when it is off, its checklist of `items`.
-    #[allow(clippy::too_many_arguments)]
-    fn render_section(
-        &self,
-        section: Section,
-        title: &'static str,
-        all_label: &'static str,
-        list: &Option<BTreeSet<String>>,
-        items: Vec<Item>,
-        empty: &'static str,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let key = match section {
-            Section::Tools => "tools",
-            Section::Mcp => "mcp",
-            Section::Skills => "skills",
-        };
-        crate::allow_list::render(
-            crate::allow_list::AllowList {
-                id: "agent",
-                key,
-                title,
-                all_label,
-                list,
-                empty,
-                disabled: false,
-            },
-            items,
-            theme,
-            cx,
-            move |this: &mut Self, all, _, cx| this.set_all(section, all, cx),
-            move |this: &mut Self, ids, on, _, cx| this.set_items(section, ids, on, cx),
-        )
-    }
-
     /// The checklist items of `section`.
     fn items(&self, section: Section, cx: &mut Context<Self>) -> Vec<Item> {
         match section {
@@ -799,9 +763,23 @@ impl AgentSettings {
             Section::Skills => &form.skills,
         };
         let open = self.open_access == Some(section);
+        // The "All" switch and, when it is off, the checklist.
         let checklist = open.then(|| {
             let items = self.items(section, cx);
-            self.render_section(section, title, all_label, list, items, empty, theme, cx)
+            crate::allow_list::render(
+                crate::allow_list::AllowList {
+                    key,
+                    title,
+                    all_label,
+                    list,
+                    empty,
+                },
+                items,
+                theme,
+                cx,
+                move |this: &mut Self, all, _, cx| this.set_all(section, all, cx),
+                move |this: &mut Self, ids, on, _, cx| this.set_items(section, ids, on, cx),
+            )
         });
         v_flex()
             .gap_2()

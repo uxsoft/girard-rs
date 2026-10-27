@@ -104,7 +104,7 @@ impl Workspace {
                 self.replace_ticket(changed.clone());
                 let prefix = kanban::implement_prefix(&project, &changed);
                 session.update(cx, |s, cx| {
-                    s.record.ticket = changed.stage.phase();
+                    s.record.ticket = Some(changed.stage.phase());
                     s.implement_ticket(changed.setup.mode, &prefix, &ctx, cx)
                 });
                 self.activate_workflow_session(session, window, cx);
@@ -217,7 +217,7 @@ impl Workspace {
             ctx.agent_context = via_pr.then(|| kanban::PR_IMPLEMENT_INSTRUCTIONS.into());
             let prefix = kanban::implement_prefix(project, &ticket);
             session.update(cx, |s, cx| {
-                s.record.ticket = ticket.stage.phase();
+                s.record.ticket = Some(ticket.stage.phase());
                 s.implement_ticket(ticket.setup.mode, &prefix, &ctx, cx)
             });
         }

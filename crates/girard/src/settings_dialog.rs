@@ -75,6 +75,9 @@ pub struct SettingsDialog {
     shortcut_search: Entity<InputState>,
     /// Girard tool groups whose tools are shown, by index in `TOOL_GROUPS`.
     tools_open: HashSet<usize>,
+    /// Which browser the canvas runs and whether `npx` is installed, looked
+    /// up once per opening rather than on every render.
+    browser_status: SharedString,
     terminal: terminal_rows::TerminalFontForm,
     search: search_rows::SearchKeyForm,
     _subscriptions: Vec<Subscription>,
@@ -228,6 +231,7 @@ impl SettingsDialog {
             expanded: HashSet::new(),
             shortcut_search,
             tools_open: HashSet::new(),
+            browser_status: tool_rows::browser_status(),
             terminal: terminal_rows::TerminalFontForm::new(window, cx),
             search: search_rows::SearchKeyForm::new(window, cx),
             _subscriptions: vec![observe, search, added, nav_change],

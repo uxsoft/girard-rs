@@ -57,7 +57,7 @@ pub(super) fn restore() -> Restored {
             record.workflow_blocked = false;
         }
         if let Some(ticket) = tickets.iter().find(|t| t.session_id == record.id) {
-            record.ticket = ticket.stage.phase();
+            record.ticket = Some(ticket.stage.phase());
             record.workflow_blocked = ticket.deletion_pending
                 || !ticket.prepared
                 || ticket.stage == crate::kanban::Stage::Done;

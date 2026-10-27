@@ -43,10 +43,6 @@ impl OpenAiCompatibleProvider {
     pub fn new(config: EndpointConfig) -> Self {
         Self { config }
     }
-
-    pub fn config(&self) -> &EndpointConfig {
-        &self.config
-    }
 }
 
 impl Provider for OpenAiCompatibleProvider {

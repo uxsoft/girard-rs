@@ -59,7 +59,6 @@ impl ContainerRuntime {
 /// label; so did the images of older versions, built per agent.
 pub const AGENT_LABEL: &str = "dev.uxsoft.girard.agent";
 pub const SANDBOX_LABEL: &str = "dev.uxsoft.girard.sandbox";
-pub const HASH_LABEL: &str = "dev.uxsoft.girard.hash";
 pub const SESSION_LABEL: &str = "dev.uxsoft.girard.session";
 /// A container's [`ContainerSpec::fingerprint`]: its image, mounts, harness,
 /// runtime and agent.
@@ -470,8 +469,6 @@ pub fn run_args(
         &format!("{AGENT_LABEL}={}", spec.agent_id),
         "--label",
         &format!("{SANDBOX_LABEL}={}", spec.sandbox_id),
-        "--label",
-        &format!("{HASH_LABEL}={}", spec.hash()),
         "--label",
         &format!("{FINGERPRINT_LABEL}={}", spec.fingerprint()),
         "--userns=keep-id",
