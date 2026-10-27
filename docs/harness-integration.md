@@ -28,6 +28,12 @@ GIRARD_LIVE_HARNESSES=claude,codex,copilot \
 - `GIRARD_LIVE_ONLY=id,id` runs only those scenarios.
 - `GIRARD_LIVE_<CLAUDE|CODEX|COPILOT>_MODEL` picks the model. The default is
   the newest Haiku for Claude Code and the account's default for the others.
+- `GIRARD_LIVE_<CLAUDE|CODEX|COPILOT>_PROVIDER` picks the provider. The default
+  is the harness's own sign-in (`claude`, `chatgpt`, `copilot`). Any other
+  provider goes through Girard's gateway. For example, to run Codex and Copilot
+  CLI on Claude Haiku from a Copilot subscription:
+  `GIRARD_LIVE_CODEX_PROVIDER=copilot GIRARD_LIVE_CODEX_MODEL=claude-haiku-4.5
+  GIRARD_LIVE_COPILOT_MODEL=claude-haiku-4.5`.
 - The `browser` scenario needs `npx` and a built app binary
   (`cargo build -p girard --release`).
 - Linux only, like the other headless workspace tests. It needs Vulkan

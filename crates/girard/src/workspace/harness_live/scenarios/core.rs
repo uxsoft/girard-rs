@@ -432,7 +432,7 @@ fn model_switch(h: HarnessKind) -> Outcome {
         |_| {},
         |rig| {
             rig.turn("Remember the code word OTTER-5. Reply only with OK. Don't use any tools.")?;
-            let provider = super::super::rig::native_provider(h).to_string();
+            let provider = rig.provider.clone();
             let current = rig.model.clone();
             let other = rig.cx.update(|cx| {
                 let w = rig.workspace.read(cx);
@@ -474,7 +474,7 @@ fn effort_switch(h: HarnessKind) -> Outcome {
         h,
         |_| {},
         |rig| {
-            let provider = super::super::rig::native_provider(h).to_string();
+            let provider = rig.provider.clone();
             // The rig's model may take no effort (Haiku); use one that does.
             let current = rig.model.clone();
             let pick = rig.cx.update(|cx| {

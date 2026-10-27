@@ -75,7 +75,7 @@ pub(in super::super) const ALL: &[Scenario] = &[
 fn add_ticket(rig: &mut LiveRig, title: &str, prompt: &str) -> String {
     let setup = AgentSetup {
         harness: rig.harness,
-        provider: super::super::rig::native_provider(rig.harness).into(),
+        provider: rig.provider.clone(),
         model: Some(rig.model.clone()),
         mode: free_mode(rig.harness).into(),
         ..Default::default()
@@ -197,7 +197,7 @@ fn code_review(h: HarnessKind) -> Outcome {
             let config = crate::agents::AgentConfig {
                 name: "Live reviewer".into(),
                 harness: h,
-                provider: super::super::rig::native_provider(h).into(),
+                provider: rig.provider.clone(),
                 model: rig.model.clone(),
                 effort: None,
                 girard_tools: None,
@@ -262,11 +262,7 @@ fn run_automation(
         project_id: project,
         enabled: false,
     };
-    let (harness, provider, model) = (
-        rig.harness,
-        super::super::rig::native_provider(rig.harness).to_string(),
-        rig.model.clone(),
-    );
+    let (harness, provider, model) = (rig.harness, rig.provider.clone(), rig.model.clone());
     let mode = free_mode(harness).to_string();
     rig.ws(|w, window, cx| -> Result<Entity<Session>, String> {
         w.create_automation(form, window, cx)?;

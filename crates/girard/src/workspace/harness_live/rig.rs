@@ -22,13 +22,27 @@ use crate::{
     workspace::Workspace,
 };
 
-/// The provider each harness reaches with its own sign-in.
-pub(super) fn native_provider(harness: HarnessKind) -> &'static str {
+/// The harness's name in the suite's environment variables.
+fn var_name(harness: HarnessKind) -> &'static str {
     match harness {
-        HarnessKind::ClaudeCode => providers::CLAUDE_ID,
-        HarnessKind::Codex => providers::CHATGPT_ID,
-        HarnessKind::CopilotCli => providers::COPILOT_ID,
+        HarnessKind::ClaudeCode => "CLAUDE",
+        HarnessKind::Codex => "CODEX",
+        HarnessKind::CopilotCli => "COPILOT",
     }
+}
+
+/// The provider the harness runs on: `GIRARD_LIVE_<HARNESS>_PROVIDER`, or
+/// the one it reaches with its own sign-in. Another provider goes through
+/// Girard's gateway, e.g. Codex on `copilot` for Copilot's Claude models.
+pub(super) fn provider(harness: HarnessKind) -> String {
+    std::env::var(format!("GIRARD_LIVE_{}_PROVIDER", var_name(harness))).unwrap_or_else(|_| {
+        match harness {
+            HarnessKind::ClaudeCode => providers::CLAUDE_ID,
+            HarnessKind::Codex => providers::CHATGPT_ID,
+            HarnessKind::CopilotCli => providers::COPILOT_ID,
+        }
+        .into()
+    })
 }
 
 /// The harness's mode that asks before writing files or running commands.
@@ -67,6 +81,7 @@ pub(super) struct Seed<'a> {
 
 pub(super) struct LiveRig {
     pub harness: HarnessKind,
+    pub provider: String,
     pub model: String,
     pub repo: PathBuf,
     pub data: PathBuf,
@@ -132,7 +147,7 @@ impl LiveRig {
             &project,
             AgentSetup {
                 harness,
-                provider: native_provider(harness).into(),
+                provider: provider(harness),
                 mode: harnesses::get(harness).default_mode(),
                 ..Default::default()
             },
@@ -222,6 +237,7 @@ impl LiveRig {
             .expect("the seeded session is restored");
         let mut rig = Self {
             harness,
+            provider: provider(harness),
             model: String::new(),
             repo,
             data: data_dir,
@@ -246,7 +262,8 @@ impl LiveRig {
 
     /// Waits for the harness's native provider and picks the model.
     fn connect(&mut self) -> Result<(), Outcome> {
-        let provider = native_provider(self.harness);
+        let provider = self.provider.clone();
+        let provider = provider.as_str();
         let deadline = Instant::now() + Duration::from_secs(90);
         let conn = loop {
             self.pump();
@@ -267,14 +284,7 @@ impl LiveRig {
                 _ => {}
             }
         };
-        let var = format!(
-            "GIRARD_LIVE_{}_MODEL",
-            match self.harness {
-                HarnessKind::ClaudeCode => "CLAUDE",
-                HarnessKind::Codex => "CODEX",
-                HarnessKind::CopilotCli => "COPILOT",
-            }
-        );
+        let var = format!("GIRARD_LIVE_{}_MODEL", var_name(self.harness));
         let model = match std::env::var(&var) {
             Ok(m) => Some(m),
             Err(_) if self.harness == HarnessKind::ClaudeCode => conn
@@ -295,7 +305,7 @@ impl LiveRig {
             return Err(Outcome::Skipped(format!("{provider} offers no model")));
         };
         self.model = model.clone();
-        super::report::MODEL.with_borrow_mut(|m| m.clone_from(&model));
+        super::report::MODEL.with_borrow_mut(|m| *m = format!("{model} via {provider}"));
         // Every session of the project runs on it.
         let provider = provider.to_string();
         let sessions = self
