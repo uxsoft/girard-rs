@@ -855,4 +855,18 @@ mod path_tests {
         );
         assert_eq!(super::abbreviate_home(Path::new("/srv/x"), None), "/srv/x");
     }
+
+    #[test]
+    fn displays_paths_in_the_home_folder_with_a_tilde() {
+        let sep = std::path::MAIN_SEPARATOR;
+        let inside = dirs::home_dir().unwrap().join(".local/bin/claude");
+        assert_eq!(
+            super::display_path(&inside),
+            format!("~{sep}.local/bin/claude")
+        );
+        assert_eq!(
+            super::display_path(Path::new("/usr/bin/codex")),
+            "/usr/bin/codex"
+        );
+    }
 }

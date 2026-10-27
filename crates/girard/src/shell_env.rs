@@ -10,6 +10,11 @@ use std::ffi::OsString;
 const MARKER: &[u8] = b"\0GIRARD_ENV\0";
 
 #[cfg(unix)]
+/// Printed after `env -0`, so the output's end is known while a daemon the
+/// startup files launched keeps the pipe open.
+const END: &[u8] = b"\0GIRARD_END\0";
+
+#[cfg(unix)]
 /// Variables that describe the probe shell, not the user's environment.
 const SKIPPED: &[&str] = &["PWD", "OLDPWD", "SHLVL", "_"];
 
@@ -112,14 +117,14 @@ fn vars_of(out: &[u8]) -> anyhow::Result<Vec<(OsString, OsString)>> {
 }
 
 /// Runs the login shell and returns what it printed: its startup files'
-/// output, [`MARKER`], then its environment. `base` replaces the inherited
-/// environment.
+/// output, [`MARKER`], its environment, then [`END`]. `base` replaces the
+/// inherited environment.
 #[cfg(unix)]
 fn probe(base: Option<&[(OsString, OsString)]>) -> anyhow::Result<Vec<u8>> {
     use anyhow::Context as _;
     use std::{
-        io::Read as _,
         process::{Command, Stdio},
+        sync::mpsc::RecvTimeoutError,
         time::{Duration, Instant},
     };
 
@@ -137,7 +142,7 @@ fn probe(base: Option<&[(OsString, OsString)]>) -> anyhow::Result<Vec<u8>> {
         "-l",
         "-i",
         "-c",
-        r"printf '\0GIRARD_ENV\0'; /usr/bin/env -0",
+        r"printf '\0GIRARD_ENV\0'; /usr/bin/env -0; printf '\0GIRARD_END\0'",
     ])
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
@@ -151,10 +156,10 @@ fn probe(base: Option<&[(OsString, OsString)]>) -> anyhow::Result<Vec<u8>> {
     let mut child = cmd
         .spawn()
         .with_context(|| format!("starting {}", shell.to_string_lossy()))?;
-    let mut stdout = child.stdout.take().context("no stdout")?;
+    let stdout = child.stdout.take().context("no stdout")?;
+    let (tx, rx) = std::sync::mpsc::channel();
     let reader = std::thread::spawn(move || {
-        let mut out = Vec::new();
-        stdout.read_to_end(&mut out).map(|_| out)
+        let _ = tx.send(read_output(stdout));
     });
     let started = Instant::now();
     loop {
@@ -168,22 +173,67 @@ fn probe(base: Option<&[(OsString, OsString)]>) -> anyhow::Result<Vec<u8>> {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+    // A daemon the startup files launched may hold the pipe open, so the
+    // reader stops at `END` rather than waiting for the pipe to close.
+    let left = TIMEOUT
+        .saturating_sub(started.elapsed())
+        .max(Duration::from_millis(500));
+    let out = match rx.recv_timeout(left) {
+        Ok(out) => out?,
+        // The reader stays blocked on the pipe; it never touches the
+        // environment, and `load_login_env` sets nothing after an error.
+        Err(RecvTimeoutError::Timeout) => {
+            anyhow::bail!("{} never finished its output", shell.to_string_lossy())
+        }
+        Err(RecvTimeoutError::Disconnected) => anyhow::bail!("reader panicked"),
+    };
     // Joined before returning, so no other thread is left once `set_var` runs.
-    let out = reader
+    reader
         .join()
-        .map_err(|_| anyhow::anyhow!("reader panicked"))??;
+        .map_err(|_| anyhow::anyhow!("reader panicked"))?;
     Ok(out)
 }
 
+/// Reads the probe's output up to [`END`], or to the end of the stream.
 #[cfg(unix)]
-/// Parses `env -0` output that follows [`MARKER`].
+fn read_output(mut stdout: impl std::io::Read) -> std::io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut chunk = [0; 8192];
+    loop {
+        let n = match stdout.read(&mut chunk) {
+            Ok(0) => return Ok(out),
+            Ok(n) => n,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
+        out.extend_from_slice(&chunk[..n]);
+        if after_marker(&out).is_some_and(|env| position(env, END).is_some()) {
+            return Ok(out);
+        }
+    }
+}
+
+/// What follows [`MARKER`] in `out`.
+#[cfg(unix)]
+fn after_marker(out: &[u8]) -> Option<&[u8]> {
+    position(out, MARKER).map(|start| &out[start + MARKER.len()..])
+}
+
+#[cfg(unix)]
+fn position(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+#[cfg(unix)]
+/// Parses `env -0` output that follows [`MARKER`], up to [`END`] (missing
+/// from caches older versions saved).
 fn parse_env(out: &[u8]) -> Vec<(OsString, OsString)> {
     use std::os::unix::ffi::OsStrExt as _;
-    let Some(start) = out.windows(MARKER.len()).position(|w| w == MARKER) else {
+    let Some(env) = after_marker(out) else {
         return Vec::new();
     };
-    out[start + MARKER.len()..]
-        .split(|&b| b == 0)
+    let env = position(env, END).map_or(env, |end| &env[..end]);
+    env.split(|&b| b == 0)
         .filter_map(|entry| {
             let eq = entry.iter().position(|&b| b == b'=')?;
             let (key, value) = (&entry[..eq], &entry[eq + 1..]);
@@ -242,5 +292,29 @@ mod tests {
     #[test]
     fn no_marker_means_nothing() {
         assert!(parse_env(b"PATH=/usr/bin\0").is_empty());
+    }
+
+    #[test]
+    fn stops_at_the_end_marker() {
+        let out = b"Hi\0GIRARD_ENV\0EDITOR=vi\0\0GIRARD_END\0PATH=/late\0";
+        assert_eq!(pairs(out), [("EDITOR".into(), "vi".into())]);
+    }
+
+    #[test]
+    fn reads_up_to_the_end_marker_while_the_pipe_stays_open() {
+        /// Output whose pipe a daemon keeps open: reading on blocks forever.
+        struct HeldOpen(Option<&'static [u8]>);
+        impl std::io::Read for HeldOpen {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let data = self.0.take().expect("read past the end marker");
+                buf[..data.len()].copy_from_slice(data);
+                Ok(data.len())
+            }
+        }
+        let out = b"\0GIRARD_ENV\0EDITOR=vi\0\0GIRARD_END\0";
+        assert_eq!(read_output(HeldOpen(Some(out))).unwrap(), out);
+        // Without the end marker, it reads to the end of the stream.
+        let old = b"\0GIRARD_ENV\0EDITOR=vi\0";
+        assert_eq!(read_output(&old[..]).unwrap(), old);
     }
 }

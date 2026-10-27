@@ -344,12 +344,13 @@ impl ImageHub {
         cx.notify();
     }
 
-    /// Removes sandbox `sandbox_id`'s home volume, when it is deleted.
-    pub fn remove_home(&self, sandbox_id: &str) {
+    /// Removes agent `agent_id`'s home volume, when it is deleted. `-f`
+    /// also removes the containers using it, stopping their sessions.
+    pub fn remove_home(&self, agent_id: &str) {
         let Some(podman) = self.podman.clone() else {
             return;
         };
-        let volume = super::home_volume(sandbox_id);
+        let volume = super::home_volume(agent_id);
         runtime::rt().spawn_blocking(move || {
             let _ = super::podman_output(&podman, &["volume", "rm", "-f", &volume]);
         });

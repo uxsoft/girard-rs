@@ -448,9 +448,10 @@ impl AgentSettings {
             .map_or_else(|| id.clone(), |agent| agent.name().to_string());
         let this = cx.entity().downgrade();
         crate::confirm::Confirm::new(format!("Delete “{name}”?"), "Delete")
+            // Removing its home volume removes the containers mounting it.
             .item(
-                gpui_kit::assets::IconName::MessageSquare,
-                "Sessions using it keep running",
+                gpui_kit::assets::IconName::Square,
+                "Its sessions running in a container are stopped",
             )
             .irreversible()
             .open(window, cx, move |_, cx| {
