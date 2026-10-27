@@ -12,7 +12,7 @@ use agent_core::{
     ImageData, McpServer, McpTransport, ModeInfo, PermissionDecision, PermissionRequest,
     ResultInfo, SlashCommand, SpawnRequest, ToolResult, Usage, WireApi,
     rpc::{ChannelProcess, Incoming, ProcessCommand, RpcClient},
-    unique_keys,
+    unique_keys, write_private_file,
 };
 use anyhow::{Result, bail};
 use futures::channel::mpsc as fmpsc;
@@ -69,8 +69,14 @@ impl Harness for CopilotHarness {
             Some(_) => HarnessKind::CopilotCli.spec().binary.into(),
             None => HarnessKind::CopilotCli.locate()?,
         };
-        let cmd = launch_command(binary, &req)?;
-        let (rpc, incoming) = RpcClient::spawn_in(cmd, req.container.as_ref())?;
+        let (cmd, mcp_file) = launch_command(binary, &req)?;
+        let spawned = RpcClient::spawn_in(cmd, req.container.as_ref());
+        if spawned.is_err()
+            && let Some(path) = &mcp_file
+        {
+            std::fs::remove_file(path).ok();
+        }
+        let (rpc, incoming) = spawned?;
         let (events_tx, events_rx) = fmpsc::unbounded();
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let driver = Driver {
@@ -87,6 +93,12 @@ impl Harness for CopilotHarness {
             turn_started: None,
             last_text: String::new(),
             in_message: false,
+            read_dirs: req
+                .read_dirs
+                .iter()
+                .map(|d| d.canonicalize().unwrap_or_else(|_| d.clone()))
+                .collect(),
+            mcp_file,
         };
         tokio::spawn(driver.run(req, incoming, cmd_rx));
         Ok((Box::new(ChannelProcess::new(rpc, cmd_tx)), events_rx))
@@ -123,6 +135,10 @@ struct Driver {
     turn_started: Option<Instant>,
     last_text: String,
     in_message: bool,
+    /// Folders the agent reads without asking, canonical.
+    read_dirs: Vec<PathBuf>,
+    /// The MCP config Copilot reads at start-up, deleted once it has.
+    mcp_file: Option<PathBuf>,
 }
 
 impl Driver {
@@ -132,12 +148,12 @@ impl Driver {
 }
 
 mod launch;
-use launch::acp_mcp_servers;
 use launch::launch_command;
 mod driver;
 mod events;
 mod items;
 mod permissions;
+mod read_only;
 use items::current_mode;
 use items::map_tool;
 use items::prompt_blocks;

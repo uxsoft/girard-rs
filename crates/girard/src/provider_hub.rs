@@ -745,6 +745,7 @@ impl ProviderHub {
             mcp_skipped: Vec::new(),
             container: None,
             agent_context: None,
+            read_dirs: Vec::new(),
         })
     }
 }

@@ -25,6 +25,7 @@ fn effort_changes_wait_for_turn_and_survive_queue_resume_and_stages(cx: &mut Tes
             mcp_skipped: vec![],
             container: None,
             agent_context: None,
+            read_dirs: Vec::new(),
         };
         let session = cx.new(|cx| Session::new(record, cx));
         session.update(cx, |s, cx| {
@@ -194,6 +195,7 @@ fn ticket_approval_tracks_latest_plan_and_restores_generated_messages(cx: &mut T
         mcp_skipped: vec![],
         container: None,
         agent_context: None,
+        read_dirs: Vec::new(),
     };
     let mut record = SessionRecord::new(&project, AgentSetup::default());
     record.setup.harness = HarnessKind::Codex;
@@ -361,6 +363,7 @@ fn merge_messages_preserve_payloads_and_tag_only_successful_new_responses(cx: &m
             mcp_skipped: vec![],
             container: None,
             agent_context: None,
+            read_dirs: Vec::new(),
         };
         let session = cx.new(|cx| Session::new(record, cx));
         session.update(cx, |s, cx| {
@@ -460,6 +463,7 @@ fn kanban_plan_gate_and_read_only_sessions(cx: &mut TestAppContext) {
             mcp_skipped: vec![],
             container: None,
             agent_context: Some(crate::kanban::PLAN_INSTRUCTIONS.into()),
+            read_dirs: Vec::new(),
         };
         let session = cx.new(|cx| Session::new(record, cx));
         session.update(cx, |s, cx| {
@@ -653,6 +657,7 @@ fn restart_reconnects_mcp_and_reports_each_failure_once_per_process(cx: &mut Tes
         mcp_skipped: vec![],
         container: None,
         agent_context: None,
+        read_dirs: Vec::new(),
     };
     let mut record = SessionRecord::new(&project, AgentSetup::default());
     record.setup.harness = HarnessKind::Codex;
@@ -714,6 +719,7 @@ fn stop_kills_a_harness_that_ignores_the_interrupt(cx: &mut TestAppContext) {
         mcp_skipped: vec![],
         container: None,
         agent_context: None,
+        read_dirs: Vec::new(),
     };
     let mut record = SessionRecord::new(&project, AgentSetup::default());
     record.setup.harness = HarnessKind::Codex;
@@ -787,6 +793,7 @@ fn approving_a_native_plan_leaves_plan_mode_before_resuming(cx: &mut TestAppCont
             mcp_skipped: vec![],
             container: None,
             agent_context: None,
+            read_dirs: Vec::new(),
         };
         let mut record = SessionRecord::new(
             &project,
@@ -879,6 +886,7 @@ fn peer_messages_start_turns_steer_or_interrupt_and_respect_locks(cx: &mut TestA
         mcp_skipped: vec![],
         container: None,
         agent_context: None,
+        read_dirs: Vec::new(),
     };
     let message = |text: &str| QueuedMessage {
         text: format!("[Girard message from session \"A\" (id a)]\n{text}"),
@@ -975,6 +983,7 @@ fn attachments_reach_the_harness_and_the_transcript(cx: &mut TestAppContext) {
         mcp_skipped: vec![],
         container: None,
         agent_context: None,
+        read_dirs: Vec::new(),
     };
     let attachments = vec![
         SavedAttachment::Image(SavedImage {
@@ -1039,6 +1048,7 @@ fn working_row_tracks_activity_tokens_and_turn_end(cx: &mut TestAppContext) {
         mcp_skipped: vec![],
         container: None,
         agent_context: None,
+        read_dirs: Vec::new(),
     };
     let record = SessionRecord::new(&project, AgentSetup::default());
     let session = cx.new(|cx| Session::new(record, cx));
@@ -1190,6 +1200,7 @@ fn recovery_session(
         mcp_skipped: vec![],
         container: None,
         agent_context: None,
+        read_dirs: Vec::new(),
     };
     let project = ProjectRecord::new("Project".into(), temp.path().into());
     let record = SessionRecord::new(
@@ -1503,6 +1514,7 @@ fn fake_spawn(kind: HarnessKind, observed: &Arc<Mutex<Observed>>) -> SpawnContex
         mcp_skipped: vec![],
         container: None,
         agent_context: None,
+        read_dirs: Vec::new(),
     }
 }
 
@@ -1548,6 +1560,7 @@ fn turns_record_their_time_split_and_skip_subagent_launchers(cx: &mut TestAppCon
         mcp_skipped: vec![],
         container: None,
         agent_context: None,
+        read_dirs: Vec::new(),
     };
     let session =
         cx.new(|cx| Session::new(SessionRecord::new(&project, AgentSetup::default()), cx));

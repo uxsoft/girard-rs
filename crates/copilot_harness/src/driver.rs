@@ -26,6 +26,9 @@ impl Driver {
         // Notifications that arrive while we wait on start-up requests are
         // handled in order by `start` itself.
         let started = self.start(&req, &mut incoming).await;
+        if let Some(path) = self.mcp_file.take() {
+            std::fs::remove_file(path).ok();
+        }
         if let Err(e) = started {
             self.emit(Event::Stderr(format!("{e:#}")));
             self.rpc.kill();
@@ -74,10 +77,10 @@ impl Driver {
                 json!({"protocolVersion": 1, "clientCapabilities": {}}),
             )
             .await?;
-        let http = init["agentCapabilities"]["mcpCapabilities"]["http"].as_bool() == Some(true);
         self.prompt_images =
             init["agentCapabilities"]["promptCapabilities"]["image"].as_bool() == Some(true);
-        let (mcp_servers, dropped) = acp_mcp_servers(&req.mcp_servers, http);
+        // MCP servers are passed on the command line; see `launch_command`.
+        let mcp_servers: [Value; 0] = [];
         let cwd = req.cwd.display().to_string();
         let resp = match &req.resume {
             Some(id) => {
@@ -139,10 +142,7 @@ impl Driver {
             cwd,
             permission_mode: self.mode.clone(),
             tools: Vec::new(),
-            mcp_problems: dropped
-                .into_iter()
-                .map(|name| (name, "Copilot CLI doesn't support HTTP MCP servers".into()))
-                .collect(),
+            mcp_problems: Vec::new(),
         });
         Ok(())
     }

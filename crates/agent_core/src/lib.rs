@@ -231,9 +231,37 @@ pub struct SpawnRequest {
     pub env: Vec<(String, String)>,
     /// MCP servers to give the agent, secrets resolved.
     pub mcp_servers: Vec<McpServer>,
+    /// Folders outside `cwd` the agent may read without asking: Girard's
+    /// skills.
+    pub read_dirs: Vec<PathBuf>,
     /// Run the harness in this container rather than on the host. Its CLI
     /// is then the image's, found on the image's `PATH`.
     pub container: Option<container::ContainerExec>,
+}
+
+/// Writes `body` to a new file in `dir` only the user can read.
+pub fn write_private_file(
+    dir: &std::path::Path,
+    prefix: &str,
+    body: &serde_json::Value,
+) -> Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(format!("{prefix}-{}.json", uuid::Uuid::new_v4().simple()));
+    let body = serde_json::to_vec_pretty(body)?;
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        f.write_all(&body)?;
+    }
+    #[cfg(not(unix))]
+    std::fs::write(&path, body)?;
+    Ok(path)
 }
 
 pub type EventStream = UnboundedReceiver<Event>;

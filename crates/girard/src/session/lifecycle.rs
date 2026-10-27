@@ -128,6 +128,7 @@ impl Session {
             runtime_dir: store::runtime_dir(),
             env: spawn.env.clone(),
             mcp_servers: spawn.mcp_servers.clone(),
+            read_dirs: spawn.read_dirs.clone(),
             container,
         };
         for skip in &spawn.mcp_skipped {
