@@ -5,15 +5,7 @@ impl Driver {
         let Some((id, options)) = self.pending.remove(request_id) else {
             return;
         };
-        let pick = |kinds: &[&str]| {
-            kinds.iter().find_map(|k| {
-                options
-                    .iter()
-                    .find(|o| o["kind"] == *k)
-                    .and_then(|o| o["optionId"].as_str())
-                    .map(str::to_string)
-            })
-        };
+        let pick = |kinds: &[&str]| option_id(&options, kinds);
         let (option, cancel) = match &decision {
             PermissionDecision::Allow { .. } => (pick(&["allow_once", "allow_always"]), false),
             PermissionDecision::AllowAlways { .. } => {
@@ -33,4 +25,15 @@ impl Driver {
                 .notify("session/cancel", json!({"sessionId": self.session_id}));
         }
     }
+}
+
+/// The id of the first of `options` of one of `kinds`, in `kinds` order.
+pub(super) fn option_id(options: &[Value], kinds: &[&str]) -> Option<String> {
+    kinds.iter().find_map(|k| {
+        options
+            .iter()
+            .find(|o| o["kind"] == *k)
+            .and_then(|o| o["optionId"].as_str())
+            .map(str::to_string)
+    })
 }

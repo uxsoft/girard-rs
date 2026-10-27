@@ -122,6 +122,7 @@ mod launch_tests {
             runtime_dir: PathBuf::from("."),
             env: Vec::new(),
             mcp_servers: Vec::new(),
+            read_dirs: Vec::new(),
             container: None,
         };
         let (cmd, _) = command(PathBuf::from("codex"), &req).unwrap();

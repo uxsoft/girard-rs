@@ -9,11 +9,21 @@ impl Driver {
                 }
             }
             Incoming::Request { id, method, params } if method == "session/request_permission" => {
+                let call = &params["toolCall"];
+                let options = params["options"].as_array().cloned().unwrap_or_default();
+                // Reading Girard's skills needs nobody's permission.
+                if read_only::auto_allowed(call, &self.read_dirs)
+                    && let Some(option) = permissions::option_id(&options, &["allow_once"])
+                {
+                    self.rpc.respond(
+                        id,
+                        json!({"outcome": {"outcome": "selected", "optionId": option}}),
+                    );
+                    return;
+                }
                 self.next_request += 1;
                 let request_id = format!("acp-{}", self.next_request);
-                let call = &params["toolCall"];
                 let (name, input) = map_tool(call);
-                let options = params["options"].as_array().cloned().unwrap_or_default();
                 let can_always = options.iter().any(|o| o["kind"] == "allow_always");
                 self.pending.insert(request_id.clone(), (id, options));
                 self.emit(Event::PermissionRequest(PermissionRequest {

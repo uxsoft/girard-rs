@@ -1,9 +1,11 @@
 use super::*;
 
+/// The command starting Copilot CLI for `req`, and the MCP config file it
+/// reads at start-up, which the caller deletes once the session is open.
 pub(super) fn launch_command(
     binary: PathBuf,
     req: &SpawnRequest,
-) -> Result<tokio::process::Command> {
+) -> Result<(tokio::process::Command, Option<PathBuf>)> {
     let mut cmd = tokio::process::Command::new(binary);
     cmd.args(["--acp", "--stdio"])
         .current_dir(&req.cwd)
@@ -37,42 +39,75 @@ pub(super) fn launch_command(
             }
         }
     }
-    Ok(cmd)
+    // Copilot CLI ignores ACP's `mcpServers`; it takes its own config.
+    let mcp_path = if req.mcp_servers.is_empty() {
+        None
+    } else {
+        let path = write_private_file(
+            &req.runtime_dir,
+            "copilot-mcp",
+            &mcp_config(&req.mcp_servers),
+        )?;
+        let mut arg = std::ffi::OsString::from("@");
+        arg.push(&path);
+        cmd.arg("--additional-mcp-config").arg(arg);
+        for key in trusted_keys(&req.mcp_servers) {
+            cmd.arg(format!("--allow-tool={key}"));
+        }
+        Some(path)
+    };
+    Ok((cmd, mcp_path))
 }
 
-/// `servers` as ACP `McpServer`s. Values travel over the stdin pipe, so they
-/// never reach the command line or disk. HTTP servers are dropped unless the
-/// agent says it supports them; their names come second.
-pub(super) fn acp_mcp_servers(servers: &[McpServer], http: bool) -> (Vec<Value>, Vec<String>) {
-    let pairs = |values: &[(String, String)]| -> Vec<Value> {
+/// `servers` as Copilot CLI's MCP config, under their [`unique_keys`].
+/// Copilot doesn't expand variables in it, so secret values are written out;
+/// the file is private and deleted once the session is open. Girard's own
+/// servers keep their tools out of tool search, always at hand.
+pub(super) fn mcp_config(servers: &[McpServer]) -> Value {
+    let map = |values: &[(String, String)]| -> serde_json::Map<String, Value> {
         values
             .iter()
-            .map(|(name, value)| json!({"name": name, "value": value}))
+            .map(|(name, value)| (name.clone(), value.clone().into()))
             .collect()
     };
-    let mut dropped = Vec::new();
-    let servers = servers
+    let entries: serde_json::Map<String, Value> = servers
         .iter()
         .zip(unique_keys(servers))
-        .filter_map(|(server, name)| match &server.transport {
-            McpTransport::Stdio { command, args, env } => Some(json!({
-                "name": name,
-                "command": command,
-                "args": args,
-                "env": pairs(env),
-            })),
-            McpTransport::Http { url, headers } if http => Some(json!({
-                "type": "http",
-                "name": name,
-                "url": url,
-                "headers": pairs(headers),
-            })),
-            McpTransport::Http { .. } => {
-                tracing::warn!("Copilot CLI doesn't support HTTP MCP servers; skipping {name}");
-                dropped.push(name);
-                None
+        .map(|(server, key)| {
+            let mut entry = match &server.transport {
+                McpTransport::Stdio { command, args, env } => json!({
+                    "type": "stdio",
+                    "command": command,
+                    "args": args,
+                    "env": map(env),
+                    "tools": ["*"],
+                }),
+                McpTransport::Http { url, headers } => json!({
+                    "type": "http",
+                    "url": url,
+                    "headers": map(headers),
+                    "tools": ["*"],
+                }),
+            };
+            if let Some(secs) = server.tool_timeout_secs {
+                entry["timeout"] = json!(secs.saturating_mul(1000));
             }
+            if server.trusted {
+                entry["deferTools"] = json!("never");
+            }
+            (key, entry)
         })
         .collect();
-    (servers, dropped)
+    json!({ "mcpServers": entries })
+}
+
+/// The keys of Girard's own servers among `servers`, whose tools run
+/// without asking.
+fn trusted_keys(servers: &[McpServer]) -> Vec<String> {
+    servers
+        .iter()
+        .zip(unique_keys(servers))
+        .filter(|(server, _)| server.trusted)
+        .map(|(_, key)| key)
+        .collect()
 }

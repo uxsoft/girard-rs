@@ -400,8 +400,8 @@ pub fn context_block(skills: &[Skill]) -> String {
     }
     format!(
         "[Girard global skills]\nThese skills are available in this conversation. When one fits the \
-         task, read its SKILL.md file before using it. A skill's folder may hold supporting files \
-         its SKILL.md refers to.\n{}\n[End Girard global skills]\n",
+         task, read its SKILL.md file with your file-reading tool before using it. A skill's \
+         folder may hold supporting files its SKILL.md refers to.\n{}\n[End Girard global skills]\n",
         lines.join("\n")
     )
 }

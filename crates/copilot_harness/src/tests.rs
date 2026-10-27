@@ -9,6 +9,7 @@ fn launch_effort_is_explicit_and_default_overrides_resumed_effort() {
         runtime_dir: "/tmp".into(),
         env: vec![],
         mcp_servers: vec![],
+        read_dirs: Vec::new(),
         container: None,
         effort: Some("high".into()),
         default_effort: Some("low".into()),
@@ -16,6 +17,7 @@ fn launch_effort_is_explicit_and_default_overrides_resumed_effort() {
     let args = |req: &SpawnRequest| {
         launch_command("copilot".into(), req)
             .unwrap()
+            .0
             .as_std()
             .get_args()
             .map(|s| s.to_string_lossy().to_string())
@@ -78,15 +80,14 @@ fn joins_tool_content() {
     assert_eq!(tool_content(&c), "out\na\nb");
 }
 
-#[test]
-fn passes_mcp_servers_over_acp() {
-    let servers = [
+fn servers() -> [McpServer; 3] {
+    [
         McpServer {
             name: "GitHub".into(),
             transport: McpTransport::Stdio {
                 command: "npx".into(),
                 args: vec!["-y".into()],
-                env: vec![("GITHUB_TOKEN".into(), "ghp_x".into())],
+                env: vec![("GITHUB_TOKEN".into(), "ghp_secret".into())],
             },
             tool_timeout_secs: None,
             trusted: false,
@@ -95,27 +96,95 @@ fn passes_mcp_servers_over_acp() {
             name: "docs".into(),
             transport: McpTransport::Http {
                 url: "https://mcp.example.com".into(),
-                headers: vec![("Authorization".into(), "Bearer t".into())],
+                headers: vec![("Authorization".into(), "Bearer secret".into())],
             },
-            tool_timeout_secs: None,
+            tool_timeout_secs: Some(60),
             trusted: false,
         },
-    ];
+        McpServer {
+            name: "girard".into(),
+            transport: McpTransport::Http {
+                url: "http://127.0.0.1:1/mcp/s1".into(),
+                headers: vec![],
+            },
+            tool_timeout_secs: None,
+            trusted: true,
+        },
+    ]
+}
+
+#[test]
+fn writes_mcp_servers_in_copilots_config_format() {
     assert_eq!(
-        acp_mcp_servers(&servers, true),
-        (
-            vec![
-                json!({"name": "github", "command": "npx", "args": ["-y"],
-                       "env": [{"name": "GITHUB_TOKEN", "value": "ghp_x"}]}),
-                json!({"type": "http", "name": "docs", "url": "https://mcp.example.com",
-                       "headers": [{"name": "Authorization", "value": "Bearer t"}]}),
-            ],
-            vec![]
-        )
+        launch::mcp_config(&servers()),
+        json!({"mcpServers": {
+            "github": {"type": "stdio", "command": "npx", "args": ["-y"],
+                       "env": {"GITHUB_TOKEN": "ghp_secret"}, "tools": ["*"]},
+            "docs": {"type": "http", "url": "https://mcp.example.com",
+                     "headers": {"Authorization": "Bearer secret"}, "tools": ["*"],
+                     "timeout": 60_000},
+            "girard": {"type": "http", "url": "http://127.0.0.1:1/mcp/s1", "headers": {},
+                       "tools": ["*"], "deferTools": "never"},
+        }})
     );
-    let (kept, dropped) = acp_mcp_servers(&servers, false);
-    assert_eq!(kept.len(), 1);
-    assert_eq!(dropped, ["docs"]);
+}
+
+#[test]
+fn passes_mcp_servers_in_a_private_file_and_trusts_girards() {
+    let runtime_dir = std::env::temp_dir().join(format!("copilot-mcp-{}", std::process::id()));
+    let req = SpawnRequest {
+        cwd: "/workspace".into(),
+        model: None,
+        mode: "agent".into(),
+        resume: None,
+        binding: Binding::Native,
+        runtime_dir: runtime_dir.clone(),
+        env: vec![],
+        mcp_servers: servers().into(),
+        read_dirs: Vec::new(),
+        container: None,
+        effort: None,
+        default_effort: None,
+    };
+    let (cmd, file) = launch_command("copilot".into(), &req).unwrap();
+    let args: Vec<String> = cmd
+        .as_std()
+        .get_args()
+        .map(|s| s.to_string_lossy().to_string())
+        .collect();
+    let file = file.unwrap();
+    assert!(file.starts_with(&runtime_dir));
+    assert!(
+        args.windows(2)
+            .any(|w| w[0] == "--additional-mcp-config" && w[1] == format!("@{}", file.display()))
+    );
+    assert_eq!(
+        args.iter()
+            .filter(|a| a.starts_with("--allow-tool"))
+            .collect::<Vec<_>>(),
+        ["--allow-tool=girard"]
+    );
+    assert!(args.iter().all(|a| !a.contains("secret")));
+    let written: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(written, launch::mcp_config(&servers()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    std::fs::remove_dir_all(runtime_dir).ok();
+    let req = SpawnRequest {
+        mcp_servers: Vec::new(),
+        ..req
+    };
+    let (cmd, file) = launch_command("copilot".into(), &req).unwrap();
+    assert!(file.is_none());
+    assert!(
+        cmd.as_std()
+            .get_args()
+            .all(|a| a != "--additional-mcp-config")
+    );
 }
 
 #[test]
@@ -204,6 +273,8 @@ async fn plan_updates_become_todo_lists() {
         turn_started: None,
         last_text: String::new(),
         in_message: true,
+        read_dirs: Vec::new(),
+        mcp_file: None,
     };
     driver.update(&json!({
         "sessionUpdate": "plan",
@@ -231,4 +302,72 @@ async fn plan_updates_become_todo_lists() {
         Some(Event::ToolResults { .. })
     ));
     rpc.kill();
+}
+
+#[tokio::test]
+async fn reads_of_girards_skills_are_allowed_without_asking() {
+    let dir = std::env::temp_dir().join(format!("copilot-skills-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("triage")).unwrap();
+    std::fs::write(dir.join("triage/SKILL.md"), "x").unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let out = dir.join("stdin");
+    let mut command = tokio::process::Command::new("sh");
+    command
+        .arg("-c")
+        .arg(format!("head -n 1 > '{}'; read -r line", out.display()));
+    let (rpc, _incoming) = RpcClient::spawn(command).unwrap();
+    let (events, mut stream) = fmpsc::unbounded();
+    let (commands, _commands) = mpsc::unbounded_channel();
+    let mut driver = Driver {
+        rpc: rpc.clone(),
+        events,
+        commands,
+        session_id: "session".into(),
+        mode: "agent".into(),
+        prompt_images: false,
+        loading: false,
+        pending: HashMap::new(),
+        next_request: 0,
+        tools: HashMap::new(),
+        turn_started: None,
+        last_text: String::new(),
+        in_message: false,
+        read_dirs: vec![dir.clone()],
+        mcp_file: None,
+    };
+    let options = json!([
+        {"optionId": "yes", "kind": "allow_once", "name": "Allow"},
+        {"optionId": "no", "kind": "reject_once", "name": "Reject"},
+    ]);
+    let request = |id: u64, command: String| Incoming::Request {
+        id: json!(id),
+        method: "session/request_permission".into(),
+        params: json!({
+            "toolCall": {"toolCallId": "t", "kind": "execute", "title": "Run",
+                         "rawInput": {"command": command}},
+            "options": options,
+        }),
+    };
+    driver.on_message(request(7, format!("cat {}/triage/SKILL.md", dir.display())));
+    assert!(driver.pending.is_empty());
+    let mut answer = String::new();
+    for _ in 0..100 {
+        answer = std::fs::read_to_string(&out).unwrap_or_default();
+        if !answer.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let answer: Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!(answer["id"], 7);
+    assert_eq!(answer["result"]["outcome"]["optionId"], "yes");
+    // Anything else still asks the user.
+    driver.on_message(request(8, "git status".into()));
+    assert_eq!(driver.pending.len(), 1);
+    assert!(matches!(
+        futures::StreamExt::next(&mut stream).await,
+        Some(Event::PermissionRequest(_))
+    ));
+    rpc.kill();
+    std::fs::remove_dir_all(dir).ok();
 }

@@ -235,10 +235,12 @@ impl Workspace {
         } else if r.review_of.is_some() {
             ctx.agent_context = Some(crate::kanban::review::REVIEW_INSTRUCTIONS.into());
         }
-        ctx.agent_context = crate::skills::with_context(
-            ctx.agent_context,
-            &crate::skills::context_for(cx, allowed_skills.as_ref()),
-        );
+        let skills = crate::skills::context_for(cx, allowed_skills.as_ref());
+        // The skills folder isn't mounted into containers.
+        if !skills.is_empty() && ctx.container.is_none() {
+            ctx.read_dirs = vec![crate::skills::dir()];
+        }
+        ctx.agent_context = crate::skills::with_context(ctx.agent_context, &skills);
         if r.ticket.is_some() && r.harness_session_id.is_none() && r.items.item_count() > 0 {
             ctx.agent_context = Some(format!(
                 "{}\nPrevious conversation (historical context):\n{}",
