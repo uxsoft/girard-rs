@@ -936,7 +936,10 @@ impl Render for FileExplorer {
                 )
                 .into_any_element(),
         };
+        // Sized to the canvas: the list below takes its height from here
+        // and would otherwise collapse to nothing.
         v_flex()
+            .size_full()
             .flex_1()
             .min_h_0()
             .track_focus(&self.focus_handle)
