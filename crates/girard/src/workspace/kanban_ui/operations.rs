@@ -64,12 +64,11 @@ impl Workspace {
         self.workflow.ticket_operations.insert(id.to_string());
         self.replace_ticket(ticket.clone());
         let claim = !merging && issue_sync::claims_issue(&project, &ticket);
+        // Works on a copy; only what it may change goes back to the board's
+        // ticket, saved there once.
         let task = cx.background_executor().spawn(async move {
             if claim && claim_issue(&project, &mut ticket) {
-                if let Err(error) = ticket.save() {
-                    ticket.error = Some(format!("Cannot save workflow: {error:#}"));
-                }
-                return (ticket, false);
+                return (WorkflowFields::of(&ticket), false);
             }
             let result = if merging {
                 kanban::merge(&project, &mut ticket)
@@ -87,15 +86,13 @@ impl Workspace {
             if !merging && ticket.error.is_none() && ticket.stage == Stage::Todo {
                 ticket.set_stage(Stage::Planning);
             }
-            if let Err(error) = ticket.save() {
-                ticket.error = Some(format!("Cannot save workflow: {error:#}"));
-            }
-            (ticket, needs_agent)
+            (WorkflowFields::of(&ticket), needs_agent)
         });
+        let id = id.to_string();
         cx.spawn_in(window, async move |this, cx| {
-            let (ticket, needs_agent) = task.await;
+            let (fields, needs_agent) = task.await;
             this.update_in(cx, |this, window, cx| {
-                this.ticket_operation_finished(ticket, merging, needs_agent, window, cx);
+                this.ticket_operation_finished(&id, fields, merging, needs_agent, window, cx);
             })
             .ok();
         })
@@ -105,53 +102,33 @@ impl Workspace {
 
     pub(in crate::workspace) fn ticket_operation_finished(
         &mut self,
-        mut ticket: Ticket,
+        id: &str,
+        fields: WorkflowFields,
         merging: bool,
         needs_agent: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.workflow.ticket_operations.remove(&ticket.id);
-        // Its pull request may have opened while this ran.
-        if ticket.pull_request.is_none()
-            && let Some(link) = self
-                .workflow
-                .tickets
-                .iter()
-                .find(|t| t.id == ticket.id)
-                .and_then(|t| t.pull_request.clone())
-        {
-            ticket.pull_request = Some(link);
-            if let Err(e) = ticket.save() {
-                window
-                    .push_notification(format!("Could not save ticket's pull request: {e:#}"), cx);
-            }
-        }
-        // An issue sync may have linked the ticket while this ran.
-        if ticket.issue.is_none()
-            && let Some(link) = self
-                .workflow
-                .tickets
-                .iter()
-                .find(|t| t.id == ticket.id)
-                .and_then(|t| t.issue.clone())
-        {
-            ticket.issue = Some(link);
-            if let Err(e) = ticket.save() {
-                window.push_notification(format!("Could not save ticket's issue: {e:#}"), cx);
-            }
-        }
-        self.request_issue_sync(&ticket.project_id, cx);
-        if let Some(session) = self.ticket_session(&ticket, cx) {
-            ticket.setup.effort = session.read(cx).record.setup.effort.clone();
-            if let Err(e) = ticket.save() {
-                window.push_notification(format!("Could not save ticket effort: {e:#}"), cx);
-            }
-        }
-        let Some(saved) = self.workflow.tickets.iter_mut().find(|t| t.id == ticket.id) else {
+        self.workflow.ticket_operations.remove(id);
+        let session = self
+            .workflow
+            .tickets
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| self.ticket_session(t, cx));
+        let effort = session.map(|s| s.read(cx).record.setup.effort.clone());
+        let Some(live) = self.ticket_mut(id) else {
             return;
         };
-        *saved = ticket.clone();
+        fields.apply(live);
+        if let Some(effort) = effort {
+            live.setup.effort = effort;
+        }
+        if let Err(error) = live.save() {
+            window.push_notification(format!("Could not save ticket: {error:#}"), cx);
+        }
+        let ticket = live.clone();
+        self.request_issue_sync(&ticket.project_id, cx);
         self.finish_board_move(&ticket.id, window, cx);
         if merging {
             self.wait_for_checks(&ticket, window, cx);

@@ -125,17 +125,27 @@ with cancel_wakeup first."
                 if !own {
                     return Err("No such wake-up call of yours. See list_wakeups.".into());
                 }
-                self.cancel_wakeup(&id, false, cx);
+                self.cancel_wakeup(&id, false, cx)?;
                 Ok(json!({ "cancelled": id }))
             }
             _ => Err("Not a wake-up call tool.".into()),
         }
     }
 
-    /// Removes wake-up call `id` and notes it in its session's chat.
-    pub(super) fn cancel_wakeup(&mut self, id: &str, by_user: bool, cx: &mut Context<Self>) {
-        let Some(wakeup) = self.wakeups.update(cx, |w, cx| w.remove(id, cx)) else {
-            return;
+    /// Removes wake-up call `id` and notes it in its session's chat; says
+    /// why it stays if the removal can't be saved.
+    pub(super) fn cancel_wakeup(
+        &mut self,
+        id: &str,
+        by_user: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let removed = self
+            .wakeups
+            .update(cx, |w, cx| w.remove(id, cx))
+            .map_err(|e| format!("Couldn't cancel the wake-up call: {e:#}"))?;
+        let Some(wakeup) = removed else {
+            return Ok(());
         };
         self.wakeup_retries.remove(id);
         if let Some(session) = self.session_by_id(&wakeup.session_id, cx) {
@@ -150,11 +160,15 @@ with cancel_wakeup first."
                 )
             });
         }
+        Ok(())
     }
 
+    /// Drops the wake-up calls of a session that is gone or Done. One that
+    /// can't be saved is logged; the next tick drops it again.
     pub(super) fn forget_wakeups(&mut self, session_id: &str, cx: &mut Context<Self>) {
         self.wakeups
-            .update(cx, |w, cx| w.remove_for_session(session_id, cx));
+            .update(cx, |w, cx| w.remove_for_session(session_id, cx))
+            .ok();
     }
 
     /// Delivers the wake-up calls due at `now`, one message per session, and
@@ -172,9 +186,12 @@ with cancel_wakeup first."
             .filter(|r| r.ticket != Some(crate::session::TicketPhase::Done))
             .map(|r| r.id.clone())
             .collect();
-        self.wakeups.update(cx, |w, cx| {
-            w.remove_where(|w| !live.contains(&w.session_id), cx)
-        });
+        // One that can't be saved is logged and tried again next tick.
+        self.wakeups
+            .update(cx, |w, cx| {
+                w.remove_where(|w| !live.contains(&w.session_id), cx)
+            })
+            .ok();
         let pending: HashSet<String> = self
             .wakeups
             .read(cx)
@@ -195,42 +212,71 @@ with cancel_wakeup first."
             if session.read(cx).read_only() {
                 continue;
             }
+            // Saved as gone before delivery, so a delivered call never comes
+            // back after a restart.
+            let ids: HashSet<&str> = due.iter().map(|w| w.id.as_str()).collect();
+            if let Err(error) = self.wakeups.update(cx, |w, cx| {
+                w.remove_where(|w| ids.contains(w.id.as_str()), cx)
+            }) {
+                let error = format!("couldn't save wake-up calls: {error:#}");
+                self.wakeup_failed(&session, &due, now, &error, window, cx);
+                continue;
+            }
             let body = wakeups::wakeup_body(&due, now);
-            let result = self.deliver_peer_message(&session, Sender::Wakeup, &body, cx);
-            match result {
+            match self.deliver_peer_message(&session, Sender::Wakeup, &body, cx) {
                 Ok(_) => {
-                    let ids: HashSet<&str> = due.iter().map(|w| w.id.as_str()).collect();
-                    self.wakeups.update(cx, |w, cx| {
-                        w.remove_where(|w| ids.contains(w.id.as_str()), cx)
-                    });
-                    for id in ids {
-                        self.wakeup_retries.remove(id);
+                    for w in &due {
+                        self.wakeup_retries.remove(&w.id);
                     }
                 }
                 Err(error) => {
-                    let mut notify = false;
-                    for w in &due {
-                        let retry = self.wakeup_retries.entry(w.id.clone()).or_default();
-                        retry.attempts += 1;
-                        retry.next_try = Some(now + wakeups::retry_delay(retry.attempts));
-                        if retry.attempts >= NOTIFY_AFTER_ATTEMPTS && !retry.notified {
-                            retry.notified = true;
-                            notify = true;
-                        }
-                    }
-                    tracing::warn!("delivering wake-up call to {session_id}: {error}");
-                    if notify {
+                    if let Err(e) = self.wakeups.update(cx, |w, cx| w.restore(due.clone(), cx)) {
+                        tracing::warn!("restoring wake-up calls of {session_id}: {e:#}");
                         let title = session.read(cx).record.title.clone();
                         window.push_notification(
-                            format!(
-                                "Couldn't deliver a wake-up call to \"{title}\": {error}. Girard \
-will keep trying."
-                            ),
+                            format!("A wake-up call to \"{title}\" was lost: {e:#}"),
                             cx,
                         );
+                        continue;
                     }
+                    self.wakeup_failed(&session, &due, now, &error, window, cx);
                 }
             }
+        }
+    }
+
+    /// Holds `due` back for a while after a failed delivery; tells the user
+    /// once it keeps failing.
+    fn wakeup_failed(
+        &mut self,
+        session: &Entity<Session>,
+        due: &[Wakeup],
+        now: DateTime<Utc>,
+        error: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut notify = false;
+        for w in due {
+            let retry = self.wakeup_retries.entry(w.id.clone()).or_default();
+            retry.attempts += 1;
+            retry.next_try = Some(now + wakeups::retry_delay(retry.attempts));
+            if retry.attempts >= NOTIFY_AFTER_ATTEMPTS && !retry.notified {
+                retry.notified = true;
+                notify = true;
+            }
+        }
+        let record = &session.read(cx).record;
+        tracing::warn!("delivering wake-up call to {}: {error}", record.id);
+        if notify {
+            let title = record.title.clone();
+            window.push_notification(
+                format!(
+                    "Couldn't deliver a wake-up call to \"{title}\": {error}. Girard will keep \
+                     trying."
+                ),
+                cx,
+            );
         }
     }
 
@@ -258,9 +304,12 @@ will keep trying."
                         crate::text::excerpt(&w.message, 40)
                     ))
                     .icon(IconName::CircleX)
-                    .on_click(move |_, _, cx| {
-                        this.update(cx, |this, cx| this.cancel_wakeup(&id, true, cx))
-                            .ok();
+                    .on_click(move |_, window, cx| {
+                        if let Ok(Err(error)) =
+                            this.update(cx, |this, cx| this.cancel_wakeup(&id, true, cx))
+                        {
+                            window.push_notification(error, cx);
+                        }
                     }),
                 );
             }

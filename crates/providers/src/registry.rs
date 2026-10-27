@@ -63,6 +63,8 @@ struct Config {
 pub struct Registry {
     path: PathBuf,
     config: Config,
+    /// Why `path` couldn't be read; it is then never saved over.
+    load_error: Option<String>,
     providers: Vec<Arc<dyn Provider>>,
 }
 
@@ -70,17 +72,31 @@ impl Registry {
     /// Loads user-added endpoints from `path`. With `GIRARD_DEV_UPSTREAM`
     /// set, only the offline dev provider is available.
     pub fn load(path: &Path) -> Self {
-        let config: Config = std::fs::read(path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let (config, load_error) = match read_config(path) {
+            Ok(config) => (config, None),
+            Err(error) => (Config::default(), Some(error)),
+        };
         let mut registry = Self {
             path: path.to_path_buf(),
             config,
+            load_error,
             providers: Vec::new(),
         };
         registry.rebuild();
         registry
+    }
+
+    /// Why the file couldn't be read, if it couldn't. Until it is fixed and
+    /// Girard restarts, every change fails rather than save over it.
+    pub fn load_error(&self) -> Option<&str> {
+        self.load_error.as_deref()
+    }
+
+    fn writable(&self) -> Result<()> {
+        match &self.load_error {
+            Some(error) => bail!("{error}"),
+            None => Ok(()),
+        }
     }
 
     fn rebuild(&mut self) {
@@ -134,6 +150,7 @@ impl Registry {
         profile: &str,
         region: &str,
     ) -> Result<Arc<dyn Provider>> {
+        self.writable()?;
         let name = name.trim();
         let profile = profile.trim();
         let region = region.trim();
@@ -175,6 +192,7 @@ impl Registry {
         api_key: &str,
         supports_responses: bool,
     ) -> Result<Arc<dyn Provider>> {
+        self.writable()?;
         let name = name.trim();
         let base_url = base_url.trim().trim_end_matches('/');
         if name.is_empty() {
@@ -208,6 +226,7 @@ impl Registry {
     /// Removes a user-added provider: an endpoint (with its stored API key)
     /// or a Bedrock connection.
     pub fn remove_provider(&mut self, id: &str) -> Result<()> {
+        self.writable()?;
         if self.endpoint(id).is_some() {
             clear_key(id)?;
         }
@@ -219,14 +238,50 @@ impl Registry {
     }
 
     fn save(&self) -> Result<()> {
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(&self.config)?)?;
-        std::fs::rename(&tmp, &self.path)?;
+        use std::io::Write as _;
+        let dir = self
+            .path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        std::fs::create_dir_all(dir)?;
+        // A temporary file of its own, then an atomic replace.
+        let mut tmp = tempfile::Builder::new()
+            .prefix(".providers.json.")
+            .suffix(".tmp")
+            .tempfile_in(dir)?;
+        tmp.write_all(&serde_json::to_vec_pretty(&self.config)?)?;
+        tmp.persist(&self.path)?;
         Ok(())
     }
+}
+
+/// The config at `path`; the default when it is missing. One that can't be
+/// read is logged, kept as `<name>.bad`, and gives what to tell the user.
+fn read_config(path: &Path) -> std::result::Result<Config, String> {
+    let read = match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Config::default()),
+        Err(e) => Err(e.to_string()),
+    };
+    read.map_err(|error| {
+        tracing::warn!("reading {}: {error}", path.display());
+        let mut bad = path.as_os_str().to_owned();
+        bad.push(".bad");
+        let bad = PathBuf::from(bad);
+        let copy = match std::fs::copy(path, &bad) {
+            Ok(_) => format!(" A copy is in {}.", bad.display()),
+            Err(e) => {
+                tracing::warn!("copying {} to {}: {e}", path.display(), bad.display());
+                String::new()
+            }
+        };
+        format!(
+            "Couldn't read {}: {error}.{copy} Girard won't change this file until you fix or \
+             remove it and restart.",
+            path.display()
+        )
+    })
 }
 
 /// A readable, unused id derived from `name`.
@@ -325,6 +380,34 @@ mod tests {
         assert!(reg.get(&id).is_none());
         assert!(Registry::load(&path).bedrock(&id).is_none());
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn an_unreadable_file_is_kept_and_never_saved_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("providers.json");
+        let bad = br#"{"endpoints":[{"id":"or","name":"OpenRouter"}]}"#;
+        std::fs::write(&path, bad).unwrap();
+        let mut reg = Registry::load(&path);
+        let error = reg.load_error().unwrap().to_string();
+        assert!(error.contains("providers.json.bad"), "{error}");
+        assert_eq!(
+            std::fs::read(dir.path().join("providers.json.bad")).unwrap(),
+            bad
+        );
+        assert!(
+            reg.save_bedrock(None, "Bedrock", "cline", "us-east-1")
+                .is_err()
+        );
+        assert!(reg.remove_provider("or").is_err());
+        assert!(reg.bedrock("bedrock").is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), bad);
+        // A missing file is no error.
+        assert!(
+            Registry::load(&dir.path().join("none.json"))
+                .load_error()
+                .is_none()
+        );
     }
 
     #[test]

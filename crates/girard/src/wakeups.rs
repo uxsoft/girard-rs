@@ -57,21 +57,43 @@ impl WakeupStore {
         Ok(())
     }
 
-    pub fn remove(&mut self, id: &str, cx: &mut Context<Self>) -> Option<Wakeup> {
-        let removed = self.list.remove(id)?;
+    /// Puts back wake-up calls taken out to deliver, if they can be saved.
+    pub fn restore(&mut self, wakeups: Vec<Wakeup>, cx: &mut Context<Self>) -> Result<()> {
+        self.list.add_all(wakeups)?;
         cx.notify();
-        Some(removed)
+        Ok(())
     }
 
-    /// Drops every wake-up call matching `drop`; saves only if one went.
-    pub fn remove_where(&mut self, drop: impl Fn(&Wakeup) -> bool, cx: &mut Context<Self>) {
-        if !self.list.remove_where(drop).is_empty() {
+    /// Removes wake-up call `id` if that can be saved, so it never comes
+    /// back after a restart.
+    pub fn remove(&mut self, id: &str, cx: &mut Context<Self>) -> Result<Option<Wakeup>> {
+        let removed = self.list.remove(id)?;
+        if removed.is_some() {
             cx.notify();
         }
+        Ok(removed)
     }
 
-    pub fn remove_for_session(&mut self, session_id: &str, cx: &mut Context<Self>) {
-        self.remove_where(|w| w.session_id == session_id, cx);
+    /// Drops every wake-up call matching `drop` if that can be saved; saves
+    /// only if one went.
+    pub fn remove_where(
+        &mut self,
+        drop: impl Fn(&Wakeup) -> bool,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        if !self.list.remove_where(drop)?.is_empty() {
+            cx.notify();
+        }
+        Ok(())
+    }
+
+    pub fn remove_for_session(&mut self, session_id: &str, cx: &mut Context<Self>) -> Result<()> {
+        self.remove_where(|w| w.session_id == session_id, cx)
+    }
+
+    /// Why wakeups.json couldn't be read, if it couldn't.
+    pub fn load_error(&self) -> Option<&str> {
+        self.list.load_error()
     }
 
     pub fn all(&self) -> &[Wakeup] {
@@ -430,10 +452,39 @@ mod tests {
         assert!(store.all().is_empty());
         let w = wakeup("a", "2026-10-09T14:02:00Z", "2026-10-10T09:00:00Z", "Note");
         store.list.add(w.clone()).unwrap();
-        assert_eq!(WakeupStore::load(path.clone()).all(), [w]);
+        assert_eq!(
+            WakeupStore::load(path.clone()).all(),
+            std::slice::from_ref(&w)
+        );
         let saved: serde_json::Value = store::read_json(&path).unwrap();
         assert_eq!(saved["wakeups"][0]["id"], "a");
         std::fs::write(&path, b"not json").unwrap();
+        let mut broken = WakeupStore::load(path.clone());
+        assert!(broken.all().is_empty());
+        assert!(broken.load_error().is_some());
+        let bad = dir.path().join(format!("{FILE}.bad"));
+        assert_eq!(std::fs::read(bad).unwrap(), b"not json");
+        // Nothing saves over it until it is fixed.
+        assert!(broken.list.add(w).is_err());
+        assert!(broken.all().is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), b"not json");
+    }
+
+    #[::core::prelude::v1::test]
+    fn failed_removals_keep_the_wakeup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let mut store = WakeupStore::load(path.clone());
+        let w = wakeup("a", "2026-10-09T14:02:00Z", "2026-10-10T09:00:00Z", "Note");
+        store.list.add(w.clone()).unwrap();
+        // Saving fails once the file's place is a folder.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(store.list.remove("a").is_err());
+        assert!(store.list.remove_where(|_| true).is_err());
+        assert_eq!(store.all(), std::slice::from_ref(&w));
+        std::fs::remove_dir(&path).unwrap();
+        assert_eq!(store.list.remove("a").unwrap(), Some(w));
         assert!(WakeupStore::load(path).all().is_empty());
     }
 }

@@ -117,10 +117,18 @@ impl AutomationStore {
         Ok(())
     }
 
-    pub fn remove(&mut self, id: &str, cx: &mut Context<Self>) -> Option<Automation> {
+    /// Removes automation `id` if that can be saved.
+    pub fn remove(&mut self, id: &str, cx: &mut Context<Self>) -> Result<Option<Automation>> {
         let removed = self.list.remove(id)?;
-        cx.notify();
-        Some(removed)
+        if removed.is_some() {
+            cx.notify();
+        }
+        Ok(removed)
+    }
+
+    /// Why automations.json couldn't be read, if it couldn't.
+    pub fn load_error(&self) -> Option<&str> {
+        self.list.load_error()
     }
 
     pub fn all(&self) -> &[Automation] {
