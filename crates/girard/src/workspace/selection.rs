@@ -108,31 +108,29 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Switches `session` to `kind` with its preferred mode and model. Only
-    /// sessions that haven't started can switch.
+    /// Switches `session` to `kind` with its preferred mode and model. A
+    /// started session starts a new harness conversation.
     pub(super) fn set_session_harness(
         &mut self,
         session: &Entity<Session>,
         kind: HarnessKind,
         cx: &mut Context<Self>,
     ) {
-        let (locked, provider, model) = {
+        let (provider, model) = {
             let r = &session.read(cx).record;
-            (r.started(), r.setup.provider.clone(), r.setup.model.clone())
+            (r.setup.provider.clone(), r.setup.model.clone())
         };
-        if !locked {
-            let mode = self.mode_for(kind);
-            let choice =
-                self.hub
-                    .read(cx)
-                    .default_choice(kind, Some(provider.as_str()), model.as_deref());
-            session.update(cx, |s, cx| {
-                s.set_harness(kind, mode, cx);
-                if let Some(c) = choice {
-                    s.set_model(c.provider_id, c.model.id, cx);
-                }
-            });
-        }
+        let mode = self.mode_for(kind);
+        let choice =
+            self.hub
+                .read(cx)
+                .default_choice(kind, Some(provider.as_str()), model.as_deref());
+        session.update(cx, |s, cx| {
+            s.set_harness(kind, mode, cx);
+            if let Some(c) = choice {
+                s.set_model(c.provider_id, c.model.id, cx);
+            }
+        });
         self.revalidate_effort_of(session, cx);
         cx.notify();
     }
@@ -244,11 +242,7 @@ impl Workspace {
         let Some(session) = self.active.clone() else {
             return;
         };
-        let r = &session.read(cx).record;
-        if r.started() && r.setup.harness != pick.harness {
-            return;
-        }
-        if r.setup.harness != pick.harness {
+        if session.read(cx).record.setup.harness != pick.harness {
             self.apply_harness(pick.harness, cx);
         }
         if let Some(model) = &pick.model {
@@ -263,6 +257,7 @@ impl Workspace {
         if session.read(cx).record.setup.agent.is_some() {
             self.set_session_agent(&session, None, cx);
         }
+        self.sync_ticket_harness(&session, cx);
     }
 
     /// Whether `session` can have an agent: reviewers get no tools.
@@ -270,9 +265,9 @@ impl Workspace {
         session.record.review_of.is_none() && !session.read_only()
     }
 
-    /// Gives `session` agent `id`'s harness (before the session starts),
-    /// model and effort, and its limits. A started session can't take an
-    /// agent of another harness.
+    /// Gives `session` agent `id`'s harness, model and effort, and its
+    /// limits. A started session taking an agent of another harness starts a
+    /// new harness conversation.
     pub(super) fn set_session_agent(
         &mut self,
         session: &Entity<Session>,
@@ -289,12 +284,12 @@ impl Workspace {
         }
         session.update(cx, |s, cx| s.set_agent(id, cx));
         self.sync_ticket_setup(session, cx);
+        self.sync_ticket_harness(session, cx);
         cx.notify();
     }
 
     /// Puts agent `id`'s harness, model and effort into `session`; false
-    /// when the agent is missing or runs another harness than the started
-    /// session.
+    /// when the agent is missing.
     fn apply_agent_config(
         &mut self,
         session: &Entity<Session>,
@@ -308,9 +303,7 @@ impl Workspace {
         };
         let r = &session.read(cx).record;
         let mut setup = r.setup.clone();
-        if crate::agents::apply(id, &config, &mut setup, r.started()).is_err() {
-            return false;
-        }
+        crate::agents::apply(id, &config, &mut setup);
         if setup.harness != r.setup.harness {
             let mode = self.mode_for(setup.harness);
             session.update(cx, |s, cx| s.set_harness(setup.harness, mode, cx));
@@ -324,8 +317,8 @@ impl Workspace {
     }
 
     /// Follows changes to agents: sessions using one get its new harness
-    /// (before they start), model and effort, and running harnesses restart
-    /// after their turn for its new limits.
+    /// (a started one in a new harness conversation), model and effort, and
+    /// running harnesses restart after their turn for its new limits.
     pub(super) fn sync_agents(&mut self, ids: &[String], cx: &mut Context<Self>) {
         for session in self.sessions.clone() {
             let s = session.read(cx);
@@ -342,6 +335,7 @@ impl Workspace {
                 }
             });
             self.sync_ticket_setup(&session, cx);
+            self.sync_ticket_harness(&session, cx);
         }
         cx.notify();
     }
@@ -374,6 +368,31 @@ impl Workspace {
             if let Err(e) = ticket.save() {
                 tracing::warn!("Could not save ticket agent: {e:#}");
             }
+        }
+    }
+
+    /// Gives a ticket its session's new harness, provider and model, and a
+    /// mode that harness knows, so its card and execution follow a switch.
+    fn sync_ticket_harness(&mut self, session: &Entity<Session>, cx: &App) {
+        let r = &session.read(cx).record;
+        let Some(ticket) = self
+            .workflow
+            .tickets
+            .iter_mut()
+            .find(|t| t.session_id == r.id)
+            .filter(|t| t.setup.harness != r.setup.harness)
+        else {
+            return;
+        };
+        let harness = harnesses::get(r.setup.harness);
+        if !harness.modes().iter().any(|m| m.id == ticket.setup.mode) {
+            ticket.setup.mode = harness.default_mode();
+        }
+        ticket.setup.harness = r.setup.harness;
+        ticket.setup.provider = r.setup.provider.clone();
+        ticket.setup.model = r.setup.model.clone();
+        if let Err(e) = ticket.save() {
+            tracing::warn!("Could not save ticket harness: {e:#}");
         }
     }
 

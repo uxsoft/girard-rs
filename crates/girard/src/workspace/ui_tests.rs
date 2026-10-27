@@ -1077,6 +1077,88 @@ fn agent_composer_preview() {
 }
 
 #[test]
+#[ignore = "requires Vulkan"]
+fn started_sessions_switch_to_an_agent_of_another_harness() {
+    use crate::{agents, session::Session, store};
+    use agent_core::HarnessKind;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Switch".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let planner = agents::create(
+        agents::AgentConfig {
+            name: "Planner".into(),
+            harness: HarnessKind::ClaudeCode,
+            provider: "claude".into(),
+            model: "opus".into(),
+            effort: None,
+            girard_tools: None,
+            mcp_servers: None,
+            skills: None,
+            sandbox: None,
+        },
+        None,
+    )
+    .unwrap();
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+    });
+    let mut workspace = None;
+    let handle = cx
+        .open_window(size(px(1000.), px(700.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            view.update(cx, |w, cx| {
+                let mut record = store::SessionRecord::new(
+                    &project,
+                    store::AgentSetup {
+                        harness: HarnessKind::Codex,
+                        provider: providers::CHATGPT_ID.into(),
+                        model: Some("basic-model".into()),
+                        mode: "auto".into(),
+                        ..Default::default()
+                    },
+                );
+                record.harness_session_id = Some("codex-thread".into());
+                record.items = crate::transcript::Transcript::from(vec![store::ChatItem::User {
+                    text: "Hi".into(),
+                    presentation: None,
+                    attachments: Vec::new(),
+                }]);
+                let session = cx.new(|cx| Session::new(record, cx));
+                w._subscriptions
+                    .extend(Workspace::watch_session(&session, window, cx));
+                w.sessions.push(session.clone());
+                w.active = Some(session);
+                w.settings.active_board = None;
+            });
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    let workspace = workspace.unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, _, cx| {
+        workspace.update(cx, |w, cx| {
+            w.apply_agent(Some(planner.clone()), cx);
+            let r = &w.active.as_ref().unwrap().read(cx).record;
+            assert_eq!(r.setup.agent.as_deref(), Some(planner.as_str()));
+            assert_eq!(r.setup.harness, HarnessKind::ClaudeCode);
+            assert_eq!(r.setup.model.as_deref(), Some("opus"));
+            assert!(r.harness_session_id.is_none());
+            assert!(r.handoff_pending);
+        });
+    })
+    .unwrap();
+    store::flush_session_saves();
+}
+
+#[test]
 #[ignore = "requires Vulkan; writes isolated screenshots under target/mcp-card-ui-test"]
 fn mcp_card_ui_preview() {
     use super::peer_mcp::PeerReply;

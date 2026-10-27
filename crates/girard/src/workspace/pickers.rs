@@ -10,7 +10,7 @@ impl Workspace {
         };
         let record = &session.read(cx).record;
         let harness = record.setup.harness;
-        // Sessions switch harness only before their conversation starts.
+        // Once the conversation started, another harness starts a new one.
         let started = record.started();
         let mode = record.setup.mode.clone();
         // While an agent is picked, it sets the harness, model and effort.
@@ -35,10 +35,9 @@ impl Workspace {
             AgentPicker::without_agents,
         )
         .ghost()
-        .harness_locked(started.then_some(harness))
         .when(record.setup.agent.is_some(), |p| {
             p.tooltip(if started {
-                "Agent preset · changing it restarts the agent after the current turn"
+                "Agent preset · switching to another harness starts a new conversation with this chat as context"
             } else {
                 "Agent preset"
             })

@@ -222,18 +222,9 @@ pub fn delete(id: &str) -> Result<()> {
 }
 
 /// Puts `config`'s harness, provider, model and effort into `setup` and
-/// selects agent `id`. With `harness_locked` (a started session), an agent of
-/// another harness is refused.
-pub fn apply(
-    id: &str,
-    config: &AgentConfig,
-    setup: &mut AgentSetup,
-    harness_locked: bool,
-) -> Result<(), String> {
+/// selects agent `id`. A new harness gets its default mode.
+pub fn apply(id: &str, config: &AgentConfig, setup: &mut AgentSetup) {
     if setup.harness != config.harness {
-        if harness_locked {
-            return Err(harness_mismatch(config, setup.harness));
-        }
         setup.harness = config.harness;
         setup.mode = crate::harnesses::get(config.harness).default_mode();
     }
@@ -241,7 +232,6 @@ pub fn apply(
     setup.model = Some(config.model.clone());
     setup.effort = config.effort.clone();
     setup.agent = Some(id.to_string());
-    Ok(())
 }
 
 /// The container session `session_id`, in folder `cwd`, runs `harness` in
