@@ -322,6 +322,7 @@ pub struct ChannelProcess<C> {
     commands: mpsc::UnboundedSender<C>,
     steers: bool,
     sets_effort: bool,
+    fixed_model: bool,
 }
 
 impl<C: From<ProcessCommand> + Send> ChannelProcess<C> {
@@ -331,6 +332,7 @@ impl<C: From<ProcessCommand> + Send> ChannelProcess<C> {
             commands,
             steers: false,
             sets_effort: false,
+            fixed_model: false,
         }
     }
 
@@ -343,6 +345,12 @@ impl<C: From<ProcessCommand> + Send> ChannelProcess<C> {
     /// The driver changes effort in place ([`ProcessCommand::Effort`]).
     pub fn setting_effort(mut self) -> Self {
         self.sets_effort = true;
+        self
+    }
+
+    /// The model is fixed at launch, so changing it means a restart.
+    pub fn fixed_model(mut self) -> Self {
+        self.fixed_model = true;
         self
     }
 
@@ -376,8 +384,10 @@ impl<C: From<ProcessCommand> + Send> AgentProcess for ChannelProcess<C> {
     }
 
     fn set_model(&self, model: &str) -> bool {
-        self.send(ProcessCommand::Model(model.into()));
-        true
+        if !self.fixed_model {
+            self.send(ProcessCommand::Model(model.into()));
+        }
+        !self.fixed_model
     }
 
     fn set_effort(&self, effort: Option<&str>, default: Option<&str>) -> bool {
@@ -442,6 +452,23 @@ pub async fn drive<D: Driver>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_fixed_model_asks_for_a_restart() {
+        let process = || {
+            let (rpc, _incoming) = RpcClient::spawn(Command::new("true")).unwrap();
+            let (tx, rx) = mpsc::unbounded_channel::<ProcessCommand>();
+            (ChannelProcess::new(rpc, tx), rx)
+        };
+        let (switching, mut sent) = process();
+        assert!(switching.set_model("m"));
+        assert!(matches!(sent.try_recv(), Ok(ProcessCommand::Model(m)) if m == "m"));
+
+        let (fixed, mut sent) = process();
+        let fixed = fixed.fixed_model();
+        assert!(!fixed.set_model("m"));
+        assert!(sent.try_recv().is_err());
+    }
 
     #[tokio::test]
     async fn round_trips_requests_and_notifications() {
