@@ -63,12 +63,19 @@ pub fn claude_version(id: &str) -> Option<(u32, u32)> {
     Some((major, numbers.next().unwrap_or(0)))
 }
 
-/// The newest model of `family` in `models`: ids sort by version.
+/// Orders model ids oldest to newest: by [`claude_version`], then by id. Ids
+/// alone sort wrong: `us.anthropic.claude-sonnet-4-5` after
+/// `global.anthropic.claude-sonnet-5-5`, `4.10` before `4.5`.
+pub fn cmp_newest(a: &str, b: &str) -> std::cmp::Ordering {
+    (claude_version(a), a).cmp(&(claude_version(b), b))
+}
+
+/// The newest model of `family` in `models`, by [`cmp_newest`].
 pub fn newest_of(models: &[ModelInfo], family: ClaudeFamily) -> Option<&ModelInfo> {
     models
         .iter()
         .filter(|m| claude_family(&m.id) == Some(family))
-        .max_by(|a, b| a.id.cmp(&b.id))
+        .max_by(|a, b| cmp_newest(&a.id, &b.id))
 }
 
 #[cfg(test)]
@@ -105,6 +112,7 @@ mod tests {
             ("us.anthropic.claude-sonnet-4-5-20250929-v1:0", Some((4, 5))),
             ("anthropic.claude-3-haiku-20240307-v1:0", Some((3, 0))),
             ("claude-sonnet-4.5", Some((4, 5))),
+            ("claude-sonnet-4.10", Some((4, 10))),
             ("us.anthropic.claude-opus-5-5", Some((5, 5))),
             ("claude-fable-5", Some((5, 0))),
             ("sonnet", None),
@@ -122,5 +130,24 @@ mod tests {
             .collect();
         assert_eq!(newest_of(&models, Opus).unwrap().id, "claude-opus-4.5");
         assert!(newest_of(&models, Haiku).is_none());
+    }
+
+    #[test]
+    fn newest_goes_by_version_not_id_order() {
+        let newest = |ids: &[&str]| {
+            let models: Vec<ModelInfo> = ids.iter().map(|id| ModelInfo::new(*id, *id)).collect();
+            newest_of(&models, Sonnet).unwrap().id.clone()
+        };
+        assert_eq!(
+            newest(&[
+                "global.anthropic.claude-sonnet-5-5-v1:0",
+                "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            ]),
+            "global.anthropic.claude-sonnet-5-5-v1:0"
+        );
+        assert_eq!(
+            newest(&["claude-sonnet-4.10", "claude-sonnet-4.5"]),
+            "claude-sonnet-4.10"
+        );
     }
 }

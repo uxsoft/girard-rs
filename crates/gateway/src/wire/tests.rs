@@ -1042,3 +1042,60 @@ fn reads_reasoning_carriers_wisp_marked() {
         Some(carrier)
     );
 }
+
+/// The events `input` decodes to on `wire`.
+async fn decoded(wire: WireApi, input: ByteStream) -> Vec<Event> {
+    codec(wire).decode_stream(input).collect().await
+}
+
+fn ends_truncated(events: &[Event]) -> bool {
+    matches!(events.last(), Some(Event::Error { status: 502, .. }))
+        && !events.iter().any(|e| matches!(e, Event::Stop(_)))
+}
+
+#[tokio::test]
+async fn messages_stream_without_message_stop_is_an_error() {
+    let events = decoded(
+        Messages,
+        named_body(&[
+            json!({"type": "message_start", "message": {"id": "msg_1", "model": "m", "usage": {}}}),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hal"}}),
+        ]),
+    )
+    .await;
+    assert!(ends_truncated(&events), "{events:?}");
+}
+
+#[tokio::test]
+async fn responses_stream_without_completion_is_an_error() {
+    let events = decoded(
+        Responses,
+        named_body(&[
+            json!({"type": "response.created", "response": {"id": "resp_1", "model": "m"}}),
+            json!({"type": "response.output_item.added", "output_index": 0,
+                   "item": {"type": "message", "id": "m1", "role": "assistant", "content": []}}),
+            json!({"type": "response.output_text.delta", "output_index": 0, "delta": "Hal"}),
+        ]),
+    )
+    .await;
+    assert!(ends_truncated(&events), "{events:?}");
+}
+
+#[tokio::test]
+async fn chat_stream_without_done_is_an_error_unless_it_finished() {
+    let chunk = |finish: Value| {
+        json!({"id": "c1", "model": "m",
+               "choices": [{"index": 0, "delta": {"content": "Hal"}, "finish_reason": finish}]})
+        .to_string()
+    };
+    let cut = decoded(Chat, chat_body(&[&chunk(Value::Null)])).await;
+    assert!(ends_truncated(&cut), "{cut:?}");
+
+    // Some compatible servers never send `[DONE]` after `finish_reason`.
+    let finished = decoded(Chat, chat_body(&[&chunk(json!("stop"))])).await;
+    assert!(
+        matches!(finished.last(), Some(Event::Stop(Stop::EndTurn))),
+        "{finished:?}"
+    );
+}
