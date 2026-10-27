@@ -309,7 +309,7 @@ impl Workspace {
 
         cx.spawn_in(window, async move |this, cx| {
             this.update_in(cx, |this, window, cx| {
-                this.prepare_migrated_tickets(window, cx)
+                this.prepare_pending_tickets(window, cx)
             })
             .ok();
         })

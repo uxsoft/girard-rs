@@ -15,7 +15,7 @@ use futures::channel::{mpsc, oneshot};
 use gpui_kit::*;
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 
-use super::{AGENT_LABEL, ContainerRuntime, HASH_LABEL, SANDBOX_LABEL, dockerfile_hash, image_tag};
+use super::{ContainerRuntime, HASH_LABEL, SANDBOX_LABEL, dockerfile_hash, image_tag};
 use crate::kanban::hooks::OutputTail;
 use crate::runtime;
 
@@ -274,7 +274,6 @@ impl ImageHub {
                 this.refreshed = true;
                 if startup {
                     this.build_missing(cx);
-                    this.remove_agent_images();
                 }
                 cx.notify();
             })
@@ -353,22 +352,6 @@ impl ImageHub {
         let volume = super::home_volume(agent_id);
         runtime::rt().spawn_blocking(move || {
             let _ = super::podman_output(&podman, &["volume", "rm", "-f", &volume]);
-        });
-    }
-
-    /// Removes the images older versions built per agent, before agents
-    /// shared sandboxes; one a container still runs stays.
-    fn remove_agent_images(&self) {
-        let Some(podman) = self.podman.clone() else {
-            return;
-        };
-        runtime::rt().spawn_blocking(move || {
-            let filter = format!("label={AGENT_LABEL}");
-            if let Ok(ids) = super::podman_output(&podman, &["images", "-q", "--filter", &filter]) {
-                for id in ids.split_whitespace() {
-                    let _ = super::podman_output(&podman, &["image", "rm", id]);
-                }
-            }
         });
     }
 

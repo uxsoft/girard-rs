@@ -175,8 +175,7 @@ pub enum ChatItem {
     /// runs in, before its first message goes out.
     ContainerPrep {
         status: SetupStatus,
-        /// The sandbox's name; older versions saved the agent's.
-        #[serde(alias = "agent")]
+        /// The sandbox's name.
         sandbox: String,
         phase: ContainerPhase,
         /// The build's output tail.
@@ -252,7 +251,7 @@ pub struct SessionRecord {
     /// Transcript row approved by the ticket transition, retained across restarts.
     #[serde(default)]
     pub approved_plan_item: Option<usize>,
-    #[serde(default, alias = "project_master")]
+    #[serde(default)]
     pub project_orchestrator: bool,
     #[serde(default)]
     pub workflow_blocked: bool,
@@ -265,10 +264,6 @@ pub struct SessionRecord {
     /// Owning project. Ticket sessions use a worktree; Orchestrator uses the project path.
     #[serde(default)]
     pub project_id: Option<String>,
-    /// The assistant that owned the chat, from before assistants became
-    /// projects. Read only by [`crate::assistant_migration`], never saved.
-    #[serde(default, rename = "assistant_id", alias = "agent_id", skip_serializing)]
-    pub legacy_assistant_id: Option<String>,
     /// The automation whose runs this session collects; such sessions are
     /// listed under Automations, not their project.
     #[serde(default)]
@@ -288,7 +283,6 @@ pub struct SessionRecord {
     #[serde(flatten)]
     pub setup: AgentSetup,
     /// The harness's own conversation id, used to resume it.
-    #[serde(alias = "claude_session_id")]
     pub harness_session_id: Option<String>,
     /// The harness was switched mid-conversation: the new one's first turn
     /// gets the chat so far, until its conversation starts.
@@ -308,10 +302,6 @@ pub struct SessionRecord {
     pub items: crate::transcript::Transcript,
 }
 
-fn default_provider() -> String {
-    providers::COPILOT_ID.to_string()
-}
-
 /// What an agent runs on: the harness and its mode, and the provider, model
 /// and effort it uses. Sessions, tickets and the last ticket's preferences
 /// store it under these field names.
@@ -321,16 +311,13 @@ pub struct AgentSetup {
     /// starts a new harness conversation.
     #[serde(default)]
     pub harness: HarnessKind,
-    /// The provider id the model comes from (sessions predating providers
-    /// used GitHub Copilot).
-    #[serde(default = "default_provider")]
+    /// The provider id the model comes from.
     pub provider: String,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
-    /// A mode id of the harness (older sessions stored Claude Code's
-    /// `PermissionMode` names, which the Claude harness still accepts).
+    /// A mode id of the harness.
     #[serde(default)]
     pub mode: String,
     /// The folder name of the agent preset (see [`crate::agents`]) that sets
@@ -354,7 +341,6 @@ impl SessionRecord {
             flagged: false,
             cwd: project.path.clone(),
             project_id: Some(project.id.clone()),
-            legacy_assistant_id: None,
             automation_id: None,
             skills_sync: false,
             review_of: None,
@@ -374,7 +360,7 @@ impl SessionRecord {
 /// A named folder the user works in; sessions are listed under it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProjectRecord {
-    #[serde(default, alias = "master_session_id")]
+    #[serde(default)]
     pub orchestrator_session_id: Option<String>,
     #[serde(default)]
     pub target_branch: Option<String>,
@@ -502,11 +488,9 @@ pub struct Settings {
     #[serde(default)]
     pub last_provider: Option<String>,
     pub last_model: Option<String>,
-    /// Mode ids by harness (a single legacy Claude Code mode is migrated).
+    /// Mode ids by harness.
     #[serde(default)]
     pub last_modes: HashMap<HarnessKind, String>,
-    #[serde(default, skip_serializing)]
-    last_mode: Option<String>,
     /// Harness, provider, model, effort and execution mode of the last ticket
     /// created, offered for the next one.
     #[serde(default)]
@@ -537,8 +521,6 @@ pub struct Settings {
     /// active session's own process reports one.
     #[serde(default)]
     pub commands: HashMap<HarnessKind, Vec<SlashCommand>>,
-    #[serde(default, skip_serializing)]
-    last_commands: Vec<SlashCommand>,
     /// Where "Clone from GitHub" puts repositories (default `~/Repos`).
     #[serde(default)]
     pub clone_dir: Option<PathBuf>,
@@ -584,34 +566,13 @@ pub fn data_dir() -> PathBuf {
             })
     }
     #[cfg(not(test))]
-    {
-        if let Some(path) = DATA_DIR_FALLBACK.get() {
-            return path.clone();
-        }
-        resolve_data_dir(
-            std::env::var_os(DATA_DIR_VAR)
-                .or_else(|| std::env::var_os(crate::legacy_migration::LEGACY_DATA_DIR_VAR)),
-            dirs::home_dir(),
-        )
-    }
+    resolve_data_dir(std::env::var_os(DATA_DIR_VAR), dirs::home_dir())
 }
 
 /// The variable choosing the data folder.
 pub const DATA_DIR_VAR: &str = "GIRARD_DATA_DIR";
 /// The data folder's name in the home folder.
-pub const DATA_DIR_NAME: &str = ".girard";
-
-/// The data folder [`data_dir`] uses instead, once set.
-#[cfg(not(test))]
-static DATA_DIR_FALLBACK: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-
-/// Makes [`data_dir`] `path`, as when the old data folder couldn't move.
-pub fn use_data_dir(path: PathBuf) {
-    #[cfg(not(test))]
-    let _ = DATA_DIR_FALLBACK.set(path);
-    #[cfg(test)]
-    let _ = path;
-}
+const DATA_DIR_NAME: &str = ".girard";
 
 fn resolve_data_dir(override_dir: Option<std::ffi::OsString>, home: Option<PathBuf>) -> PathBuf {
     override_dir
@@ -1100,19 +1061,6 @@ pub fn delete_session(id: &str) -> Result<()> {
         .unwrap_or_else(|_| Err(anyhow::anyhow!("The session writer stopped")))
 }
 
-/// Moves session `id`'s file into `dir` and drops its meta file. Only for
-/// startup, before anything saves the session.
-pub fn archive_session(id: &str, dir: &Path) -> Result<()> {
-    let path = session_path(id);
-    std::fs::remove_file(meta_path(&path)).ok();
-    if !path.exists() {
-        return Ok(());
-    }
-    std::fs::create_dir_all(dir)?;
-    std::fs::rename(&path, dir.join(format!("{id}.json")))
-        .with_context(|| format!("archiving {}", path.display()))
-}
-
 enum WriteOp {
     Save(PathBuf, Box<SessionRecord>),
     /// A meta file for the session file at the path, computed as it loaded.
@@ -1259,7 +1207,6 @@ pub fn copilot_tally(since: DateTime<Utc>) -> providers::api_cost::Tally {
 struct TallyRecord {
     #[serde(default)]
     harness: HarnessKind,
-    #[serde(default = "default_provider")]
     provider: String,
     model: Option<String>,
     #[serde(default)]
@@ -1333,6 +1280,7 @@ impl<'de> Deserialize<'de> for TallyItem {
 }
 
 /// Every session, transcripts loaded.
+#[cfg(test)]
 pub fn load_sessions() -> Vec<SessionRecord> {
     load_sessions_measured(Load::Everything).0
 }
@@ -1340,6 +1288,7 @@ pub fn load_sessions() -> Vec<SessionRecord> {
 /// Which transcripts [`load_sessions_measured`] loads.
 #[derive(Clone, Copy, Debug)]
 pub enum Load<'a> {
+    #[cfg(test)]
     Everything,
     /// Only this session's; the others are known by their meta files.
     Only(Option<&'a str>),
@@ -1394,6 +1343,7 @@ pub fn load_sessions_measured(load: Load) -> (Vec<SessionRecord>, LoadStats) {
     let load_one = |path: &PathBuf| -> Option<Loaded> {
         let id = path.file_stem()?.to_str()?;
         let keep = match load {
+            #[cfg(test)]
             Load::Everything => true,
             Load::Only(keep) => keep == Some(id),
         };
@@ -1496,22 +1446,6 @@ fn load_session_file(path: &Path) -> Option<SessionRecord> {
 }
 
 impl Settings {
-    /// Moves settings of older versions (Claude Code only) to their new place.
-    fn migrate(mut self) -> Self {
-        if let Some(mode) = self.last_mode.take() {
-            self.last_modes
-                .entry(HarnessKind::ClaudeCode)
-                .or_insert(mode);
-        }
-        let commands = std::mem::take(&mut self.last_commands);
-        if !commands.is_empty() {
-            self.commands
-                .entry(HarnessKind::ClaudeCode)
-                .or_insert(commands);
-        }
-        self
-    }
-
     /// The last harness, provider and model used, for sessions and tickets
     /// whose own setup is missing.
     pub fn fallback_setup(&self) -> AgentSetup {
@@ -1531,9 +1465,7 @@ impl Settings {
 }
 
 pub fn load_settings() -> Settings {
-    read_json::<Settings>(&data_dir().join("settings.json"))
-        .unwrap_or_default()
-        .migrate()
+    read_json::<Settings>(&data_dir().join("settings.json")).unwrap_or_default()
 }
 
 pub fn save_settings(settings: &Settings) -> Result<()> {
@@ -1663,14 +1595,6 @@ mod tests {
         record.ticket = Some(TicketPhase::Planning);
         let saved = serde_json::to_value(&record).unwrap();
         assert!(saved.get("ticket").is_none() && saved.get("ticket_stage").is_none());
-        let mut old = json.clone();
-        let old = old.as_object_mut().unwrap();
-        old.remove("harness");
-        old.remove("provider");
-        let loaded: SessionRecord = serde_json::from_value(old.clone().into()).unwrap();
-        assert_eq!(loaded.setup.harness, HarnessKind::ClaudeCode);
-        assert_eq!(loaded.setup.provider, providers::COPILOT_ID);
-        assert_eq!(loaded.setup.mode, "auto");
     }
 
     #[test]
@@ -1690,27 +1614,6 @@ mod tests {
             serde_json::from_value(serde_json::to_value(&record).unwrap()).unwrap();
         assert_eq!(loaded.setup.effort, record.setup.effort);
         assert!(session("/another", None).setup.effort.is_none());
-    }
-
-    #[test]
-    fn orchestrator_loads_from_former_master_fields() {
-        let mut old = serde_json::to_value(session("/project", None)).unwrap();
-        let old = old.as_object_mut().unwrap();
-        old.remove("project_orchestrator");
-        old.insert("project_master".into(), true.into());
-        let loaded: SessionRecord = serde_json::from_value(old.clone().into()).unwrap();
-        assert!(loaded.project_orchestrator);
-
-        let mut project =
-            serde_json::to_value(ProjectRecord::new("x".into(), "/project".into())).unwrap();
-        let project = project.as_object_mut().unwrap();
-        project.remove("orchestrator_session_id");
-        project.insert("master_session_id".into(), "s1".into());
-        let loaded: ProjectRecord = serde_json::from_value(project.clone().into()).unwrap();
-        assert_eq!(loaded.orchestrator_session_id.as_deref(), Some("s1"));
-
-        let step: crate::kanban::MergeStep = serde_json::from_str("\"UpdateMaster\"").unwrap();
-        assert_eq!(step, crate::kanban::MergeStep::UpdateOrchestrator);
     }
 
     use super::*;
@@ -1916,56 +1819,6 @@ mod tests {
             }
         );
         assert_eq!(attachments[1].name(), "notes.pdf");
-    }
-
-    #[test]
-    fn reads_claude_only_records() {
-        let json = r#"{
-            "id": "s1", "title": "t", "cwd": "/r/a", "model": "claude-sonnet-4.5",
-            "mode": "AcceptEdits", "claude_session_id": "abc",
-            "created_at": "2025-01-01T00:00:00Z", "updated_at": "2025-01-01T00:00:00Z"
-        }"#;
-        let r: SessionRecord = serde_json::from_str(json).unwrap();
-        assert_eq!(r.setup.harness, HarnessKind::ClaudeCode);
-        assert_eq!(r.setup.provider, "copilot");
-        assert_eq!(r.setup.mode, "AcceptEdits");
-        assert_eq!(r.harness_session_id.as_deref(), Some("abc"));
-        assert!(r.started());
-        let back = serde_json::to_value(&r).unwrap();
-        assert_eq!(back["harness"], "claude-code");
-        assert_eq!(back["harness_session_id"], "abc");
-    }
-
-    #[test]
-    fn migrates_settings() {
-        let json = r#"{
-            "last_model": "claude-sonnet-4.5", "last_mode": "Plan", "active_session": null,
-            "last_commands": [{"name": "compact", "description": "", "argument_hint": ""}]
-        }"#;
-        let s = serde_json::from_str::<Settings>(json).unwrap().migrate();
-        assert_eq!(s.last_modes[&HarnessKind::ClaudeCode], "Plan");
-        assert_eq!(s.commands[&HarnessKind::ClaudeCode][0].name, "compact");
-        let back = serde_json::to_value(&s).unwrap();
-        assert!(back.get("last_mode").is_none());
-        assert_eq!(back["last_modes"]["claude-code"], "Plan");
-    }
-
-    #[test]
-    fn legacy_assistant_ids_load_but_are_not_saved() {
-        let mut json = serde_json::to_value(session("/r/assistant", None)).unwrap();
-        let map = json.as_object_mut().unwrap();
-        assert!(map.get("assistant_id").is_none());
-        map.insert("assistant_id".into(), "assistant-1".into());
-        let restored: SessionRecord = serde_json::from_value(json.clone()).unwrap();
-        assert_eq!(restored.legacy_assistant_id.as_deref(), Some("assistant-1"));
-        let saved = serde_json::to_value(&restored).unwrap();
-        assert!(saved.get("assistant_id").is_none());
-        // Sessions from before assistants were renamed from agents.
-        let map = json.as_object_mut().unwrap();
-        map.remove("assistant_id");
-        map.insert("agent_id".into(), "old-agent".into());
-        let restored: SessionRecord = serde_json::from_value(json).unwrap();
-        assert_eq!(restored.legacy_assistant_id.as_deref(), Some("old-agent"));
     }
 
     #[test]

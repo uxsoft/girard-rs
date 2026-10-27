@@ -440,7 +440,7 @@ impl Codec for Messages {
                 out.insert("output_config".into(), json!({"effort": effort}));
                 thinking = true;
             }
-        } else if !generation.legacy()
+        } else if !generation.before_extended_thinking()
             && (new_turn || signed)
             && !forced
             && let Some(budget) = reasoning

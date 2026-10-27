@@ -4,13 +4,13 @@
 //! Agents refer to a sandbox by its folder name, so any number of them can
 //! share one image; every session still gets a container of its own.
 
-use std::{collections::BTreeSet, path::PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
-use crate::containers::{ContainerRuntime, SandboxMounts, templates};
+use crate::containers::{ContainerRuntime, SandboxMounts};
 use crate::store;
 
 const DIR: &str = "sandboxes";
@@ -173,99 +173,6 @@ pub fn delete(id: &str) -> Result<()> {
         users.join(", ")
     );
     std::fs::remove_dir_all(&folder).with_context(|| format!("Deleting sandbox {id}"))
-}
-
-/// Gives every agent of older versions that ran in a container of its own
-/// a sandbox instead: agents with the same Dockerfile and runtime share
-/// one, named after the first of them. Runs at every start, before the
-/// agents are read; an agent that fails is left for the next start.
-pub fn migrate() {
-    let agents_dir = crate::agents::dir();
-    let Ok(entries) = std::fs::read_dir(&agents_dir) else {
-        return;
-    };
-    let mut pending: Vec<(String, String, serde_json::Map<String, serde_json::Value>)> = entries
-        .filter_map(|e| e.ok())
-        .filter_map(|e| {
-            let id = e.file_name().to_string_lossy().into_owned();
-            let bytes = std::fs::read(e.path().join(CONFIG)).ok()?;
-            let serde_json::Value::Object(config) = serde_json::from_slice(&bytes).ok()? else {
-                return None;
-            };
-            if !crate::agents::valid_id(&id) || !config.contains_key("container") {
-                return None;
-            }
-            let name = config
-                .get("name")
-                .and_then(|n| n.as_str())
-                .unwrap_or(&id)
-                .to_string();
-            Some((id, name, config))
-        })
-        .collect();
-    pending.sort_by(|a, b| {
-        a.1.to_lowercase()
-            .cmp(&b.1.to_lowercase())
-            .then_with(|| a.0.cmp(&b.0))
-    });
-    for (id, name, config) in pending {
-        if let Err(err) = migrate_agent(&id, &name, config) {
-            tracing::error!("Cannot give agent {id} a sandbox: {err:#}");
-        }
-    }
-}
-
-fn migrate_agent(
-    id: &str,
-    name: &str,
-    mut config: serde_json::Map<String, serde_json::Value>,
-) -> Result<()> {
-    let folder = crate::agents::dir().join(id);
-    let runtime: ContainerRuntime = config
-        .get("container")
-        .and_then(|c| c.get("runtime"))
-        .and_then(|r| serde_json::from_value(r.clone()).ok())
-        .unwrap_or_default();
-    let dockerfile = std::fs::read_to_string(folder.join(DOCKERFILE))
-        .ok()
-        .filter(|d| !d.trim().is_empty())
-        .unwrap_or_else(templates::default_dockerfile);
-    let existing = load().into_iter().find(|s| {
-        s.dockerfile.as_deref() == Some(dockerfile.as_str())
-            && s.config.as_ref().is_ok_and(|c| c.runtime == runtime)
-    });
-    let sandbox = match existing {
-        Some(sandbox) => sandbox.id,
-        None => {
-            let taken: BTreeSet<String> = load().iter().map(|s| s.name().to_lowercase()).collect();
-            let base: String = name.trim().chars().take(MAX_NAME_CHARS - 4).collect();
-            let base = if base.is_empty() {
-                id.to_string()
-            } else {
-                base
-            };
-            let name = crate::text::numbered(&base, " ")
-                .find(|name| !taken.contains(&name.to_lowercase()))
-                .expect("numbered names never run out");
-            create(
-                SandboxConfig {
-                    name,
-                    runtime,
-                    ..Default::default()
-                },
-                &dockerfile,
-            )?
-        }
-    };
-    config.remove("container");
-    config.insert("sandbox".into(), sandbox.clone().into());
-    store::write_json(&folder.join(CONFIG), &config)?;
-    let old = folder.join(DOCKERFILE);
-    if old.exists() {
-        std::fs::remove_file(&old).with_context(|| format!("Removing {}", old.display()))?;
-    }
-    tracing::info!("Agent {id} now runs in sandbox {sandbox}");
-    Ok(())
 }
 
 /// The sandboxes as last read from disk, shared by settings and sessions.

@@ -227,10 +227,6 @@ in again; the session restarts to load it."
             );
             self.record.setup.mode = permission_mode;
             cx.emit(SessionEvent::ModeChanged);
-        } else if requested != self.record.setup.mode {
-            // Legacy or foreign mode ids: store the harness's own.
-            self.record.setup.mode = requested;
-            cx.emit(SessionEvent::ModeChanged);
         }
         self.save();
         self.changed(cx);

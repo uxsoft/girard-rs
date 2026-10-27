@@ -249,8 +249,10 @@ fn workspace_ui_preview() {
     }
     project.orchestrator_session_id = Some("preview-project-session-0".into());
     crate::store::save_projects(std::slice::from_ref(&project)).unwrap();
-    let mut settings = crate::store::Settings::default();
-    settings.active_session = Some("preview-project-session-1".into());
+    let settings = crate::store::Settings {
+        active_session: Some("preview-project-session-1".into()),
+        ..Default::default()
+    };
     crate::store::save_settings(&settings).unwrap();
     let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/workspace-ui-test");
     std::fs::create_dir_all(&output).unwrap();

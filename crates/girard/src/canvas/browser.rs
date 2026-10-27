@@ -140,19 +140,6 @@ pub fn cef_dir() -> PathBuf {
     browser_dir().join("cef")
 }
 
-/// Removes what the headless-Chrome canvas browser left behind: its
-/// profiles and a downloaded Chrome for Testing.
-pub fn remove_old_files() {
-    for old in ["profiles", "chrome-for-testing"] {
-        let dir = browser_dir().join(old);
-        if dir.exists()
-            && let Err(err) = std::fs::remove_dir_all(&dir)
-        {
-            tracing::warn!("removing {}: {err}", dir.display());
-        }
-    }
-}
-
 /// Node.js's `npx`, which runs the agents' browser tools.
 pub fn npx() -> Option<PathBuf> {
     agent_core::find_tool("npx", "GIRARD_NPX_PATH")

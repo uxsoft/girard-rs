@@ -54,7 +54,7 @@ impl Harness for CopilotHarness {
         let mode = mode.strip_prefix(MODE_URI).unwrap_or(mode);
         match mode {
             m if MODES.iter().any(|(id, ..)| *id == m) => m,
-            "bypassPermissions" | "full-access" => "autopilot",
+            "full-access" => "autopilot",
             _ => "agent",
         }
         .to_string()

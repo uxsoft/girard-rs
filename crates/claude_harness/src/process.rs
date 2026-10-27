@@ -30,7 +30,6 @@ use crate::parse::{Parsed, context_usage, parse_line};
 pub enum PermissionMode {
     /// The agent asks before running tools that need permission.
     #[default]
-    #[serde(alias = "Interactive")]
     Manual,
     /// File edits are approved automatically; other tools still ask.
     AcceptEdits,
@@ -38,7 +37,6 @@ pub enum PermissionMode {
     Plan,
     /// Claude Code's classifier reviews each risky action, allowing, blocking
     /// or escalating it to the user.
-    #[serde(alias = "Autopilot")]
     Auto,
 }
 
@@ -63,12 +61,6 @@ impl PermissionMode {
             "auto" => Some(Self::Auto),
             _ => None,
         }
-    }
-
-    /// Parses a mode id, Claude Code's own values, or a stored legacy name.
-    pub fn parse(value: &str) -> Option<Self> {
-        Self::from_cli(value)
-            .or_else(|| serde_json::from_value(serde_json::Value::String(value.to_string())).ok())
     }
 
     pub fn description(self) -> &'static str {
@@ -620,14 +612,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_modes_deserialize() {
-        let parse = |s: &str| serde_json::from_str::<PermissionMode>(s).unwrap();
-        assert_eq!(parse(r#""Interactive""#), PermissionMode::Manual);
-        assert_eq!(parse(r#""Autopilot""#), PermissionMode::Auto);
-        assert_eq!(parse(r#""Plan""#), PermissionMode::Plan);
-    }
-
-    #[test]
     fn cli_values_round_trip() {
         for mode in PermissionMode::ALL {
             assert_eq!(PermissionMode::from_cli(mode.cli_value()), Some(mode));
@@ -635,14 +619,6 @@ mod tests {
         assert_eq!(
             PermissionMode::from_cli("default"),
             Some(PermissionMode::Manual)
-        );
-        assert_eq!(
-            PermissionMode::parse("Autopilot"),
-            Some(PermissionMode::Auto)
-        );
-        assert_eq!(
-            PermissionMode::parse("acceptEdits"),
-            Some(PermissionMode::AcceptEdits)
         );
     }
 }
