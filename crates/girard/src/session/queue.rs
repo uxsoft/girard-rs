@@ -91,11 +91,11 @@ impl Session {
         if self.read_only() {
             return;
         }
-        if self.record.ticket == Some(TicketPhase::Planning) {
-            self.record.final_plan = None;
-        }
         if self.workflow_running || ix >= self.queue.len() {
             return;
+        }
+        if self.record.ticket == Some(TicketPhase::Planning) {
+            self.record.final_plan = None;
         }
         if !self.busy {
             let text = self.queue.remove(ix);

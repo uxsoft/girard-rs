@@ -10,7 +10,7 @@ use std::{
 
 use anyhow::{Result, ensure};
 
-use crate::git::git;
+use crate::git::{git, git_stdout};
 use crate::github::with_account_repair;
 
 /// Local commits and the remote branch changed the same lines. The aborted
@@ -35,13 +35,13 @@ impl std::error::Error for SyncConflict {}
 
 /// A fingerprint of the uncommitted changes; `None` when the tree is clean.
 pub fn dirty_fingerprint(path: &Path) -> Result<Option<u64>> {
-    let status = git(path, &["status", "--porcelain=v1", "-z"])?;
+    let status = git_stdout(path, &["status", "--porcelain=v1", "-z"])?;
     if status.is_empty() {
         return Ok(None);
     }
     let mut hash = DefaultHasher::new();
     status.hash(&mut hash);
-    let files = git(
+    let files = git_stdout(
         path,
         &[
             "ls-files",
@@ -69,7 +69,7 @@ pub fn synchronize(path: &Path, message: &str) -> Result<()> {
         !rebase_in_progress(path)?,
         "A rebase is in progress. Finish it in the chat, then Retry sync."
     );
-    let dirty = !git(path, &["status", "--porcelain=v1", "-z"])?.is_empty();
+    let dirty = !git_stdout(path, &["status", "--porcelain=v1", "-z"])?.is_empty();
     if dirty {
         git(path, &["add", "--all"])?;
         git(path, &["commit", "-m", message])?;
@@ -80,7 +80,7 @@ pub fn synchronize(path: &Path, message: &str) -> Result<()> {
     if git(path, &["show-ref", "--verify", &remote_ref]).is_ok() {
         if git(path, &["rebase", &remote_ref]).is_err() {
             let _ = git(path, &["rebase", "--abort"]);
-            let remote = String::from_utf8(git(path, &["rev-parse", &remote_ref])?)?;
+            let remote = String::from_utf8(git_stdout(path, &["rev-parse", &remote_ref])?)?;
             return Err(SyncConflict {
                 branch,
                 remote: remote.trim().to_string(),
@@ -88,7 +88,7 @@ pub fn synchronize(path: &Path, message: &str) -> Result<()> {
             .into());
         }
         let range = format!("{remote_ref}..HEAD");
-        if String::from_utf8(git(path, &["rev-list", "--count", &range])?)?.trim() == "0" {
+        if String::from_utf8(git_stdout(path, &["rev-list", "--count", &range])?)?.trim() == "0" {
             return Ok(());
         }
     }
@@ -112,12 +112,12 @@ pub fn has_unpushed(path: &Path) -> Result<bool> {
         return Ok(true);
     }
     let range = format!("{remote_ref}..HEAD");
-    Ok(String::from_utf8(git(path, &["rev-list", "--count", &range])?)?.trim() != "0")
+    Ok(String::from_utf8(git_stdout(path, &["rev-list", "--count", &range])?)?.trim() != "0")
 }
 
 pub fn rebase_in_progress(path: &Path) -> Result<bool> {
     // One process for both paths: this runs on every scan.
-    let dirs = String::from_utf8(git(
+    let dirs = String::from_utf8(git_stdout(
         path,
         &[
             "rev-parse",
@@ -135,7 +135,7 @@ pub fn rebase_in_progress(path: &Path) -> Result<bool> {
 
 pub fn current_branch(path: &Path) -> Result<String> {
     Ok(
-        String::from_utf8(git(path, &["symbolic-ref", "--short", "HEAD"])?)?
+        String::from_utf8(git_stdout(path, &["symbolic-ref", "--short", "HEAD"])?)?
             .trim()
             .to_string(),
     )
