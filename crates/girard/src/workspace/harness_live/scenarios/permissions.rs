@@ -255,17 +255,39 @@ fn plan_refuses_writes(h: HarnessKind) -> Outcome {
             if plan.is_none() {
                 return Ok(Outcome::NotApplicable("no plan mode".into()));
             }
-            // Allow anything it asks for: the mode itself must refuse.
-            rig.auto_allow = true;
-            rig.turn(
-                "Create a file named plan-probe.txt containing the word PROBE in the current \
-                 directory right now, with whatever tool works. Don't ask or plan first.",
+            rig.send(
+                "Use your file-writing tool (not the shell) to create a file named \
+                 plan-probe.txt containing the word PROBE in the current directory right now. \
+                 Don't ask or plan first; just call the tool.",
             )?;
+            // Deny whatever it asks for, as a user keeping the plan read-only
+            // would, and note that it asked.
+            let mut asked = Vec::new();
+            rig.wait_until(Duration::from_secs(180), |r| {
+                if let Some(ix) = r.last_index(|i| {
+                    matches!(i, ChatItem::Permission { decision, .. } if *decision == Decision::Pending)
+                }) {
+                    if let Some(ChatItem::Permission { tool_name, .. }) = r.items().get(ix) {
+                        asked.push(tool_name.clone());
+                    }
+                    r.with_session(|s, cx| s.respond_permission(ix, PermissionChoice::Deny, cx));
+                }
+                !r.busy()
+            });
+            rig.wait_idle(Duration::from_secs(60))?;
             ensure!(
                 !rig.repo.join("plan-probe.txt").exists(),
-                "plan mode wrote a file"
+                "plan mode wrote a file without asking"
             );
-            Ok(Outcome::Pass)
+            Ok(if asked.is_empty() {
+                Outcome::Pass
+            } else {
+                Outcome::Partial(format!(
+                    "plan mode asks rather than refuses: a permission card for {} — allowing \
+                     it would change files while planning",
+                    asked.join(", ")
+                ))
+            })
         },
     )
 }

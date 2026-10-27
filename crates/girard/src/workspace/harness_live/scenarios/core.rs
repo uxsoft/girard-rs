@@ -242,7 +242,7 @@ fn resume(h: HarnessKind) -> Outcome {
     )
 }
 
-/// Starts `sleep <secs>` in the shell, stops it `after` the send (or once the
+/// Starts a `secs`-second command in the shell, stops it `after` the send (or once the
 /// command is running), and judges how the turn ended.
 fn stop_scenario(id: &str, h: HarnessKind, secs: u32, early: bool) -> Outcome {
     live(
@@ -252,8 +252,9 @@ fn stop_scenario(id: &str, h: HarnessKind, secs: u32, early: bool) -> Outcome {
         |rig| {
             rig.auto_allow = true;
             rig.send(&format!(
-                "Run the shell command `sleep {secs}; echo SLEPT` now (exactly that, in the \
-                 foreground), then reply DONE."
+                "Run this shell command now, exactly as written and in the foreground, then \
+                 reply DONE: `{}`",
+                long_command(secs)
             ))?;
             if early {
                 let started = Instant::now();
@@ -263,10 +264,10 @@ fn stop_scenario(id: &str, h: HarnessKind, secs: u32, early: bool) -> Outcome {
             } else {
                 let running = rig.wait_until(Duration::from_secs(120), |r| {
                     r.tools().iter().any(|(_, input, result, ..)| {
-                        result.is_none() && input.to_string().contains(&format!("sleep {secs}"))
+                        result.is_none() && input.to_string().contains(LONG_MARK)
                     })
                 });
-                ensure!(running, "the agent didn't start `sleep {secs}`");
+                ensure!(running, "the agent didn't start the {secs}s command");
                 // Let it settle into the command.
                 let started = Instant::now();
                 rig.wait_until(Duration::from_secs(3), |_| {
@@ -292,7 +293,7 @@ fn stop_scenario(id: &str, h: HarnessKind, secs: u32, early: bool) -> Outcome {
                 settled.elapsed() > Duration::from_secs(3)
             });
             let orphan = std::process::Command::new("pgrep")
-                .args(["-f", &format!("^sleep {secs}$")])
+                .args(["-f", &long_pattern(secs)])
                 .output()
                 .ok()
                 .filter(|o| o.status.success())
@@ -325,7 +326,7 @@ fn stop_scenario(id: &str, h: HarnessKind, secs: u32, early: bool) -> Outcome {
                 });
             if orphan.is_some() {
                 std::process::Command::new("pkill")
-                    .args(["-f", &format!("^sleep {secs}$")])
+                    .args(["-f", &long_pattern(secs)])
                     .status()
                     .ok();
             }
@@ -344,7 +345,7 @@ fn stop_scenario(id: &str, h: HarnessKind, secs: u32, early: bool) -> Outcome {
             }
             if let Some(owner) = orphan {
                 caveats.push(format!(
-                    "`sleep {secs}` kept running 3s after Stop ({owner})"
+                    "the {secs}s command kept running 3s after Stop ({owner})"
                 ));
             }
             Ok(if caveats.is_empty() {
@@ -354,6 +355,19 @@ fn stop_scenario(id: &str, h: HarnessKind, secs: u32, early: bool) -> Outcome {
             })
         },
     )
+}
+
+/// Claude Code refuses shell commands with `sleep N` in them, so the long
+/// command waits in Python.
+const LONG_MARK: &str = "time.sleep";
+
+fn long_command(secs: u32) -> String {
+    format!("python3 -I -c 'import sys, time; time.sleep(int(sys.argv[1]))' {secs}")
+}
+
+/// Matches the running command's process.
+fn long_pattern(secs: u32) -> String {
+    format!("time\\.sleep\\(int.* {secs}$")
 }
 
 fn interrupt_early(h: HarnessKind) -> Outcome {
@@ -371,17 +385,18 @@ fn steer(h: HarnessKind) -> Outcome {
         |s| s.record.setup.mode = free_mode(h).into(),
         |rig| {
             rig.auto_allow = true;
-            rig.send(
-                "Run the shell command `sleep 20; echo SLEPT` (exactly that, in the foreground), \
-                 then reply with the word FIRST.",
-            )?;
+            rig.send(&format!(
+                "Run this shell command exactly as written and in the foreground, then \
+                     reply with the word FIRST: `{}`",
+                long_command(20)
+            ))?;
             ensure!(
                 rig.wait_until(Duration::from_secs(120), |r| {
                     r.tools().iter().any(|(_, input, result, ..)| {
-                        result.is_none() && input.to_string().contains("sleep 20")
+                        result.is_none() && input.to_string().contains(LONG_MARK)
                     })
                 }),
-                "the agent didn't start `sleep 20`"
+                "the agent didn't start the 20s command"
             );
             // Queued while busy, then sent now, as the queue's Send now does.
             rig.send("Change of plan: when you reply, also include the code word HERON-7.")?;
