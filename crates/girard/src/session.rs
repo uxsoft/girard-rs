@@ -42,6 +42,8 @@ pub struct SpawnContext {
     pub container: Option<crate::containers::ContainerSpec>,
     /// Repository-backed identity, instructions, skill and memory discovery.
     pub agent_context: Option<String>,
+    /// Folders outside the session's folder the agent reads without asking.
+    pub read_dirs: Vec<std::path::PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
