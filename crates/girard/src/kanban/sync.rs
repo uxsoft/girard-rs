@@ -269,9 +269,8 @@ fn own(plan: &mut Plan, ticket: &Ticket, link: &IssueLink, seen: Option<Option<&
                     changed.prompt = issue.body.clone();
                 }
             }
-            // Our own claim, from a planning start that failed; or Wisp's
-            // labels, to replace.
-            if issue.stage() != Stage::Todo || issue.legacy_labelled() {
+            // Our own claim, from a planning start that failed.
+            if issue.stage() != Stage::Todo {
                 change.labels = Some(labels_for(&issue.labels, Stage::Todo));
             }
             changed.issue = Some(issue.link());
@@ -285,12 +284,10 @@ fn own(plan: &mut Plan, ticket: &Ticket, link: &IssueLink, seen: Option<Option<&
                 plan.writes.push(update(change));
             }
         }
-        stage if issue.stage() != stage || issue.legacy_labelled() => {
-            plan.writes.push(update(Change {
-                labels: Some(labels_for(&issue.labels, stage)),
-                ..Default::default()
-            }))
-        }
+        stage if issue.stage() != stage => plan.writes.push(update(Change {
+            labels: Some(labels_for(&issue.labels, stage)),
+            ..Default::default()
+        })),
         _ => {
             if ticket.issue.as_ref() != Some(&issue.link()) {
                 plan.changed.push(with_link(ticket, issue.link()));
@@ -480,36 +477,6 @@ mod tests {
         let plan = run(&p, &[base], &open(&[&claimed]));
         assert!(plan.changed[0].remote && plan.changed[0].stage == Stage::Planning);
         assert!(plan.writes.is_empty());
-    }
-
-    #[test]
-    fn wisps_labels_are_read_and_replaced() {
-        let p = project();
-        let mut todo = issue(1, "A", "body", Stage::Todo);
-        todo.labels = vec!["bug".into(), "wisp".into(), "wisp:todo".into()];
-        let mut started = issue(2, "B", "body", Stage::InProgress);
-        started.labels = vec!["wisp".into(), "wisp:in-progress".into()];
-        let tickets = [
-            linked(ticket(&p, "A", Stage::Todo), &todo),
-            linked(ticket(&p, "B", Stage::InProgress), &started),
-        ];
-        let plan = run(&p, &tickets, &open(&[&todo, &started]));
-        assert!(plan.removed.is_empty() && plan.changed.is_empty());
-        let labels: Vec<_> = plan
-            .writes
-            .iter()
-            .map(|write| match write {
-                Write::Update { change, .. } => change.labels.clone().unwrap(),
-                write => panic!("expected an update, got {write:?}"),
-            })
-            .collect();
-        assert_eq!(
-            labels,
-            [
-                vec!["bug".to_string(), "girard".into(), "girard:todo".into()],
-                vec!["girard".to_string(), "girard:in-progress".into()],
-            ]
-        );
     }
 
     #[test]

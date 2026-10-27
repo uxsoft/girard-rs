@@ -8,10 +8,6 @@ use serde_json::Value;
 /// Marks the issues on the board.
 pub const LABEL: &str = "girard";
 const STAGE_PREFIX: &str = "girard:";
-/// [`LABEL`] as Wisp named it, with its stage labels after the same prefix.
-/// Read like Girard's own; writes replace them.
-const LEGACY_LABEL: &str = "wisp";
-const LEGACY_STAGE_PREFIX: &str = "wisp:";
 /// Label names and colors Girard creates.
 const LABELS: [(&str, &str); 6] = [
     (LABEL, "e8590c"),
@@ -34,31 +30,14 @@ pub fn stage_label(stage: Stage) -> Option<&'static str> {
     })
 }
 
-/// Girard's name for `label`, which Wisp may have named.
-fn current_name(label: &str) -> std::borrow::Cow<'_, str> {
-    if label == LEGACY_LABEL {
-        LABEL.into()
-    } else if let Some(stage) = label.strip_prefix(LEGACY_STAGE_PREFIX) {
-        format!("{STAGE_PREFIX}{stage}").into()
-    } else {
-        label.into()
-    }
-}
-
-/// Whether `label` is one of Wisp's, which Girard's replace.
-fn is_legacy(label: &str) -> bool {
-    label == LEGACY_LABEL || label.starts_with(LEGACY_STAGE_PREFIX)
-}
-
 /// The furthest stage `labels` name; To Do without one.
 pub fn stage_of(labels: &[String]) -> Stage {
     labels
         .iter()
         .filter_map(|label| {
-            let label = current_name(label);
             Stage::ALL
                 .into_iter()
-                .find(|s| stage_label(*s) == Some(&*label))
+                .find(|s| stage_label(*s) == Some(label.as_str()))
         })
         .max_by_key(|stage| stage.index())
         .unwrap_or(Stage::Todo)
@@ -68,7 +47,7 @@ pub fn stage_of(labels: &[String]) -> Stage {
 pub fn labels_for(existing: &[String], stage: Stage) -> Vec<String> {
     let mut labels: Vec<String> = existing
         .iter()
-        .filter(|l| *l != LABEL && !l.starts_with(STAGE_PREFIX) && !is_legacy(l))
+        .filter(|l| *l != LABEL && !l.starts_with(STAGE_PREFIX))
         .cloned()
         .collect();
     labels.push(LABEL.into());
@@ -110,12 +89,7 @@ impl Issue {
 
     /// Whether the issue is on the board.
     pub fn labelled(&self) -> bool {
-        self.labels.iter().any(|l| current_name(l) == LABEL)
-    }
-
-    /// Whether the issue carries labels as Wisp named them.
-    pub fn legacy_labelled(&self) -> bool {
-        self.labels.iter().any(|l| is_legacy(l))
+        self.labels.iter().any(|l| l == LABEL)
     }
 
     pub fn stage(&self) -> Stage {
@@ -151,8 +125,7 @@ fn gone(error: &anyhow::Error) -> bool {
 }
 
 impl Repo {
-    /// Creates Girard's labels the repository lacks, renaming Wisp's
-    /// instead where it has those, so their issues carry Girard's.
+    /// Creates Girard's labels the repository lacks.
     pub fn ensure_labels(&self) -> Result<()> {
         let pages: Vec<Vec<Value>> =
             self.pages(&format!("repos/{}/labels?per_page=100", self.path))?;
@@ -164,22 +137,6 @@ impl Repo {
         for (name, color) in LABELS {
             if existing.contains(&name) {
                 continue;
-            }
-            let legacy = name.replacen(LABEL, LEGACY_LABEL, 1);
-            if existing.contains(&legacy.as_str()) {
-                let result = self.call(
-                    "PATCH",
-                    &format!("repos/{}/labels/{legacy}", self.path),
-                    &[("new_name", name.into())],
-                );
-                match result {
-                    // Another computer renamed it meanwhile.
-                    Err(error) if gone(&error) => {}
-                    result => {
-                        result.with_context(|| format!("Renaming label {legacy}"))?;
-                        continue;
-                    }
-                }
             }
             let result = self.call(
                 "POST",
@@ -326,11 +283,6 @@ mod tests {
                 assert_eq!(stage_of(&labels(&[label])), stage);
             }
         }
-        // As Wisp named them.
-        assert_eq!(
-            stage_of(&labels(&["wisp", "wisp:in-progress"])),
-            Stage::InProgress
-        );
     }
 
     #[test]
@@ -343,10 +295,6 @@ mod tests {
         assert_eq!(
             labels_for(&labels(&["bug"]), Stage::Done),
             labels(&["bug", "girard"])
-        );
-        assert_eq!(
-            labels_for(&labels(&["wisp", "bug", "wisp:merge"]), Stage::Merge),
-            labels(&["bug", "girard", "girard:merge"])
         );
     }
 

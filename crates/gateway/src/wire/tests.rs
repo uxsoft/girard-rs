@@ -1017,24 +1017,8 @@ fn reads_cut_off_responses() {
 }
 
 #[test]
-fn reads_reasoning_carriers_wisp_marked() {
+fn reasoning_carriers_round_trip_with_girard_marks() {
     use crate::ir::Carrier;
-    assert_eq!(
-        carrier_from_encrypted("r1", "wisp:anthropic:sig"),
-        Some(Carrier::AnthropicSignature("sig".into()))
-    );
-    assert_eq!(
-        carrier_from_encrypted("r1", "wisp:anthropic-redacted:data"),
-        Some(Carrier::AnthropicRedacted("data".into()))
-    );
-    assert_eq!(
-        carrier_from_signature("wisp:openai:r1:blob"),
-        Some(Carrier::OpenAiEncrypted {
-            id: "r1".into(),
-            content: "blob".into()
-        })
-    );
-    // Written as Girard marks them.
     let carrier = Carrier::AnthropicSignature("sig".into());
     assert_eq!(carrier_to_encrypted(&carrier), "girard:anthropic:sig");
     assert_eq!(

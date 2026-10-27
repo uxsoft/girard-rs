@@ -13,14 +13,12 @@ macro_rules! plan_close {
 }
 pub(crate) use {plan_close, plan_open};
 
-/// Opening and closing markers in pairs; the last pair as Wisp asked for it.
-const TAGS: [&str; 6] = [
+/// Opening and closing markers in pairs.
+const TAGS: [&str; 4] = [
     plan_open!(),
     plan_close!(),
     "<proposed_plan>",
     "</proposed_plan>",
-    "<wisp_plan>",
-    "</wisp_plan>",
 ];
 
 pub struct PlanText {
@@ -245,13 +243,5 @@ mod tests {
                 .plan
                 .is_none()
         );
-    }
-
-    #[test]
-    fn reads_plans_wisp_asked_for() {
-        let parsed = parse("Intro\n<wisp_plan>\n# Plan\n</wisp_plan>", false);
-        assert_eq!(parsed.plan.as_deref(), Some("# Plan"));
-        assert_eq!(parsed.display, "Intro\n# Plan");
-        assert!(parse("<wisp_plan>bad</girard_plan>", false).plan.is_none());
     }
 }

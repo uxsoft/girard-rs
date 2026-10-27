@@ -47,14 +47,10 @@ fn tickets_log_the_stages_they_enter() {
 }
 
 #[test]
-fn merge_ready_marker_as_named_now_or_by_wisp() {
+fn merge_ready_marker_ends_the_reply() {
     assert_eq!(
         strip_merge_ready("Done.\n\n<girard_merge_ready/>\n"),
         Some("Done.\n\n")
-    );
-    assert_eq!(
-        strip_merge_ready("Done.\n<wisp_merge_ready/>"),
-        Some("Done.\n")
     );
     assert_eq!(
         strip_merge_ready("Not yet: <girard_merge_ready/> later."),
@@ -968,16 +964,11 @@ mod worktree_hooks {
     }
 
     #[test]
-    fn wisps_repository_scripts_still_run() {
+    fn repository_scripts_run_from_the_girard_folder() {
         let mut r = Repo::new();
         let checkout = r.project.path.clone();
         r.project.worktree.repo_scripts = true;
-        std::fs::create_dir_all(checkout.join(".wisp")).unwrap();
-        std::fs::write(checkout.join(".wisp/teardown.sh"), "true\n").unwrap();
-        assert_eq!(
-            hooks::resolve(&r.project, &checkout, Hook::Teardown),
-            Some(Script::File(checkout.join(".wisp/teardown.sh")))
-        );
+        assert_eq!(hooks::resolve(&r.project, &checkout, Hook::Teardown), None);
         std::fs::create_dir_all(checkout.join(".girard")).unwrap();
         std::fs::write(checkout.join(".girard/teardown.sh"), "true\n").unwrap();
         assert_eq!(
