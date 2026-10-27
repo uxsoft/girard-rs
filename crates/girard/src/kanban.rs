@@ -14,11 +14,26 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub const MERGE_INSTRUCTIONS: &str = "Prepare this ticket for merging in its current worktree. Commit the ticket changes and merge the target branch named in the merge prompt into the current checkout, fetching it first when it is on a remote. If a merge is already pending, resolve it and commit it first. Run relevant checks. Discuss ambiguous conflicts with the user in this chat and wait for their answer. Do not push, switch branches, modify the Orchestrator checkout, or remove the worktree; Girard handles final integration and synchronization. Only when all conflicts are resolved, checks pass, and the worktree is clean, finish your response with <girard_merge_ready/>.";
+/// [`MERGE_READY`] as a literal, for `concat!` in the instructions.
+macro_rules! merge_ready {
+    () => {
+        "<girard_merge_ready/>"
+    };
+}
+
+pub const MERGE_INSTRUCTIONS: &str = concat!(
+    "Prepare this ticket for merging in its current worktree. Commit the ticket changes and merge the target branch named in the merge prompt into the current checkout, fetching it first when it is on a remote. If a merge is already pending, resolve it and commit it first. Run relevant checks. Discuss ambiguous conflicts with the user in this chat and wait for their answer. Do not push, switch branches, modify the Orchestrator checkout, or remove the worktree; Girard handles final integration and synchronization. Only when all conflicts are resolved, checks pass, and the worktree is clean, finish your response with ",
+    merge_ready!(),
+    "."
+);
 
 /// The merge preparation the ticket's agent does before Girard pushes a pull
 /// request ticket's branch and merges its pull request.
-pub const MERGE_PR_INSTRUCTIONS: &str = "Prepare this ticket for merging in its current worktree. It merges through a GitHub pull request from its own branch. Commit the ticket changes, fetch the configured target branch, and merge that target into the ticket branch. If a merge is already pending, resolve it and commit it first. Run relevant checks. Discuss ambiguous conflicts with the user in this chat and wait for their answer. Then push the ticket branch to its remote branch, never force-pushing. Do not push to any other branch, switch branches, merge the pull request, modify the Orchestrator checkout, or remove the worktree; Girard waits for the pull request's required checks, merges it and synchronizes the Orchestrator. Only when all conflicts are resolved, checks pass, the worktree is clean and the branch is pushed, finish your response with <girard_merge_ready/>.";
+pub const MERGE_PR_INSTRUCTIONS: &str = concat!(
+    "Prepare this ticket for merging in its current worktree. It merges through a GitHub pull request from its own branch. Commit the ticket changes, fetch the configured target branch, and merge that target into the ticket branch. If a merge is already pending, resolve it and commit it first. Run relevant checks. Discuss ambiguous conflicts with the user in this chat and wait for their answer. Then push the ticket branch to its remote branch, never force-pushing. Do not push to any other branch, switch branches, merge the pull request, modify the Orchestrator checkout, or remove the worktree; Girard waits for the pull request's required checks, merges it and synchronizes the Orchestrator. Only when all conflicts are resolved, checks pass, the worktree is clean and the branch is pushed, finish your response with ",
+    merge_ready!(),
+    "."
+);
 
 /// The standing instructions of a ticket that merges through a pull request,
 /// while it is implemented and reviewed.
@@ -461,10 +476,16 @@ pub fn remove(id: &str) -> Result<()> {
         result => result.context("Removing ticket metadata"),
     }
 }
-pub const PLAN_INSTRUCTIONS: &str = "This is a Kanban planning session. Investigate, interrogate the user about material uncertainties, and prepare a decision-complete plan. Do not implement. Ask questions through the harness question tool. Once all questions are resolved, return the complete final plan inside <girard_plan> and </girard_plan> tags, and use the native plan proposal mechanism if available. Remain in plan mode until your plan is approved. Approval of your plan proposal means the user has moved the ticket to In Progress in Girard; then implement the approved plan immediately. While implementing, track the plan's steps with your native to-do tool (TodoWrite, or TaskCreate/TaskUpdate, in Claude Code; the plan tool in Codex), keeping exactly one step in progress and marking each completed as you finish it; Girard shows that list to the user. You cannot see the board, so never refuse or delay because of the ticket's column. Every subsequent planning discussion requires a new final plan.";
+pub const PLAN_INSTRUCTIONS: &str = concat!(
+    "This is a Kanban planning session. Investigate, interrogate the user about material uncertainties, and prepare a decision-complete plan. Do not implement. Ask questions through the harness question tool. Once all questions are resolved, return the complete final plan inside ",
+    crate::plan_text::plan_open!(),
+    " and ",
+    crate::plan_text::plan_close!(),
+    " tags, and use the native plan proposal mechanism if available. Remain in plan mode until your plan is approved. Approval of your plan proposal means the user has moved the ticket to In Progress in Girard; then implement the approved plan immediately. While implementing, track the plan's steps with your native to-do tool (TodoWrite, or TaskCreate/TaskUpdate, in Claude Code; the plan tool in Codex), keeping exactly one step in progress and marking each completed as you finish it; Girard shows that list to the user. You cannot see the board, so never refuse or delay because of the ticket's column. Every subsequent planning discussion requires a new final plan."
+);
 /// What a merge preparation reply ends with once the ticket is ready to
 /// merge; the instructions ask for it.
-pub const MERGE_READY: &str = "<girard_merge_ready/>";
+pub const MERGE_READY: &str = merge_ready!();
 /// [`MERGE_READY`] as Wisp asked for it, in replies from before.
 const LEGACY_MERGE_READY: &str = "<wisp_merge_ready/>";
 
