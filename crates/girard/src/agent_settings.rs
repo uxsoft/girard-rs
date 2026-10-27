@@ -10,7 +10,7 @@ use gpui_kit::component::{
     ActiveTheme as _, IconName, Side, Sizable as _, Theme,
     button::ButtonVariants as _,
     h_flex,
-    input::{Input, InputEvent, InputState},
+    input::{Input, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
     v_flex,
 };
@@ -181,19 +181,15 @@ impl AgentSettings {
             .and_then(|id| self.hub.read(cx).get(id))
             .cloned();
         let config = existing.as_ref().and_then(|a| a.config.clone().ok());
-        let name = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Code Reviewer")
-                .default_value(config.as_ref().map(|c| c.name.clone()).unwrap_or_default())
-        });
-        let subscriptions = vec![cx.subscribe(&name, |this, _, e: &InputEvent, cx| {
-            if let InputEvent::Change = e
-                && let Some(form) = &mut this.form
-                && form.error.take().is_some()
-            {
-                cx.notify();
-            }
-        })];
+        let value = config.as_ref().map(|c| c.name.clone()).unwrap_or_default();
+        let name = crate::form::input("Code Reviewer", value, false, window, cx);
+        let subscriptions = vec![crate::form::watch(
+            &name,
+            |this: &mut Self| this.form.as_mut().is_some_and(|f| f.error.take().is_some()),
+            None,
+            window,
+            cx,
+        )];
         let form = match config {
             Some(config) => AgentForm {
                 editing: id,

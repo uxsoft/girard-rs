@@ -6,7 +6,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, Theme,
     button::ButtonVariants as _,
     h_flex,
-    input::{Input, InputEvent, InputState},
+    input::{Input, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
     spinner::Spinner,
     v_flex,
@@ -123,39 +123,19 @@ impl McpSettings {
         }
     }
 
-    fn input(
-        placeholder: &str,
-        value: String,
-        masked: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Entity<InputState> {
-        let placeholder = placeholder.to_string();
-        cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(placeholder)
-                .masked(masked)
-                .default_value(value)
-        })
-    }
-
     /// Clears the error on edits and saves on Enter.
     fn watch(
         state: &Entity<InputState>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Subscription {
-        cx.subscribe_in(state, window, |this, _, event, window, cx| match event {
-            InputEvent::Change => {
-                if let Some(form) = &mut this.form
-                    && form.error.take().is_some()
-                {
-                    cx.notify();
-                }
-            }
-            InputEvent::PressEnter { .. } => this.save(window, cx),
-            _ => {}
-        })
+        crate::form::watch(
+            state,
+            |this: &mut Self| this.form.as_mut().is_some_and(|f| f.error.take().is_some()),
+            Some(Self::save),
+            window,
+            cx,
+        )
     }
 
     fn value_row(
@@ -169,8 +149,8 @@ impl McpSettings {
         } else {
             "Value"
         };
-        let name_state = Self::input("NAME", name.clone(), false, window, cx);
-        let value = Self::input(value_placeholder, String::new(), true, window, cx);
+        let name_state = crate::form::input("NAME", name.clone(), false, window, cx);
+        let value = crate::form::input(value_placeholder, String::new(), true, window, cx);
         ValueRow {
             _subscriptions: vec![
                 Self::watch(&name_state, window, cx),
@@ -190,14 +170,14 @@ impl McpSettings {
             .as_deref()
             .and_then(|id| self.hub.read(cx).server(id).cloned());
         let get = |f: fn(&McpServerConfig) -> String| existing.as_ref().map(f).unwrap_or_default();
-        let name = Self::input(
+        let name = crate::form::input(
             "Name, e.g. GitHub",
             get(|s| s.name.clone()),
             false,
             window,
             cx,
         );
-        let command = Self::input(
+        let command = crate::form::input(
             "Command, e.g. npx -y @modelcontextprotocol/server-github",
             existing
                 .as_ref()
@@ -208,14 +188,14 @@ impl McpSettings {
             window,
             cx,
         );
-        let url = Self::input(
+        let url = crate::form::input(
             "URL, e.g. https://mcp.example.com/mcp",
             get(|s| s.url.clone()),
             false,
             window,
             cx,
         );
-        let client_name = Self::input(
+        let client_name = crate::form::input(
             &format!(
                 "Client name (default: {})",
                 crate::mcp_oauth::default_client_name(&get(|s| s.url.clone()))
@@ -692,18 +672,7 @@ impl McpSettings {
     }
 
     fn render_form(&self, form: &McpForm, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let field = |label: &'static str, hint: Option<&'static str>, input: AnyElement| {
-            v_flex()
-                .gap_1()
-                .child(div().text_sm().font_medium().child(label))
-                .child(input)
-                .children(hint.map(|hint| {
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(hint)
-                }))
-        };
+        let field = |label, hint, input: AnyElement| crate::form::field(label, hint, input, theme);
         let brand = crate::design::brand(cx);
         let transport = h_flex().gap_2().children(
             [

@@ -215,47 +215,36 @@ impl MarketplaceSettings {
     }
 
     fn open_form(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
-        let input =
-            |placeholder: &str, masked: bool, window: &mut Window, cx: &mut Context<Self>| {
-                let placeholder = placeholder.to_string();
-                cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .placeholder(placeholder)
-                        .masked(masked)
-                })
-            };
         let inputs: Vec<_> = entry
             .inputs
             .iter()
-            .map(|i| input(&i.placeholder, false, window, cx))
+            .map(|i| crate::form::input(&i.placeholder, "", false, window, cx))
             .collect();
         let secrets: Vec<_> = entry
             .secrets
             .iter()
             .map(|s| {
                 // The env var or header it becomes.
-                input(&s.name, true, window, cx)
+                crate::form::input(&s.name, "", true, window, cx)
             })
             .collect();
         let subscriptions = inputs
             .iter()
             .chain(&secrets)
             .map(|state| {
-                cx.subscribe_in(state, window, |this, _, event, window, cx| match event {
-                    InputEvent::Change => {
-                        if let Some(form) = &mut this.form
-                            && form.error.take().is_some()
-                        {
-                            cx.notify();
-                        }
-                    }
-                    InputEvent::PressEnter { .. } => {
-                        if let Some(id) = this.form.as_ref().map(|f| f.id.clone()) {
-                            this.add(id, window, cx);
-                        }
-                    }
-                    _ => {}
-                })
+                crate::form::watch(
+                    state,
+                    |this: &mut Self| this.form.as_mut().is_some_and(|f| f.error.take().is_some()),
+                    Some(
+                        |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                            if let Some(id) = this.form.as_ref().map(|f| f.id.clone()) {
+                                this.add(id, window, cx);
+                            }
+                        },
+                    ),
+                    window,
+                    cx,
+                )
             })
             .collect();
         if let Some(first) = inputs.first().or(secrets.first()) {

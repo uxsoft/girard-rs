@@ -43,7 +43,7 @@ impl SettingsDialog {
                         .icon(IconName::Globe)
                         .on_click(move |_, window, cx| {
                             endpoint
-                                .update(cx, |this, cx| this.open_form(None, window, cx))
+                                .update(cx, |this, cx| this.open_endpoint_form(None, window, cx))
                                 .ok();
                         }),
                 )
@@ -299,7 +299,7 @@ impl SettingsDialog {
                                     })
                                 } else {
                                     act(|this, id, window, cx| {
-                                        this.open_form(Some(id.to_string()), window, cx)
+                                        this.open_endpoint_form(Some(id.to_string()), window, cx)
                                     })
                                 },
                             ))

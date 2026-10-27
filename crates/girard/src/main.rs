@@ -22,6 +22,7 @@ mod containers;
 mod context_panel;
 mod crash;
 mod design;
+mod form;
 mod girard_tools;
 mod git;
 mod git_sync;

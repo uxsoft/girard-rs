@@ -9,7 +9,7 @@ use gpui_kit::component::{
     ActiveTheme as _, IconName, Side, Sizable as _, Theme,
     button::ButtonVariants as _,
     h_flex,
-    input::{Input, InputEvent, InputState},
+    input::{Input, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
     v_flex,
 };
@@ -96,11 +96,8 @@ impl SandboxSettings {
             .and_then(|id| self.hub.read(cx).get(id))
             .cloned();
         let config = existing.as_ref().and_then(|s| s.config.clone().ok());
-        let name = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Node and Rust")
-                .default_value(config.as_ref().map(|c| c.name.clone()).unwrap_or_default())
-        });
+        let value = config.as_ref().map(|c| c.name.clone()).unwrap_or_default();
+        let name = crate::form::input("Node and Rust", value, false, window, cx);
         let dockerfile_text = existing
             .as_ref()
             .and_then(|s| s.dockerfile.clone())
@@ -114,14 +111,13 @@ impl SandboxSettings {
             )
         });
         let subscriptions = vec![
-            cx.subscribe(&name, |this, _, e: &InputEvent, cx| {
-                if let InputEvent::Change = e
-                    && let Some(form) = &mut this.form
-                    && form.error.take().is_some()
-                {
-                    cx.notify();
-                }
-            }),
+            crate::form::watch(
+                &name,
+                |this: &mut Self| this.form.as_mut().is_some_and(|f| f.error.take().is_some()),
+                None,
+                window,
+                cx,
+            ),
             cx.subscribe(&dockerfile, |this, _, e: &CodeEditorEvent, cx| match e {
                 CodeEditorEvent::Changed => {
                     if let Some(form) = &mut this.form {
