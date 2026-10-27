@@ -358,6 +358,34 @@ impl McpSettings {
         cx.notify();
     }
 
+    /// Asks before removing server `id`, with the secrets and sign-in that
+    /// go with it.
+    fn confirm_remove(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(server) = self.hub.read(cx).server(&id).cloned() else {
+            return;
+        };
+        let mut alert =
+            crate::confirm::Confirm::new(format!("Remove “{}”?", server.name), "Remove")
+                .item(Lucide::Settings, "Its settings")
+                .irreversible();
+        if !server.value_names.is_empty() {
+            let values =
+                crate::text::count(server.value_names.len(), "saved value", "saved values");
+            alert = alert.item(
+                Lucide::KeyRound,
+                format!("Its {values} in the system keychain"),
+            );
+        }
+        if server.oauth {
+            alert = alert.item(Lucide::Lock, "Its sign-in");
+        }
+        let hub = self.hub.downgrade();
+        alert.open(window, cx, move |_, cx| {
+            hub.update(cx, |hub, cx| hub.remove(&id, cx)).ok();
+            true
+        });
+    }
+
     /// Opens the browser to sign in to server `id`.
     fn sign_in(&mut self, id: String, cx: &mut Context<Self>) {
         if self.read_only || self.signing_in.contains_key(&id) {
@@ -541,10 +569,10 @@ impl McpSettings {
                     )));
                 }
                 menu.separator().item(
-                    PopupMenuItem::new("Remove server")
+                    PopupMenuItem::new("Remove server…")
                         .icon(Icon::new(Lucide::Trash))
-                        .on_click(act(|this, id, _, cx| {
-                            this.hub.update(cx, |h, cx| h.remove(id, cx))
+                        .on_click(act(|this, id, window, cx| {
+                            this.confirm_remove(id.to_string(), window, cx)
                         })),
                 )
             });

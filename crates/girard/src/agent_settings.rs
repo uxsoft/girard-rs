@@ -82,8 +82,6 @@ pub struct AgentSettings {
     providers: Entity<ProviderHub>,
     mcp: Entity<McpHub>,
     form: Option<AgentForm>,
-    /// The agent whose Delete button was pressed once and awaits confirmation.
-    confirm_delete: Option<String>,
     /// The allow-list shown as a checklist; the others are one line each.
     open_access: Option<Section>,
     error: Option<String>,
@@ -145,7 +143,6 @@ impl AgentSettings {
             providers,
             mcp,
             form: None,
-            confirm_delete: None,
             open_access: None,
             error: None,
             _subscriptions: subscriptions,
@@ -236,7 +233,6 @@ impl AgentSettings {
             }
         };
         self.form = Some(form);
-        self.confirm_delete = None;
         self.open_access = None;
         cx.notify();
     }
@@ -441,6 +437,34 @@ impl AgentSettings {
     fn report(&mut self, result: anyhow::Result<()>, cx: &mut Context<Self>) {
         self.error = result.err().map(|e| format!("{e:#}"));
         cx.notify();
+    }
+
+    /// Asks before deleting agent `id`.
+    fn confirm_delete(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self
+            .hub
+            .read(cx)
+            .get(&id)
+            .map_or_else(|| id.clone(), |agent| agent.name().to_string());
+        let this = cx.entity().downgrade();
+        crate::confirm::Confirm::new(format!("Delete “{name}”?"), "Delete")
+            .item(
+                gpui_kit::assets::IconName::MessageSquare,
+                "Sessions using it keep running",
+            )
+            .irreversible()
+            .open(window, cx, move |_, cx| {
+                this.update(cx, |this, cx| {
+                    let result = agents::change(cx, || agents::delete(&id));
+                    if result.is_ok() {
+                        images::hub(cx).read(cx).remove_home(&id);
+                        this.form = None;
+                    }
+                    this.report(result, cx);
+                })
+                .ok();
+                true
+            });
     }
 
     /// "Codex · GPT-5 · High effort".
@@ -893,64 +917,15 @@ impl AgentSettings {
                             .icon(gpui_kit::component::Icon::new(
                                 gpui_kit::assets::IconName::Trash,
                             ))
-                            .on_click(move |_, _, cx| {
+                            .on_click(move |_, window, cx| {
                                 let id = id.clone();
                                 delete
-                                    .update(cx, |this, cx| {
-                                        this.confirm_delete = Some(id);
-                                        cx.notify();
-                                    })
+                                    .update(cx, |this, cx| this.confirm_delete(id, window, cx))
                                     .ok();
                             }),
                     )
                 })
         });
-        let confirm = editing
-            .as_ref()
-            .filter(|id| self.confirm_delete.as_ref() == Some(*id))
-            .map(|id| {
-                let delete = id.clone();
-                h_flex()
-                    .gap_2()
-                    .px_2()
-                    .py_1p5()
-                    .rounded(theme.radius)
-                    .bg(theme.danger.opacity(0.08))
-                    .border_1()
-                    .border_color(theme.danger.opacity(0.5))
-                    .text_sm()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child("Delete this agent? Sessions using it keep running."),
-                    )
-                    .child(
-                        crate::design::compact_button("agent-keep")
-                            .label("Keep")
-                            .xsmall()
-                            .secondary()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.confirm_delete = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        crate::design::compact_button("agent-delete")
-                            .label("Delete")
-                            .xsmall()
-                            .danger()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.confirm_delete = None;
-                                let result = agents::change(cx, || agents::delete(&delete));
-                                if result.is_ok() {
-                                    images::hub(cx).read(cx).remove_home(&delete);
-                                    this.form = None;
-                                }
-                                this.report(result, cx);
-                            })),
-                    )
-            });
         let label = |text: &'static str| div().text_sm().font_medium().child(text);
 
         v_flex()
@@ -977,7 +952,6 @@ impl AgentSettings {
                     )
                     .children(menu),
             )
-            .children(confirm)
             .child(
                 v_flex().gap_1().child(label("Runs on")).child(
                     h_flex()

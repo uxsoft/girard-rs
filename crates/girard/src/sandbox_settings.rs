@@ -56,9 +56,6 @@ pub struct SandboxSettings {
     hub: Entity<SandboxHub>,
     agents: Entity<AgentHub>,
     form: Option<SandboxForm>,
-    /// The sandbox whose Delete button was pressed once and awaits
-    /// confirmation.
-    confirm_delete: Option<String>,
     error: Option<String>,
     /// Podman, which sandboxes need, and whether it runs MicroVMs.
     podman: Option<PathBuf>,
@@ -82,7 +79,6 @@ impl SandboxSettings {
             hub,
             agents,
             form: None,
-            confirm_delete: None,
             error: None,
             podman: containers::podman_path(),
             krun: containers::krun_available(),
@@ -145,7 +141,6 @@ impl SandboxSettings {
             error: None,
             _subscriptions: subscriptions,
         });
-        self.confirm_delete = None;
         cx.notify();
     }
 
@@ -201,8 +196,43 @@ impl SandboxSettings {
         cx.notify();
     }
 
+    /// Asks before deleting sandbox `id`, or says why it can't be: agents
+    /// still in it would have nowhere to run.
+    fn confirm_delete(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self
+            .hub
+            .read(cx)
+            .get(&id)
+            .map_or_else(|| id.clone(), |sandbox| sandbox.name().to_string());
+        let users = sandboxes::users(&id, self.agents.read(cx).agents());
+        if !users.is_empty() {
+            users
+                .into_iter()
+                .fold(
+                    crate::confirm::Confirm::notice(format!("“{name}” is in use")),
+                    |alert, user| alert.item(gpui_kit::assets::IconName::Bot, user),
+                )
+                .item(
+                    gpui_kit::assets::IconName::Info,
+                    "Pick another sandbox for them first.",
+                )
+                .open(window, cx, |_, _| true);
+            return;
+        }
+        let this = cx.entity().downgrade();
+        crate::confirm::Confirm::new(format!("Delete “{name}”?"), "Delete")
+            .item(
+                gpui_kit::assets::IconName::Container,
+                "The sandbox and its image",
+            )
+            .irreversible()
+            .open(window, cx, move |_, cx| {
+                this.update(cx, |this, cx| this.delete(&id, cx)).ok();
+                true
+            });
+    }
+
     fn delete(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.confirm_delete = None;
         let result = sandboxes::change(cx, || sandboxes::delete(id));
         if result.is_ok() {
             images::hub(cx).update(cx, |hub, cx| hub.remove_sandbox(id, cx));
@@ -221,7 +251,6 @@ impl SandboxSettings {
         let id = sandbox.id.clone();
         let btn = |suffix: &str| SharedString::from(format!("sandbox-{suffix}-{id}"));
         let (edit, delete) = (id.clone(), id.clone());
-        let confirming = self.confirm_delete.as_deref() == Some(id.as_str());
         let users = sandboxes::users(&id, self.agents.read(cx).agents());
         let used_by = match users.len() {
             0 => "No agent runs in it".to_string(),
@@ -291,11 +320,10 @@ impl SandboxSettings {
                                                 .icon(gpui_kit::component::Icon::new(
                                                     gpui_kit::assets::IconName::Trash,
                                                 ))
-                                                .on_click(move |_, _, cx| {
+                                                .on_click(move |_, window, cx| {
                                                     let delete = delete.clone();
                                                     this.update(cx, |this, cx| {
-                                                        this.confirm_delete = Some(delete);
-                                                        cx.notify();
+                                                        this.confirm_delete(delete, window, cx)
                                                     })
                                                     .ok();
                                                 }),
@@ -304,54 +332,6 @@ impl SandboxSettings {
                             ),
                     ),
             )
-            .when(confirming, |d| {
-                let delete = id.clone();
-                // Agents still in it would have nowhere to run.
-                let (text, deletable) = if users.is_empty() {
-                    ("Delete this sandbox and its image?".to_string(), true)
-                } else {
-                    (
-                        format!(
-                            "Used by {}. Pick another sandbox for them first.",
-                            users.join(", ")
-                        ),
-                        false,
-                    )
-                };
-                d.child(
-                    h_flex()
-                        .gap_2()
-                        .px_2()
-                        .py_1p5()
-                        .rounded(theme.radius)
-                        .bg(theme.danger.opacity(0.08))
-                        .border_1()
-                        .border_color(theme.danger.opacity(0.5))
-                        .text_sm()
-                        .child(div().flex_1().min_w_0().child(text))
-                        .child(
-                            crate::design::compact_button(btn("keep"))
-                                .label(if deletable { "Keep" } else { "OK" })
-                                .xsmall()
-                                .secondary()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.confirm_delete = None;
-                                    cx.notify();
-                                })),
-                        )
-                        .when(deletable, |d| {
-                            d.child(
-                                crate::design::compact_button(btn("remove"))
-                                    .label("Delete")
-                                    .xsmall()
-                                    .danger()
-                                    .on_click(
-                                        cx.listener(move |this, _, _, cx| this.delete(&delete, cx)),
-                                    ),
-                            )
-                        }),
-                )
-            })
             .into_any_element()
     }
 

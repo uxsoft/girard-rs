@@ -195,18 +195,7 @@ impl WorktreeSetupDialog {
         if !self.has_unsaved_changes(cx) {
             return true;
         }
-        crate::confirm::Confirm::new("Discard changes?", "Discard")
-            .item(
-                gpui_kit::assets::IconName::FileText,
-                "Your edits to the worktree setup",
-            )
-            .cancel("Keep editing")
-            .open(window, cx, |window, cx| {
-                // Close this alert and the dialog under it.
-                window.close_dialog(cx);
-                window.close_dialog(cx);
-                false
-            });
+        crate::confirm::discard_changes("Your edits to the worktree setup", window, cx);
         false
     }
 }

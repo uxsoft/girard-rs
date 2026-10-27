@@ -1,6 +1,7 @@
 //! The "are you sure?" alert: the question, what it affects as a short list
 //! with icons, an optional checkbox, and Cancel beside the red action. No ✕
-//! and no title bar; Enter confirms, Esc cancels.
+//! and no title bar; Enter confirms, Esc cancels. A notice is the same alert
+//! with a single OK, for telling why something can't be done.
 
 use std::{
     cell::{Cell, RefCell},
@@ -37,6 +38,8 @@ pub(crate) struct Confirm {
     pub irreversible: bool,
     pub ok: &'static str,
     pub cancel: &'static str,
+    /// Only the OK button, in the primary color.
+    pub notice: bool,
 }
 
 impl Confirm {
@@ -49,6 +52,15 @@ impl Confirm {
             irreversible: false,
             ok,
             cancel: "Cancel",
+            notice: false,
+        }
+    }
+
+    /// Tells `title` with a single OK button, which only closes it.
+    pub fn notice(title: impl Into<String>) -> Self {
+        Self {
+            notice: true,
+            ..Self::new(title, "OK")
         }
     }
 
@@ -88,6 +100,7 @@ impl Confirm {
             irreversible,
             ok,
             cancel,
+            notice,
         } = self;
         let items: Items = Rc::new(RefCell::new(items));
         let on_ok = Rc::new(on_ok);
@@ -140,16 +153,22 @@ impl Confirm {
                         .w_full()
                         .gap_2()
                         .justify_end()
-                        .child(
-                            crate::design::button("confirm-cancel")
-                                .label(cancel)
-                                .ghost()
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
+                        .when(!notice, |d| {
+                            d.child(
+                                crate::design::button("confirm-cancel")
+                                    .label(cancel)
+                                    .ghost()
+                                    .on_click(|_, window, cx| window.close_dialog(cx)),
+                            )
+                        })
                         .child(
                             crate::design::button("confirm-ok")
                                 .label(ok)
-                                .with_variant(ButtonVariant::Danger)
+                                .with_variant(if notice {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Danger
+                                })
                                 .on_click(move |_, window, cx| {
                                     if click(window, cx) {
                                         window.close_dialog(cx);
@@ -160,6 +179,20 @@ impl Confirm {
         });
         items
     }
+}
+
+/// Asks whether to drop the edits `what` names, and closes the dialog
+/// under the alert when the user agrees.
+pub(crate) fn discard_changes(what: &str, window: &mut Window, cx: &mut App) {
+    Confirm::new("Discard changes?", "Discard")
+        .item(Lucide::FileText, what)
+        .cancel("Keep editing")
+        .open(window, cx, |window, cx| {
+            // Close this alert and the dialog under it.
+            window.close_dialog(cx);
+            window.close_dialog(cx);
+            false
+        });
 }
 
 #[cfg(test)]
@@ -223,6 +256,32 @@ mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!(confirmed.get(), 2);
+        assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
+    }
+
+    #[gpui_kit::test]
+    fn a_notice_has_only_ok(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::design::init(cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| Host);
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        cx.update(|window, cx| {
+            Confirm::notice("“Node” is in use")
+                .item(Lucide::Bot, "Code Reviewer")
+                .open(window, cx, |_, _| true);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.update(|window, cx| {
+            assert_eq!(window.find("confirm-ok").label(), Some("OK"));
+            assert!(window.try_find("confirm-cancel").is_none());
+            window.click("confirm-ok", cx);
+        });
+        cx.run_until_parked();
         assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
     }
 
@@ -307,6 +366,25 @@ mod tests {
             cx.capture_screenshot(handle.into())
                 .unwrap()
                 .save(output.join(format!("confirm-{appearance}.png")))
+                .unwrap();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.close_dialog(cx);
+                Confirm::notice("“Node and Rust” is in use")
+                    .item(Lucide::Bot, "Code Reviewer")
+                    .item(Lucide::Bot, "Docs Writer")
+                    .item(Lucide::Info, "Pick another sandbox for them first.")
+                    .open(window, cx, |_, _| true);
+            })
+            .unwrap();
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.advance_clock(std::time::Duration::from_millis(250));
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("notice-{appearance}.png")))
                 .unwrap();
         }
     }
