@@ -1,13 +1,17 @@
 //! The "are you sure?" alert: the question, what it affects as a short list
-//! with icons, and Cancel beside the red action. No ✕ and no title bar;
-//! Enter confirms, Esc cancels.
+//! with icons, an optional checkbox, and Cancel beside the red action. No ✕
+//! and no title bar; Enter confirms, Esc cancels.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
     button::{ButtonVariant, ButtonVariants as _},
+    checkbox::Checkbox,
     h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -26,6 +30,9 @@ pub(crate) type Items = Rc<RefCell<Vec<Item>>>;
 pub(crate) struct Confirm {
     pub title: String,
     pub items: Vec<Item>,
+    /// A checkbox under the items, and whether it's checked; the opener
+    /// reads it when the action runs.
+    pub option: Option<(String, Rc<Cell<bool>>)>,
     /// Adds "This can't be undone." in red.
     pub irreversible: bool,
     pub ok: &'static str,
@@ -38,6 +45,7 @@ impl Confirm {
         Self {
             title: title.into(),
             items: Vec::new(),
+            option: None,
             irreversible: false,
             ok,
             cancel: "Cancel",
@@ -46,6 +54,12 @@ impl Confirm {
 
     pub fn item(mut self, icon: Lucide, text: impl Into<String>) -> Self {
         self.items.push((icon, text.into()));
+        self
+    }
+
+    /// Adds a checkbox labelled `label` that sets `checked`.
+    pub fn option(mut self, label: impl Into<String>, checked: Rc<Cell<bool>>) -> Self {
+        self.option = Some((label.into(), checked));
         self
     }
 
@@ -70,6 +84,7 @@ impl Confirm {
         let Confirm {
             title,
             items,
+            option,
             irreversible,
             ok,
             cancel,
@@ -97,6 +112,19 @@ impl Confirm {
                                 .child(div().pt(px(3.)).child(Icon::new(*icon).xsmall()))
                                 .child(div().flex_1().min_w_0().child(text.clone()))
                         }))
+                        .when_some(option.clone(), |d, (label, checked)| {
+                            d.child(
+                                div().pt_2().child(
+                                    Checkbox::new("confirm-option")
+                                        .label(label)
+                                        .checked(checked.get())
+                                        .on_click(move |on: &bool, window, _| {
+                                            checked.set(*on);
+                                            window.refresh();
+                                        }),
+                                ),
+                            )
+                        })
                         .when(irreversible, |d| {
                             d.child(
                                 div()
@@ -198,6 +226,39 @@ mod tests {
         assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
     }
 
+    #[gpui_kit::test]
+    fn the_option_is_read_when_confirming(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::design::init(cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| Host);
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let checked = Rc::new(Cell::new(false));
+        let seen = Rc::new(Cell::new(None));
+        cx.update(|window, cx| {
+            let (checked, seen) = (checked.clone(), seen.clone());
+            Confirm::new("Remove “Notes”?", "Remove")
+                .option("Also move these files to the Trash", checked.clone())
+                .open(window, cx, move |_, _| {
+                    seen.set(Some(checked.get()));
+                    true
+                });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+
+        cx.update(|window, cx| window.click("confirm-option", cx));
+        cx.run_until_parked();
+        assert!(checked.get());
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.update(|window, cx| window.click("confirm-ok", cx));
+        cx.run_until_parked();
+        assert_eq!(seen.get(), Some(true));
+    }
+
     #[test]
     #[ignore = "requires Vulkan; writes isolated screenshots under target/confirm-ui-test"]
     fn confirm_ui_preview() {
@@ -230,8 +291,9 @@ mod tests {
                 Confirm::new("Delete “Fix the login redirect”?", "Delete")
                     .item(Lucide::MessageSquare, "Its session and chat history")
                     .item(Lucide::FolderGit2, "The worktree, with 3 uncommitted files")
-                    .item(Lucide::GitBranch, "Local branch wisp/fix-login")
+                    .item(Lucide::GitBranch, "Local branch girard/fix-login")
                     .item(Lucide::Github, "Closes issue #42 as not planned")
+                    .option("Also close the pull request", Rc::new(Cell::new(true)))
                     .irreversible()
                     .open(window, cx, |_, _| true);
             })

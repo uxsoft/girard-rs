@@ -17,7 +17,7 @@ pub use session::{
     CopilotSession, CopilotToken, GithubUser, exchange_token, fetch_quota, fetch_user,
 };
 
-/// No overall timeout: the proxy streams long responses through this client.
+/// No overall timeout: the gateway streams long responses through this client.
 pub fn http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .user_agent(consts::USER_AGENT)

@@ -6,8 +6,7 @@
 //! with and never changes, so sessions stay linked through renames.
 
 use std::{
-    collections::{BTreeSet, hash_map::DefaultHasher},
-    hash::{Hash, Hasher},
+    collections::BTreeSet,
     path::{Path, PathBuf},
 };
 
@@ -19,15 +18,12 @@ use serde::{Deserialize, Serialize};
 use crate::sandboxes::Sandbox;
 use crate::store::{self, AgentSetup};
 
+pub use icons::{Icon, IconChange};
+
 const DIR: &str = "agents";
 const CONFIG: &str = "config.json";
-/// Not `agent-icons`, which older versions used for another icon cache.
-const ICON_CACHE: &str = "agent-preset-icons";
 /// Longest agent name, in characters.
 pub const MAX_NAME_CHARS: usize = 64;
-/// Largest PNG icon, in bytes.
-pub const MAX_PNG_BYTES: usize = 1024 * 1024;
-const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AgentConfig {
@@ -71,101 +67,6 @@ impl Agent {
     pub fn name(&self) -> &str {
         self.config.as_ref().map_or(&self.id, |c| &c.name)
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum IconKind {
-    Svg,
-    Png,
-}
-
-impl IconKind {
-    fn file(self) -> &'static str {
-        match self {
-            Self::Svg => "icon.svg",
-            Self::Png => "icon.png",
-        }
-    }
-}
-
-/// A validated icon, ready to be written to an agent's folder.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Icon {
-    pub kind: IconKind,
-    pub bytes: Vec<u8>,
-}
-
-impl Icon {
-    /// Reads and validates the SVG or PNG at `path`.
-    pub fn read(path: &Path) -> Result<Self> {
-        let meta = std::fs::metadata(path).context("Can't read the image")?;
-        ensure!(meta.is_file(), "Choose an SVG or PNG file.");
-        ensure!(
-            meta.len() as usize <= MAX_PNG_BYTES,
-            "Icons are limited to {} KiB.",
-            MAX_PNG_BYTES / 1024
-        );
-        Self::from_bytes(std::fs::read(path).context("Can't read the image")?)
-    }
-
-    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self> {
-        let icon = if bytes.starts_with(PNG_MAGIC) {
-            Self {
-                kind: IconKind::Png,
-                bytes,
-            }
-        } else {
-            Self {
-                kind: IconKind::Svg,
-                bytes,
-            }
-        };
-        icon.preview()?;
-        Ok(icon)
-    }
-
-    /// A cached PNG of the icon; errors if it is invalid.
-    pub fn preview(&self) -> Result<PathBuf> {
-        let cache = store::data_dir().join(ICON_CACHE);
-        match self.kind {
-            IconKind::Svg => icons::cache_icon(&self.bytes, &cache),
-            IconKind::Png => cache_png(&self.bytes, &cache),
-        }
-    }
-}
-
-/// Copies a valid PNG under `cache`, named by its content, so a replaced
-/// icon never shows a stale image.
-fn cache_png(bytes: &[u8], cache: &Path) -> Result<PathBuf> {
-    ensure!(
-        bytes.len() <= MAX_PNG_BYTES,
-        "PNG icons are limited to {} KiB.",
-        MAX_PNG_BYTES / 1024
-    );
-    ensure!(bytes.starts_with(PNG_MAGIC), "Not a PNG image.");
-    let size = imagesize::blob_size(bytes).context("Unreadable PNG")?;
-    ensure!(
-        size.width > 0 && size.height > 0 && size.width <= 4096 && size.height <= 4096,
-        "PNG dimensions must be between 1 and 4096 pixels."
-    );
-    let mut hash = DefaultHasher::new();
-    bytes.hash(&mut hash);
-    let path = cache.join(format!("{:016x}.png", hash.finish()));
-    if !path.exists() {
-        std::fs::create_dir_all(cache)?;
-        let tmp = cache.join(format!("{}.tmp", uuid::Uuid::new_v4()));
-        std::fs::write(&tmp, bytes)?;
-        std::fs::rename(&tmp, &path)?;
-    }
-    Ok(path)
-}
-
-/// What saving an agent does to its icon.
-#[derive(Clone, Debug, PartialEq)]
-pub enum IconChange {
-    Keep,
-    Set(Icon),
-    Remove,
 }
 
 pub fn dir() -> PathBuf {
@@ -218,21 +119,7 @@ fn read_agent(id: String, path: &Path) -> Agent {
             serde_json::from_slice::<AgentConfig>(&bytes)
                 .map_err(|e| format!("Invalid {CONFIG}: {e}"))
         });
-    let (mut icon, mut icon_error) = (None, None);
-    for kind in [IconKind::Svg, IconKind::Png] {
-        let file = path.join(kind.file());
-        if !file.is_file() {
-            continue;
-        }
-        match Icon::read(&file).and_then(|i| {
-            ensure!(i.kind == kind, "{} has the wrong format", kind.file());
-            i.preview()
-        }) {
-            Ok(path) => icon = Some(path),
-            Err(err) => icon_error = Some(format!("{err:#}")),
-        }
-        break;
-    }
+    let (icon, icon_error) = icons::read_folder_icon(path);
     Agent {
         id,
         config,
@@ -283,22 +170,6 @@ fn validate(config: &mut AgentConfig, id: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn write_icon(folder: &Path, icon: &IconChange) -> Result<()> {
-    if *icon == IconChange::Keep {
-        return Ok(());
-    }
-    for kind in [IconKind::Svg, IconKind::Png] {
-        let file = folder.join(kind.file());
-        if file.exists() {
-            std::fs::remove_file(&file).with_context(|| format!("Removing {}", kind.file()))?;
-        }
-    }
-    if let IconChange::Set(icon) = icon {
-        store::write_atomic(&folder.join(icon.kind.file()), &icon.bytes)?;
-    }
-    Ok(())
-}
-
 /// Creates an agent in a new folder named after it; returns its id.
 pub fn create(mut config: AgentConfig, icon: Option<Icon>) -> Result<String> {
     validate(&mut config, None)?;
@@ -318,8 +189,9 @@ pub fn create(mut config: AgentConfig, icon: Option<Icon>) -> Result<String> {
             Err(e) => return Err(e).context("Creating the agent folder"),
         }
     };
-    let written = store::write_json(&folder.join(CONFIG), &config)
-        .and_then(|()| write_icon(&folder, &icon.map_or(IconChange::Keep, IconChange::Set)));
+    let written = store::write_json(&folder.join(CONFIG), &config).and_then(|()| {
+        icons::write_folder_icon(&folder, &icon.map_or(IconChange::Keep, IconChange::Set))
+    });
     if let Err(err) = written {
         std::fs::remove_dir_all(&folder).ok();
         return Err(err);
@@ -335,7 +207,7 @@ pub fn update(id: &str, mut config: AgentConfig, icon: IconChange) -> Result<()>
     }
     validate(&mut config, Some(id))?;
     store::write_json(&folder.join(CONFIG), &config)?;
-    write_icon(&folder, &icon)
+    icons::write_folder_icon(&folder, &icon)
 }
 
 /// Lets agent `id` use skill `name`, when its list of skills is narrowed;

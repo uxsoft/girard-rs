@@ -19,12 +19,12 @@ mod usage;
 use std::{fmt, sync::Arc};
 
 use agent_core::{
-    Binding, HarnessKind, ModelInfo, ProviderKind, Route, WireApi,
+    Binding, EffortCapabilities, HarnessKind, ModelInfo, ProviderKind, Route, WireApi,
     models::{ClaudeFamily, claude_family, newest_of},
 };
 use anyhow::{Result, bail};
 use futures::future::BoxFuture;
-use gateway::{CHAT_PATH, MESSAGES_PATH, ProxyHandle, RESPONSES_PATH, Upstream, UpstreamModel};
+use gateway::{CHAT_PATH, GatewayHandle, MESSAGES_PATH, RESPONSES_PATH, Upstream, UpstreamModel};
 
 pub use bedrock::{BedrockConfig, BedrockProvider, BedrockUpstream};
 pub use chatgpt::ChatGptProvider;
@@ -126,7 +126,7 @@ pub trait Provider: Send + Sync {
 /// How long a usage request may take.
 pub(crate) const USAGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// Wire formats a Copilot/OpenAI model listing says the model is served on.
+/// Wire formats a model listing says the model is served on.
 pub fn wires_from_endpoints(endpoints: &[String]) -> Vec<WireApi> {
     let mut wires = Vec::new();
     for (path, wire) in [
@@ -141,31 +141,63 @@ pub fn wires_from_endpoints(endpoints: &[String]) -> Vec<WireApi> {
     wires
 }
 
-/// What the gateway needs to know of a model in a Copilot-style listing.
-pub fn upstream_model(m: &copilot_auth::Model) -> UpstreamModel {
-    UpstreamModel {
-        id: m.id.clone(),
-        name: m.display_name().to_string(),
-        vendor: m.vendor.clone(),
-        endpoints: m.supported_endpoints.clone(),
-        enabled: m.is_enabled(),
-        listed: m.model_picker_enabled,
+/// A model as a provider's catalog lists it; the picker's [`ModelInfo`] and
+/// the gateway's [`UpstreamModel`] are both built from it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ListedModel {
+    pub id: String,
+    pub name: String,
+    pub vendor: String,
+    /// API paths it is served on.
+    pub endpoints: Vec<String>,
+    /// The account may use it.
+    pub enabled: bool,
+    /// Offered in model pickers.
+    pub listed: bool,
+    pub multiplier: Option<f64>,
+    /// `None` when the catalog says nothing about reasoning effort.
+    pub effort: Option<EffortCapabilities>,
+}
+
+impl ListedModel {
+    /// What the gateway needs to know of the model.
+    pub fn upstream_model(&self) -> UpstreamModel {
+        UpstreamModel {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            vendor: self.vendor.clone(),
+            endpoints: self.endpoints.clone(),
+            enabled: self.enabled,
+            listed: self.listed,
+        }
+    }
+
+    pub fn model_info(&self) -> ModelInfo {
+        let mut info = ModelInfo::new(&self.id, &self.name);
+        info.wires = wires_from_endpoints(&self.endpoints);
+        info.multiplier = self.multiplier;
+        info.effort = self.effort.clone();
+        info
     }
 }
 
-pub fn model_info(m: &copilot_auth::Model) -> ModelInfo {
-    let mut info = ModelInfo::new(&m.id, m.display_name());
-    info.wires = wires_from_endpoints(&m.supported_endpoints);
-    info.multiplier = m.multiplier();
-    if let Some(levels) = m.reasoning_levels() {
-        info.effort = Some(agent_core::EffortCapabilities::new(
+/// Effort support from a catalog's levels and default, or no levels at all
+/// when the catalog says the model takes no reasoning effort.
+pub(crate) fn catalog_effort(
+    levels: Option<&[String]>,
+    default: Option<&str>,
+    unsupported: bool,
+) -> Option<EffortCapabilities> {
+    if let Some(levels) = levels {
+        Some(EffortCapabilities::new(
             &levels.iter().map(String::as_str).collect::<Vec<_>>(),
-            m.default_reasoning_effort.as_deref(),
-        ));
-    } else if m.reasoning_effort_unsupported() {
-        info.effort = Some(agent_core::EffortCapabilities::default());
+            default,
+        ))
+    } else if unsupported {
+        Some(EffortCapabilities::default())
+    } else {
+        None
     }
-    info
 }
 
 /// Whether a harness reaching the provider over `route` can use `model`.
@@ -188,7 +220,7 @@ pub fn launch(
     harness: HarnessKind,
     provider: &dyn Provider,
     conn: &Connection,
-    gateway: Option<&ProxyHandle>,
+    gateway: Option<&GatewayHandle>,
     model: Option<&str>,
 ) -> Result<(Binding, Vec<(String, String)>)> {
     let Some(route) = agent_core::route(harness, provider.kind()) else {
@@ -228,24 +260,6 @@ pub fn launch(
 
 #[cfg(test)]
 mod tests {
-
-    #[test]
-    fn effort_capabilities_are_provider_data_not_model_names() {
-        let known: copilot_auth::Model = serde_json::from_value(serde_json::json!({
-            "id":"same-model", "supportedReasoningEfforts":["low","high"], "defaultReasoningEffort":"low"
-        })).unwrap();
-        let unknown: copilot_auth::Model =
-            serde_json::from_value(serde_json::json!({"id":"same-model"})).unwrap();
-        let unsupported: copilot_auth::Model = serde_json::from_value(serde_json::json!({"id":"same-model", "capabilities":{"supports":{"reasoning_effort":false}}})).unwrap();
-        assert!(model_info(&known).effort.unwrap().supports("high"));
-        assert!(model_info(&unknown).effort.is_none());
-        assert!(model_info(&unsupported).effort.unwrap().levels.is_empty());
-        let listed: copilot_auth::Model = serde_json::from_value(serde_json::json!({"id":"same-model", "capabilities":{"supports":{"reasoning_effort":["low","xhigh"]}}})).unwrap();
-        let listed = model_info(&listed).effort.unwrap();
-        assert!(listed.supports("xhigh"));
-        assert!(!listed.supports("max"));
-    }
-
     use super::*;
 
     fn model(id: &str, wires: &[WireApi]) -> ModelInfo {

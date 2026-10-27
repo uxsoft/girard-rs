@@ -631,20 +631,27 @@ impl Workspace {
                     tooltip,
                     active,
                 )
-                .child(
-                    div()
-                        .size(px(design::CONTROL - 8.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(theme.radius)
-                        .border_1()
-                        .border_color(theme.border)
-                        .text_sm()
-                        .font_semibold()
-                        .text_color(theme.muted_foreground)
-                        .child(initial),
-                )
+                .map(|d| match self.project_icon(&id) {
+                    Some(icon) => d.child(
+                        img(icon)
+                            .size(px(design::CONTROL - 8.))
+                            .rounded(theme.radius),
+                    ),
+                    None => d.child(
+                        div()
+                            .size(px(design::CONTROL - 8.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme.radius)
+                            .border_1()
+                            .border_color(theme.border)
+                            .text_sm()
+                            .font_semibold()
+                            .text_color(theme.muted_foreground)
+                            .child(initial),
+                    ),
+                })
                 .children(badge(status))
                 .on_click(cx.listener(move |this, _, _, cx| this.open_board(&id, cx))),
             );
@@ -715,6 +722,16 @@ impl Workspace {
             )
             .item(PopupMenuItem::new("Rename").on_click(action(Workspace::rename_project)))
             .item(
+                PopupMenuItem::new("Project settings…")
+                    .icon(IconName::Settings)
+                    .on_click(action(Workspace::open_project_settings)),
+            )
+            .item(
+                PopupMenuItem::new("Analytics…")
+                    .icon(Icon::new(Lucide::ChartColumn))
+                    .on_click(action(Workspace::open_project_analytics)),
+            )
+            .item(
                 PopupMenuItem::new(crate::launch::REVEAL_LABEL)
                     .icon(IconName::FolderOpen)
                     .on_click(move |_, _, _| {
@@ -772,15 +789,23 @@ impl Workspace {
                         .xsmall()
                         .text_color(theme.muted_foreground),
                     )
-                    .child(
-                        Icon::new(if project.collapsed {
-                            IconName::FolderClosed
-                        } else {
-                            IconName::FolderOpen
-                        })
-                        .small()
-                        .text_color(theme.muted_foreground),
-                    )
+                    .map(|d| match self.project_icon(&id) {
+                        Some(icon) => d.child(
+                            img(icon)
+                                .size(px(design::ROW_ICON))
+                                .flex_shrink_0()
+                                .rounded(px(3.)),
+                        ),
+                        None => d.child(
+                            Icon::new(if project.collapsed {
+                                IconName::FolderClosed
+                            } else {
+                                IconName::FolderOpen
+                            })
+                            .small()
+                            .text_color(theme.muted_foreground),
+                        ),
+                    })
                     .map(|d| match renaming {
                         Some(name) => d.child(
                             div()

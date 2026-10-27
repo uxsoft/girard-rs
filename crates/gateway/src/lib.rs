@@ -27,7 +27,7 @@ use bytes::Bytes;
 use futures::{future::BoxFuture, stream::BoxStream};
 use serde_json::Value;
 
-pub use server::{ProxyHandle, resolve_claude_model, start};
+pub use server::{GatewayHandle, resolve_claude_model, start};
 
 /// Endpoint paths, relative to [`UpstreamCredentials::api_base`].
 pub const MESSAGES_PATH: &str = "/v1/messages";

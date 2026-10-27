@@ -87,7 +87,7 @@ impl AutomationDialog {
     ) -> Self {
         let document = cx.new(|cx| {
             CodeEditor::new(
-                titled_doc::compose(&form.name, &form.instructions),
+                titled_doc::initial(&form.name, &form.instructions),
                 code_editor::Options::language("markdown")
                     .lines(10)
                     .soft_wrap()
@@ -181,6 +181,7 @@ impl AutomationDialog {
     /// Opens `view` in a dialog that saves on Enter and asks before
     /// discarding unsaved changes.
     pub fn open(view: Entity<Self>, title: &'static str, window: &mut Window, cx: &mut App) {
+        let document = view.read(cx).document.clone();
         window.open_movable_dialog(cx, title, move |dialog, _, _| {
             let submit = view.clone();
             let cancel = view.clone();
@@ -195,6 +196,13 @@ impl AutomationDialog {
                     cancel.update(cx, |dialog, cx| dialog.confirm_close(window, cx))
                 })
         });
+        // A new automation's name goes right after its "# ". The dialog took focus as
+        // it opened, so this comes after.
+        document.update(cx, |editor, cx| {
+            if editor.text(cx) == titled_doc::START {
+                editor.move_to_end(window, cx);
+            }
+        });
     }
 
     pub fn has_unsaved_changes(&self, cx: &App) -> bool {
@@ -207,7 +215,7 @@ impl AutomationDialog {
         // A document that doesn't read yet is changed unless it's as opened.
         let document = self.document.read(cx).text(cx);
         if self.parts(cx).is_err()
-            && document.trim() != titled_doc::compose(&opened.name, &opened.instructions)
+            && document.trim() != titled_doc::initial(&opened.name, &opened.instructions).trim()
         {
             return true;
         }
@@ -520,6 +528,18 @@ mod tests {
         Rc<RefCell<Vec<AutomationForm>>>,
         &mut VisualTestContext,
     ) {
+        open_form(cx, form(), editing)
+    }
+
+    fn open_form(
+        cx: &mut TestAppContext,
+        form: AutomationForm,
+        editing: bool,
+    ) -> (
+        Entity<AutomationDialog>,
+        Rc<RefCell<Vec<AutomationForm>>>,
+        &mut VisualTestContext,
+    ) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::design::init(cx);
@@ -534,7 +554,7 @@ mod tests {
         let saved = Rc::new(RefCell::new(Vec::new()));
         let view = cx.update(|window, cx| {
             let projects = vec![("p1".to_string(), "Project".to_string())];
-            let view = cx.new(|cx| AutomationDialog::new(form(), editing, projects, window, cx));
+            let view = cx.new(|cx| AutomationDialog::new(form, editing, projects, window, cx));
             let saved = saved.clone();
             cx.subscribe(&view, move |_, event: &AutomationDialogEvent, _| {
                 if let AutomationDialogEvent::Saved(form) = event {
@@ -639,5 +659,25 @@ mod tests {
             // Run now and Delete are in the menu of a saved automation.
             assert!(window.try_find("automation-menu").is_some());
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_new_automation_starts_at_its_name(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().into());
+        let blank = AutomationForm {
+            name: String::new(),
+            instructions: String::new(),
+            ..form()
+        };
+        let (view, _, cx) = open_form(cx, blank, false);
+        let text = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).document.read(cx).text(cx))
+        };
+        assert_eq!(text(cx), "# ");
+        cx.update(|_, cx| assert!(!view.read(cx).has_unsaved_changes(cx)));
+        cx.simulate_input("Triage");
+        assert_eq!(text(cx), "# Triage");
+        cx.update(|_, cx| assert!(view.read(cx).has_unsaved_changes(cx)));
     }
 }

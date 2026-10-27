@@ -9,8 +9,8 @@ use futures::future::BoxFuture;
 use gateway::{CHAT_PATH, Upstream, UpstreamCredentials, UpstreamModel};
 
 use crate::{
-    COPILOT_ID, Connection, LoginPrompt, PromptFn, Provider, USAGE_TIMEOUT, Usage, model_info,
-    upstream_model, usage,
+    COPILOT_ID, Connection, ListedModel, LoginPrompt, PromptFn, Provider, USAGE_TIMEOUT, Usage,
+    catalog_effort, usage,
 };
 
 /// [`Upstream`] backed by a signed-in Copilot session: Copilot's headers
@@ -54,7 +54,7 @@ impl Upstream for CopilotUpstream {
             let models: Vec<UpstreamModel> = copilot_auth::list_models(self.session.http(), &tok)
                 .await?
                 .iter()
-                .map(upstream_model)
+                .map(|m| ListedModel::from(m).upstream_model())
                 .collect();
             *guard = Some(models.clone());
             Ok(models)
@@ -170,11 +170,30 @@ impl Provider for CopilotProvider {
     }
 }
 
+impl From<&copilot_auth::Model> for ListedModel {
+    fn from(m: &copilot_auth::Model) -> Self {
+        Self {
+            id: m.id.clone(),
+            name: m.display_name().to_string(),
+            vendor: m.vendor.clone(),
+            endpoints: m.supported_endpoints.clone(),
+            enabled: m.is_enabled(),
+            listed: m.model_picker_enabled,
+            multiplier: m.multiplier(),
+            effort: catalog_effort(
+                m.reasoning_levels(),
+                m.default_reasoning_effort.as_deref(),
+                m.reasoning_effort_unsupported(),
+            ),
+        }
+    }
+}
+
 fn picker_models(all: &[copilot_auth::Model]) -> Vec<ModelInfo> {
     let mut models: Vec<ModelInfo> = all
         .iter()
         .filter(|m| m.is_enabled() && m.model_picker_enabled)
-        .map(model_info)
+        .map(|m| ListedModel::from(m).model_info())
         .collect();
     models.sort_by(|a, b| a.name.cmp(&b.name));
     models.dedup_by(|a, b| a.id == b.id);
@@ -221,5 +240,29 @@ mod tests {
                 .is_default
         );
         assert_eq!(plan_label("free_limited_copilot"), "Free limited copilot");
+    }
+
+    #[test]
+    fn effort_capabilities_are_provider_data_not_model_names() {
+        let info = |json| {
+            let m: copilot_auth::Model = serde_json::from_value(json).unwrap();
+            ListedModel::from(&m).model_info()
+        };
+        let known = info(serde_json::json!({
+            "id":"same-model", "supportedReasoningEfforts":["low","high"], "defaultReasoningEffort":"low"
+        }));
+        let unknown = info(serde_json::json!({"id":"same-model"}));
+        let unsupported = info(
+            serde_json::json!({"id":"same-model", "capabilities":{"supports":{"reasoning_effort":false}}}),
+        );
+        assert!(known.effort.unwrap().supports("high"));
+        assert!(unknown.effort.is_none());
+        assert!(unsupported.effort.unwrap().levels.is_empty());
+        let listed = info(
+            serde_json::json!({"id":"same-model", "capabilities":{"supports":{"reasoning_effort":["low","xhigh"]}}}),
+        );
+        let listed = listed.effort.unwrap();
+        assert!(listed.supports("xhigh"));
+        assert!(!listed.supports("max"));
     }
 }

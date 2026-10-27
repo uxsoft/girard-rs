@@ -78,7 +78,7 @@ pub fn migrate(
                         ticket.setup.mode =
                             crate::harnesses::get(ticket.setup.harness).default_mode();
                     }
-                    ticket.stage = Stage::InProgress;
+                    ticket.set_stage(Stage::InProgress);
                     ticket.session_id = record.id.clone();
                     ticket.initial_sent = true;
                     ticket.base = head(&project.path).ok();

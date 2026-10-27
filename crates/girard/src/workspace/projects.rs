@@ -147,7 +147,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(name) = self.project(&project_id).map(|p| p.name.clone()) else {
+        let Some((name, path)) = self
+            .project(&project_id)
+            .map(|p| (p.name.clone(), p.path.clone()))
+        else {
             return;
         };
         let count = self.project_sessions(&project_id, cx).len();
@@ -156,8 +159,20 @@ impl Workspace {
             1 => " and 1 automation".into(),
             n => format!(" and {n} automations"),
         };
+        let worktrees: Vec<PathBuf> = self
+            .workflow
+            .tickets
+            .iter()
+            .filter(|t| t.project_id == project_id && !t.remote)
+            .map(|t| t.worktree.clone())
+            .collect();
+        let files = match worktrees.is_empty() {
+            true => display_path(&path),
+            false => format!("{} and its ticket worktrees", display_path(&path)),
+        };
+        let trash = Rc::new(std::cell::Cell::new(false));
         let this = cx.entity().downgrade();
-        crate::confirm::Confirm::new(format!("Remove “{name}”?"), "Remove")
+        let items = crate::confirm::Confirm::new(format!("Remove “{name}”?"), "Remove")
             .item(
                 gpui_kit::assets::IconName::MessageSquare,
                 format!(
@@ -165,22 +180,45 @@ impl Workspace {
                     if count == 1 { "" } else { "s" }
                 ),
             )
-            .item(
-                gpui_kit::assets::IconName::HardDrive,
-                "Files on disk stay where they are",
-            )
+            .item(gpui_kit::assets::IconName::HardDrive, files.clone())
+            .option("Also move these files to the Trash", trash.clone())
             .open(window, cx, move |window, cx| {
                 this.update(cx, |this, cx| {
-                    this.remove_project_now(&project_id, window, cx)
+                    this.remove_project_now(&project_id, trash.get(), window, cx)
                 })
                 .ok();
                 true
             });
+        // Say how much uncommitted work the files hold, once git knows.
+        cx.spawn_in(window, async move |_, cx| {
+            let changed = cx
+                .background_executor()
+                .spawn(async move {
+                    std::iter::once(path)
+                        .chain(worktrees.into_iter().filter(|w| w.exists()))
+                        .filter_map(|folder| crate::kanban::uncommitted_files(&folder))
+                        .reduce(|a, b| a + b)
+                })
+                .await;
+            let Some(changed) = changed else { return };
+            if let Some(item) = items.borrow_mut().get_mut(1) {
+                item.1 = match changed {
+                    0 => format!("{files}, with nothing uncommitted"),
+                    1 => format!("{files}, with 1 uncommitted file"),
+                    n => format!("{files}, with {n} uncommitted files"),
+                };
+            }
+            cx.update(|window, _| window.refresh()).ok();
+        })
+        .detach();
     }
 
+    /// Removes `project_id`; with `trash_files`, its folder and ticket
+    /// worktrees go to the Trash too.
     pub(super) fn remove_project_now(
         &mut self,
         project_id: &str,
+        trash_files: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -191,6 +229,24 @@ impl Workspace {
         }) {
             window.push_notification("Wait for project operations to finish.", cx);
             return;
+        }
+        let mut trashed = Vec::new();
+        if trash_files {
+            let Some(path) = self.project(project_id).map(|p| p.path.clone()) else {
+                return;
+            };
+            let others: Vec<PathBuf> = self
+                .projects
+                .iter()
+                .filter(|p| p.id != project_id)
+                .map(|p| p.path.clone())
+                .collect();
+            if let Some(refusal) = trash_refusal(&path, &others) {
+                window.push_notification(refusal, cx);
+                return;
+            }
+            trashed.push(store::data_dir().join("worktrees").join(project_id));
+            trashed.push(path);
         }
         for automation in self.project_automations(project_id, cx) {
             self.delete_automation_now(&automation, window, cx);
@@ -231,7 +287,264 @@ impl Workspace {
         self.forget_canvas_tabs(project_id, cx);
         self.projects.retain(|p| p.id != project_id);
         self.save_projects();
+        self.project_icons.remove(project_id);
+        let folder = store::project_dir(project_id);
+        if folder.exists()
+            && let Err(error) = std::fs::remove_dir_all(&folder)
+        {
+            tracing::warn!("Removing {}: {error}", folder.display());
+        }
+        if !trashed.is_empty() {
+            trash_files_later(trashed, window, cx);
+        }
         cx.notify();
+    }
+
+    /// The cached PNG of `project_id`'s icon, when it has one.
+    pub(super) fn project_icon(&self, project_id: &str) -> Option<PathBuf> {
+        self.project_icons.get(project_id).cloned()
+    }
+
+    /// Asks for an SVG or PNG and makes it `project_id`'s icon.
+    pub(super) fn pick_project_icon(
+        &mut self,
+        project_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose icon".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let read = crate::agents::Icon::read(&path);
+            this.update_in(cx, |this, window, cx| match read {
+                Ok(icon) => this.set_project_icon(
+                    &project_id,
+                    crate::agents::IconChange::Set(icon),
+                    window,
+                    cx,
+                ),
+                Err(error) => window.push_notification(format!("{error:#}"), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Saves `change` to `project_id`'s icon.
+    pub(super) fn set_project_icon(
+        &mut self,
+        project_id: &str,
+        change: crate::agents::IconChange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project(project_id).is_none() {
+            return;
+        }
+        use crate::agents::icons;
+        let folder = store::project_dir(project_id);
+        if let Err(error) = icons::write_folder_icon(&folder, &change) {
+            window.push_notification(format!("Could not save the icon: {error:#}"), cx);
+        }
+        match icons::read_folder_icon(&folder) {
+            (Some(icon), _) => {
+                self.project_icons.insert(project_id.to_string(), icon);
+            }
+            (None, error) => {
+                self.project_icons.remove(project_id);
+                if let Some(error) = error {
+                    window.push_notification(format!("Could not show the icon: {error}"), cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Asks for the folder `project_id`'s repository moved to and points the
+    /// project there.
+    pub(super) fn choose_project_folder(
+        &mut self,
+        project_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose folder".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(dir) = paths.into_iter().next() else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| {
+                this.relocate_project(&project_id, dir, window, cx)
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Why `project_id` can't move to `path`, if it can't, before its
+    /// repository is looked at.
+    pub(super) fn relocate_refusal(
+        &self,
+        project_id: &str,
+        path: &std::path::Path,
+        cx: &App,
+    ) -> Option<&'static str> {
+        if self
+            .projects
+            .iter()
+            .any(|p| p.id != project_id && p.path == path)
+        {
+            return Some("Another project uses this folder.");
+        }
+        if !path.is_dir() {
+            return Some("Choose a folder.");
+        }
+        let tickets = self
+            .workflow
+            .tickets
+            .iter()
+            .filter(|t| t.project_id == project_id);
+        let busy = self.sessions.iter().any(|s| {
+            let s = s.read(cx);
+            s.record.project_id.as_deref() == Some(project_id) && s.is_busy()
+        }) || self.settings_blocked(project_id)
+            || tickets.into_iter().any(|t| {
+                self.workflow.ticket_operations.contains(&t.id)
+                    || self.workflow.merge_assisting.contains(&t.id)
+                    || self.setup_running(&t.id)
+            });
+        busy.then_some("Wait for the project's agents and ticket operations to finish.")
+    }
+
+    /// Points `project_id` at `path`, where its repository moved: checks
+    /// the folder holds it, then moves the project's sessions along.
+    pub(super) fn relocate_project(
+        &mut self,
+        project_id: &str,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project(project_id).is_none_or(|p| p.path == path) {
+            return;
+        }
+        if let Some(refusal) = self.relocate_refusal(project_id, &path, cx) {
+            window.push_notification(refusal, cx);
+            return;
+        }
+        let tickets: Vec<_> = self
+            .workflow
+            .tickets
+            .iter()
+            .filter(|t| t.project_id == project_id && !t.remote)
+            .collect();
+        let needs_git = tickets.iter().any(|t| t.prepared || t.base.is_some());
+        let bases: Vec<String> = tickets.iter().filter_map(|t| t.base.clone()).collect();
+        let project_id = project_id.to_string();
+        cx.spawn_in(window, async move |this, cx| {
+            let checked = cx
+                .background_executor()
+                .spawn({
+                    let path = path.clone();
+                    async move { check_repository(&path, &bases, needs_git) }
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                if let Err(refusal) = checked {
+                    window.push_notification(refusal, cx);
+                    return;
+                }
+                // The project may have changed while git looked.
+                if let Some(refusal) = this.relocate_refusal(&project_id, &path, cx) {
+                    window.push_notification(refusal, cx);
+                    return;
+                }
+                let Some((old, worktrees)) = this.apply_relocation(&project_id, path.clone(), cx)
+                else {
+                    return;
+                };
+                cx.spawn_in(window, async move |_, cx| {
+                    let repaired = cx
+                        .background_executor()
+                        .spawn(async move {
+                            crate::legacy_migration::move_claude_conversations(&old, &path);
+                            crate::legacy_migration::repair_worktrees_in(&path, &worktrees)
+                        })
+                        .await;
+                    if let Err(error) = repaired {
+                        cx.update(|window, cx| {
+                            window.push_notification(
+                                format!("Could not repair the ticket worktrees: {error:#}"),
+                                cx,
+                            )
+                        })
+                        .ok();
+                    }
+                })
+                .detach();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Moves `project_id` and the sessions in its folder to `path`; returns
+    /// the old folder and the ticket worktrees git must find again.
+    pub(super) fn apply_relocation(
+        &mut self,
+        project_id: &str,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Option<(PathBuf, Vec<PathBuf>)> {
+        let project = self.projects.iter_mut().find(|p| p.id == project_id)?;
+        let old = std::mem::replace(&mut project.path, path.clone());
+        self.save_projects();
+        for session in &self.sessions {
+            session.update(cx, |s, cx| {
+                if s.record.project_id.as_deref() != Some(project_id) {
+                    return;
+                }
+                let Some(cwd) = crate::legacy_migration::rebased(&s.record.cwd, &old, &path) else {
+                    return;
+                };
+                s.record.cwd = cwd;
+                // A process started in the old folder can't move; the next
+                // message starts one in the new folder.
+                if s.has_process() && !s.is_busy() {
+                    s.stop(cx);
+                }
+                s.save();
+                cx.notify();
+            });
+        }
+        self.workflow.repositories.remove(project_id);
+        let worktrees = self
+            .workflow
+            .tickets
+            .iter()
+            .filter(|t| t.project_id == project_id && !t.remote)
+            .map(|t| t.worktree.clone())
+            .collect();
+        cx.notify();
+        Some((old, worktrees))
     }
 
     /// Where new projects go: the folder last cloned or created into.
@@ -416,5 +729,172 @@ impl Workspace {
         }
         self.save_settings();
         cx.notify();
+    }
+}
+
+/// Moves those of `paths` that exist to the Trash in the background, and
+/// says which couldn't go.
+fn trash_files_later(paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Workspace>) {
+    cx.spawn_in(window, async move |_, cx| {
+        let failures: Vec<_> = cx
+            .background_executor()
+            .spawn(async move {
+                paths
+                    .into_iter()
+                    .filter(|path| path.exists())
+                    .filter_map(|path| {
+                        crate::canvas::files::trash(&path)
+                            .err()
+                            .map(|error| (path, error))
+                    })
+                    .collect()
+            })
+            .await;
+        cx.update(|window, cx| {
+            for (path, error) in failures {
+                window.push_notification(
+                    format!(
+                        "Couldn't move “{}” to the Trash: {error}",
+                        display_path(&path)
+                    ),
+                    cx,
+                );
+            }
+        })
+        .ok();
+    })
+    .detach();
+}
+
+/// Why a project's folder at `path` can't go to the Trash with it, if it
+/// can't: it holds the home folder, Girard's data or `others`' folders, or
+/// lies inside one of them.
+pub(super) fn trash_refusal(path: &std::path::Path, others: &[PathBuf]) -> Option<&'static str> {
+    let canonical = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let path = canonical(path);
+    if path.parent().is_none()
+        || dirs::home_dir().is_some_and(|home| canonical(&home).starts_with(&path))
+    {
+        return Some("Girard won't move your home folder to the Trash.");
+    }
+    let data = canonical(&store::data_dir());
+    if path.starts_with(&data) || data.starts_with(&path) {
+        return Some("This folder holds Girard's data.");
+    }
+    if others
+        .iter()
+        .map(|other| canonical(other))
+        .any(|other| other.starts_with(&path) || path.starts_with(&other))
+    {
+        return Some("Another project lives in this folder.");
+    }
+    None
+}
+
+/// Whether `path` holds the repository a project's tickets were made in:
+/// its top folder, with each of their `bases`. Any folder will do when
+/// `needs_git` is false: the project has no tickets in git yet.
+pub(super) fn check_repository(
+    path: &std::path::Path,
+    bases: &[String],
+    needs_git: bool,
+) -> Result<(), &'static str> {
+    if !needs_git {
+        return Ok(());
+    }
+    let top = crate::git::git_stdout(path, &["rev-parse", "--show-toplevel"])
+        .map_err(|_| "This folder isn't a git repository.")?;
+    let top = PathBuf::from(String::from_utf8_lossy(&top).trim());
+    if top.canonicalize().ok() != path.canonicalize().ok() {
+        return Err("Choose the repository's top folder.");
+    }
+    for base in bases {
+        if crate::git::git(path, &["cat-file", "-e", &format!("{base}^{{commit}}")]).is_err() {
+            return Err("This folder holds a different repository.");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{check_repository, trash_refusal};
+    use std::path::Path;
+
+    fn git(path: &Path, args: &[&str]) -> String {
+        let out = crate::git::git_stdout(path, args).unwrap();
+        String::from_utf8(out).unwrap().trim().to_string()
+    }
+
+    /// A repository with one commit; returns the commit.
+    fn repository(path: &Path) -> String {
+        std::fs::create_dir_all(path).unwrap();
+        git(path, &["init", "-q", "-b", "main"]);
+        git(path, &["config", "user.email", "t@example.com"]);
+        git(path, &["config", "user.name", "T"]);
+        git(path, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(path.join("a"), path.display().to_string()).unwrap();
+        git(path, &["add", "."]);
+        git(path, &["commit", "-q", "-m", "init"]);
+        git(path, &["rev-parse", "HEAD"])
+    }
+
+    #[::core::prelude::v1::test]
+    fn relocation_needs_the_same_repository() {
+        let temp = tempfile::tempdir().unwrap();
+        let (moved, other) = (temp.path().join("moved"), temp.path().join("other"));
+        let base = repository(&moved);
+        repository(&other);
+        let plain = temp.path().join("plain");
+        std::fs::create_dir_all(moved.join("src")).unwrap();
+        std::fs::create_dir_all(&plain).unwrap();
+
+        assert_eq!(check_repository(&plain, &[], false), Ok(()));
+        assert_eq!(
+            check_repository(&moved, std::slice::from_ref(&base), true),
+            Ok(())
+        );
+        assert_eq!(check_repository(&moved, &[], true), Ok(()));
+        assert_eq!(
+            check_repository(&plain, &[], true),
+            Err("This folder isn't a git repository.")
+        );
+        assert_eq!(
+            check_repository(&moved.join("src"), &[], true),
+            Err("Choose the repository's top folder.")
+        );
+        assert_eq!(
+            check_repository(&other, &[base], true),
+            Err("This folder holds a different repository.")
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn trashing_spares_other_folders() {
+        let temp = tempfile::tempdir().unwrap();
+        let (project, other) = (temp.path().join("project"), temp.path().join("other"));
+        std::fs::create_dir_all(project.join("nested")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+
+        assert_eq!(trash_refusal(&project, std::slice::from_ref(&other)), None);
+        let lives = Some("Another project lives in this folder.");
+        assert_eq!(trash_refusal(&project, &[project.join("nested")]), lives);
+        assert_eq!(
+            trash_refusal(&project.join("nested"), std::slice::from_ref(&project)),
+            lives
+        );
+        assert_eq!(
+            trash_refusal(&project, std::slice::from_ref(&project)),
+            lives
+        );
+        let home = Some("Girard won't move your home folder to the Trash.");
+        assert_eq!(trash_refusal(Path::new("/"), &[]), home);
+        if let Some(dir) = dirs::home_dir() {
+            assert_eq!(trash_refusal(&dir, &[]), home);
+        }
+        assert_eq!(
+            trash_refusal(&crate::store::data_dir().join("projects"), &[]),
+            Some("This folder holds Girard's data.")
+        );
     }
 }

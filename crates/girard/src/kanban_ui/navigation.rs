@@ -278,8 +278,9 @@ impl Workspace {
             window.push_notification(SETTINGS_BLOCKED, cx);
             return false;
         }
+        // An empty remote merges locally.
         let (remote, target) = (remote.trim(), target.trim());
-        if remote.is_empty() || remote.starts_with('-') || target.starts_with('-') {
+        if remote.starts_with('-') || target.starts_with('-') {
             window.push_notification("Enter a valid remote and branch.", cx);
             return false;
         }
@@ -288,11 +289,47 @@ impl Workspace {
         };
         project.target_branch = (!target.is_empty()).then(|| target.to_owned());
         project.remote = remote.to_owned();
-        project.pull_requests = pull_requests;
+        project.pull_requests = pull_requests && !remote.is_empty();
+        let sync_off = remote.is_empty() && project.sync_issues;
         self.save_projects();
-        self.workflow.default_branches.remove(project_id);
+        self.workflow.repositories.remove(project_id);
+        if sync_off {
+            self.set_issue_sync(project_id, false, cx);
+        }
         cx.notify();
         true
+    }
+
+    /// What `project_id`'s settings dialog shows; `None` once it's removed.
+    pub(in crate::workspace) fn project_settings_model(
+        &mut self,
+        project_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<crate::workspace::project_settings::ProjectSettingsModel> {
+        let project = self.project(project_id)?.clone();
+        Some(crate::workspace::project_settings::ProjectSettingsModel {
+            repository: crate::workspace::project_settings::RepositoryRows {
+                workspace: cx.entity().downgrade(),
+                project: project.id.clone(),
+                remote: project.remote.clone(),
+                target: project.target_branch.clone(),
+                pull_requests: project.pull_requests,
+                branch: self.branch_label(&project, cx),
+                local: self.repository_local(&project, cx),
+                blocked: self
+                    .settings_blocked(project_id)
+                    .then(|| SETTINGS_BLOCKED.into()),
+                branches: None,
+            },
+            sync: SyncPresentation {
+                local: self.repository_local(&project, cx),
+                ..self.workflow.issue_sync.status(&project)
+            },
+            icon: self.project_icon(project_id),
+            name: project.name,
+            path: project.path,
+            worktree: project.worktree,
+        })
     }
 
     /// Opens the form for `project_id`'s worktree setup and teardown.
@@ -340,8 +377,60 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Where `project`'s tickets merge, looked up once in the background;
+    /// `None` while it loads.
+    fn repository(
+        &mut self,
+        project: &ProjectRecord,
+        cx: &mut Context<Self>,
+    ) -> Option<kanban::Destination> {
+        if let Some(found) = self.workflow.repositories.get(&project.id) {
+            return found.clone();
+        }
+        self.workflow.repositories.insert(project.id.clone(), None);
+        Self::look_up_repository(project.clone(), cx);
+        None
+    }
+
+    /// Looks up where `project`'s tickets merge, into its cache entry.
+    fn look_up_repository(project: ProjectRecord, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let (id, remote) = (project.id.clone(), project.remote.clone());
+            let found = cx
+                .background_executor()
+                .spawn(async move { kanban::destination(&project) })
+                .await;
+            this.update(cx, |this, cx| {
+                // A remote saved since asks again.
+                if this.project(&id).is_some_and(|p| p.remote == remote)
+                    && let Some(entry) = this.workflow.repositories.get_mut(&id)
+                    && entry.as_ref() != Some(&found)
+                {
+                    *entry = Some(found);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Looks up where `project_id`'s tickets merge again, for a remote added
+    /// outside Girard; the board keeps what it knows meanwhile.
+    pub(in crate::workspace) fn refresh_repository(
+        &mut self,
+        project_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workflow.repositories.contains_key(project_id)
+            && let Some(project) = self.project(project_id).cloned()
+        {
+            Self::look_up_repository(project, cx);
+        }
+    }
+
     /// The merge target `project` shows on its board: the configured one, else
-    /// the remote default branch, looked up once in the background.
+    /// the remote default branch, or the Orchestrator's branch without a remote.
     pub(in crate::workspace) fn branch_label(
         &mut self,
         project: &ProjectRecord,
@@ -350,35 +439,21 @@ impl Workspace {
         if let Some(branch) = &project.target_branch {
             return branch.clone();
         }
-        match self.workflow.default_branches.get(&project.id) {
-            Some(Some(branch)) => return branch.clone(),
-            Some(None) => {}
-            None => {
-                self.workflow
-                    .default_branches
-                    .insert(project.id.clone(), None);
-                let project = project.clone();
-                cx.spawn(async move |this, cx| {
-                    let (id, remote) = (project.id.clone(), project.remote.clone());
-                    let branch = cx
-                        .background_executor()
-                        .spawn(async move { crate::kanban::target(&project).ok() })
-                        .await;
-                    this.update(cx, |this, cx| {
-                        // A remote saved since asks again.
-                        if this.project(&id).is_some_and(|p| p.remote == remote)
-                            && let Some(entry) = this.workflow.default_branches.get_mut(&id)
-                        {
-                            *entry = branch;
-                            cx.notify();
-                        }
-                    })
-                    .ok();
-                })
-                .detach();
-            }
-        }
-        "default branch".into()
+        self.repository(project, cx)
+            .and_then(|found| found.branch)
+            .unwrap_or_else(|| "default branch".into())
+    }
+
+    /// Whether `project`'s tickets merge into a local branch.
+    pub(in crate::workspace) fn repository_local(
+        &mut self,
+        project: &ProjectRecord,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        project.remote.is_empty()
+            || self
+                .repository(project, cx)
+                .is_some_and(|found| found.local)
     }
     pub(in crate::workspace) fn open_ticket(
         &mut self,

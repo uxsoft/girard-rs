@@ -1,4 +1,4 @@
-//! Sessions' containers: one per session, started from its agent's image
+//! Sessions' containers: one per session, started from its sandbox's image
 //! the first time something of the session runs in it, and kept until the
 //! session is deleted or Girard quits. The harness, the session's terminal and
 //! its ticket's worktree scripts all `podman exec` into it.

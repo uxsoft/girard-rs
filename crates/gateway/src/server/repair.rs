@@ -23,7 +23,7 @@ pub(crate) fn repair_openai_request(req: &mut Value, message: &str) -> bool {
         return remove_path(req, &path);
     }
     let lower = message.to_ascii_lowercase();
-    // Copilot doesn't run OpenAI's server-side search tool.
+    // Some upstreams (Copilot) don't run OpenAI's server-side search tool.
     if lower.contains("web search tool is not supported") {
         let Some(tools) = req["tools"].as_array_mut() else {
             return false;

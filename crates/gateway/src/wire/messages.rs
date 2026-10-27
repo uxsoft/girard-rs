@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 
 use super::{
     ByteStream, ClientContext, Codec, EventStream, call_input, carrier_from_signature,
-    carrier_to_signature, chat::push, joined_text, tool_as_function,
+    carrier_to_signature, chat::push, joined_text, new_id, tool_as_function,
 };
 use crate::{
     MESSAGES_PATH,
@@ -491,7 +491,7 @@ impl Codec for Messages {
     fn encode_response(&self, resp: &ir::Response, ctx: &ClientContext) -> Value {
         let content: Vec<Value> = resp.parts.iter().filter_map(answer_block).collect();
         json!({
-            "id": if resp.id.is_empty() { "msg_proxy" } else { &resp.id },
+            "id": if resp.id.is_empty() { new_id("msg") } else { resp.id.clone() },
             "type": "message",
             "role": "assistant",
             "model": if ctx.model.is_empty() { &resp.model } else { &ctx.model },

@@ -794,7 +794,6 @@ fn skills_ui_preview() {
             design::init(cx);
             crate::girard_tools::init(cx);
             Theme::change(mode, None, cx);
-            design::match_syntax_theme(cx);
         });
         let mut workspace = None;
         let handle = cx
@@ -2282,9 +2281,9 @@ fn markdown_viewer_preview() {
         })
         .unwrap();
         settle(&mut cx);
-        cx.capture_screenshot(handle.into())
-            .unwrap()
-            .save(output.join(format!("viewer-{appearance}.png")))
+        let shot = cx.capture_screenshot(handle.into()).unwrap();
+        assert_canvas_drawn(&shot, "viewer");
+        shot.save(output.join(format!("viewer-{appearance}.png")))
             .unwrap();
 
         std::fs::write(
@@ -2293,11 +2292,25 @@ fn markdown_viewer_preview() {
         )
         .unwrap();
         settle(&mut cx);
-        cx.capture_screenshot(handle.into())
-            .unwrap()
-            .save(output.join(format!("viewer-reloaded-{appearance}.png")))
+        let shot = cx.capture_screenshot(handle.into()).unwrap();
+        assert_canvas_drawn(&shot, "reloaded viewer");
+        shot.save(output.join(format!("viewer-reloaded-{appearance}.png")))
             .unwrap();
     }
+}
+
+/// Fails when the canvas of a 1400px-wide window is blank below its tab and
+/// toolbar rows: rendered text leaves many shades where an empty body is one
+/// flat colour.
+fn assert_canvas_drawn(shot: &image::RgbaImage, what: &str) {
+    let scale = shot.width() / 1400;
+    // Clear of the chat column beside the canvas.
+    let canvas_left = 700 * scale;
+    let shades: std::collections::HashSet<_> = (canvas_left..shot.width())
+        .flat_map(|x| (110 * scale..shot.height()).map(move |y| (x, y)))
+        .map(|(x, y)| shot.get_pixel(x, y).0)
+        .collect();
+    assert!(shades.len() > 16, "the {what} body is blank");
 }
 
 /// A conversation's pictures and diagrams in the image viewer, opened from a
@@ -3336,7 +3349,6 @@ added 3 packages in 6s\n";
             crate::code_editor::init(cx);
             crate::girard_tools::init(cx);
             Theme::change(mode, None, cx);
-            design::match_syntax_theme(cx);
             images::hub(cx).update(cx, |hub, _| {
                 hub.preview(
                     &node,
@@ -3493,7 +3505,6 @@ fn editor_preview() {
             design::init(cx);
             crate::code_editor::init(cx);
             Theme::change(mode, None, cx);
-            design::match_syntax_theme(cx);
         });
         let mut workspace = None;
         let handle = cx
@@ -3894,7 +3905,6 @@ fn worktree_setup_ui_preview() {
             gpui_kit::init(cx);
             design::init(cx);
             Theme::change(mode, None, cx);
-            design::match_syntax_theme(cx);
         });
         let mut workspace = None;
         let handle = cx
@@ -4216,5 +4226,430 @@ fn mcp_settings_ui_preview() {
         })
         .unwrap();
         shoot(&mut cx, "add-server");
+    }
+}
+
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/project-settings-ui-test"]
+fn project_settings_ui_preview() {
+    use crate::agents::{Icon, IconChange};
+    const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" rx="5" fill="#E8590C"/><circle cx="12" cy="12" r="6" fill="white"/></svg>"##;
+    let output =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/project-settings-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = crate::store::TestDataDir::new(temp.path().join("data"));
+        let (checkout, moved) = (temp.path().join("checkout"), temp.path().join("moved"));
+        std::fs::create_dir_all(checkout.join("src")).unwrap();
+        std::fs::create_dir_all(&moved).unwrap();
+        let mut project = crate::store::ProjectRecord::new("Girard".into(), checkout.clone());
+        project.id = "preview-project".into();
+        project.orchestrator_session_id = Some("in-folder".into());
+        let mut other = crate::store::ProjectRecord::new("Other".into(), temp.path().join("other"));
+        std::fs::create_dir_all(&other.path).unwrap();
+        let mut orchestrator =
+            crate::store::SessionRecord::new(&other, crate::store::AgentSetup::default());
+        orchestrator.project_orchestrator = true;
+        other.orchestrator_session_id = Some(orchestrator.id.clone());
+        crate::store::save_session(&orchestrator).unwrap();
+        crate::store::save_projects(&[project.clone(), other.clone()]).unwrap();
+        // A chat in the folder, one in a folder inside it, and one elsewhere,
+        // as a ticket's in its worktree.
+        let worktree = temp.path().join("data/worktrees/preview-project/t");
+        for (id, cwd) in [
+            ("in-folder", checkout.clone()),
+            ("in-src", checkout.join("src")),
+            ("in-worktree", worktree.clone()),
+        ] {
+            let mut session =
+                crate::store::SessionRecord::new(&project, crate::store::AgentSetup::default());
+            session.id = id.into();
+            session.title = id.into();
+            session.project_orchestrator = id == "in-folder";
+            session.cwd = cwd;
+            crate::store::save_session(&session).unwrap();
+        }
+
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(1100.), px(900.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        let handle: gpui_kit::AnyWindowHandle = handle.into();
+        let shoot = |cx: &mut HeadlessAppContext, name: &str| {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.advance_clock(Duration::from_millis(250));
+                cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+            cx.capture_screenshot(handle)
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        };
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, window, cx| {
+            workspace.update(cx, |w, cx| {
+                // An icon shows in the sidebar and survives a restart.
+                let icon = Icon::from_bytes(SVG.as_bytes().to_vec()).unwrap();
+                w.set_project_icon(&project.id, IconChange::Set(icon), window, cx);
+                assert!(w.project_icon(&project.id).is_some_and(|p| p.is_file()));
+                assert!(
+                    crate::store::project_dir(&project.id)
+                        .join("icon.svg")
+                        .is_file()
+                );
+
+                // Moving to a folder another project uses, or to no folder.
+                assert_eq!(
+                    w.relocate_refusal(&project.id, &other.path, cx),
+                    Some("Another project uses this folder.")
+                );
+                assert_eq!(
+                    w.relocate_refusal(&project.id, &temp.path().join("missing"), cx),
+                    Some("Choose a folder.")
+                );
+                assert_eq!(w.relocate_refusal(&project.id, &moved, cx), None);
+                let (old, _) = w.apply_relocation(&project.id, moved.clone(), cx).unwrap();
+                assert_eq!(old, checkout);
+                assert_eq!(w.project(&project.id).unwrap().path, moved);
+                let cwd = |id: &str| w.session_by_id(id, cx).unwrap().read(cx).record.cwd.clone();
+                assert_eq!(cwd("in-folder"), moved);
+                assert_eq!(cwd("in-src"), moved.join("src"));
+                assert_eq!(cwd("in-worktree"), worktree);
+                let saved = crate::store::load_projects();
+                assert_eq!(
+                    saved.iter().find(|p| p.id == project.id).unwrap().path,
+                    moved
+                );
+
+                w.open_project_settings(project.id.clone(), window, cx);
+            })
+        })
+        .unwrap();
+        shoot(&mut cx, "dialog");
+        cx.update_window(handle, |_, window, cx| {
+            assert!(window.find("project-icon-remove").bounds().size.width > px(0.));
+            assert!(window.find("project-folder-change").bounds().size.width > px(0.));
+            window.close_dialog(cx);
+            workspace.update(cx, |w, cx| {
+                w.set_project_icon(&project.id, IconChange::Remove, window, cx);
+                assert_eq!(w.project_icon(&project.id), None);
+                w.open_project_settings(project.id.clone(), window, cx);
+            })
+        })
+        .unwrap();
+        shoot(&mut cx, "dialog-no-icon");
+        cx.update_window(handle, |_, window, cx| {
+            window.close_dialog(cx);
+            workspace.update(cx, |w, cx| {
+                let icon = Icon::from_bytes(SVG.as_bytes().to_vec()).unwrap();
+                w.set_project_icon(&project.id, IconChange::Set(icon), window, cx);
+            })
+        })
+        .unwrap();
+        shoot(&mut cx, "sidebar");
+
+        // Removing the project removes its icon.
+        cx.update_window(handle, |_, window, cx| {
+            workspace.update(cx, |w, cx| {
+                // Removing stops each session, which reads its transcript.
+                for session in w.project_sessions(&project.id, cx) {
+                    session.update(cx, |s, cx| s.ensure_transcript(cx));
+                }
+                w.remove_project_now(&project.id, false, window, cx)
+            })
+        })
+        .unwrap();
+        assert!(!crate::store::project_dir(&project.id).exists());
+    }
+}
+
+/// A project's Analytics dialog over tickets with stage logs, a chat with
+/// a month of turns, and both appearances.
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/project-analytics-ui-test"]
+fn project_analytics_preview() {
+    use crate::kanban::{Stage, StageEntry, Ticket};
+    use crate::store::{AgentSetup, ChatItem, ProjectRecord, SessionRecord, TurnTiming};
+    use crate::token_usage::{TicketSessionUsage, TimeTotal, UsageRole, UsageTotal};
+    use chrono::{Duration as Span, Utc};
+    use providers::api_cost::{Tally, TokenCount};
+
+    let output =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/project-analytics-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    // Prices from a cache file, as no download runs here.
+    let prices = tempfile::tempdir().unwrap();
+    std::fs::write(
+        prices.path().join("api-prices.json"),
+        r#"{
+            "claude-opus-4-5": {"input_cost_per_token": 5e-06, "output_cost_per_token": 2.5e-05, "cache_read_input_token_cost": 5e-07},
+            "claude-sonnet-4-5": {"input_cost_per_token": 3e-06, "output_cost_per_token": 1.5e-05, "cache_read_input_token_cost": 3e-07},
+            "gpt-5": {"input_cost_per_token": 1.25e-06, "output_cost_per_token": 1e-05, "cache_read_input_token_cost": 1.25e-07}
+        }"#,
+    )
+    .unwrap();
+    providers::api_cost::set_cache_dir(prices.path().to_path_buf());
+    let usage = |models: &[(&str, u64, u64, u64)], llm_ms: u64, tool_ms: u64, waiting_ms: u64| {
+        let mut tally = Tally::default();
+        for (model, input, output, cache_read) in models {
+            tally.add(
+                model,
+                TokenCount {
+                    input: *input,
+                    output: *output,
+                    cache_read: *cache_read,
+                    ..Default::default()
+                },
+            );
+        }
+        UsageTotal {
+            models: tally,
+            turns: 12,
+            time: TimeTotal {
+                llm_ms,
+                tool_ms,
+                waiting_ms,
+                unsplit_ms: 0,
+            },
+            ..Default::default()
+        }
+    };
+    let footer = |days_ago: i64, model: &str, input: u64, output: u64| ChatItem::Result {
+        is_error: false,
+        duration_ms: 200_000,
+        num_turns: 1,
+        input_tokens: input,
+        output_tokens: output,
+        cached_tokens: input / 2,
+        at: Some(Utc::now() - Span::days(days_ago)),
+        model: Some(model.into()),
+        harness: None,
+        timing: Some(TurnTiming {
+            llm_ms: 90_000 + days_ago as u64 * 3_000,
+            tool_ms: 60_000,
+            waiting_ms: 20_000,
+        }),
+    };
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = crate::store::TestDataDir::new(temp.path().join("data"));
+        let checkout = temp.path().join("checkout");
+        std::fs::create_dir_all(&checkout).unwrap();
+        let mut project = ProjectRecord::new("Girard".into(), checkout);
+        project.id = "preview-project".into();
+        crate::store::save_projects(std::slice::from_ref(&project)).unwrap();
+
+        let now = Utc::now();
+        let log = |entries: &[(Stage, i64)]| {
+            entries
+                .iter()
+                .map(|(stage, hours_ago)| StageEntry {
+                    stage: *stage,
+                    at: now - Span::hours(*hours_ago),
+                })
+                .collect::<Vec<_>>()
+        };
+        let tickets = [
+            (
+                "Add project analytics",
+                usage(
+                    &[("claude-opus-4-5", 2_400_000, 180_000, 9_000_000)],
+                    5_400_000,
+                    3_100_000,
+                    900_000,
+                ),
+                Some(usage(
+                    &[("gpt-5", 600_000, 40_000, 1_000_000)],
+                    1_200_000,
+                    600_000,
+                    0,
+                )),
+                log(&[
+                    (Stage::Todo, 80),
+                    (Stage::Planning, 60),
+                    (Stage::InProgress, 58),
+                    (Stage::CodeReview, 30),
+                    (Stage::Merge, 26),
+                    (Stage::Done, 25),
+                ]),
+            ),
+            (
+                "Fix sidebar truncation on narrow windows",
+                usage(
+                    &[("claude-sonnet-4-5", 900_000, 70_000, 3_000_000)],
+                    1_800_000,
+                    1_500_000,
+                    300_000,
+                ),
+                None,
+                log(&[
+                    (Stage::Todo, 50),
+                    (Stage::InProgress, 20),
+                    (Stage::Done, 12),
+                ]),
+            ),
+            (
+                "Markdown preview",
+                usage(
+                    &[("claude-opus-4-5", 1_100_000, 90_000, 4_000_000)],
+                    2_600_000,
+                    1_900_000,
+                    100_000,
+                ),
+                None,
+                Vec::new(),
+            ),
+        ];
+        for (title, work, review, stages) in tickets {
+            let mut ticket =
+                Ticket::new(&project, title.into(), String::new(), AgentSetup::default());
+            ticket.stage = Stage::Done;
+            ticket.stages = stages;
+            ticket.usage.insert(
+                ticket.session_id.clone(),
+                TicketSessionUsage {
+                    role: UsageRole::Implementation,
+                    usage: work,
+                },
+            );
+            if let Some(review) = review {
+                ticket.usage.insert(
+                    format!("{}-review", ticket.id),
+                    TicketSessionUsage {
+                        role: UsageRole::Review,
+                        usage: review,
+                    },
+                );
+            }
+            ticket.save().unwrap();
+        }
+        let todo = Ticket::new(
+            &project,
+            "Write docs".into(),
+            String::new(),
+            AgentSetup::default(),
+        );
+        todo.save().unwrap();
+
+        let mut chat = SessionRecord::new(&project, AgentSetup::default());
+        chat.title = "Orchestrator".into();
+        chat.items = crate::transcript::Transcript::from(
+            (0..28)
+                .filter(|d| d % 3 != 1)
+                .map(|d| {
+                    let model = if d % 2 == 0 {
+                        "claude-opus-4-5"
+                    } else {
+                        "gpt-5"
+                    };
+                    footer(d, model, 200_000 + d as u64 * 20_000, 12_000)
+                })
+                .collect::<Vec<_>>(),
+        );
+        chat.usage = Some(usage(
+            &[
+                ("claude-opus-4-5", 1_500_000, 120_000, 2_000_000),
+                ("local-qwen", 300_000, 20_000, 0),
+            ],
+            2_000_000,
+            1_000_000,
+            400_000,
+        ));
+        crate::store::save_session(&chat).unwrap();
+
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(1100.), px(900.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        let handle: gpui_kit::AnyWindowHandle = handle.into();
+        let shoot = |cx: &mut HeadlessAppContext, name: &str| {
+            for _ in 0..4 {
+                cx.run_until_parked();
+                cx.advance_clock(Duration::from_millis(500));
+                cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+            cx.capture_screenshot(handle)
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        };
+        cx.run_until_parked();
+        let view = cx
+            .update_window(handle, |_, window, cx| {
+                let view = workspace.update(cx, |w, cx| {
+                    let input = w.project_analytics_input(&project.id, cx).unwrap();
+                    assert_eq!(input.tickets.len(), 4);
+                    let workspace = cx.entity();
+                    cx.new(|cx| {
+                        super::project_analytics::ProjectAnalyticsView::new(
+                            &workspace,
+                            project.id.clone(),
+                            cx,
+                        )
+                    })
+                });
+                let dialog = view.clone();
+                window.open_dialog(cx, move |d, _, _| {
+                    d.title("Project analytics")
+                        .w(design::layout_px(super::project_analytics::WIDTH))
+                        .child(dialog.clone())
+                });
+                window.render_frame(cx);
+                view
+            })
+            .unwrap();
+        shoot(&mut cx, "top");
+        for (name, y, metric) in [
+            ("cost", 640., None),
+            ("time", 640., Some("analytics-metric-time")),
+            ("tokens", 640., Some("analytics-metric-tokens")),
+            ("bottom", 5000., None),
+        ] {
+            cx.update_window(handle, |_, window, cx| {
+                view.read(cx).preview_scroll(y);
+                window.render_frame(cx);
+                if let Some(metric) = metric {
+                    window.click(metric, cx);
+                }
+                window.render_frame(cx);
+            })
+            .unwrap();
+            shoot(&mut cx, name);
+        }
     }
 }

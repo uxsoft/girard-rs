@@ -4,7 +4,6 @@ use crate::agent_picker::{self, AgentPicker, ButtonIcon, CustomPick};
 use crate::workspace::canvas_panel::canvas_toggle_button;
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
     path::PathBuf,
     rc::Rc,
 };
@@ -89,13 +88,14 @@ pub(super) struct CardAgent {
     pub editable: bool,
 }
 
-/// Each remote's branches, by remote.
-type RemoteBranches = BTreeMap<String, Vec<String>>;
+use crate::workspace::project_settings::RepoBranches;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct BoardModel {
     pub project: String,
     pub name: String,
+    /// The cached PNG of the project's icon.
+    pub icon: Option<PathBuf>,
     /// The project's folder, where its remotes and branches are looked up.
     pub path: PathBuf,
     pub remote: String,
@@ -104,6 +104,8 @@ pub(super) struct BoardModel {
     pub pull_requests: bool,
     /// The merge target the header's branch button shows.
     pub branch: String,
+    /// Tickets merge into a local branch.
+    pub local: bool,
     /// Why the repository settings can't change now.
     pub settings_blocked: Option<String>,
     pub error: Option<String>,
@@ -497,7 +499,7 @@ pub(crate) struct Board {
     drag_generation: u64,
     /// The repository's remotes and their branches, for the settings'
     /// pickers; loaded each time the popover opens.
-    remote_branches: Rc<RefCell<Option<RemoteBranches>>>,
+    remote_branches: Rc<RefCell<Option<RepoBranches>>>,
     _theme: Subscription,
 }
 
@@ -889,65 +891,36 @@ impl Board {
     /// tickets merge into and whether through pull requests, each saved as
     /// it's picked.
     fn render_settings(&mut self, cx: &mut Context<Self>) -> Popover {
-        let model = &self.model;
-        let save = {
-            let workspace = self.workspace.clone();
-            let project = model.project.clone();
-            Rc::new(
-                move |remote: &str,
-                      target: &str,
-                      pull_requests: bool,
-                      window: &mut Window,
-                      cx: &mut App| {
-                    workspace
-                        .update(cx, |w, cx| {
-                            w.save_repository_settings(
-                                &project,
-                                remote,
-                                target,
-                                pull_requests,
-                                window,
-                                cx,
-                            )
-                        })
-                        .ok();
-                },
-            )
+        use crate::workspace::project_settings::{
+            RepositoryRows, load_repository_branches, repository_rows,
         };
-        let (remote, target, pull_requests) = (
-            model.remote.clone(),
-            model.target_branch.clone(),
-            model.pull_requests,
-        );
-        let blocked = model.settings_blocked.clone();
-        let default_label = match &target {
-            Some(_) => "Remote default".to_string(),
-            None => format!("{} (default)", model.branch),
+        let model = &self.model;
+        let rows = RepositoryRows {
+            workspace: self.workspace.clone(),
+            project: model.project.clone(),
+            remote: model.remote.clone(),
+            target: model.target_branch.clone(),
+            pull_requests: model.pull_requests,
+            branch: model.branch.clone(),
+            local: model.local,
+            blocked: model.settings_blocked.clone(),
+            branches: None,
         };
         let branches = self.remote_branches.clone();
         let (path, board) = (model.path.clone(), cx.weak_entity());
+        let (workspace, project) = (self.workspace.clone(), model.project.clone());
         Popover::new("board-settings")
             .anchor(Anchor::TopRight)
             .w(crate::design::layout_px(320.))
             .on_open_change({
                 let branches = branches.clone();
                 move |open, _, cx| {
-                    if !*open {
-                        return;
+                    if *open {
+                        load_repository_branches(path.clone(), branches.clone(), board.clone(), cx);
+                        workspace
+                            .update(cx, |w, cx| w.refresh_repository(&project, cx))
+                            .ok();
                     }
-                    let (branches, path, board) = (branches.clone(), path.clone(), board.clone());
-                    cx.spawn(async move |cx| {
-                        let found = cx
-                            .background_executor()
-                            .spawn(async move { crate::git::remote_branches(&path) })
-                            .await;
-                        match found {
-                            Ok(found) => *branches.borrow_mut() = Some(found),
-                            Err(error) => tracing::warn!("listing remote branches: {error:#}"),
-                        }
-                        board.update(cx, |_, cx| cx.notify()).ok();
-                    })
-                    .detach();
                 }
             })
             .trigger(
@@ -963,132 +936,14 @@ impl Board {
                     .tooltip("Repository settings"),
             )
             .content(move |_, _, cx| {
-                let theme = cx.theme().clone();
-                let locked = blocked.is_some();
-                let found = branches.borrow().clone();
-                let row = |label: &'static str, control: AnyElement| {
-                    h_flex()
-                        .gap_3()
-                        .child(
-                            div()
-                                .w(px(96.))
-                                .flex_shrink_0()
-                                .text_sm()
-                                .text_color(theme.muted_foreground)
-                                .child(label),
-                        )
-                        .child(div().flex_1().min_w_0().child(control))
-                };
-                let picker = |id: &'static str, icon: Lucide, label: String| {
-                    crate::design::compact_button(id)
-                        .icon(Icon::new(icon))
-                        .label(label)
-                        .xsmall()
-                        .outline()
-                        .w_full()
-                        .dropdown_caret(true)
-                        .disabled(locked)
-                };
-                let remotes = picker("settings-remote", Lucide::Cloud, remote.clone())
-                    .dropdown_menu({
-                        let (found, save, remote) = (found.clone(), save.clone(), remote.clone());
-                        move |mut menu, _, _| {
-                            let Some(found) = &found else {
-                                return menu.item(PopupMenuItem::new("Loading…").disabled(true));
-                            };
-                            for name in found.keys() {
-                                let (save, name) = (save.clone(), name.clone());
-                                // Another remote merges into its own default.
-                                menu = menu.item(
-                                    PopupMenuItem::new(name.clone())
-                                        .checked(name == remote)
-                                        .on_click(move |_, window, cx| {
-                                            save(&name, "", pull_requests, window, cx)
-                                        }),
-                                );
-                            }
-                            menu
-                        }
-                    })
-                    .into_any_element();
-                let targets = picker(
-                    "settings-target",
-                    Lucide::GitBranch,
-                    target.clone().unwrap_or_else(|| default_label.clone()),
+                let branches = branches.borrow().clone();
+                repository_rows(
+                    RepositoryRows {
+                        branches,
+                        ..rows.clone()
+                    },
+                    cx,
                 )
-                .dropdown_menu({
-                    let (save, remote, target) = (save.clone(), remote.clone(), target.clone());
-                    move |menu, _, _| {
-                        let default = {
-                            let (save, remote) = (save.clone(), remote.clone());
-                            PopupMenuItem::new("Remote default")
-                                .checked(target.is_none())
-                                .on_click(move |_, window, cx| {
-                                    save(&remote, "", pull_requests, window, cx)
-                                })
-                        };
-                        let mut menu = menu.item(default).separator();
-                        let Some(branches) = found.as_ref().and_then(|f| f.get(&remote)) else {
-                            return menu.item(PopupMenuItem::new("Loading…").disabled(true));
-                        };
-                        for branch in branches {
-                            let (save, remote, branch) =
-                                (save.clone(), remote.clone(), branch.clone());
-                            menu = menu.item(
-                                PopupMenuItem::new(branch.clone())
-                                    .checked(target.as_deref() == Some(branch.as_str()))
-                                    .on_click(move |_, window, cx| {
-                                        save(&remote, &branch, pull_requests, window, cx)
-                                    }),
-                            );
-                        }
-                        menu
-                    }
-                })
-                .into_any_element();
-                let switch = h_flex()
-                    .gap_2()
-                    .child(
-                        crate::design::switch("merge-pull-requests")
-                            .checked(pull_requests)
-                            .xsmall()
-                            .disabled(locked)
-                            .on_click({
-                                let (save, remote, target) =
-                                    (save.clone(), remote.clone(), target.clone());
-                                move |checked: &bool, window, cx| {
-                                    save(
-                                        &remote,
-                                        target.as_deref().unwrap_or_default(),
-                                        *checked,
-                                        window,
-                                        cx,
-                                    )
-                                }
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child("Squash-merged once checks pass"),
-                    )
-                    .into_any_element();
-                v_flex()
-                    .gap_3()
-                    .child(row("Remote", remotes))
-                    .child(row("Merges into", targets))
-                    .child(row("Pull requests", switch))
-                    .when_some(blocked.clone(), |d, blocked| {
-                        d.child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(blocked),
-                        )
-                    })
             })
     }
 
@@ -1137,89 +992,12 @@ impl Board {
                     .tooltip(sync.status.clone()),
             )
             .content(move |_, _, cx| {
-                let theme = cx.theme();
-                let row = |label: &'static str| {
-                    h_flex().gap_3().child(
-                        div()
-                            .w(px(96.))
-                            .flex_shrink_0()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child(label),
-                    )
-                };
-                let health = if !sync.on {
-                    theme.muted_foreground
-                } else if sync.failed {
-                    theme.danger
-                } else {
-                    theme.success
-                };
-                v_flex()
-                    .gap_3()
-                    .child(
-                        row("GitHub issues").child(
-                            crate::design::switch("sync-issues")
-                                .checked(sync.on)
-                                .xsmall()
-                                .on_click({
-                                    let (workspace, project) = (workspace.clone(), project.clone());
-                                    move |checked: &bool, _, cx| {
-                                        workspace
-                                            .update(cx, |w, cx| {
-                                                w.set_issue_sync(&project, *checked, cx)
-                                            })
-                                            .ok();
-                                    }
-                                }),
-                        ),
-                    )
-                    .child(
-                        row("Status")
-                            .child(
-                                h_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_1p5()
-                                    .text_xs()
-                                    .text_color(if sync.failed {
-                                        theme.danger
-                                    } else {
-                                        theme.muted_foreground
-                                    })
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .size(px(7.))
-                                            .rounded_full()
-                                            .bg(health),
-                                    )
-                                    .child(div().min_w_0().child(sync.status.clone())),
-                            )
-                            .child(
-                                crate::design::compact_button("sync-now")
-                                    .icon(Icon::new(Lucide::RotateCw))
-                                    .xsmall()
-                                    .ghost()
-                                    .tooltip("Sync now")
-                                    .disabled(!sync.on || sync.running)
-                                    .on_click({
-                                        let (workspace, project) =
-                                            (workspace.clone(), project.clone());
-                                        move |_, _, cx| {
-                                            workspace
-                                                .update(cx, |w, cx| {
-                                                    w.request_issue_sync(&project, cx)
-                                                })
-                                                .ok();
-                                        }
-                                    }),
-                            ),
-                    )
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(
-                        "Shares the board with your other computers through issues labelled \
-                         “girard”. A ticket runs on the computer that starts it.",
-                    ))
+                crate::workspace::project_settings::sync_rows(
+                    workspace.clone(),
+                    project.clone(),
+                    sync.clone(),
+                    cx,
+                )
             })
     }
 }
@@ -1253,12 +1031,25 @@ impl Render for Board {
             .border_b_1()
             .border_color(theme.border)
             .child(
-                div()
+                h_flex()
                     .flex_1()
                     .min_w(px(120.))
-                    .font_semibold()
-                    .truncate()
-                    .child(format!("{} · Kanban", self.model.name)),
+                    .gap_2()
+                    .when_some(self.model.icon.clone(), |d, icon| {
+                        d.child(
+                            img(icon)
+                                .size(px(crate::design::ROW_ICON))
+                                .flex_shrink_0()
+                                .rounded(px(3.)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .min_w_0()
+                            .font_semibold()
+                            .truncate()
+                            .child(format!("{} · Kanban", self.model.name)),
+                    ),
             )
             .child(self.render_settings(cx))
             .child({
@@ -1525,11 +1316,13 @@ mod tests {
         let mut model = BoardModel {
             project: "project".into(),
             name: "Test".into(),
+            icon: None,
             path: "/repo".into(),
             remote: "origin".into(),
             target_branch: None,
             pull_requests: false,
             branch: "main".into(),
+            local: false,
             settings_blocked: None,
             error: None,
             sync: Default::default(),
@@ -1761,6 +1554,46 @@ mod tests {
             cx.capture_screenshot(handle.into())
                 .unwrap()
                 .save(output.join(format!("settings-branches-{appearance}.png")))
+                .unwrap();
+
+            // Without a remote: None, local branches and no pull requests.
+            let (mut local, _) = self::model(Stage::Todo);
+            local.path = repo.path().to_path_buf();
+            local.remote = String::new();
+            local.local = true;
+            local.pull_requests = true;
+            let handle = cx
+                .open_window(size(px(900.), px(420.)), |window, cx| {
+                    let view = cx.new(|cx| Board::new(local, WeakEntity::new_invalid(), cx));
+                    cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+                })
+                .unwrap();
+            let settle = |cx: &mut HeadlessAppContext| {
+                for _ in 0..4 {
+                    cx.run_until_parked();
+                    cx.advance_clock(std::time::Duration::from_millis(200));
+                    cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                        .unwrap();
+                }
+            };
+            settle(&mut cx);
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.click("board-settings", cx)
+            })
+            .unwrap();
+            settle(&mut cx);
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("settings-local-{appearance}.png")))
+                .unwrap();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.click("settings-remote", cx)
+            })
+            .unwrap();
+            settle(&mut cx);
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("settings-local-remotes-{appearance}.png")))
                 .unwrap();
 
             // The sync popover, in the same rows.

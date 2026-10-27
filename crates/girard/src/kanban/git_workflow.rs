@@ -11,9 +11,49 @@ pub(super) fn head(path: &Path) -> Result<String> {
 pub(super) fn clean(path: &Path) -> Result<bool> {
     Ok(git(path, &["status", "--porcelain", "--untracked-files=all"])?.is_empty())
 }
+/// Whether `project`'s tickets merge into a local branch: it was set to no
+/// remote, or its remote doesn't exist.
+pub fn local(project: &ProjectRecord) -> bool {
+    project.remote.is_empty()
+        || git(&project.path, &["remote", "get-url", "--", &project.remote]).is_err()
+}
+
+/// Where `project`'s tickets merge, for its settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Destination {
+    pub local: bool,
+    /// The target branch; `None` when it can't be found.
+    pub branch: Option<String>,
+}
+
+pub fn destination(project: &ProjectRecord) -> Destination {
+    Destination {
+        local: local(project),
+        branch: target(project).ok(),
+    }
+}
+
+/// The commit `branch` points at in the repository, for a local project.
+fn local_head(path: &Path, branch: &str) -> Result<String> {
+    text(
+        path,
+        &[
+            "rev-parse",
+            "--verify",
+            &format!("refs/heads/{branch}^{{commit}}"),
+        ],
+    )
+    .with_context(|| format!("Target branch {branch} doesn't exist"))
+}
+
 pub fn target(project: &ProjectRecord) -> Result<String> {
+    let local = local(project);
     let branch = if let Some(b) = &project.target_branch {
         b.clone()
+    } else if local {
+        text(&project.path, &["symbolic-ref", "--short", "HEAD"]).context(
+            "Check out a branch in the Orchestrator, or set the merge target with the Kanban board's branch button",
+        )?
     } else {
         let reference = text(&project.path, &["symbolic-ref", &format!("refs/remotes/{}/HEAD",project.remote)])
             .context("Set the merge target with the Kanban board's branch button; the remote default branch is unknown")?;
@@ -25,7 +65,7 @@ pub fn target(project: &ProjectRecord) -> Result<String> {
     git(&project.path, &["check-ref-format", "--branch", &branch])?;
     ensure!(!branch.starts_with('-'), "Invalid target branch");
     ensure!(
-        !project.remote.starts_with('-') && !project.remote.is_empty(),
+        local || (!project.remote.starts_with('-') && !project.remote.is_empty()),
         "Invalid remote"
     );
     Ok(branch)
@@ -41,11 +81,15 @@ pub fn prepare(project: &ProjectRecord, ticket: &mut Ticket) -> Result<()> {
     }
     if ticket.base.is_none() {
         let branch = target(project)?;
-        // Fetch before recording the immutable starting point.
-        with_account_repair(&project.path, &project.remote, || {
-            git(&project.path, &["fetch", &project.remote, &branch])
-        })?;
-        ticket.base = Some(text(&project.path, &["rev-parse", "FETCH_HEAD"])?);
+        ticket.base = Some(if local(project) {
+            local_head(&project.path, &branch)?
+        } else {
+            // Fetch before recording the immutable starting point.
+            with_account_repair(&project.path, &project.remote, || {
+                git(&project.path, &["fetch", &project.remote, &branch])
+            })?;
+            text(&project.path, &["rev-parse", "FETCH_HEAD"])?
+        });
         ticket.save()?;
     }
     let path = ticket.worktree.to_str().context("Non-UTF8 worktree path")?;
@@ -146,6 +190,7 @@ pub(super) fn merge_with(
     orchestrator_ready(project, &branch)?;
     let path = &ticket.worktree.clone();
     let via_pr = via_pull_request(project, ticket);
+    let local = local(project);
     if ticket.step == MergeStep::Commit {
         commit(ticket, path)?;
     }
@@ -153,12 +198,15 @@ pub(super) fn merge_with(
         if via_pr {
             integrate_branch(project, ticket, path, &branch)?;
         } else {
-            integrate(project, ticket, path, &branch)?;
+            integrate(project, ticket, path, &branch, local)?;
         }
     }
     if ticket.step == MergeStep::Push {
         if via_pr {
             push_branch(project, ticket, path)?;
+        } else if local {
+            // The Orchestrator takes the integration itself.
+            checkpoint(ticket, MergeStep::UpdateOrchestrator)?;
         } else {
             push(project, ticket, path, &branch)?;
         }
@@ -179,7 +227,7 @@ pub(super) fn merge_with(
         }
     }
     if ticket.step == MergeStep::UpdateOrchestrator {
-        update_orchestrator(project, ticket, &branch)?;
+        update_orchestrator(project, ticket, &branch, local)?;
     }
     if ticket.step == MergeStep::Cleanup {
         cleanup(project, ticket, path)?;
@@ -197,9 +245,9 @@ fn commit(ticket: &mut Ticket, path: &Path) -> Result<()> {
 }
 
 /// Checks the worktree has no unfinished merge or uncommitted changes, then
-/// fetches the target: its commit, once the Orchestrator has nothing the
-/// target lacks.
-fn fetch_target(project: &ProjectRecord, path: &Path, branch: &str) -> Result<String> {
+/// fetches the target, or reads it when `local`: its commit, once the
+/// Orchestrator has nothing the target lacks.
+fn fetch_target(project: &ProjectRecord, path: &Path, branch: &str, local: bool) -> Result<String> {
     ensure!(
         git(path, &["diff", "--name-only", "--diff-filter=U"])?.is_empty(),
         "Resolve merge conflicts in the ticket session, commit, then Retry merge"
@@ -212,11 +260,15 @@ fn fetch_target(project: &ProjectRecord, path: &Path, branch: &str) -> Result<St
         clean(path)?,
         "Commit ticket changes before retrying the merge"
     );
-    // Ticket worktrees share the repository config the repair writes.
-    with_account_repair(&project.path, &project.remote, || {
-        git(path, &["fetch", &project.remote, branch])
-    })?;
-    let remote_head = text(path, &["rev-parse", "FETCH_HEAD"])?;
+    let remote_head = if local {
+        local_head(path, branch)?
+    } else {
+        // Ticket worktrees share the repository config the repair writes.
+        with_account_repair(&project.path, &project.remote, || {
+            git(path, &["fetch", &project.remote, branch])
+        })?;
+        text(path, &["rev-parse", "FETCH_HEAD"])?
+    };
     // Preserve locally committed Orchestrator work without rewriting it.
     ensure!(
         git(
@@ -239,8 +291,9 @@ fn integrate(
     ticket: &mut Ticket,
     path: &Path,
     branch: &str,
+    local: bool,
 ) -> Result<()> {
-    let remote_head = fetch_target(project, path, branch)?;
+    let remote_head = fetch_target(project, path, branch, local)?;
     let ticket_head = text(path, &["rev-parse", &ticket.branch])?;
     let current = head(path)?;
     let detached = git(path, &["symbolic-ref", "--quiet", "HEAD"]).is_err();
@@ -322,7 +375,7 @@ fn integrate_branch(
     path: &Path,
     branch: &str,
 ) -> Result<()> {
-    let remote_head = fetch_target(project, path, branch)?;
+    let remote_head = fetch_target(project, path, branch, false)?;
     ensure!(
         text(path, &["symbolic-ref", "--quiet", "--short", "HEAD"])
             .ok()
@@ -493,14 +546,30 @@ pub(super) fn open_pull_request_with(
     Ok(pull.link)
 }
 
-fn update_orchestrator(project: &ProjectRecord, ticket: &mut Ticket, branch: &str) -> Result<()> {
+fn update_orchestrator(
+    project: &ProjectRecord,
+    ticket: &mut Ticket,
+    branch: &str,
+    local: bool,
+) -> Result<()> {
     orchestrator_ready(project, branch)?;
-    with_account_repair(&project.path, &project.remote, || {
-        git(
-            &project.path,
-            &["pull", "--ff-only", &project.remote, branch],
-        )
-    })?;
+    if local {
+        let integration = ticket
+            .integration
+            .clone()
+            .context("Missing integration commit")?;
+        if git(&project.path, &["merge", "--ff-only", &integration]).is_err() {
+            checkpoint(ticket, MergeStep::Integrate)?;
+            bail!("The Orchestrator's branch moved during the merge; Retry merge");
+        }
+    } else {
+        with_account_repair(&project.path, &project.remote, || {
+            git(
+                &project.path,
+                &["pull", "--ff-only", &project.remote, branch],
+            )
+        })?;
+    }
     ensure!(
         git(
             &project.path,
@@ -575,13 +644,13 @@ fn cleanup(project: &ProjectRecord, ticket: &mut Ticket, path: &Path) -> Result<
         git(&project.path, &["branch", "-D", "--", &ticket.branch])
             .context("Deleting ticket branch")?;
     }
-    ticket.stage = Stage::Done;
+    ticket.set_stage(Stage::Done);
     ticket.error = None;
     checkpoint(ticket, MergeStep::Complete)?;
     Ok(())
 }
 /// Where the ticket's changes fork from its target branch, fetched first when
-/// possible, otherwise the commit the ticket started from.
+/// possible (or local), otherwise the commit the ticket started from.
 pub fn merge_base(project: &ProjectRecord, ticket: &Ticket) -> Result<String> {
     let path = &ticket.worktree;
     let fetched = ticket
@@ -591,6 +660,10 @@ pub fn merge_base(project: &ProjectRecord, ticket: &Ticket) -> Result<String> {
         .unwrap_or_else(|| target(project))
         .ok()
         .and_then(|branch| {
+            if local(project) {
+                let head = format!("refs/heads/{branch}");
+                return text(path, &["merge-base", &head, "HEAD"]).ok();
+            }
             with_account_repair(&project.path, &project.remote, || {
                 git(path, &["fetch", &project.remote, &branch])
             })

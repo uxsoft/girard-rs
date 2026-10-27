@@ -224,6 +224,8 @@ pub(super) struct SyncPresentation {
     /// The last sync failed.
     pub failed: bool,
     pub running: bool,
+    /// The project has no remote to sync through.
+    pub local: bool,
 }
 
 /// Why a project's repository settings can't change now.
@@ -417,16 +419,21 @@ impl Workspace {
         let mut model = BoardModel {
             project: project.id.clone(),
             name: project.name.clone(),
+            icon: self.project_icon(&project.id),
             path: project.path.clone(),
             remote: project.remote.clone(),
             target_branch: project.target_branch.clone(),
             pull_requests: project.pull_requests,
             branch: self.branch_label(&project, cx),
+            local: self.repository_local(&project, cx),
             settings_blocked: self
                 .settings_blocked(project_id)
                 .then(|| SETTINGS_BLOCKED.into()),
             error: self.workflow.workflow_error.clone(),
-            sync: self.workflow.issue_sync.status(&project),
+            sync: SyncPresentation {
+                local: self.repository_local(&project, cx),
+                ..self.workflow.issue_sync.status(&project)
+            },
             columns: Default::default(),
             canvas_open: self.settings.canvas_open,
         };
@@ -722,9 +729,9 @@ pub(super) struct WorkflowState {
     /// Merging tickets waiting for their pull request's required checks.
     pub(super) checks: pull_requests::ChecksWait,
     pub(super) issue_sync: issue_sync::IssueSync,
-    /// The remote default branch by project, once looked up; `None` while
-    /// looking or when unknown.
-    pub(super) default_branches: HashMap<String, Option<String>>,
+    /// Where each project's tickets merge, once looked up; `None` while
+    /// looking.
+    pub(super) repositories: HashMap<String, Option<crate::kanban::Destination>>,
     /// Worktree setups running, by ticket.
     pub(super) setup_runs: HashMap<String, worktree_setup::SetupRun>,
 }

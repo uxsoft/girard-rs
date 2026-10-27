@@ -1,6 +1,6 @@
 # Codebase review and restructuring
 
-Reviewed 2026-10-08. Coverage spans all nine workspace crates, their tests/examples,
+Reviewed 2026-10-08. Coverage spans all nine workspace crates of the time (eleven now), their tests/examples,
 application modules, development scripts, manifests, and existing validation docs.
 Depth is concentrated on lifecycle/state transitions, large functions, duplicated
 protocol handling, and persistence boundaries. This is not a claim that every
@@ -19,7 +19,7 @@ Tests/preview fixtures are now separate from the main production orchestration.
 | --- | --- | --- | --- |
 | P1 | Messages request repairs were cached globally by model name. Two providers exposing the same model, provider replacement, or a late response from a replaced provider shared those repairs. | A provider accepting a parameter must receive it even if another provider rejected it. Previously, parameters could silently disappear. | **Implemented.** Each upstream registration owns its model repair cache; requests retain that registration through an `Arc`. Replacement/removal separates old in-flight repairs from new registrations. Three loopback HTTP regressions failed before the fix and pass afterward. See [registration ownership](../crates/gateway/src/server.rs), [request preparation](../crates/gateway/src/server/prepare.rs), and [tests](../crates/gateway/src/server/tests.rs). |
 | P1 | `RpcClient::request` inserted a new pending request after the stdout reader had already drained the map on child exit. The failed outbound send was ignored. | Calls after process exit must fail promptly. Previously, the receiver waited indefinitely and could strand a harness operation. | **Implemented.** A closed flag and pending requests share one lock; reader closure, writer failure, and failed enqueue close pending requests. The bounded post-exit regression timed out before the fix and passes afterward. See [RPC transport](../crates/agent_core/src/rpc.rs). |
-| P2 | Both streaming translators decoded individual network chunks with `from_utf8_lossy`. A chunk ending inside a multibyte character corrupted otherwise valid Unicode. | Streaming text and tool JSON must preserve bytes across HTTP chunk boundaries. | **Implemented.** Shared byte-oriented line framing decodes only completed lines. The integration regression failed before the fix and passes for both APIs afterward; framing tests cover every byte split and CRLF. See [framer](../crates/agent_core/src/sse.rs) and [translator regressions](../crates/gateway/src/stream_tests.rs). |
+| P2 | Both streaming translators decoded individual network chunks with `from_utf8_lossy`. A chunk ending inside a multibyte character corrupted otherwise valid Unicode. | Streaming text and tool JSON must preserve bytes across HTTP chunk boundaries. | **Implemented.** Shared byte-oriented line framing decodes only completed lines. The integration regression failed before the fix and passes for both APIs afterward; framing tests cover every byte split and CRLF. See [framer](../crates/agent_core/src/sse.rs) and [translator regressions](../crates/gateway/src/wire/tests.rs). |
 | P1 | RPC trace logging recorded complete outbound/inbound JSON lines. ACP setup can include MCP environment/header secrets in those payloads. | Enabling RPC trace diagnostics should not itself dump those credentials or conversation payloads. | **Implemented, verified by inspection.** Wire trace events now contain direction and byte count, not raw payloads. The Claude adapter likewise omits raw protocol payloads from trace/unparsed-message diagnostics. This is not a general redaction guarantee for child stderr, which remains diagnostic output. See [RPC transport](../crates/agent_core/src/rpc.rs) and [Claude process handling](../crates/claude_harness/src/process.rs). |
 
 ### Structural findings implemented
@@ -187,7 +187,7 @@ noted below.
 
 | Change | Before | After |
 | --- | --- | --- |
-| Harness facts | Route matrix, effort levels, tool lookup, install hints and the preferred model were separate matches across `agent_core`, the harness crates and the app. | One [`HarnessSpec`](../crates/agent_core/src/harness_spec.rs) per harness; `route()` is derived from it. A test pins all twelve harness/provider routes. |
+| Harness facts | Route matrix, effort levels, tool lookup, install hints and the preferred model were separate matches across `agent_core`, the harness crates and the app. | One [`HarnessSpec`](../crates/agent_core/src/harness_spec.rs) per harness; `route()` is derived from it. A test pins every harness/provider route (fifteen now). |
 | Model gateway | `copilot_proxy` served every provider but used Copilot's model type and a `Flavor::Copilot` switch. | Renamed [`gateway`](../crates/gateway/src/lib.rs): `UpstreamModel`, plus `Upstream` hooks (`request_headers`, `map_model`, `serves_unlisted`). `CopilotUpstream` lives in `providers`; the gateway no longer depends on `copilot_auth`. |
 | Claude model names | Six different substring rules (small model, gateway mapping, `/model` aliases, preferred model, default, brand icon) and an unused `ModelInfo::is_claude`. | One classifier: [`agent_core::models`](../crates/agent_core/src/models.rs). |
 | Local MCP server | `peers.rs` described each tool in five matches on its name, and dispatch was a chain of early returns. | [`local_server`](../crates/girard/src/local_server.rs): one `Tool` entry per tool in its `ToolGroup` (description, schema, parsing, instructions); MCP and DevTools routes are separate modules; the workspace dispatches with one flat match. |
@@ -211,3 +211,102 @@ Workspace tests pass: 307 `girard` tests and every other crate's suite. This
 environment cannot download CEF, so `gpui_web` was type-checked with its `dox`
 feature, and the `girard` tests were run against a stub `libcef` that was not
 committed. The macOS and Windows builds are left to CI.
+
+## Third pass: slop, leftovers and migrations (2026-10-26)
+
+A read-only pass over all eleven crates, the scripts, packaging and docs. It
+looked for correctness bugs, code that reads as generated (helpers written
+again in each module, comments that restate the code, items nobody calls),
+leftovers of the Zedpilot → Wisp → Girard and assistants → projects renames,
+and migrations that are no longer needed. Nothing was changed in this pass;
+each group below is a To Do ticket. **Verified** marks findings re-read at
+the cited lines; the rest come from the review and still need confirming when
+the ticket starts.
+
+Every migration was at most five days old at the time of this pass. Girard
+has a single user, whose data has gone through all of them, so the
+migrations and legacy fallbacks are to be deleted (T5). Two caveats: every
+existing ticket branch in this repository is still named `wisp/<id>`, and
+`Ticket::owns_branch` checks that prefix before deleting a branch. Also, a
+few `legacy_migration` helpers also relocate moved projects.
+
+### T1 · Silent data loss in persistence
+
+| Priority | Finding | Fix |
+| --- | --- | --- |
+| P1 **Verified** | `McpHub::new` (`girard/src/mcp.rs:189`) and `Registry::load` (`providers/src/registry.rs:72`) turn a parse error into an empty config, and the next save overwrites `mcp.json` or `providers.json`. `McpServerConfig` denies unknown fields, so one stray field is enough. | Report the error, keep a `.bad` copy, refuse to save until fixed. |
+| P1 | `store::write_atomic` (`girard/src/store.rs:726`) always uses `<name>.json.tmp`; the same ticket is saved from a background operation and from the UI thread. | Unique temporary file in the same folder, then rename. |
+| P1 | `kanban::load` (`girard/src/kanban.rs:441`) fails on any unreadable ticket, which blocks the board and every project session. | Skip and log the file, as session loading does. |
+| P1 **Verified** | `run_ticket_operation` copies the ticket (`kanban_ui/operations.rs:15`) and `ticket_operation_finished` writes the copy back (`:154`), losing flags, usage and review data changed meanwhile; it saves up to four times. | Merge only the operation's fields into the live ticket and save once. |
+| P2 | `AutomationStore::remove` and `WakeupStore::remove` ignore save errors (`automations.rs:142`, `wakeups.rs:79,89`), so a delivered wake-up can fire again after a restart. | Roll back and report, as add and update do. |
+
+### T2 · Kanban and session workflow
+
+| Priority | Finding | Fix |
+| --- | --- | --- |
+| P1 **Verified** | Removing a project deletes only `project_sessions()`, which leaves out reviewers (`workspace/projects.rs:43,255`). On the next start `store::assign_projects` (`store.rs:445`) makes a project of the reviewer's worktree, and `kanban::migrate` turns the reviewer into its Orchestrator. | Delete reviewer sessions too, skip `review_of` sessions in `assign_projects`, report the deletion errors now ignored (`projects.rs:257,272`). |
+| P2 | A retry clears and saves `ticket.error` before checking whether the session is busy (`kanban_ui/operations.rs:32-45`). | Check first. |
+| P2 **Verified** | `Session::steer` clears `final_plan` before its early return (`session/queue.rs:93-98`). | Clear after the guard. |
+| P2 | `git_workflow::text` and the status checks in `kanban/deletion.rs` and `git_sync.rs` read stderr with stdout, so a warning becomes part of `ticket.base` or makes a clean tree "dirty". | Use `git_stdout`. |
+| P3 | Deleting a ticket loads every transcript to check a flag already covered by `orchestrator_session_id` (`kanban/deletion.rs:26`); `destination()` runs `git` twice (`git_workflow.rs:16`). | Drop the check; compute once. |
+
+### T3 · Containers, files and paths
+
+| Priority | Finding | Fix |
+| --- | --- | --- |
+| P2 **Verified** | `ContainerSpec::fingerprint` (`containers.rs:376`) covers the image and mounts but not the runtime or agent, so a session keeps its old container after a Container ↔ MicroVM or agent change. | Include both. |
+| P2 **Verified** | `ImageHub::remove_home` (`containers/images.rs:339`) runs `podman volume rm -f`, which stops the containers using it, while the delete dialog says sessions keep running. The volume is per agent but the parameter is `sandbox_id`. | Rename, drop `-f` or skip while in use, align the dialog. |
+| P2 **Verified** | `canvas::files::rename` (`canvas/files.rs:190`) skips the exists check for case-only renames, so on Linux `a.txt` → `A.txt` replaces a separate `A.txt`. | Skip only when both paths are the same file. |
+| P3 | `tilde` (`settings_dialog/harness_rows.rs:40`) is a string-prefix test (`/home/u` matches `/home/user2`) and duplicates `workspace::display_path`. | Use `display_path`. |
+| P3 | `markdown::local_path` neither percent-decodes `file://` URLs nor keeps `#` in plain paths; `data_url_image` hashes the whole data URL on every draw (`markdown.rs:93-196`). Browser profiles `a:b` and `a_b` collide (`canvas/browser.rs:122`). The login-shell reader can wait forever when a daemon inherits stdout (`shell_env.rs:172`, not reproduced). | Decode; cheaper cache key; hash the scope; stop reading at the marker. |
+
+### T4 · Model selection and gateway streaming
+
+| Priority | Finding | Fix |
+| --- | --- | --- |
+| P1 **Verified** | `agent_core::models::newest_of` (`models.rs:67`) and `resolve_claude_model` (`gateway/src/server/prepare.rs:164`), like `harness_preferred` (`provider_hub.rs:760`), pick the "newest" model by string order: `us.anthropic.claude-sonnet-4-5` beats `global.anthropic.claude-sonnet-5-5`, `4.10` sorts below `4.5`. | Order by `(claude_version(id), id)`. |
+| P1 | The three stream decoders' `end()` (`gateway/src/wire/{chat,messages,responses}/stream.rs`) report a body that stops without its terminal event as a normal end of turn. | Emit an error event when no terminal event was seen. |
+| P2 | Copilot model lists sort by name, then `dedup_by` id, which drops adjacent duplicates only (`providers/src/copilot.rs:179`, `copilot_auth/src/models.rs:170`). | Sort by id, or deduplicate through a set. |
+| P2 | Changing the model of a Copilot CLI session on the gateway sends `session/set_model`, which `start()` deliberately avoids, and reports success (`copilot_harness/src/driver.rs:186`). | Restart the session instead; confirm by hand. |
+
+### T5 · Migrations and legacy compatibility to delete
+
+| Area | Code |
+| --- | --- |
+| One-shot startup migrations | `assistant_migration` (+ `SessionRecord::legacy_assistant_id`), `kanban::migrate` (pre-Kanban), `legacy_migration` (Wisp data folder, containers, conversations), `sandboxes::migrate`, `code_review::LegacyReviewer`, `Settings::migrate`. |
+| Startup cleanups | `ImageHub::remove_agent_images` and `AGENT_LABEL`, `canvas::route_files`, `canvas::browser::remove_old_files`, the "Master" → "Orchestrator" title rename in `workspace/initialization.rs`. |
+| Serde aliases and old fields | `project_master`, `master_session_id`, `UpdateMaster`, `claude_session_id`, `agent` on `ContainerPrep`, `wisp_tools`; the Copilot default provider for sessions predating providers, old Claude mode names, the V1 board-order format, the old icon cache name, the usage recount for sessions predating token totals. |
+| Wisp names | `<wisp_plan>`, `<wisp_review>`, `<wisp_merge_ready/>`; `wisp`/`wisp:<stage>` issue labels; `.wisp/` hooks and `WISP_*` hook variables; `wisp.githubAccount`; `WISP_DATA_DIR`; the gateway's `wisp:` reasoning marks; `dev.uxsoft.wisp.*` secrets and vault; `wisp/` branches (last, once no ticket uses one). |
+| Zedpilot names | `dev.zedpilot.*` secrets (each missing secret costs extra keychain lookups), `PermissionMode`'s `Interactive`/`Autopilot` aliases, the `bypassPermissions` mapping in the Codex and Copilot harnesses, the old installs `install-linux.sh` removes. |
+| Docs | README "Upgrading from Wisp" and "Upgrading from assistants", and the notes on `WISP_DATA_DIR`, Wisp's vault and `zedpilot` data. |
+
+Kept, but moved: `rebased`, `repair_worktrees_in` and `move_claude_conversations`
+are also used to relocate a project (`workspace/projects.rs:488-525`). Not a
+shim despite its name: `Generation::legacy` means "before extended thinking".
+
+### T6 · Renames left unfinished
+
+- `copilot_proxy` → `gateway`: `ProxyHandle`, `ProxyEndpoint` and its `proxy` field, "proxy" comments, the `msg_proxy`/`chatcmpl_proxy` ids.
+- Zedpilot's `zp` prefix in per-launch values: gateway and local-server secrets (`zp-`, `zp-cdp-`), MCP variables (`ZP_MCP_<n>_<name>`), Claude control request ids (`zp_<n>`).
+- OpenAI-compatible and dev providers build `copilot_auth::Model`, Copilot-only fields included, and `upstream_model`/`model_info` take it (`providers/src/openai.rs`, `lib.rs:145`). Comments call generic gateway rules Copilot's (`server.rs:334`, `prepare.rs:86`, `repair.rs:26`).
+- Containers are described as per agent where they are per session, built from a sandbox's image (`containers/sessions.rs:1`, `session/container.rs:2`, `provider_hub.rs:690`); the agent form calls its sandbox picker "Isolation". UI previews and fixtures still show `wisp/fix-login` and `uxsoft/zedpilot`.
+
+### T7 · Helpers written more than once
+
+| Concern | Copies |
+| --- | --- |
+| Truncation with an ellipsis | Seven, counting bytes or characters: `chat.rs`, `notifications.rs`, `workspace/launch_dev.rs`, `new_project_dialog.rs`, `session/queue.rs`, `kanban/review.rs`, `local_server.rs`. |
+| Relative times, durations, plurals | Two `ago` functions with different output (`workspace.rs`, `usage_panel.rs`), two identical `duration`s, about ten hand-made plurals. |
+| JSON settings files | `store::{read_json, write_json, save_setting}` exist but are written out again in `clone_dialog.rs`, `new_project_dialog.rs`, `kanban.rs`, `kanban_order.rs`, `canvas/terminal/font.rs`, `search_tool.rs`, `girard_tools.rs`, `mcp.rs`; seven "kept in its own file" globals; `AutomationStore` and `WakeupStore` are near copies. |
+| Infrastructure | Five global-hub `init`/`hub`/`change` sets; about seven HTTP client builders and four `girard/<version>` user agents; two GitHub REST clients (`kanban/issues.rs`, `kanban/pulls.rs`) matching errors by string; two CLI sign-in loops (`providers/src/claude.rs`, `bedrock/src/sso.rs`); SSE parsing outside `agent_core::sse` (`gateway/src/wire.rs:382`, `providers/src/bedrock.rs:58`); three harness config-folder lookups; the `CLAUDE_CODE_USE_*` flags in three places; three fallback `AgentSetup`s; three unique-name loops. |
+| Settings UI | Form-input setup in five dialogs; endpoint and Bedrock forms near copies; three inline delete banners while `confirm::Confirm` exists, and MCP "Remove server" deletes keychain values without asking; three "Discard changes?" guards; a copy of `settings_dialog::field`; two image prebuild rules; two picker pin-and-group layouts. |
+| Prompts | The merge and plan markers spelled out in prompt text instead of taken from `MERGE_READY` and the plan tags. |
+
+### T8 · Dead code, dependencies and stale text
+
+- Unused dependencies: `girard` → `copilot_auth`, `providers` → `claude_harness`, `serde` in `bedrock` and `gateway`, `tracing-subscriber` (dev) in `copilot_auth`, `gateway`, `providers`.
+- Items without callers outside tests: `AgentEvent`, `Harness::route`; in `copilot_auth`, `claude_models`, `is_claude`, `supports_messages_api`, `Limits`, unread fields and `oauth_token`; the providers' `config()`; `bedrock::Session::region`, `ServiceError::code`, `signed_in`; `HASH_LABEL`, written but never read. Public modules and items used only inside their crate.
+- Simplifications: needless `#[cfg(not(test))]` gates, a double tool lookup, `Stage::phase` returning an `Option` that is always `Some`, a lookup then `unwrap`, a test asserting a copy of the condition it should test, a duplicate route test, two `emit`s per driver, three `allow(clippy::…)` signatures that want a struct.
+- Wrong or stale text: the doc comment on `Session::toggle_expanded`; two stacked doc comments in `codex_harness/src/events.rs`; `github.rs`' module doc; `check.yml` says Linux runs the tests, but its matrix is macOS and Windows; the README's `Session` trait, its secrets fallback without `systemd-creds`, its "per-session" gateway key (one per launch).
+- Layout and cost: `#[path]` mounts in `kanban.rs`, `workspace.rs` and `kanban_ui.rs`; two `project_analytics.rs`; `npx()` searched on every settings render; per-row clones in the chat list.
+- `design/girard-concepts/` is referenced from nowhere.

@@ -1,4 +1,4 @@
-//! End-to-end check: Claude Code -> (Copilot proxy | fake upstream) with one tool call.
+//! End-to-end check: Claude Code -> (gateway to Copilot | fake upstream) with one tool call.
 //!
 //! `cargo run -p claude_harness --example smoke -- [--fake http://127.0.0.1:PORT] [--model ID] [--mode manual|acceptEdits|plan|auto] [prompt]`
 use std::{collections::BTreeMap, sync::Arc};
@@ -33,9 +33,9 @@ async fn main() -> Result<()> {
         }
     }
 
-    let _proxy;
+    let _gateway;
     let endpoint = if let Some(base_url) = fake {
-        ProxyEndpoint {
+        ModelEndpoint {
             base_url,
             secret: "fake".into(),
         }
@@ -59,11 +59,11 @@ async fn main() -> Result<()> {
                 .map(|m| m.id.clone())
                 .max();
         }
-        _proxy = gateway::start().await?;
-        _proxy.set_upstream("copilot", upstream);
-        ProxyEndpoint {
-            base_url: _proxy.anthropic_base("copilot"),
-            secret: _proxy.secret.clone(),
+        _gateway = gateway::start().await?;
+        _gateway.set_upstream("copilot", upstream);
+        ModelEndpoint {
+            base_url: _gateway.anthropic_base("copilot"),
+            secret: _gateway.secret.clone(),
         }
     };
     let cwd = std::env::temp_dir().join("girard-smoke");
@@ -76,7 +76,7 @@ async fn main() -> Result<()> {
         model: model.clone(),
         mode,
         resume: None,
-        proxy: Some(endpoint),
+        endpoint: Some(endpoint),
         settings_env: BTreeMap::from([(
             "ANTHROPIC_DEFAULT_HAIKU_MODEL".to_string(),
             model.clone().unwrap_or_default(),

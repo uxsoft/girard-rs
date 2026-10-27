@@ -753,7 +753,7 @@ impl Render for NewProjectDialog {
                             "new-project-local",
                             Lucide::Laptop,
                             "Only this computer",
-                            "Add a remote later; tickets wait for it",
+                            "Tickets merge locally; add a remote any time",
                             !github,
                             accent,
                             &theme,

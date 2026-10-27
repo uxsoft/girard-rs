@@ -78,6 +78,14 @@ The palette lives in [`crates/girard/assets/themes/girard.json`](crates/girard/a
 
 Diff colors follow success and danger: `+n` in success, `−n` in danger.
 
+### Syntax
+
+Code views (code editors, diffs, Markdown code blocks) use
+[Catppuccin](https://catppuccin.com) syntax colors: Latte in light mode, Mocha in dark. Each
+Girard theme carries them as its `highlight` section. They color text only; editor backgrounds
+stay Girard's surfaces. Markdown headings are peach (`#FE640B` / `#FAB387`) at 700, which reads
+apart from the brand orange.
+
 ## Typography
 
 - **UI typeface: [Figtree](https://fonts.google.com/specimen/Figtree)** (400/500/600, SIL OFL).
@@ -167,8 +175,12 @@ tint, is too faint to tell on from off.
   - A collapsed project shows its sessions' most urgent status at the trailing edge: the
     ring with an **n Review** badge when any wait for you, else the error dot or spinner.
     The Kanban and actions buttons replace it on hover.
-  - The icon rail shows projects by their initial. Corner badges keep the shapes: a filled
-    orange dot while working, an orange ring while waiting for you, a danger dot on error.
+  - A project row shows the project's icon (an SVG or PNG chosen in Project settings, 16px)
+    in place of the folder glyph; the chevron still tells open from collapsed. Its `⋯` menu and
+    right-click offer Open Kanban, Rename, Project settings…, Reveal and Remove project….
+  - The icon rail shows projects by their icon, or their initial without one. Corner badges keep
+    the shapes: a filled orange dot while working, an orange ring while waiting for you, a
+    danger dot on error.
 - **Canvas.**
   - A right-hand panel of tool tabs (Diff, Files, Markdown, Browser, Terminal), hidden by default. The
     toggle (panel-right icon) is the last button in the session and Kanban headers;
@@ -278,10 +290,10 @@ tint, is too faint to tell on from off.
   - Shortcuts is a cheat sheet under the search: a bordered card per group (600 title, rows of
     `text_xs` muted action and outlined keycaps), in two columns balanced by row count.
 - **Ticket dialog.** The title and prompt are one borderless Markdown code editor (no line
-  numbers): a required `# ` line is the title, the rest is the prompt, and what's missing shows
-  in `danger` under it. Under a hairline, the agent, effort and "Then <mode>" pickers are ghost
+  numbers): a required `# ` line is the title (bold peach), the rest is the prompt, and what's
+  missing shows in `danger` under it. A new ticket starts as `# ` with the cursor after it. Under a hairline, the agent, effort and "Then <mode>" pickers are ghost
   chips beside Cancel (ghost) and Add ticket/Save (primary).
-- **Automation dialog.** The same document, the "# " line naming it. The chips are the project,
+- **Automation dialog.** The same document, the "# " line naming it (a new one starts as `# `). The chips are the project,
   the schedule (by its preset's name; "Custom cron…" shows a cron field above them) and an
   On/Paused switch, with Run now and Delete in `⋯`. The hint line gives the next runs.
 - **Worktree setup dialog.** A numbered timeline (22px `muted` circles joined by a 1px
@@ -289,6 +301,15 @@ tint, is too faint to tell on from off.
   Each step is a code editor under a 500 title and a muted note; the scripts' steps have a ghost
   "Insert variable" menu that names what each `$GIRARD_…` holds. The repository-scripts switch
   sits under a hairline above Cancel and Save.
+- **Project settings dialog.** 560px, opened from a project's menu. The 40px icon (a folder on
+  a `muted` tile without one) and the name (`text_lg`, 600; renaming stays in place) head
+  one scrolling page of sections (`text_sm` 600 titles over hairlines) whose rows are the
+  settings popovers' and apply as they change: General (Change icon… and Remove icon; the
+  folder in mono with Change… and Reveal), Repository and Sync (the board's two popovers'
+  rows), and Worktree setup (a muted summary and Edit…, which opens that dialog over it).
+  "Changes save automatically." closes it. Changing the folder is for a repository that moved:
+  it must hold the tickets' commits, and waits while the project's agents or ticket
+  operations run.
 - **New Project dialog.** The idea, then the name inside its path (the folder is a ghost
   button prefixing the input, and a bad or taken name shows in `danger` as you type). Where it
   lives is two cards, On GitHub (owner and visibility as ghost chips) or Only this computer;

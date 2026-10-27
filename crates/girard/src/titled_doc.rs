@@ -37,6 +37,17 @@ pub fn compose(title: &str, body: &str) -> String {
     format!("# {title}\n\n{body}")
 }
 
+/// What a new document starts as: the title marker, ready for the title.
+pub const START: &str = "# ";
+
+/// The document an editor opens with: [`compose`]d, or [`START`] for a new one.
+pub fn initial(title: &str, body: &str) -> String {
+    match compose(title, body) {
+        doc if doc.is_empty() => START.to_string(),
+        doc => doc,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,5 +99,11 @@ mod tests {
             Ok(("Fix the board".into(), "Move cards.".into()))
         );
         assert_eq!(compose("", " "), "");
+    }
+
+    #[test]
+    fn new_documents_start_with_the_title_marker() {
+        assert_eq!(initial("", " "), "# ");
+        assert_eq!(initial("Fix", "Move"), "# Fix\n\nMove");
     }
 }

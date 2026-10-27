@@ -10,7 +10,7 @@ use super::{error_status, read_usage, stop_from, stop_reason, usage_json};
 use crate::{
     error_type,
     ir::{CallKind, CallKindTag, Carrier, Event, PartKind, Stop, Usage},
-    wire::{ClientContext, call_input, carrier_from_signature, carrier_to_signature, sse},
+    wire::{ClientContext, call_input, carrier_from_signature, carrier_to_signature, new_id, sse},
 };
 
 /// Anthropic events → IR events. Block indices become part indices.
@@ -185,7 +185,7 @@ impl Encoder {
         out.push(sse::event(
             "message_start",
             &json!({"type": "message_start", "message": {
-                "id": if id.is_empty() { "msg_proxy" } else { id },
+                "id": if id.is_empty() { new_id("msg") } else { id.to_string() },
                 "type": "message", "role": "assistant", "model": model,
                 "content": [], "stop_reason": null, "stop_sequence": null,
                 "usage": {"input_tokens": 0, "output_tokens": 0},
