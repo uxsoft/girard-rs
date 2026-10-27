@@ -3937,7 +3937,12 @@ fn rename_ui_preview() {
                     .flex()
                     .flex_col()
                     .bg(cx.theme().sidebar)
-                    .child(self.0.clone())
+                    // Cached like the canvas hosts it.
+                    .child(
+                        self.0
+                            .clone()
+                            .cached(gpui_kit::StyleRefinement::default().size_full()),
+                    )
             }
         }
         let mut explorer = None;
