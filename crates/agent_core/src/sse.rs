@@ -52,6 +52,17 @@ impl Events {
         }
         events
     }
+
+    /// The data of an event the body ended in without its closing blank
+    /// line, once the body is done.
+    pub fn finish(&mut self) -> Option<String> {
+        (!self.data.is_empty()).then(|| std::mem::take(&mut self.data).join("\n"))
+    }
+}
+
+/// A named event, as Anthropic and the Responses API frame them.
+pub fn frame(event: &str, data: &impl std::fmt::Display) -> String {
+    format!("event: {event}\ndata: {data}\n\n")
 }
 
 #[cfg(test)]
@@ -77,5 +88,15 @@ mod tests {
         assert!(events.push(b"event: message\r\ndata: {\"a\"").is_empty());
         assert_eq!(events.push(b":1}\r\n\r\ndata: x\n"), ["{\"a\":1}"]);
         assert_eq!(events.push(b"data: y\n\n"), ["x\ny"]);
+        assert!(events.finish().is_none());
+    }
+
+    #[test]
+    fn finishes_an_event_without_its_blank_line() {
+        let mut events = Events::default();
+        assert!(events.push(b"data: a\ndata: b\ndata: partial").is_empty());
+        assert_eq!(events.finish().as_deref(), Some("a\nb"));
+        assert!(events.finish().is_none());
+        assert_eq!(frame("ping", &1), "event: ping\ndata: 1\n\n");
     }
 }

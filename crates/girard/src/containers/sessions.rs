@@ -33,9 +33,6 @@ pub struct ContainerHub {
     _tasks: Vec<Task<()>>,
 }
 
-struct GlobalContainers(Entity<ContainerHub>);
-impl Global for GlobalContainers {}
-
 /// How often idle containers are looked for; one idle at two looks in a
 /// row is removed.
 const IDLE_CHECK: std::time::Duration = std::time::Duration::from_secs(10 * 60);
@@ -91,9 +88,8 @@ pub fn init(cx: &mut App) {
         .detach();
     }
     cx.on_app_quit(|cx| {
-        let podman = cx
-            .try_global::<GlobalContainers>()
-            .and_then(|hub| hub.0.read(cx).podman.clone());
+        let podman =
+            crate::hub::try_get::<ContainerHub>(cx).and_then(|hub| hub.read(cx).podman.clone());
         async move {
             if let Some(podman) = podman {
                 remove_all(&podman);
@@ -105,17 +101,14 @@ pub fn init(cx: &mut App) {
 
 /// The shared hub; created on first use when [`init`] wasn't called (tests).
 pub fn hub(cx: &mut App) -> Entity<ContainerHub> {
-    if let Some(hub) = cx.try_global::<GlobalContainers>() {
-        return hub.0.clone();
-    }
-    let hub = cx.new(|_| ContainerHub {
-        podman: super::podman_path(),
-        running: HashMap::new(),
-        starting: HashMap::new(),
-        _tasks: Vec::new(),
-    });
-    cx.set_global(GlobalContainers(hub.clone()));
-    hub
+    crate::hub::get_or_init(cx, |cx| {
+        cx.new(|_| ContainerHub {
+            podman: super::podman_path(),
+            running: HashMap::new(),
+            starting: HashMap::new(),
+            _tasks: Vec::new(),
+        })
+    })
 }
 
 /// Session containers running nothing but their idle `sleep`.

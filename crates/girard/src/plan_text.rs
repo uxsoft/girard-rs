@@ -1,9 +1,22 @@
 //! Plan protocol markers are retained on disk, but never used as display chrome.
 
+/// Girard's plan markers as literals, for `concat!` in the instructions.
+macro_rules! plan_open {
+    () => {
+        "<girard_plan>"
+    };
+}
+macro_rules! plan_close {
+    () => {
+        "</girard_plan>"
+    };
+}
+pub(crate) use {plan_close, plan_open};
+
 /// Opening and closing markers in pairs; the last pair as Wisp asked for it.
 const TAGS: [&str; 6] = [
-    "<girard_plan>",
-    "</girard_plan>",
+    plan_open!(),
+    plan_close!(),
     "<proposed_plan>",
     "</proposed_plan>",
     "<wisp_plan>",

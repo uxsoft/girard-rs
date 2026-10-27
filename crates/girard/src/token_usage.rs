@@ -12,8 +12,8 @@ use providers::api_cost::{self, Prices, Tally, TokenCount};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    chat::human_tokens,
     store::{ChatItem, SessionRecord, TurnTiming},
+    text::human_tokens,
 };
 
 /// A session's token use, saved with it and copied onto its ticket.
@@ -404,8 +404,8 @@ pub fn cost(total: &UsageTotal, prices: Option<&Prices>) -> (String, Vec<String>
     if partial {
         let n = total.unreported_turns;
         notes.push(format!(
-            "{n} turn{} reported no usage; the total counts the rest.",
-            if n == 1 { "" } else { "s" }
+            "{} reported no usage; the total counts the rest.",
+            crate::text::count(n as usize, "turn", "turns")
         ));
     }
     let cost = match prices {

@@ -56,7 +56,7 @@ fn upstream_error(err: anyhow::Error) -> anyhow::Error {
 
 /// One Anthropic SSE event, as Claude Code expects to read it.
 fn sse(event: &str, data: &Value) -> Bytes {
-    Bytes::from(format!("event: {event}\ndata: {data}\n\n"))
+    Bytes::from(agent_core::sse::frame(event, data))
 }
 
 /// Bedrock's chunks are Anthropic events with the model left out (it was in

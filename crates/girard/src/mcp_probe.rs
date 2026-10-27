@@ -66,7 +66,7 @@ pub async fn report(server: McpServer) -> Value {
                 .map(|t| {
                     json!({
                         "name": t["name"],
-                        "description": crate::local_server::excerpt(
+                        "description": crate::text::excerpt(
                             t["description"].as_str().unwrap_or_default(),
                             MAX_DESCRIPTION_CHARS,
                         ),
@@ -320,12 +320,7 @@ impl Rpc for StdioRpc {
 
 fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .user_agent(concat!("girard/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .unwrap_or_default()
-    })
+    CLIENT.get_or_init(|| agent_core::http::builder().build().unwrap_or_default())
 }
 
 struct HttpRpc {

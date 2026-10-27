@@ -766,6 +766,152 @@ pub(crate) fn save_setting(
     }
 }
 
+/// Creates a folder in `parent` named `base`, or `base-2`, `base-3`… when
+/// taken; returns its name and path.
+pub(crate) fn create_unique_dir(
+    parent: &Path,
+    base: &str,
+    what: &str,
+) -> Result<(String, PathBuf)> {
+    std::fs::create_dir_all(parent)?;
+    for name in crate::text::numbered(base, "-") {
+        let folder = parent.join(&name);
+        match std::fs::create_dir(&folder) {
+            Ok(()) => return Ok((name, folder)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e).with_context(|| format!("Creating the {what} folder")),
+        }
+    }
+    unreachable!("numbered names never run out")
+}
+
+/// The settings file `file` of the data directory, or the default when it is
+/// missing or unreadable.
+pub(crate) fn load_setting<T: serde::de::DeserializeOwned + Default>(file: &str) -> T {
+    read_json(&data_dir().join(file)).unwrap_or_default()
+}
+
+/// Saves a settings file of the data directory nobody is shown failing to
+/// save, such as what a dialog remembers between openings; logs a failure.
+pub(crate) fn save_quietly(file: &str, value: &impl Serialize, what: &str) {
+    if let Err(err) = write_json(&data_dir().join(file), value) {
+        tracing::warn!("saving {what}: {err:#}");
+    }
+}
+
+/// A global kept in its own settings file, so stale workspace saves can't
+/// undo a change made in the settings dialog.
+pub(crate) trait SettingFile:
+    gpui_kit::Global + Default + Serialize + serde::de::DeserializeOwned
+{
+    /// The file in the data directory.
+    const FILE: &'static str;
+    /// What it holds, for "Couldn't save {WHAT}".
+    const WHAT: &'static str;
+
+    fn load() -> Self {
+        load_setting(Self::FILE)
+    }
+
+    /// Saves `self` and makes it the global.
+    fn save(self, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+        save_setting(Self::FILE, &self, Self::WHAT, window, cx);
+        cx.set_global(self);
+    }
+}
+
+/// An item of a [`JsonList`].
+pub(crate) trait Keyed {
+    fn key(&self) -> &str;
+}
+
+/// A list of items saved as `{ "<field>": [...] }` in one file.
+pub(crate) struct JsonList<T> {
+    path: PathBuf,
+    field: &'static str,
+    /// For "saving {what}" in the log.
+    what: &'static str,
+    items: Vec<T>,
+}
+
+impl<T: Keyed + Clone + Serialize + serde::de::DeserializeOwned> JsonList<T> {
+    /// The list at `path`; empty when missing or unreadable.
+    pub fn load(path: PathBuf, field: &'static str, what: &'static str) -> Self {
+        let items = read_json::<serde_json::Map<String, Value>>(&path)
+            .and_then(|mut saved| saved.remove(field))
+            .and_then(|items| serde_json::from_value(items).ok())
+            .unwrap_or_default();
+        Self {
+            path,
+            field,
+            what,
+            items,
+        }
+    }
+
+    pub fn save(&self) -> Result<()> {
+        let saved = serde_json::json!({ self.field: self.items });
+        let result = write_json(&self.path, &saved);
+        if let Err(err) = &result {
+            tracing::warn!("saving {}: {err:#}", self.what);
+        }
+        result
+    }
+
+    pub fn all(&self) -> &[T] {
+        &self.items
+    }
+
+    pub fn get(&self, key: &str) -> Option<&T> {
+        self.items.iter().find(|item| item.key() == key)
+    }
+
+    /// Adds `item` and saves; leaves the list as it was if saving fails.
+    pub fn add(&mut self, item: T) -> Result<()> {
+        self.items.push(item);
+        if let Err(err) = self.save() {
+            self.items.pop();
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    /// Replaces the item with `item`'s key and saves; leaves the list as it
+    /// was if saving fails.
+    pub fn replace(&mut self, item: T) -> Result<()> {
+        let Some(slot) = self.items.iter_mut().find(|i| i.key() == item.key()) else {
+            anyhow::bail!("It no longer exists");
+        };
+        let previous = std::mem::replace(slot, item);
+        if let Err(err) = self.save() {
+            let key = previous.key().to_string();
+            if let Some(slot) = self.items.iter_mut().find(|i| i.key() == key) {
+                *slot = previous;
+            }
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    /// Removes the item with `key`, saving the rest; a failed save is logged.
+    pub fn remove(&mut self, key: &str) -> Option<T> {
+        let ix = self.items.iter().position(|item| item.key() == key)?;
+        let item = self.items.remove(ix);
+        self.save().ok();
+        Some(item)
+    }
+
+    /// Removes the items `drop` picks, saving the rest when any went.
+    pub fn remove_where(&mut self, drop: impl Fn(&T) -> bool) -> Vec<T> {
+        let (gone, kept) = std::mem::take(&mut self.items).into_iter().partition(drop);
+        self.items = kept;
+        if !gone.is_empty() {
+            self.save().ok();
+        }
+        gone
+    }
+}
+
 pub fn save_session(record: &SessionRecord) -> Result<()> {
     write_session(&session_path(&record.id), record)
 }
@@ -1357,6 +1503,23 @@ impl Settings {
                 .or_insert(commands);
         }
         self
+    }
+
+    /// The last harness, provider and model used, for sessions and tickets
+    /// whose own setup is missing.
+    pub fn fallback_setup(&self) -> AgentSetup {
+        let harness = self.last_harness.unwrap_or_default();
+        AgentSetup {
+            agent: None,
+            effort: None,
+            harness,
+            provider: self
+                .last_provider
+                .clone()
+                .unwrap_or_else(|| providers::COPILOT_ID.into()),
+            model: self.last_model.clone(),
+            mode: crate::harnesses::get(harness).default_mode(),
+        }
     }
 }
 

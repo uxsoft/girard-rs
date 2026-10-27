@@ -22,6 +22,7 @@ use gpui_kit::*;
 use providers::{LoginPrompt, PRESETS, Provider};
 
 use crate::{
+    form::field,
     harnesses,
     mcp::McpHub,
     mcp_settings::McpSettings,
@@ -309,23 +310,46 @@ impl SettingsDialog {
     }
 }
 
-/// A form field: its label above the input, and an optional hint below.
-fn field(
-    label: &'static str,
-    hint: Option<&'static str>,
-    input: impl IntoElement,
+/// The end of a provider form: its error, then Cancel and Save ("Add and
+/// connect" when adding), with ids `{id}-cancel` and `{id}-save`.
+fn form_footer(
+    id: &'static str,
+    editing: bool,
+    error: Option<String>,
     theme: &Theme,
-) -> Div {
-    v_flex()
-        .gap_1()
-        .child(div().text_sm().font_medium().child(label))
-        .child(input)
-        .children(hint.map(|hint| {
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(hint)
-        }))
+    cx: &mut Context<SettingsDialog>,
+    cancel: fn(&mut SettingsDialog),
+    save: fn(&mut SettingsDialog, &mut Window, &mut Context<SettingsDialog>),
+) -> impl IntoIterator<Item = AnyElement> {
+    let error = error.map(|err| {
+        div()
+            .text_xs()
+            .text_color(theme.danger)
+            .child(err)
+            .into_any_element()
+    });
+    let buttons = h_flex()
+        .gap_2()
+        .justify_end()
+        .child(
+            crate::design::button(SharedString::from(format!("{id}-cancel")))
+                .label("Cancel")
+                .small()
+                .secondary()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cancel(this);
+                    cx.notify();
+                })),
+        )
+        .child(
+            crate::design::button(SharedString::from(format!("{id}-save")))
+                .label(if editing { "Save" } else { "Add and connect" })
+                .small()
+                .primary()
+                .on_click(cx.listener(move |this, _, window, cx| save(this, window, cx))),
+        )
+        .into_any_element();
+    error.into_iter().chain([buttons])
 }
 
 /// The card a provider form sits in, above the providers list.

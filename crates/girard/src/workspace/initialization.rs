@@ -54,17 +54,7 @@ pub(super) fn restore() -> Restored {
             Some(format!("Cannot load Kanban records: {error:#}")),
         ),
     };
-    let defaults = AgentSetup {
-        agent: None,
-        effort: None,
-        harness: settings.last_harness.unwrap_or_default(),
-        provider: settings
-            .last_provider
-            .clone()
-            .unwrap_or_else(|| providers::COPILOT_ID.into()),
-        model: settings.last_model.clone(),
-        mode: harnesses::get(settings.last_harness.unwrap_or_default()).default_mode(),
-    };
+    let defaults = settings.fallback_setup();
     if workflow_error.is_none()
         && let Err(error) =
             crate::kanban::migrate(&mut projects, &mut records, &mut tickets, defaults)
@@ -182,21 +172,7 @@ fn restore_automation_sessions(
                 crate::automations::folder(&automation.id),
             ),
         };
-        let harness = settings.last_harness.unwrap_or_default();
-        let mut recovered = SessionRecord::new(
-            &folder,
-            AgentSetup {
-                agent: None,
-                effort: None,
-                harness,
-                provider: settings
-                    .last_provider
-                    .clone()
-                    .unwrap_or_else(|| providers::COPILOT_ID.into()),
-                model: settings.last_model.clone(),
-                mode: harnesses::get(harness).default_mode(),
-            },
-        );
+        let mut recovered = SessionRecord::new(&folder, settings.fallback_setup());
         recovered.id = automation.session_id.clone();
         recovered.project_id = project.map(|p| p.id.clone());
         recovered.automation_id = Some(automation.id.clone());

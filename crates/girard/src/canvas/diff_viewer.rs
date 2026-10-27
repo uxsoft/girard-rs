@@ -257,10 +257,11 @@ impl DiffViewer {
                 .flex_shrink_0()
                 .gap_1p5()
                 .text_xs()
-                .child(div().text_color(theme.muted_foreground).child(match files {
-                    1 => "1 file".to_string(),
-                    n => format!("{n} files"),
-                }))
+                .child(
+                    div()
+                        .text_color(theme.muted_foreground)
+                        .child(crate::text::count(files, "file", "files")),
+                )
                 .child(div().text_color(theme.success).child(format!("+{added}")))
                 .child(div().text_color(theme.danger).child(format!("−{removed}")))
         });

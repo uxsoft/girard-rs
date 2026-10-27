@@ -125,10 +125,9 @@ impl ProjectSettings {
 
     fn render_worktree(&self, worktree: &store::WorktreeConfig, theme: &Theme) -> AnyElement {
         let mut parts = Vec::new();
-        match worktree.copy.len() {
-            0 => {}
-            1 => parts.push("1 copy pattern".to_string()),
-            n => parts.push(format!("{n} copy patterns")),
+        if !worktree.copy.is_empty() {
+            let copy = worktree.copy.len();
+            parts.push(crate::text::count(copy, "copy pattern", "copy patterns"));
         }
         if !worktree.setup.is_empty() {
             parts.push("setup script".into());

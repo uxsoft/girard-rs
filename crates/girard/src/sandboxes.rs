@@ -125,21 +125,7 @@ fn validate(config: &mut SandboxConfig, dockerfile: &str, id: Option<&str>) -> R
 pub fn create(mut config: SandboxConfig, dockerfile: &str) -> Result<String> {
     validate(&mut config, dockerfile, None)?;
     let base = crate::agents::slug_or(&config.name, "sandbox");
-    std::fs::create_dir_all(dir())?;
-    let mut n = 1;
-    let (id, folder) = loop {
-        let id = if n == 1 {
-            base.clone()
-        } else {
-            format!("{base}-{n}")
-        };
-        let folder = dir().join(&id);
-        match std::fs::create_dir(&folder) {
-            Ok(()) => break (id, folder),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
-            Err(e) => return Err(e).context("Creating the sandbox folder"),
-        }
-    };
+    let (id, folder) = store::create_unique_dir(&dir(), &base, "sandbox")?;
     let written = store::write_atomic(&folder.join(DOCKERFILE), dockerfile.as_bytes())
         .and_then(|()| store::write_json(&folder.join(CONFIG), &config));
     if let Err(err) = written {
@@ -258,18 +244,9 @@ fn migrate_agent(
             } else {
                 base
             };
-            let mut n = 1;
-            let name = loop {
-                let name = if n == 1 {
-                    base.clone()
-                } else {
-                    format!("{base} {n}")
-                };
-                if !taken.contains(&name.to_lowercase()) {
-                    break name;
-                }
-                n += 1;
-            };
+            let name = crate::text::numbered(&base, " ")
+                .find(|name| !taken.contains(&name.to_lowercase()))
+                .expect("numbered names never run out");
             create(
                 SandboxConfig {
                     name,
@@ -301,9 +278,6 @@ pub struct SandboxesChanged;
 
 impl EventEmitter<SandboxesChanged> for SandboxHub {}
 
-struct GlobalSandboxes(Entity<SandboxHub>);
-impl Global for GlobalSandboxes {}
-
 impl SandboxHub {
     pub fn sandboxes(&self) -> &[Sandbox] {
         &self.sandboxes
@@ -324,23 +298,23 @@ impl SandboxHub {
     }
 }
 
+fn new_hub(cx: &mut App) -> Entity<SandboxHub> {
+    cx.new(|_| SandboxHub { sandboxes: load() })
+}
+
 pub fn init(cx: &mut App) {
-    let hub = cx.new(|_| SandboxHub { sandboxes: load() });
-    cx.set_global(GlobalSandboxes(hub));
+    let hub = new_hub(cx);
+    crate::hub::set(cx, hub);
 }
 
 /// The shared hub; created on first use when [`init`] wasn't called (tests).
 pub fn hub(cx: &mut App) -> Entity<SandboxHub> {
-    if let Some(hub) = cx.try_global::<GlobalSandboxes>() {
-        return hub.0.clone();
-    }
-    init(cx);
-    cx.global::<GlobalSandboxes>().0.clone()
+    crate::hub::get_or_init(cx, new_hub)
 }
 
 /// The shared hub when it exists, for code that only reads.
 pub fn try_hub(cx: &App) -> Option<Entity<SandboxHub>> {
-    cx.try_global::<GlobalSandboxes>().map(|h| h.0.clone())
+    crate::hub::try_get(cx)
 }
 
 /// The sandboxes the hub knows, or those on disk when there is no hub.

@@ -1,7 +1,7 @@
 use super::*;
 
 impl SettingsDialog {
-    pub(super) fn open_form(
+    pub(super) fn open_endpoint_form(
         &mut self,
         id: Option<String>,
         window: &mut Window,
@@ -11,13 +11,7 @@ impl SettingsDialog {
             .as_deref()
             .and_then(|id| self.hub.read(cx).endpoint(id).cloned());
         let mut input = |placeholder: &str, value: String, masked: bool, cx: &mut Context<Self>| {
-            let placeholder = placeholder.to_string();
-            cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(placeholder)
-                    .masked(masked)
-                    .default_value(value)
-            })
+            crate::form::input(placeholder, value, masked, window, cx)
         };
         let name = input(
             "Name, e.g. OpenRouter",
@@ -50,16 +44,13 @@ impl SettingsDialog {
         let subscriptions = [&name, &base_url, &api_key]
             .into_iter()
             .map(|state| {
-                cx.subscribe_in(state, window, |this, _, event, window, cx| match event {
-                    InputEvent::Change => {
-                        if let Some(form) = &mut this.form {
-                            form.error = None;
-                            cx.notify();
-                        }
-                    }
-                    InputEvent::PressEnter { .. } => this.save_form(window, cx),
-                    _ => {}
-                })
+                crate::form::watch(
+                    state,
+                    |this: &mut Self| this.form.as_mut().map(|f| f.error = None).is_some(),
+                    Some(Self::save_endpoint_form),
+                    window,
+                    cx,
+                )
             })
             .collect();
         name.update(cx, |i, cx| i.focus(window, cx));
@@ -89,7 +80,7 @@ impl SettingsDialog {
         cx.notify();
     }
 
-    pub(super) fn save_form(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn save_endpoint_form(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &mut self.form else {
             return;
         };
@@ -101,7 +92,7 @@ impl SettingsDialog {
             cx.notify();
             return;
         }
-        if !(base_url.starts_with("http://") || base_url.starts_with("https://")) {
+        if !crate::text::is_http_url(&base_url) {
             form.error = Some("The base URL must start with http:// or https://.".into());
             cx.notify();
             return;
@@ -200,31 +191,15 @@ impl SettingsDialog {
                     }
                 })),
         )
-        .when_some(form.error.clone(), |d, err| {
-            d.child(div().text_xs().text_color(theme.danger).child(err))
-        })
-        .child(
-            h_flex()
-                .gap_2()
-                .justify_end()
-                .child(
-                    crate::design::button("endpoint-cancel")
-                        .label("Cancel")
-                        .small()
-                        .secondary()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.form = None;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    crate::design::button("endpoint-save")
-                        .label(if editing { "Save" } else { "Add and connect" })
-                        .small()
-                        .primary()
-                        .on_click(cx.listener(|this, _, window, cx| this.save_form(window, cx))),
-                ),
-        )
+        .children(form_footer(
+            "endpoint",
+            editing,
+            form.error.clone(),
+            theme,
+            cx,
+            |this| this.form = None,
+            Self::save_endpoint_form,
+        ))
         .into_any_element()
     }
 }

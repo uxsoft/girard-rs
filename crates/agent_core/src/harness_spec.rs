@@ -1,7 +1,7 @@
 //! What Girard knows about each harness CLI: where to find it, which
 //! providers it reaches and how, and the effort levels it takes.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::{HarnessKind, ProviderKind, Route, WireApi, models::ClaudeFamily};
 
@@ -29,7 +29,20 @@ pub struct HarnessSpec {
     pub effort_needs_default: bool,
     /// The model family a new session starts on, when there is one.
     pub preferred_family: Option<ClaudeFamily>,
+    /// The environment variable that moves the CLI's config folder.
+    pub config_env: &'static str,
+    /// The config folder in the home folder, when [`Self::config_env`]
+    /// isn't set.
+    pub config_default: &'static str,
 }
+
+/// Claude Code's switches to Bedrock, Vertex and Foundry, which Girard
+/// turns off so a global setup can't take over its own sign-in or endpoint.
+pub const CLAUDE_PROVIDER_FLAGS: [&str; 3] = [
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+];
 
 const CLAUDE_CODE: HarnessSpec = HarnessSpec {
     binary: "claude",
@@ -42,6 +55,8 @@ const CLAUDE_CODE: HarnessSpec = HarnessSpec {
     effort_needs_default: false,
     // The newest Opus.
     preferred_family: Some(ClaudeFamily::Opus),
+    config_env: "CLAUDE_CONFIG_DIR",
+    config_default: ".claude",
 };
 
 const CODEX: HarnessSpec = HarnessSpec {
@@ -54,6 +69,8 @@ const CODEX: HarnessSpec = HarnessSpec {
     effort_levels: &["none", "minimal", "low", "medium", "high", "xhigh", "max"],
     effort_needs_default: true,
     preferred_family: None,
+    config_env: "CODEX_HOME",
+    config_default: ".codex",
 };
 
 const COPILOT_CLI: HarnessSpec = HarnessSpec {
@@ -68,6 +85,8 @@ const COPILOT_CLI: HarnessSpec = HarnessSpec {
     effort_levels: &["none", "minimal", "low", "medium", "high", "xhigh", "max"],
     effort_needs_default: true,
     preferred_family: None,
+    config_env: "COPILOT_HOME",
+    config_default: ".copilot",
 };
 
 impl HarnessKind {
@@ -91,6 +110,25 @@ impl HarnessSpec {
     /// Where the CLI is installed, if it is.
     pub fn find(&self) -> Option<PathBuf> {
         crate::tools::find_package_tool(self.binary, self.env_override, Some(self.npm_package))
+    }
+
+    /// The folder the CLI keeps its sign-in and conversations in, for the
+    /// user whose home folder is `home` and whose environment `var` reads.
+    /// An empty variable counts as unset.
+    pub fn config_dir_in(&self, home: &Path, var: impl Fn(&str) -> Option<String>) -> PathBuf {
+        var(self.config_env)
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(self.config_default))
+    }
+
+    /// [`Self::config_dir_in`] for this process; `None` without a home
+    /// folder.
+    pub fn config_dir(&self) -> Option<PathBuf> {
+        match std::env::var_os(self.config_env).filter(|dir| !dir.is_empty()) {
+            Some(dir) => Some(dir.into()),
+            None => std::env::home_dir().map(|home| home.join(self.config_default)),
+        }
     }
 
     /// How to install the CLI.
@@ -129,5 +167,25 @@ impl ProviderKind {
     /// Harnesses can reach the provider's endpoint with its API key.
     pub fn serves_directly(self) -> bool {
         self == Self::OpenAiCompatible
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_dir_follows_its_variable_unless_empty() {
+        let home = Path::new("/home/me");
+        let spec = HarnessKind::ClaudeCode.spec();
+        let set = |value: &'static str| {
+            move |name: &str| (name == "CLAUDE_CONFIG_DIR").then(|| value.to_string())
+        };
+        assert_eq!(spec.config_dir_in(home, set("/cfg")), Path::new("/cfg"));
+        assert_eq!(spec.config_dir_in(home, set("")), home.join(".claude"));
+        assert_eq!(
+            HarnessKind::Codex.spec().config_dir_in(home, |_| None),
+            home.join(".codex")
+        );
     }
 }

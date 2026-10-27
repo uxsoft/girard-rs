@@ -44,7 +44,7 @@ pub(crate) fn status_text(status: &ImageStatus) -> (Option<Lucide>, String) {
             None,
             format!(
                 "Building · {}",
-                crate::chat::format_elapsed(started.elapsed())
+                crate::text::format_elapsed(started.elapsed())
             ),
         ),
         ImageStatus::Ready(info) => {

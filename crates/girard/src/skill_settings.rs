@@ -32,8 +32,6 @@ struct SkillForm {
 pub struct SkillSettings {
     hub: Entity<SkillHub>,
     form: Option<SkillForm>,
-    /// The skill whose Delete button was pressed once and awaits confirmation.
-    confirm_delete: Option<String>,
     error: Option<String>,
     /// The Git remote to connect to.
     remote: Entity<InputState>,
@@ -54,7 +52,6 @@ impl SkillSettings {
         Self {
             hub,
             form: None,
-            confirm_delete: None,
             error: None,
             remote,
             sync_open: false,
@@ -293,8 +290,26 @@ impl SkillSettings {
             error: None,
             _subscriptions: subscriptions,
         });
-        self.confirm_delete = None;
         cx.notify();
+    }
+
+    /// Asks before deleting skill `name`.
+    fn confirm_delete(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        crate::confirm::Confirm::new(format!("Delete “{name}”?"), "Delete")
+            .item(Lucide::Folder, "Its folder and files")
+            .irreversible()
+            .open(window, cx, move |_, cx| {
+                this.update(cx, |this, cx| {
+                    let result = skills::change(cx, || skills::delete(&name));
+                    if result.is_ok() {
+                        this.form = None;
+                    }
+                    this.report(result, cx);
+                })
+                .ok();
+                true
+            });
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
@@ -539,61 +554,15 @@ impl SkillSettings {
                             .item(
                                 PopupMenuItem::new("Delete skill…")
                                     .icon(Icon::new(Lucide::Trash))
-                                    .on_click(move |_, _, cx| {
+                                    .on_click(move |_, window, cx| {
                                         this.update(cx, |this, cx| {
-                                            this.confirm_delete = Some(delete.clone());
-                                            cx.notify();
+                                            this.confirm_delete(delete.clone(), window, cx);
                                         })
                                         .ok();
                                     }),
                             )
                         }),
                 )
-            });
-        let confirm = skill
-            .as_ref()
-            .filter(|s| self.confirm_delete.as_deref() == Some(s.name.as_str()))
-            .map(|s| {
-                let delete = s.name.clone();
-                h_flex()
-                    .gap_2()
-                    .px_2()
-                    .py_1p5()
-                    .rounded(theme.radius)
-                    .bg(theme.danger.opacity(0.08))
-                    .border_1()
-                    .border_color(theme.danger.opacity(0.5))
-                    .text_sm()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(format!("Delete {}? Its folder and files go too.", s.name)),
-                    )
-                    .child(
-                        crate::design::compact_button("skill-keep")
-                            .label("Keep")
-                            .xsmall()
-                            .secondary()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.confirm_delete = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        crate::design::compact_button("skill-delete")
-                            .label("Delete")
-                            .xsmall()
-                            .danger()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.confirm_delete = None;
-                                let result = skills::change(cx, || skills::delete(&delete));
-                                if result.is_ok() {
-                                    this.form = None;
-                                }
-                                this.report(result, cx);
-                            })),
-                    )
             });
         let files = skill.as_ref().filter(|s| !s.files.is_empty()).map(|s| {
             let list = s.files.join("\n");
@@ -603,10 +572,10 @@ impl SkillSettings {
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .child(Icon::new(IconName::File).size(px(12.)))
-                .child(match s.files.len() {
-                    1 => "1 file next to SKILL.md".to_string(),
-                    n => format!("{n} files next to SKILL.md"),
-                })
+                .child(format!(
+                    "{} next to SKILL.md",
+                    crate::text::count(s.files.len(), "file", "files")
+                ))
                 .tooltip(move |window, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(list.clone()).build(window, cx)
                 })
@@ -620,7 +589,6 @@ impl SkillSettings {
             .border_l_1()
             .border_color(theme.border)
             .child(header)
-            .children(confirm)
             .child(
                 v_flex()
                     .gap_1()

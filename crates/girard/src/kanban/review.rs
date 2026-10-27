@@ -94,13 +94,9 @@ pub fn prompt(
     if diff.trim().is_empty() {
         out.push_str("\nThe diff is empty.\n");
     } else if diff.len() > DIFF_LIMIT {
-        let mut end = DIFF_LIMIT;
-        while !diff.is_char_boundary(end) {
-            end -= 1;
-        }
         out.push_str(&format!(
             "\nThe diff is long; it is cut off below. Run `git diff {base}` to read the rest.\n\n```diff\n{}\n```\n",
-            &diff[..end]
+            crate::text::prefix_bytes(diff, DIFF_LIMIT)
         ));
     } else {
         out.push_str(&format!("\n```diff\n{}\n```\n", diff.trim_end()));

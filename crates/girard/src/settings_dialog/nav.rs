@@ -142,16 +142,15 @@ impl SettingsDialog {
                     .count();
                 if problems > 0 {
                     let status = format!(
-                        "{all} {}, {problems} {} attention",
-                        if all == 1 { "server" } else { "servers" },
+                        "{}, {problems} {} attention",
+                        crate::text::count(all, "server", "servers"),
                         if problems == 1 { "needs" } else { "need" },
                     );
                     (Some(status), Some(Badge::Danger))
                 } else {
                     let status = match all {
                         0 => "No servers yet".to_string(),
-                        1 => "1 server".to_string(),
-                        n => format!("{n} servers"),
+                        n => crate::text::count(n, "server", "servers"),
                     };
                     (Some(status), (all > 0).then_some(Badge::Count(all)))
                 }

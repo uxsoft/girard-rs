@@ -590,8 +590,6 @@ fn strips_only_the_girard_header() {
         "[Girard message from your scheduled automation \"Triage\"]"
     );
     assert_eq!(message_body(&format!("{run}\nDo it.")), "Do it.");
-    assert_eq!(excerpt("abcdef", 3), "abc…");
-    assert_eq!(excerpt(" ab ", 3), "ab");
 }
 
 #[tokio::test]

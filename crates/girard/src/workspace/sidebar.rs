@@ -966,7 +966,7 @@ impl Workspace {
                             d.text_xs()
                                 .text_color(theme.muted_foreground)
                                 .child(match next_run {
-                                    Some(at) => super::until(at),
+                                    Some(at) => crate::text::until(at),
                                     None => "Paused".into(),
                                 })
                         }
@@ -1159,7 +1159,7 @@ impl Workspace {
             .session_flagged(s)
             .then(|| flags::flag_mark(format!("flag-{id}"), cx));
         let title = s.record.title.clone();
-        let age = ago(s.record.updated_at);
+        let age = crate::text::ago(s.record.updated_at);
         let key = session.entity_id().as_u64();
         // The session's agent preset, shown in place of the harness logo.
         let agent = s.record.setup.agent.as_deref().and_then(|id| {

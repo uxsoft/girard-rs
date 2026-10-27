@@ -67,7 +67,7 @@ fn probe_with(mut command: Command, cwd: &Path) -> DevTask {
                 "" => format!("mise exited with {}", output.status),
                 text => text.to_string(),
             };
-            DevTask::Unavailable(truncate(&text, MAX_OUTPUT))
+            DevTask::Unavailable(crate::text::truncate_bytes(&text, MAX_OUTPUT))
         }
         Err(err) => DevTask::Unavailable(format!("mise could not be started: {err}")),
     }
@@ -84,18 +84,6 @@ fn sandbox_env(cwd: &Path) -> Vec<(String, String)> {
         ),
         ("MISE_YES".into(), "1".into()),
     ]
-}
-
-/// `text` cut to at most `max` bytes on a character boundary.
-fn truncate(text: &str, max: usize) -> String {
-    if text.len() <= max {
-        return text.to_string();
-    }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}…", &text[..end])
 }
 
 /// The command the launch terminal runs.
@@ -566,11 +554,5 @@ mod tests {
         assert!(listening(held.local_addr().unwrap().port()));
         let taken = HashSet::from([port]);
         assert_ne!(free_port(&taken), Some(port));
-    }
-
-    #[::core::prelude::v1::test]
-    fn truncates_on_a_char_boundary() {
-        assert_eq!(truncate("abc", 5), "abc");
-        assert_eq!(truncate("ééé", 3), "é…");
     }
 }

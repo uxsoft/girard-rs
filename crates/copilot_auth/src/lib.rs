@@ -19,7 +19,8 @@ pub use session::{
 
 /// No overall timeout: the gateway streams long responses through this client.
 pub fn http_client() -> reqwest::Client {
-    reqwest::Client::builder()
+    // Copilot's API wants the user agent of the editor it was made for.
+    agent_core::http::builder()
         .user_agent(consts::USER_AGENT)
         .connect_timeout(std::time::Duration::from_secs(10))
         .build()

@@ -98,7 +98,7 @@ impl Provider for OpenAiCompatibleProvider {
                 .await?
                 .unwrap_or_default();
             let url = format!("{}/key", self.config.base_url.trim_end_matches('/'));
-            let v: serde_json::Value = reqwest::Client::new()
+            let v: serde_json::Value = http()
                 .get(&url)
                 .bearer_auth(key)
                 .timeout(USAGE_TIMEOUT)
@@ -245,11 +245,7 @@ fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Optio
 }
 
 fn http() -> reqwest::Client {
-    reqwest::Client::builder()
-        .user_agent(concat!("girard/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .build()
-        .unwrap_or_default()
+    agent_core::http::streaming_client()
 }
 
 fn truncate(s: &str, n: usize) -> String {

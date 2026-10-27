@@ -1331,3 +1331,13 @@ fn local_merge_prompt_mentions_no_remote() {
     assert!(idea.contains("without a remote"));
     assert!(!idea.contains("can only start"));
 }
+
+#[test]
+fn instructions_ask_for_the_markers_girard_reads() {
+    for instructions in [MERGE_INSTRUCTIONS, MERGE_PR_INSTRUCTIONS] {
+        assert!(strip_merge_ready(instructions.trim_end_matches('.')).is_some());
+    }
+    assert!(PLAN_INSTRUCTIONS.contains("inside <girard_plan> and </girard_plan> tags,"));
+    let plan = crate::plan_text::parse("<girard_plan>\nDo it\n</girard_plan>", false);
+    assert_eq!(plan.plan.as_deref().map(str::trim), Some("Do it"));
+}

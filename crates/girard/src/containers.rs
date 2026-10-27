@@ -330,19 +330,13 @@ pub fn harness_config_dir(
     home: &Path,
     var: impl Fn(&str) -> Option<String>,
 ) -> (PathBuf, Option<&'static str>) {
-    let (name, default) = match harness {
-        HarnessKind::ClaudeCode => ("CLAUDE_CONFIG_DIR", ".claude"),
-        HarnessKind::Codex => ("CODEX_HOME", ".codex"),
-        HarnessKind::CopilotCli => ("COPILOT_HOME", ".copilot"),
-    };
-    let dir = var(name)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(default));
+    let spec = harness.spec();
+    let dir = spec.config_dir_in(home, var);
     // Claude Code keeps `.claude.json` in its config folder only when told
     // where that is; next to it in the home folder it would be a single
     // file mount, which its atomic saves can't replace.
-    let pointed = matches!(harness, HarnessKind::ClaudeCode | HarnessKind::Codex).then_some(name);
+    let pointed =
+        matches!(harness, HarnessKind::ClaudeCode | HarnessKind::Codex).then_some(spec.config_env);
     (dir, pointed)
 }
 

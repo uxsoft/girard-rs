@@ -176,8 +176,8 @@ impl Workspace {
             .item(
                 gpui_kit::assets::IconName::MessageSquare,
                 format!(
-                    "Its {count} session{}{automations}",
-                    if count == 1 { "" } else { "s" }
+                    "Its {}{automations}",
+                    crate::text::count(count, "session", "sessions")
                 ),
             )
             .item(gpui_kit::assets::IconName::HardDrive, files.clone())

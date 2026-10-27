@@ -194,11 +194,7 @@ impl ClaudeProcess {
         if let Some(endpoint) = &opts.endpoint {
             env.insert("ANTHROPIC_BASE_URL".into(), endpoint.base_url.clone());
             env.insert("ANTHROPIC_AUTH_TOKEN".into(), endpoint.secret.clone());
-            for flag in [
-                "CLAUDE_CODE_USE_BEDROCK",
-                "CLAUDE_CODE_USE_VERTEX",
-                "CLAUDE_CODE_USE_FOUNDRY",
-            ] {
+            for flag in agent_core::CLAUDE_PROVIDER_FLAGS {
                 env.insert(flag.into(), "0".into());
             }
             env.insert(

@@ -284,8 +284,7 @@ fn upstream_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         // No overall timeout: event streams stay open.
-        reqwest::Client::builder()
-            .user_agent(concat!("girard/", env!("CARGO_PKG_VERSION")))
+        agent_core::http::builder()
             .connect_timeout(std::time::Duration::from_secs(30))
             .build()
             .unwrap_or_default()

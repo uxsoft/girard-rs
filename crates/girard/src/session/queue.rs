@@ -282,10 +282,7 @@ impl Session {
                 .lines()
                 .find(|l| !l.trim().is_empty())
                 .unwrap_or(&first_attachment);
-            let mut title: String = first_line.trim().chars().take(60).collect();
-            if first_line.trim().chars().count() > 60 {
-                title.push('…');
-            }
+            let title = crate::text::excerpt(first_line, 60);
             if !title.is_empty() {
                 self.record.title = title;
             }

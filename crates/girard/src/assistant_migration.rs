@@ -192,21 +192,7 @@ fn read_config(path: &Path) -> Result<AssistantConfig> {
 
 /// The chat of an assistant whose session file is missing.
 fn recovered(project: &ProjectRecord, id: &str, settings: &Settings) -> SessionRecord {
-    let harness = settings.last_harness.unwrap_or_default();
-    let mut record = SessionRecord::new(
-        project,
-        AgentSetup {
-            agent: None,
-            effort: None,
-            harness,
-            provider: settings
-                .last_provider
-                .clone()
-                .unwrap_or_else(|| providers::COPILOT_ID.into()),
-            model: settings.last_model.clone(),
-            mode: crate::harnesses::get(harness).default_mode(),
-        },
-    );
+    let mut record = SessionRecord::new(project, settings.fallback_setup());
     record.id = id.to_string();
     record
 }
