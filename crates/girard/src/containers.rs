@@ -38,6 +38,14 @@ impl ContainerRuntime {
         }
     }
 
+    /// A short name, for container fingerprints.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Container => "container",
+            Self::MicroVm => "microvm",
+        }
+    }
+
     /// `podman run` arguments choosing the runtime.
     fn args(self) -> &'static [&'static str] {
         match self {
@@ -53,7 +61,8 @@ pub const AGENT_LABEL: &str = "dev.uxsoft.girard.agent";
 pub const SANDBOX_LABEL: &str = "dev.uxsoft.girard.sandbox";
 pub const HASH_LABEL: &str = "dev.uxsoft.girard.hash";
 pub const SESSION_LABEL: &str = "dev.uxsoft.girard.session";
-/// A container's [`ContainerSpec::fingerprint`]: its image, mounts and harness.
+/// A container's [`ContainerSpec::fingerprint`]: its image, mounts, harness,
+/// runtime and agent.
 pub const FINGERPRINT_LABEL: &str = "dev.uxsoft.girard.fingerprint";
 
 /// Whether this platform can run containers at all.
@@ -365,14 +374,17 @@ impl ContainerSpec {
         dockerfile_hash(&self.dockerfile)
     }
 
-    /// Its image, mounts and harness (whose config folder it mounts): a
-    /// running container with another fingerprint is started again.
+    /// Its image, mounts, harness (whose config folder it mounts), runtime
+    /// and agent (whose home volume it mounts): a running container with
+    /// another fingerprint is started again.
     pub fn fingerprint(&self) -> String {
         format!(
-            "{}-{}-{}",
+            "{}-{}-{}-{}-{}",
             self.hash(),
             self.mounts.code(),
-            self.harness.id()
+            self.harness.id(),
+            self.runtime.id(),
+            self.agent_id
         )
     }
 
