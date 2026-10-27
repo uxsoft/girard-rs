@@ -44,7 +44,7 @@ async fn main() -> anyhow::Result<()> {
     let model = models
         .iter()
         .filter(|m| m.id.contains("sonnet"))
-        .max_by(|a, b| a.id.cmp(&b.id))
+        .max_by(|a, b| agent_core::models::cmp_newest(&a.id, &b.id))
         .or_else(|| models.first());
     let Some(model) = model else {
         return Ok(());

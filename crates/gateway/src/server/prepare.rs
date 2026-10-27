@@ -1,7 +1,7 @@
 use super::*;
 use agent_core::{
     gateway_headers,
-    models::{ClaudeFamily, claude_family},
+    models::{ClaudeFamily, claude_family, cmp_newest},
 };
 
 pub(super) fn authorized(st: &AppState, headers: &HeaderMap) -> bool {
@@ -89,9 +89,6 @@ pub(super) async fn prepare(
 pub(super) fn initiator(req: &Value) -> &'static str {
     let last = req["messages"].as_array().and_then(|m| m.last());
     let Some(last) = last else { return "user" };
-    if last["role"] == "tool" {
-        return "agent";
-    }
     if last["role"] != "user" {
         return "agent";
     }
@@ -158,12 +155,11 @@ pub fn resolve_claude_model(requested: &str, models: &[UpstreamModel]) -> Option
         return Some(m.id.clone());
     }
     let family = Some(family).filter(|f| *f != ClaudeFamily::Other);
-    let mut candidates: Vec<&&UpstreamModel> = claude
+    claude
         .iter()
         .filter(|m| m.enabled && family.is_none_or(|f| claude_family(&m.id) == Some(f)))
-        .collect();
-    candidates.sort_by(|a, b| a.id.cmp(&b.id));
-    candidates.last().map(|m| m.id.clone())
+        .max_by(|a, b| cmp_newest(&a.id, &b.id))
+        .map(|m| m.id.clone())
 }
 
 /// Whether the upstream serves `model` on `path` natively.

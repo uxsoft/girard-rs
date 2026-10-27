@@ -195,8 +195,9 @@ fn picker_models(all: &[copilot_auth::Model]) -> Vec<ModelInfo> {
         .filter(|m| m.is_enabled() && m.model_picker_enabled)
         .map(|m| ListedModel::from(m).model_info())
         .collect();
+    let mut seen = std::collections::HashSet::new();
+    models.retain(|m| seen.insert(m.id.clone()));
     models.sort_by(|a, b| a.name.cmp(&b.name));
-    models.dedup_by(|a, b| a.id == b.id);
     let default = agent_core::models::newest_of(&models, agent_core::models::ClaudeFamily::Sonnet)
         .map(|m| m.id.clone());
     for m in &mut models {
@@ -240,6 +241,18 @@ mod tests {
                 .is_default
         );
         assert_eq!(plan_label("free_limited_copilot"), "Free limited copilot");
+    }
+
+    #[test]
+    fn drops_duplicate_ids_wherever_they_sort() {
+        let all: Vec<copilot_auth::Model> = serde_json::from_value(serde_json::json!([
+            {"id": "claude-sonnet-5", "name": "A", "model_picker_enabled": true},
+            {"id": "gpt-5", "name": "B", "model_picker_enabled": true},
+            {"id": "claude-sonnet-5", "name": "C", "model_picker_enabled": true},
+        ]))
+        .unwrap();
+        let ids: Vec<String> = picker_models(&all).into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, ["claude-sonnet-5", "gpt-5"]);
     }
 
     #[test]

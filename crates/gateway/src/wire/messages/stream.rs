@@ -10,7 +10,10 @@ use super::{error_status, read_usage, stop_from, stop_reason, usage_json};
 use crate::{
     error_type,
     ir::{CallKind, CallKindTag, Carrier, Event, PartKind, Stop, Usage},
-    wire::{ClientContext, call_input, carrier_from_signature, carrier_to_signature, new_id, sse},
+    wire::{
+        ClientContext, call_input, carrier_from_signature, carrier_to_signature, new_id, sse,
+        truncated,
+    },
 };
 
 /// Anthropic events → IR events. Block indices become part indices.
@@ -128,7 +131,7 @@ impl crate::wire::Decoder for Decoder {
     }
 
     fn end(&mut self, out: &mut Vec<Event>) {
-        self.finish(out);
+        out.push(truncated());
     }
 }
 

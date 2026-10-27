@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     ir::{self, CallKind, CallKindTag, Carrier, Event, PartKind, Stop, Usage},
-    wire::{ClientContext, call_input, carrier_from_encrypted, new_id, sse},
+    wire::{ClientContext, call_input, carrier_from_encrypted, new_id, sse, truncated},
 };
 
 /// What a streamed output item is, and whether its content has come in
@@ -228,12 +228,7 @@ impl crate::wire::Decoder for Decoder {
     }
 
     fn end(&mut self, out: &mut Vec<Event>) {
-        let stop = if self.called {
-            Stop::ToolUse
-        } else {
-            Stop::EndTurn
-        };
-        self.finish(stop, out);
+        out.push(truncated());
     }
 }
 

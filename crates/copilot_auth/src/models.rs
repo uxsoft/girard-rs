@@ -167,14 +167,27 @@ pub fn claude_models(models: &[Model]) -> Vec<Model> {
         .filter(|m| m.is_claude() && m.is_enabled() && m.model_picker_enabled)
         .cloned()
         .collect();
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|m| seen.insert(m.id.clone()));
     out.sort_by(|a, b| a.display_name().cmp(b.display_name()));
-    out.dedup_by(|a, b| a.id == b.id);
     out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_models_drop_duplicates_wherever_they_sort() {
+        let listed: Vec<Model> = serde_json::from_value(serde_json::json!([
+            {"id": "claude-sonnet-5", "name": "A", "vendor": "Anthropic", "model_picker_enabled": true},
+            {"id": "claude-haiku-4.5", "name": "B", "vendor": "Anthropic", "model_picker_enabled": true},
+            {"id": "claude-sonnet-5", "name": "C", "vendor": "Anthropic", "model_picker_enabled": true},
+        ]))
+        .unwrap();
+        let ids: Vec<String> = claude_models(&listed).into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, ["claude-sonnet-5", "claude-haiku-4.5"]);
+    }
 
     #[test]
     fn parses_reasoning_effort_as_flag_or_levels() {
