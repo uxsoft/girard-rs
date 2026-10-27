@@ -43,10 +43,18 @@ fn swap_draft(
     to.and_then(|to| drafts.remove(to)).unwrap_or_default()
 }
 
-/// The chat's messages as text, for a harness conversation that can't resume
-/// the earlier one.
-fn previous_conversation<'a>(items: impl IntoIterator<Item = &'a store::ChatItem>) -> String {
-    items
+/// How much of the chat a harness switched to mid-conversation gets.
+const HANDOFF_CHARS: usize = 40_000;
+
+/// The chat's messages, and its tool calls as one-liners, as text, for a
+/// harness conversation that can't resume the earlier one. With
+/// `max_chars`, only the newest whole entries that fit (or the end of the
+/// newest one, if it alone is longer).
+fn previous_conversation<'a>(
+    items: impl IntoIterator<Item = &'a store::ChatItem>,
+    max_chars: Option<usize>,
+) -> String {
+    let entries: Vec<String> = items
         .into_iter()
         .filter_map(|i| match i {
             store::ChatItem::User {
@@ -58,10 +66,72 @@ fn previous_conversation<'a>(items: impl IntoIterator<Item = &'a store::ChatItem
             store::ChatItem::User { text, .. }
             | store::ChatItem::ImplementationRequest { text } => Some(format!("User: {text}")),
             store::ChatItem::Assistant { text, .. } => Some(format!("Assistant: {text}")),
+            store::ChatItem::Tool {
+                name,
+                input,
+                is_error,
+                nested: false,
+                ..
+            } => {
+                let call = crate::text::excerpt(
+                    &format!("{name} {}", crate::session::tool_summary(name, input)),
+                    200,
+                );
+                let failed = if *is_error { " (failed)" } else { "" };
+                Some(format!("Tool: {call}{failed}"))
+            }
             _ => None,
         })
-        .collect::<Vec<_>>()
-        .join("\n\n")
+        .collect();
+    let Some(max) = max_chars else {
+        return entries.join("\n\n");
+    };
+    let mut kept: Vec<&str> = Vec::new();
+    let mut len = 0;
+    let mut cut = false;
+    for entry in entries.iter().rev() {
+        let size = entry.chars().count() + 2;
+        if len + size > max {
+            if kept.is_empty() {
+                let skip = entry.chars().count().saturating_sub(max);
+                let start = entry.char_indices().nth(skip).map_or(0, |(i, _)| i);
+                kept.push(&entry[start..]);
+            }
+            cut = true;
+            break;
+        }
+        len += size;
+        kept.push(entry);
+    }
+    kept.reverse();
+    let text = kept.join("\n\n");
+    if cut {
+        format!("[Earlier messages omitted]\n\n{text}")
+    } else {
+        text
+    }
+}
+
+/// The chat so far, for a new harness conversation that continues it: a
+/// ticket's whole chat, or the newest of a chat whose harness was switched.
+/// `None` while the harness conversation resumes, and for a fresh start.
+fn earlier_chat(r: &store::SessionRecord) -> Option<String> {
+    if r.harness_session_id.is_some() {
+        return None;
+    }
+    if r.ticket.is_some() && r.items.item_count() > 0 {
+        Some(format!(
+            "Previous conversation (historical context):\n{}",
+            previous_conversation(&*r.items.peek(), None)
+        ))
+    } else if r.handoff_pending {
+        Some(format!(
+            "Previous conversation (historical context, held with another harness; continue it):\n{}",
+            previous_conversation(&*r.items.peek(), Some(HANDOFF_CHARS))
+        ))
+    } else {
+        None
+    }
 }
 
 impl Workspace {
@@ -241,11 +311,10 @@ impl Workspace {
             ctx.read_dirs = vec![crate::skills::dir()];
         }
         ctx.agent_context = crate::skills::with_context(ctx.agent_context, &skills);
-        if r.ticket.is_some() && r.harness_session_id.is_none() && r.items.item_count() > 0 {
+        if let Some(history) = earlier_chat(r) {
             ctx.agent_context = Some(format!(
-                "{}\nPrevious conversation (historical context):\n{}",
-                ctx.agent_context.unwrap_or_default(),
-                previous_conversation(&*r.items.peek())
+                "{}\n{history}",
+                ctx.agent_context.unwrap_or_default()
             ));
         }
         Ok(ctx)
@@ -695,7 +764,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Draft, InputContent, previous_conversation, swap_draft};
+    use super::{Draft, InputContent, earlier_chat, previous_conversation, swap_draft};
     use crate::store;
     use std::collections::HashMap;
 
@@ -765,12 +834,86 @@ mod tests {
         }
     }
 
+    fn tool(name: &str, input: serde_json::Value, is_error: bool, nested: bool) -> store::ChatItem {
+        store::ChatItem::Tool {
+            id: "t".into(),
+            name: name.into(),
+            input,
+            result: Some("lots of output".into()),
+            images: Vec::new(),
+            is_error,
+            nested,
+        }
+    }
+
     #[test]
     fn previous_conversation_lists_messages() {
         let items = [user("Hi"), assistant("Hello"), user("Bye")];
         assert_eq!(
-            previous_conversation(&items),
+            previous_conversation(&items, None),
             "User: Hi\n\nAssistant: Hello\n\nUser: Bye"
+        );
+        assert_eq!(
+            previous_conversation(&items, Some(1000)),
+            "User: Hi\n\nAssistant: Hello\n\nUser: Bye"
+        );
+    }
+
+    #[test]
+    fn capped_previous_conversation_keeps_the_newest_whole_messages() {
+        let items = [user("first message"), assistant("second"), user("third")];
+        // "Assistant: second" and "User: third", each with a separator.
+        assert_eq!(
+            previous_conversation(&items, Some(32)),
+            "[Earlier messages omitted]\n\nAssistant: second\n\nUser: third"
+        );
+        assert_eq!(
+            previous_conversation(&[user("abcdefgh")], Some(4)),
+            "[Earlier messages omitted]\n\nefgh"
+        );
+    }
+
+    #[test]
+    fn only_switched_or_ticket_chats_carry_over() {
+        let project = store::ProjectRecord::new("p".into(), "/p".into());
+        let mut r = store::SessionRecord::new(&project, store::AgentSetup::default());
+        r.items = crate::transcript::Transcript::from(vec![user("Hi"), assistant("Hello")]);
+        // A fresh conversation on purpose, as automation runs start.
+        assert_eq!(earlier_chat(&r), None);
+        r.handoff_pending = true;
+        assert_eq!(
+            earlier_chat(&r).as_deref(),
+            Some(
+                "Previous conversation (historical context, held with another harness; continue it):\nUser: Hi\n\nAssistant: Hello"
+            )
+        );
+        // Once the new harness's conversation started, it resumes.
+        r.harness_session_id = Some("new".into());
+        assert_eq!(earlier_chat(&r), None);
+    }
+
+    #[test]
+    fn previous_conversation_sums_up_top_level_tool_calls() {
+        let items = [
+            user("Build it"),
+            tool(
+                "Bash",
+                serde_json::json!({"command": "cargo build"}),
+                false,
+                false,
+            ),
+            tool("Read", serde_json::json!({"file_path": "/x"}), false, true),
+            tool(
+                "Edit",
+                serde_json::json!({"file_path": "src/a.rs"}),
+                true,
+                false,
+            ),
+            assistant("Done"),
+        ];
+        assert_eq!(
+            previous_conversation(&items, None),
+            "User: Build it\n\nTool: Bash cargo build\n\nTool: Edit src/a.rs (failed)\n\nAssistant: Done"
         );
     }
 }

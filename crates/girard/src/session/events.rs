@@ -177,6 +177,8 @@ impl Session {
             return;
         }
         self.record.harness_session_id = Some(session_id);
+        // The new harness's conversation has the handoff now.
+        self.record.handoff_pending = false;
         let harness = harnesses::get(self.record.setup.harness);
         let requested = harness.normalize_mode(&self.record.setup.mode);
         let known = harness.modes().iter().any(|m| m.id == permission_mode);

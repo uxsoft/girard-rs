@@ -53,7 +53,7 @@ pub const AGENT_LABEL: &str = "dev.uxsoft.girard.agent";
 pub const SANDBOX_LABEL: &str = "dev.uxsoft.girard.sandbox";
 pub const HASH_LABEL: &str = "dev.uxsoft.girard.hash";
 pub const SESSION_LABEL: &str = "dev.uxsoft.girard.session";
-/// A container's [`ContainerSpec::fingerprint`]: its image and mounts.
+/// A container's [`ContainerSpec::fingerprint`]: its image, mounts and harness.
 pub const FINGERPRINT_LABEL: &str = "dev.uxsoft.girard.fingerprint";
 
 /// Whether this platform can run containers at all.
@@ -365,10 +365,15 @@ impl ContainerSpec {
         dockerfile_hash(&self.dockerfile)
     }
 
-    /// Its image and mounts: a running container with another fingerprint
-    /// is started again.
+    /// Its image, mounts and harness (whose config folder it mounts): a
+    /// running container with another fingerprint is started again.
     pub fn fingerprint(&self) -> String {
-        format!("{}-{}", self.hash(), self.mounts.code())
+        format!(
+            "{}-{}-{}",
+            self.hash(),
+            self.mounts.code(),
+            self.harness.id()
+        )
     }
 
     /// The session's container name.

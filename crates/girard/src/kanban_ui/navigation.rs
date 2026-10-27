@@ -113,7 +113,7 @@ impl Workspace {
                     && let Some(hub) = crate::agents::try_hub(cx)
                     && let Some(config) = hub.read(cx).config(id)
                 {
-                    crate::agents::apply(id, config, &mut setup, false).ok();
+                    crate::agents::apply(id, config, &mut setup);
                 }
                 return setup;
             }
@@ -228,7 +228,7 @@ impl Workspace {
                 else {
                     return;
                 };
-                crate::agents::apply(&agent, &config, &mut ticket.setup, false).ok();
+                crate::agents::apply(&agent, &config, &mut ticket.setup);
             }
             AgentChoice::Agent(None) => ticket.setup.agent = None,
             AgentChoice::Custom(pick) => agent_picker::apply_custom(&mut ticket.setup, &pick),

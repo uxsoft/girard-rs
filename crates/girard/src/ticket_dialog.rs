@@ -57,7 +57,7 @@ impl TicketDialog {
             && let Some(agents) = crate::agents::try_hub(cx)
             && let Some(config) = agents.read(cx).config(&id)
         {
-            crate::agents::apply(&id, config, &mut ticket.setup, false).ok();
+            crate::agents::apply(&id, config, &mut ticket.setup);
         }
         let document = cx.new(|cx| {
             CodeEditor::new(
@@ -142,7 +142,7 @@ impl TicketDialog {
                 let config =
                     crate::agents::try_hub(cx).and_then(|hub| hub.read(cx).config(&id).cloned());
                 if let Some(config) = config {
-                    crate::agents::apply(&id, &config, &mut self.ticket.setup, false).ok();
+                    crate::agents::apply(&id, &config, &mut self.ticket.setup);
                     self.effort_notice = false;
                     self.normalize_effort(cx);
                 }
