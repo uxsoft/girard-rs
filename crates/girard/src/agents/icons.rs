@@ -11,7 +11,6 @@ use anyhow::{Context as _, Result, ensure};
 
 use crate::store;
 
-/// Not `agent-icons`, which older versions used for another icon cache.
 const ICON_CACHE: &str = "agent-preset-icons";
 /// Largest PNG icon, in bytes.
 pub const MAX_PNG_BYTES: usize = 1024 * 1024;

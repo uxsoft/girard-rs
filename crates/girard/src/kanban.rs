@@ -192,7 +192,6 @@ pub enum MergeStep {
     Push,
     /// Waiting for the pull request's required checks, then merging it.
     PullRequest,
-    #[serde(alias = "UpdateMaster")]
     UpdateOrchestrator,
     Cleanup,
     Complete,

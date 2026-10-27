@@ -175,8 +175,7 @@ pub enum ChatItem {
     /// runs in, before its first message goes out.
     ContainerPrep {
         status: SetupStatus,
-        /// The sandbox's name; older versions saved the agent's.
-        #[serde(alias = "agent")]
+        /// The sandbox's name.
         sandbox: String,
         phase: ContainerPhase,
         /// The build's output tail.
@@ -252,7 +251,7 @@ pub struct SessionRecord {
     /// Transcript row approved by the ticket transition, retained across restarts.
     #[serde(default)]
     pub approved_plan_item: Option<usize>,
-    #[serde(default, alias = "project_master")]
+    #[serde(default)]
     pub project_orchestrator: bool,
     #[serde(default)]
     pub workflow_blocked: bool,
@@ -284,7 +283,6 @@ pub struct SessionRecord {
     #[serde(flatten)]
     pub setup: AgentSetup,
     /// The harness's own conversation id, used to resume it.
-    #[serde(alias = "claude_session_id")]
     pub harness_session_id: Option<String>,
     /// The harness was switched mid-conversation: the new one's first turn
     /// gets the chat so far, until its conversation starts.
@@ -304,10 +302,6 @@ pub struct SessionRecord {
     pub items: crate::transcript::Transcript,
 }
 
-fn default_provider() -> String {
-    providers::COPILOT_ID.to_string()
-}
-
 /// What an agent runs on: the harness and its mode, and the provider, model
 /// and effort it uses. Sessions, tickets and the last ticket's preferences
 /// store it under these field names.
@@ -317,16 +311,13 @@ pub struct AgentSetup {
     /// starts a new harness conversation.
     #[serde(default)]
     pub harness: HarnessKind,
-    /// The provider id the model comes from (sessions predating providers
-    /// used GitHub Copilot).
-    #[serde(default = "default_provider")]
+    /// The provider id the model comes from.
     pub provider: String,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
-    /// A mode id of the harness (older sessions stored Claude Code's
-    /// `PermissionMode` names, which the Claude harness still accepts).
+    /// A mode id of the harness.
     #[serde(default)]
     pub mode: String,
     /// The folder name of the agent preset (see [`crate::agents`]) that sets
@@ -369,7 +360,7 @@ impl SessionRecord {
 /// A named folder the user works in; sessions are listed under it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProjectRecord {
-    #[serde(default, alias = "master_session_id")]
+    #[serde(default)]
     pub orchestrator_session_id: Option<String>,
     #[serde(default)]
     pub target_branch: Option<String>,
@@ -1216,7 +1207,6 @@ pub fn copilot_tally(since: DateTime<Utc>) -> providers::api_cost::Tally {
 struct TallyRecord {
     #[serde(default)]
     harness: HarnessKind,
-    #[serde(default = "default_provider")]
     provider: String,
     model: Option<String>,
     #[serde(default)]
@@ -1605,14 +1595,6 @@ mod tests {
         record.ticket = Some(TicketPhase::Planning);
         let saved = serde_json::to_value(&record).unwrap();
         assert!(saved.get("ticket").is_none() && saved.get("ticket_stage").is_none());
-        let mut old = json.clone();
-        let old = old.as_object_mut().unwrap();
-        old.remove("harness");
-        old.remove("provider");
-        let loaded: SessionRecord = serde_json::from_value(old.clone().into()).unwrap();
-        assert_eq!(loaded.setup.harness, HarnessKind::ClaudeCode);
-        assert_eq!(loaded.setup.provider, providers::COPILOT_ID);
-        assert_eq!(loaded.setup.mode, "auto");
     }
 
     #[test]
@@ -1632,27 +1614,6 @@ mod tests {
             serde_json::from_value(serde_json::to_value(&record).unwrap()).unwrap();
         assert_eq!(loaded.setup.effort, record.setup.effort);
         assert!(session("/another", None).setup.effort.is_none());
-    }
-
-    #[test]
-    fn orchestrator_loads_from_former_master_fields() {
-        let mut old = serde_json::to_value(session("/project", None)).unwrap();
-        let old = old.as_object_mut().unwrap();
-        old.remove("project_orchestrator");
-        old.insert("project_master".into(), true.into());
-        let loaded: SessionRecord = serde_json::from_value(old.clone().into()).unwrap();
-        assert!(loaded.project_orchestrator);
-
-        let mut project =
-            serde_json::to_value(ProjectRecord::new("x".into(), "/project".into())).unwrap();
-        let project = project.as_object_mut().unwrap();
-        project.remove("orchestrator_session_id");
-        project.insert("master_session_id".into(), "s1".into());
-        let loaded: ProjectRecord = serde_json::from_value(project.clone().into()).unwrap();
-        assert_eq!(loaded.orchestrator_session_id.as_deref(), Some("s1"));
-
-        let step: crate::kanban::MergeStep = serde_json::from_str("\"UpdateMaster\"").unwrap();
-        assert_eq!(step, crate::kanban::MergeStep::UpdateOrchestrator);
     }
 
     use super::*;
@@ -1858,24 +1819,6 @@ mod tests {
             }
         );
         assert_eq!(attachments[1].name(), "notes.pdf");
-    }
-
-    #[test]
-    fn reads_claude_only_records() {
-        let json = r#"{
-            "id": "s1", "title": "t", "cwd": "/r/a", "model": "claude-sonnet-4.5",
-            "mode": "AcceptEdits", "claude_session_id": "abc",
-            "created_at": "2025-01-01T00:00:00Z", "updated_at": "2025-01-01T00:00:00Z"
-        }"#;
-        let r: SessionRecord = serde_json::from_str(json).unwrap();
-        assert_eq!(r.setup.harness, HarnessKind::ClaudeCode);
-        assert_eq!(r.setup.provider, "copilot");
-        assert_eq!(r.setup.mode, "AcceptEdits");
-        assert_eq!(r.harness_session_id.as_deref(), Some("abc"));
-        assert!(r.started());
-        let back = serde_json::to_value(&r).unwrap();
-        assert_eq!(back["harness"], "claude-code");
-        assert_eq!(back["harness_session_id"], "abc");
     }
 
     #[test]
