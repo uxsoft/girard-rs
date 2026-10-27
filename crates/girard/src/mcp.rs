@@ -653,25 +653,10 @@ isn't running.",
     }
 
     pub(crate) fn new_id(&self, name: &str) -> String {
-        let slug = name
-            .to_lowercase()
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("-");
-        let slug = if slug.is_empty() {
-            "server".into()
-        } else {
-            slug
-        };
-        let taken = |id: &str| self.servers.iter().any(|s| s.id == id);
-        if !taken(&slug) {
-            return slug;
-        }
-        (2..)
-            .map(|n| format!("{slug}-{n}"))
-            .find(|id| !taken(id))
-            .expect("unbounded")
+        let slug = crate::agents::slug_or(name, "server");
+        crate::text::numbered(&slug, "-")
+            .find(|id| !self.servers.iter().any(|s| s.id == *id))
+            .expect("numbered names never run out")
     }
 }
 

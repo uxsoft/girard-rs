@@ -766,6 +766,25 @@ pub(crate) fn save_setting(
     }
 }
 
+/// Creates a folder in `parent` named `base`, or `base-2`, `base-3`… when
+/// taken; returns its name and path.
+pub(crate) fn create_unique_dir(
+    parent: &Path,
+    base: &str,
+    what: &str,
+) -> Result<(String, PathBuf)> {
+    std::fs::create_dir_all(parent)?;
+    for name in crate::text::numbered(base, "-") {
+        let folder = parent.join(&name);
+        match std::fs::create_dir(&folder) {
+            Ok(()) => return Ok((name, folder)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e).with_context(|| format!("Creating the {what} folder")),
+        }
+    }
+    unreachable!("numbered names never run out")
+}
+
 /// The settings file `file` of the data directory, or the default when it is
 /// missing or unreadable.
 pub(crate) fn load_setting<T: serde::de::DeserializeOwned + Default>(file: &str) -> T {
@@ -1484,6 +1503,23 @@ impl Settings {
                 .or_insert(commands);
         }
         self
+    }
+
+    /// The last harness, provider and model used, for sessions and tickets
+    /// whose own setup is missing.
+    pub fn fallback_setup(&self) -> AgentSetup {
+        let harness = self.last_harness.unwrap_or_default();
+        AgentSetup {
+            agent: None,
+            effort: None,
+            harness,
+            provider: self
+                .last_provider
+                .clone()
+                .unwrap_or_else(|| providers::COPILOT_ID.into()),
+            model: self.last_model.clone(),
+            mode: crate::harnesses::get(harness).default_mode(),
+        }
     }
 }
 

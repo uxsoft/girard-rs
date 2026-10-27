@@ -155,6 +155,11 @@ pub(crate) fn is_http_url(url: &str) -> bool {
     url.starts_with("http://") || url.starts_with("https://")
 }
 
+/// `base`, then `base{sep}2`, `base{sep}3`…, for picking a name not yet taken.
+pub(crate) fn numbered<'a>(base: &'a str, sep: &'a str) -> impl Iterator<Item = String> + 'a {
+    std::iter::once(base.to_string()).chain((2..).map(move |n| format!("{base}{sep}{n}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,11 +214,13 @@ mod tests {
     }
 
     #[test]
-    fn counts_and_urls() {
+    fn counts_urls_and_names() {
         assert_eq!(count(0, "tool", "tools"), "0 tools");
         assert_eq!(count(1, "tool", "tools"), "1 tool");
         assert_eq!(count(3, "tool", "tools"), "3 tools");
         assert!(is_http_url("https://x") && is_http_url("http://x"));
         assert!(!is_http_url("ftp://x") && !is_http_url("HTTPS://x"));
+        let names: Vec<_> = numbered("agent", "-").take(3).collect();
+        assert_eq!(names, ["agent", "agent-2", "agent-3"]);
     }
 }

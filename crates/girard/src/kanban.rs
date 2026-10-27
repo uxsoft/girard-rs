@@ -486,6 +486,7 @@ mod git_workflow;
 pub mod hooks;
 pub mod issues;
 pub mod pulls;
+mod repo;
 pub mod sync;
 pub use git_workflow::Destination;
 pub use git_workflow::destination;

@@ -192,15 +192,7 @@ impl SandboxSettings {
                 // Built ahead, so its agents' first sessions start at once.
                 if self.podman.is_some() {
                     images::hub(cx).update(cx, |hub, cx| {
-                        if matches!(
-                            hub.status(&id, &dockerfile),
-                            images::ImageStatus::NotBuilt
-                                | images::ImageStatus::Unknown
-                                | images::ImageStatus::Failed(_)
-                                | images::ImageStatus::Cancelled
-                        ) {
-                            hub.build(&id, &dockerfile, runtime, false, cx);
-                        }
+                        hub.prebuild(&id, &dockerfile, runtime, true, cx);
                     });
                 }
             }

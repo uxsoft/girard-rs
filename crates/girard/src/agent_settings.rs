@@ -429,9 +429,7 @@ impl AgentSettings {
                     && let Some(dockerfile) = &sandbox.dockerfile
                 {
                     images::hub(cx).update(cx, |hub, cx| {
-                        if hub.status(&sandbox.id, dockerfile) == images::ImageStatus::NotBuilt {
-                            hub.build(&sandbox.id, dockerfile, config.runtime, false, cx);
-                        }
+                        hub.prebuild(&sandbox.id, dockerfile, config.runtime, false, cx);
                     });
                 }
             }

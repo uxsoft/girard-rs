@@ -108,13 +108,9 @@ fn migrate(legacy: &LegacyReviewer) -> Result<String> {
             .iter()
             .any(|a| a.name().to_lowercase() == name.to_lowercase())
     };
-    let name = (1..)
-        .map(|n| match n {
-            1 => MIGRATED_NAME.to_string(),
-            n => format!("{MIGRATED_NAME} {n}"),
-        })
+    let name = crate::text::numbered(MIGRATED_NAME, " ")
         .find(|name| !taken(name))
-        .unwrap_or_else(|| MIGRATED_NAME.into());
+        .expect("numbered names never run out");
     crate::agents::create(legacy.config(&name), None)
 }
 

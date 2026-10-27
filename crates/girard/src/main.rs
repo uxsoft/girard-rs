@@ -29,6 +29,7 @@ mod github;
 mod harness_picker;
 mod harnesses;
 mod http;
+mod hub;
 mod image_viewer;
 mod inline_name;
 mod kanban;
