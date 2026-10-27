@@ -390,16 +390,28 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let session = self.automation_session(id, cx);
+        // Removed first: a saved removal can be undone if the chat stays.
+        let automation = match self.automations.update(cx, |a, cx| a.remove(id, cx)) {
+            Ok(automation) => automation,
+            Err(error) => {
+                window.push_notification(format!("Could not delete the automation: {error:#}"), cx);
+                return;
+            }
+        };
         if let Some(session) = &session {
             session.update(cx, |s, cx| s.detach_for_deletion(cx));
             let session_id = session.read(cx).id().to_string();
             if let Err(error) = store::delete_session(&session_id) {
                 session.update(cx, |s, cx| s.restore_after_delete_failure(cx));
+                if let Some(automation) = automation
+                    && let Err(error) = self.automations.update(cx, |a, cx| a.add(automation, cx))
+                {
+                    tracing::warn!("restoring automation {id}: {error:#}");
+                }
                 window.push_notification(format!("Could not delete the chat: {error:#}"), cx);
                 return;
             }
         }
-        self.automations.update(cx, |a, cx| a.remove(id, cx));
         self.automation_retries.remove(id);
         let Some(session) = session else {
             cx.notify();

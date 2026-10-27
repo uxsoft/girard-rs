@@ -173,6 +173,8 @@ impl McpChecks {
 pub struct McpHub {
     path: PathBuf,
     servers: Vec<McpServerConfig>,
+    /// Why `mcp.json` couldn't be read; it is then never saved over.
+    load_error: Option<String>,
     /// Loaded keychain values by server id; an error if they couldn't be read.
     values: HashMap<String, Result<Values, String>>,
     /// Whether the startup keychain read has finished.
@@ -187,9 +189,10 @@ pub struct McpHub {
 impl McpHub {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let path = store::data_dir().join("mcp.json");
-        let servers = store::read_json::<McpFile>(&path)
-            .unwrap_or_default()
-            .servers;
+        let (servers, load_error) = match store::load_json::<McpFile>(&path) {
+            Ok(file) => (file.unwrap_or_default().servers, None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
         // Each server's id and whether it signs in with OAuth.
         let ids = servers.iter().map(|s| (s.id.clone(), s.oauth)).collect();
         cx.spawn(async move |this, cx| {
@@ -226,6 +229,7 @@ impl McpHub {
         Self {
             path,
             servers,
+            load_error,
             values: HashMap::new(),
             loaded: false,
             revision: 0,
@@ -236,6 +240,19 @@ impl McpHub {
 
     pub fn ready(&self) -> bool {
         self.loaded
+    }
+
+    /// Why `mcp.json` couldn't be read, if it couldn't.
+    pub fn load_error(&self) -> Option<&str> {
+        self.load_error.as_deref()
+    }
+
+    /// Fails while `mcp.json` couldn't be read, so it isn't saved over.
+    fn writable(&self) -> Result<()> {
+        match &self.load_error {
+            Some(error) => anyhow::bail!("{error}"),
+            None => Ok(()),
+        }
     }
 
     pub fn revision(&self) -> u64 {
@@ -554,6 +571,9 @@ isn't running.",
         draft: McpDraft,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
+        if let Err(error) = self.writable() {
+            return Task::ready(Err(error));
+        }
         let id = id.unwrap_or_else(|| self.new_id(&draft.name));
         let old = match self.values.get(&id) {
             Some(Ok(values)) => values.clone(),
@@ -610,24 +630,37 @@ isn't running.",
         })
     }
 
-    pub fn set_enabled(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) {
-        if let Some(s) = self.servers.iter_mut().find(|s| s.id == id) {
-            s.enabled = enabled;
-            self.revision += 1;
-            if let Err(err) = self.write() {
-                tracing::warn!("{err:#}");
+    /// Turns server `id` on or off; leaves it as it was if that can't be
+    /// saved.
+    pub fn set_enabled(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) -> Result<()> {
+        self.writable()?;
+        let Some(s) = self.servers.iter_mut().find(|s| s.id == id) else {
+            return Ok(());
+        };
+        let was = std::mem::replace(&mut s.enabled, enabled);
+        if let Err(err) = self.write() {
+            if let Some(s) = self.servers.iter_mut().find(|s| s.id == id) {
+                s.enabled = was;
             }
-            cx.notify();
+            tracing::warn!("{err:#}");
+            return Err(err);
         }
+        self.revision += 1;
+        cx.notify();
+        Ok(())
     }
 
-    pub fn remove(&mut self, id: &str, cx: &mut Context<Self>) {
+    /// Removes server `id` with its stored values. A failed save is logged
+    /// and returned; the server is gone until restart.
+    pub fn remove(&mut self, id: &str, cx: &mut Context<Self>) -> Result<()> {
+        self.writable()?;
         self.oauth.clear(id);
         self.servers.retain(|s| s.id != id);
         self.values.remove(id);
         self.checks.update(cx, |c, _| c.results.remove(id));
         self.revision += 1;
-        if let Err(err) = self.write() {
+        let written = self.write();
+        if let Err(err) = &written {
             tracing::warn!("{err:#}");
         }
         let service = secret_service(id);
@@ -643,6 +676,7 @@ isn't running.",
             })
             .detach();
         cx.notify();
+        written
     }
 
     fn write(&self) -> Result<()> {
@@ -752,9 +786,10 @@ fn save_values(id: &str, values: &Values) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        McpCheck, McpChecks, McpFile, McpHub, McpKind, McpServerConfig, SIGN_IN_NEEDED, Values,
-        validate_file,
+        McpCheck, McpChecks, McpDraft, McpFile, McpHub, McpKind, McpServerConfig, SIGN_IN_NEEDED,
+        Values, validate_file,
     };
+    use crate::store;
     use agent_core::McpTransport;
     use gpui_kit::{AppContext as _, TestAppContext};
     use std::sync::Arc;
@@ -778,12 +813,57 @@ mod tests {
         McpHub {
             path: PathBuf::new(),
             servers,
+            load_error: None,
             values: HashMap::new(),
             loaded: true,
             revision: 0,
             checks: cx.new(|_| McpChecks::default()),
             oauth: Arc::new(crate::mcp_oauth::Proxy::new()),
         }
+    }
+
+    #[gpui_kit::test]
+    fn an_unreadable_mcp_json_is_kept_and_never_saved_over(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp.json");
+        let mut file = serde_json::to_value(McpFile {
+            servers: vec![server("docs", true)],
+        })
+        .unwrap();
+        // One field this version doesn't know.
+        file["servers"][0]["timeout"] = 30.into();
+        let bytes = serde_json::to_vec(&file).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let error = store::load_json::<McpFile>(&path).unwrap_err();
+        assert!(error.contains("mcp.json.bad"), "{error}");
+        assert_eq!(
+            std::fs::read(dir.path().join("mcp.json.bad")).unwrap(),
+            bytes
+        );
+
+        let mut loaded = hub(vec![server("search", true)], cx);
+        loaded.path = path.clone();
+        loaded.load_error = Some(error);
+        let loaded = cx.new(|_| loaded);
+        loaded.update(cx, |hub, cx| {
+            assert!(hub.set_enabled("search", false, cx).is_err());
+            assert!(hub.remove("search", cx).is_err());
+            assert!(hub.server("search").is_some_and(|s| s.enabled));
+            let draft = McpDraft {
+                name: "New".into(),
+                kind: McpKind::Stdio,
+                command: "new".into(),
+                args: Vec::new(),
+                url: String::new(),
+                values: Vec::new(),
+                oauth: false,
+                oauth_client_name: None,
+            };
+            drop(hub.save(None, draft, cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(loaded.read_with(cx, |hub, _| hub.servers().len()), 1);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
     }
 
     #[gpui_kit::test]

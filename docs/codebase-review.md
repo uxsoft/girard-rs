@@ -240,6 +240,12 @@ few `legacy_migration` helpers also relocate moved projects.
 | P1 **Verified** | `run_ticket_operation` copies the ticket (`kanban_ui/operations.rs:15`) and `ticket_operation_finished` writes the copy back (`:154`), losing flags, usage and review data changed meanwhile; it saves up to four times. | Merge only the operation's fields into the live ticket and save once. |
 | P2 | `AutomationStore::remove` and `WakeupStore::remove` ignore save errors (`automations.rs:142`, `wakeups.rs:79,89`), so a delivered wake-up can fire again after a restart. | Roll back and report, as add and update do. |
 
+Done; all five were confirmed first. The `.bad` guard also covers
+`wakeups.json` and `automations.json` (`store::JsonList`), and a wake-up call
+is now saved as gone before it is delivered. Still open: `settings.json`,
+`projects.json` and the skills file fall back to defaults on a parse error,
+and their next save overwrites them.
+
 ### T2 · Kanban and session workflow
 
 | Priority | Finding | Fix |

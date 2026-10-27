@@ -6,6 +6,8 @@ pub(super) struct Restored {
     pub records: Vec<SessionRecord>,
     pub tickets: Vec<crate::kanban::Ticket>,
     pub workflow_error: Option<String>,
+    /// Ticket files that couldn't be read and are left out of the board.
+    pub skipped_tickets: usize,
 }
 pub(super) fn restore() -> Restored {
     let _span = crate::perf::span("restore");
@@ -28,9 +30,10 @@ pub(super) fn restore() -> Restored {
     let kanban_load = crate::perf::span("kanban_load");
     let loaded_tickets = crate::kanban::load();
     drop(kanban_load);
-    let (mut tickets, workflow_error) = match loaded_tickets {
-        Ok(tickets) => (tickets, None),
+    let (mut tickets, skipped, workflow_error) = match loaded_tickets {
+        Ok(loaded) => (loaded.tickets, loaded.skipped, None),
         Err(error) => (
+            Vec::new(),
             Vec::new(),
             Some(format!("Cannot load Kanban records: {error:#}")),
         ),
@@ -44,7 +47,7 @@ pub(super) fn restore() -> Restored {
     // A reviewer lives as long as its ticket's review, and stays with a
     // finished ticket.
     records.retain(|r| {
-        let kept = reviewer_kept(r, &tickets);
+        let kept = reviewer_kept(r, &tickets, &skipped);
         if !kept && let Err(e) = store::delete_session(&r.id) {
             tracing::warn!("Cannot delete orphaned reviewer session: {e:#}");
         }
@@ -79,6 +82,7 @@ pub(super) fn restore() -> Restored {
         records,
         tickets,
         workflow_error,
+        skipped_tickets: skipped.len(),
     }
 }
 
@@ -112,10 +116,18 @@ fn add_missing_orchestrators(
 
 /// Whether `record` stays at startup: any session but a reviewer, and a
 /// reviewer while its ticket's review, running or finished, is still its.
-fn reviewer_kept(record: &SessionRecord, tickets: &[crate::kanban::Ticket]) -> bool {
+/// The reviewer of a ticket that couldn't be read (`skipped`) stays too.
+fn reviewer_kept(
+    record: &SessionRecord,
+    tickets: &[crate::kanban::Ticket],
+    skipped: &[String],
+) -> bool {
     let Some(ticket) = &record.review_of else {
         return true;
     };
+    if skipped.contains(ticket) {
+        return true;
+    }
     tickets.iter().any(|t| {
         &t.id == ticket
             && t.review
@@ -201,12 +213,15 @@ mod tests {
         let mut replaced = reviewer.clone();
         replaced.id = "replaced".into();
         ticket.review = Some(Review::running(reviewer.id.clone()));
+        let id = ticket.id.clone();
         let tickets = vec![ticket];
 
-        assert!(reviewer_kept(&reviewer, &tickets));
-        assert!(!reviewer_kept(&replaced, &tickets));
-        assert!(!reviewer_kept(&reviewer, &[]));
+        assert!(reviewer_kept(&reviewer, &tickets, &[]));
+        assert!(!reviewer_kept(&replaced, &tickets, &[]));
+        assert!(!reviewer_kept(&reviewer, &[], &[]));
         let plain = SessionRecord::new(&project, AgentSetup::default());
-        assert!(reviewer_kept(&plain, &[]));
+        assert!(reviewer_kept(&plain, &[], &[]));
+        // A ticket that couldn't be read keeps its reviewer for when it can.
+        assert!(reviewer_kept(&reviewer, &[], &[id]));
     }
 }

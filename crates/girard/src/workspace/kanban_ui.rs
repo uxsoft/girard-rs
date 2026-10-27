@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     agent_picker::{self, CustomPick},
-    kanban::{self, MergeStep, ReviewStatus, Stage, Ticket},
+    kanban::{self, MergeStep, ReviewStatus, Stage, Ticket, WorkflowFields},
     ticket_dialog::{Saved, TicketDialog},
 };
 

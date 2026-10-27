@@ -120,6 +120,7 @@ fn effort_ui_preview() {
                     assert_eq!(
                         crate::kanban::load()
                             .unwrap()
+                            .tickets
                             .iter()
                             .find(|t| &t.session_id == id)
                             .unwrap()

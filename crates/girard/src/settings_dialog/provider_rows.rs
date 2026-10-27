@@ -90,6 +90,12 @@ impl SettingsDialog {
                     .border_color(theme.border)
                     .children(rows),
             )
+            .children(
+                self.hub
+                    .read(cx)
+                    .config_error()
+                    .map(|error| crate::mcp_settings::file_warning(error, theme)),
+            )
             .children((!secrets::is_persistent()).then(|| {
                 h_flex()
                     .gap_2()
