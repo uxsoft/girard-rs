@@ -1175,7 +1175,6 @@ impl Render for Board {
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .vertical_scrollbar(&self.lists[index])
                 .child(
                     canvas(move |bounds, _, _| list_bounds.set(bounds), |_, _, _, _| {})
                         .absolute()
@@ -1227,7 +1226,24 @@ impl Render for Board {
                             .h(px(2.))
                             .bg(design::brand(cx).accent),
                     )
-                });
+                })
+                // The bar overlays its host, so on the list it covered the cards'
+                // right edge. Hang the 16px bar in the 12px column gap instead,
+                // with its thumb (4px in from the bar's end) centred there.
+                .child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "column-scrollbar-{}",
+                            stage.label()
+                        )))
+                        .debug_selector(move || format!("column-scrollbar-{}", stage.label()))
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right(px(-13.))
+                        .w(px(16.))
+                        .vertical_scrollbar(&self.lists[index]),
+                );
             let column = column.child(content);
             #[cfg(test)]
             let column = column.test_support();
@@ -1464,6 +1480,41 @@ mod tests {
                 window.render_frame(cx);
                 assert_eq!(board.read(cx).scroll.max_offset().x, px(0.));
             });
+        }
+
+        /// The regression: the column scrollbar overlaid the list, so its thumb
+        /// sat on the cards' right edge. It now hangs in the column gap.
+        #[gpui_kit::test]
+        fn column_scrollbar_sits_in_the_gap_beside_the_cards(cx: &mut gpui_kit::TestAppContext) {
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                crate::design::init(cx);
+            });
+            let (mut model, _) = model(Stage::Todo);
+            model.columns[Stage::Todo.index()] = (0..30)
+                .map(|ix| card(&format!("ticket-{ix}"), Stage::Todo))
+                .collect();
+            let mut board = None;
+            let (_, cx) = cx.add_window_view(|window, cx| {
+                let view = cx.new(|cx| Board::new(model, WeakEntity::new_invalid(), cx));
+                board = Some(view.clone());
+                gpui_kit::base::Root::new(view, window, cx)
+            });
+            let board = board.unwrap();
+            cx.simulate_resize(size(px(1900.), px(500.)));
+            cx.update(|window, cx| window.render_frame(cx));
+            let bar = cx.debug_bounds("column-scrollbar-To Do").unwrap();
+            let (column, next) = cx.update(|_, cx| {
+                let board = board.read(cx);
+                (board.column_bounds[0].get(), board.column_bounds[1].get())
+            });
+            // The thumb sits 4px in from the bar's end, 6-8px wide: past the
+            // cards and short of the next column.
+            assert!(
+                bar.right() - px(12.) >= column.right(),
+                "{bar:?} vs {column:?}"
+            );
+            assert!(bar.right() - px(4.) <= next.left(), "{bar:?} vs {next:?}");
         }
     }
 
