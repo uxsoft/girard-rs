@@ -11,7 +11,7 @@ use agent_core::{
     AgentProcess, Attachment, Binding, ContentBlock, Event, EventStream, Harness, HarnessKind,
     ImageData, McpServer, McpTransport, ModeInfo, PermissionDecision, PermissionRequest,
     ResultInfo, SlashCommand, SpawnRequest, ToolResult, Usage, WireApi,
-    rpc::{ChannelProcess, Incoming, ProcessCommand, RpcClient},
+    rpc::{ChannelProcess, Driver as _, Incoming, ProcessCommand, RpcClient},
     unique_keys, write_private_file,
 };
 use anyhow::{Result, bail};
@@ -147,12 +147,6 @@ struct Driver {
     read_dirs: Vec<PathBuf>,
     /// The MCP config Copilot reads at start-up, deleted once it has.
     mcp_file: Option<PathBuf>,
-}
-
-impl Driver {
-    fn emit(&self, event: Event) {
-        let _ = self.events.unbounded_send(event);
-    }
 }
 
 mod launch;

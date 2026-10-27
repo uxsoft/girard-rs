@@ -4,7 +4,6 @@
 mod generation;
 mod stream;
 
-use agent_core::WireApi;
 use anyhow::Result;
 use bytes::Bytes;
 use futures::stream::BoxStream;
@@ -166,7 +165,7 @@ fn stop_from(reason: Option<&str>) -> Stop {
     match reason {
         Some("tool_use") => Stop::ToolUse,
         Some("max_tokens") => Stop::MaxTokens,
-        Some("stop_sequence") => Stop::StopSequence,
+        Some("stop_sequence") => Stop::Sequence,
         Some("refusal") => Stop::Refusal,
         _ => Stop::EndTurn,
     }
@@ -177,7 +176,7 @@ fn stop_reason(stop: Stop) -> &'static str {
         Stop::EndTurn => "end_turn",
         Stop::ToolUse => "tool_use",
         Stop::MaxTokens => "max_tokens",
-        Stop::StopSequence => "stop_sequence",
+        Stop::Sequence => "stop_sequence",
         Stop::Refusal => "refusal",
     }
 }
@@ -222,10 +221,6 @@ fn error_status(kind: Option<&str>) -> u16 {
 }
 
 impl Codec for Messages {
-    fn wire(&self) -> WireApi {
-        WireApi::Messages
-    }
-
     fn path(&self) -> &'static str {
         MESSAGES_PATH
     }

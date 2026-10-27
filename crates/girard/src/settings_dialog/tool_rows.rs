@@ -163,7 +163,7 @@ impl SettingsDialog {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(browser_status(cx)),
+                        .child(self.browser_status.clone()),
                 )
             })
             .when(group.id == SEARCH_GROUP, |d| {
@@ -250,7 +250,7 @@ impl SettingsDialog {
 
 /// Which browser the canvas runs and whether Node.js can run the agents'
 /// browser tools.
-fn browser_status(_cx: &App) -> SharedString {
+pub(super) fn browser_status() -> SharedString {
     let browser = format!("built-in Chromium {}", gpui_web::chromium_version());
     let node = if crate::canvas::browser::npx().is_some() {
         "npx found"

@@ -132,7 +132,7 @@ fn code_review_is_optional_and_forward_only() {
     // The ticket's agent fixes findings in its implementation chat.
     assert_eq!(
         CodeReview.phase(),
-        Some(crate::session::TicketPhase::Implementing)
+        crate::session::TicketPhase::Implementing
     );
 }
 

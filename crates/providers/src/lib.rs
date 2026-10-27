@@ -26,7 +26,7 @@ use anyhow::{Result, bail};
 use futures::future::BoxFuture;
 use gateway::{CHAT_PATH, GatewayHandle, MESSAGES_PATH, RESPONSES_PATH, Upstream, UpstreamModel};
 
-pub use bedrock::{BedrockConfig, BedrockProvider, BedrockUpstream};
+pub use bedrock::{BedrockConfig, BedrockProvider};
 pub use chatgpt::ChatGptProvider;
 pub use claude::ClaudeProvider;
 pub use copilot::{CopilotProvider, CopilotUpstream};
@@ -127,7 +127,7 @@ pub trait Provider: Send + Sync {
 pub(crate) const USAGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Wire formats a model listing says the model is served on.
-pub fn wires_from_endpoints(endpoints: &[String]) -> Vec<WireApi> {
+fn wires_from_endpoints(endpoints: &[String]) -> Vec<WireApi> {
     let mut wires = Vec::new();
     for (path, wire) in [
         (MESSAGES_PATH, WireApi::Messages),
@@ -161,7 +161,7 @@ pub(crate) struct ListedModel {
 
 impl ListedModel {
     /// What the gateway needs to know of the model.
-    pub fn upstream_model(&self) -> UpstreamModel {
+    pub(crate) fn upstream_model(&self) -> UpstreamModel {
         UpstreamModel {
             id: self.id.clone(),
             name: self.name.clone(),
@@ -172,7 +172,7 @@ impl ListedModel {
         }
     }
 
-    pub fn model_info(&self) -> ModelInfo {
+    pub(crate) fn model_info(&self) -> ModelInfo {
         let mut info = ModelInfo::new(&self.id, &self.name);
         info.wires = wires_from_endpoints(&self.endpoints);
         info.multiplier = self.multiplier;

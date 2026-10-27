@@ -45,7 +45,6 @@ pub struct ClientContext {
 }
 
 pub trait Codec: Send + Sync {
-    fn wire(&self) -> WireApi;
     /// The endpoint path, relative to an upstream's API base.
     fn path(&self) -> &'static str;
     fn decode_request(&self, req: &Value) -> Result<(ir::Request, ClientContext)>;

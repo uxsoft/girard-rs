@@ -36,6 +36,25 @@ enum Fold {
     Dockerfile,
 }
 
+impl Fold {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Mounts => "What it can see",
+            Self::Network => "Network",
+            Self::Dockerfile => "Dockerfile",
+        }
+    }
+
+    /// The label of the button that opens it.
+    fn action(self) -> &'static str {
+        match self {
+            Self::Mounts => "Change…",
+            Self::Network => "Details",
+            Self::Dockerfile => "Edit…",
+        }
+    }
+}
+
 /// Adding or editing a sandbox.
 struct SandboxForm {
     /// The sandbox being edited; `None` when adding one.
@@ -337,13 +356,10 @@ impl SandboxSettings {
 
     /// A folded part of the form: its title, a one-line summary and a
     /// button that opens it; open, `body` shows below.
-    #[allow(clippy::too_many_arguments)]
     fn render_fold(
         &self,
         fold: Fold,
-        title: &'static str,
         summary: String,
-        action: &'static str,
         body: Option<AnyElement>,
         theme: &Theme,
         cx: &mut Context<Self>,
@@ -363,7 +379,7 @@ impl SandboxSettings {
                             .flex_shrink_0()
                             .text_sm()
                             .font_medium()
-                            .child(title),
+                            .child(fold.title()),
                     )
                     .child(
                         div()
@@ -379,7 +395,7 @@ impl SandboxSettings {
                             "sandbox-fold-{}",
                             format!("{fold:?}").to_lowercase()
                         )))
-                        .label(if open { "Done" } else { action })
+                        .label(if open { "Done" } else { fold.action() })
                         .xsmall()
                         .ghost()
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -487,33 +503,10 @@ impl SandboxSettings {
                 .child(form.dockerfile.clone())
                 .into_any_element()
         });
-        let mounts_fold = self.render_fold(
-            Fold::Mounts,
-            "What it can see",
-            form.mounts.summary(),
-            "Change…",
-            mounts,
-            theme,
-            cx,
-        );
-        let network_fold = self.render_fold(
-            Fold::Network,
-            "Network",
-            "Host network".into(),
-            "Details",
-            network,
-            theme,
-            cx,
-        );
-        let dockerfile_fold = self.render_fold(
-            Fold::Dockerfile,
-            "Dockerfile",
-            from,
-            "Edit…",
-            dockerfile,
-            theme,
-            cx,
-        );
+        let mounts_fold = self.render_fold(Fold::Mounts, form.mounts.summary(), mounts, theme, cx);
+        let network_fold =
+            self.render_fold(Fold::Network, "Host network".into(), network, theme, cx);
+        let dockerfile_fold = self.render_fold(Fold::Dockerfile, from, dockerfile, theme, cx);
         v_flex()
             .gap_2()
             .p_4()

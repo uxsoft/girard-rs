@@ -17,10 +17,6 @@ impl agent_core::rpc::Driver for Driver {
 }
 
 impl Driver {
-    pub(super) fn emit(&self, event: Event) {
-        let _ = self.events.unbounded_send(event);
-    }
-
     pub(super) async fn run(
         mut self,
         req: SpawnRequest,
@@ -76,7 +72,6 @@ impl Driver {
             self.pending.clear();
             self.files.clear();
             self.usage = Usage::default();
-            self.output_total = None;
             self.usage_total = None;
             self.last_text = None;
             self.last_error = None;
@@ -174,7 +169,6 @@ impl Driver {
         self.last_error = None;
         self.proposed_plan = None;
         self.usage = Usage::default();
-        self.output_total = None;
         self.usage_total = None;
         let m = mode(&self.mode);
         let effort = self.effort.as_ref().or(self.default_effort.as_ref());

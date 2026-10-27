@@ -34,9 +34,5 @@ async fn main() -> Result<()> {
             m.policy.as_ref().map(|p| &p.state)
         );
     }
-    println!("\nclaude picker models:");
-    for m in claude_models(&models) {
-        println!("  {} ({})", m.display_name(), m.id);
-    }
     Ok(())
 }

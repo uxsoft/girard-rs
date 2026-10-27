@@ -669,10 +669,7 @@ impl SavedAttachment {
     }
 
     pub fn name(&self) -> String {
-        let path = self.path();
-        path.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| path.display().to_string())
+        folder_name(self.path())
     }
 
     pub fn to_agent(&self) -> agent_core::Attachment {
@@ -884,7 +881,8 @@ pub fn save_session(record: &SessionRecord) -> Result<()> {
     write_session(&session_path(&record.id), record)
 }
 
-fn session_path(id: &str) -> PathBuf {
+/// Where session `id` is saved.
+pub fn session_path(id: &str) -> PathBuf {
     sessions_dir().join(format!("{id}.json"))
 }
 
@@ -1027,11 +1025,6 @@ pub fn read_transcript(path: &Path) -> Result<crate::transcript::Transcript> {
     Ok(items)
 }
 
-/// Where session `id` is saved.
-pub fn session_file(id: &str) -> PathBuf {
-    session_path(id)
-}
-
 /// Saves `record` on the session writer thread: a long transcript takes a
 /// while to serialize and write, too long for the UI thread. Saves are
 /// written in order; a save that a later one of the same file replaces
@@ -1052,7 +1045,6 @@ pub fn flush_session_saves() {
 /// late save can't bring it back.
 pub fn delete_session(id: &str) -> Result<()> {
     // Its container, if its agent had one, goes with it.
-    #[cfg(not(test))]
     crate::containers::sessions::remove_container(id);
     let (done, finished) = std::sync::mpsc::channel();
     session_writer().send(WriteOp::Delete(session_path(id), done));

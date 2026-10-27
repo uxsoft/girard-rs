@@ -26,7 +26,6 @@ use gpui_kit::component::{StyledExt as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-#[path = "kanban_ui.rs"]
 mod kanban_ui;
 
 use crate::{
@@ -799,6 +798,7 @@ impl Workspace {
     }
 }
 
+mod analytics_dialog;
 mod attachments;
 mod automations;
 mod canvas_panel;
@@ -811,7 +811,6 @@ mod launch_dev;
 mod main_view;
 #[cfg(all(test, target_os = "linux"))]
 mod perf_bench;
-mod project_analytics;
 mod project_settings;
 mod projects;
 mod resize_band;

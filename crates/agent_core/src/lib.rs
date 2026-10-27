@@ -28,8 +28,8 @@ use futures::channel::mpsc::UnboundedReceiver;
 use serde::{Deserialize, Serialize};
 
 pub use events::{
-    AgentEvent, ContentBlock, ContextCategory, ContextKind, ContextSection, ContextUsage, Event,
-    ImageData, PermissionDecision, PermissionRequest, ResultInfo, SlashCommand, ToolResult, Usage,
+    ContentBlock, ContextCategory, ContextKind, ContextSection, ContextUsage, Event, ImageData,
+    PermissionDecision, PermissionRequest, ResultInfo, SlashCommand, ToolResult, Usage,
     todo_write_events,
 };
 pub use harness_spec::{CLAUDE_PROVIDER_FLAGS, HarnessSpec};
@@ -328,10 +328,6 @@ pub trait Harness: Send + Sync {
         None
     }
 
-    fn route(&self, provider: ProviderKind) -> Option<Route> {
-        route(self.kind(), provider)
-    }
-
     /// Launches the CLI. Must be called from within a tokio runtime context.
     fn spawn(&self, req: SpawnRequest) -> Result<(Box<dyn AgentProcess>, EventStream)>;
 }
@@ -373,25 +369,6 @@ mod tests {
             HarnessKind::Codex.spec().install_hint(),
             "Install with `npm i -g @openai/codex` (or `mise install` in the Girard repo), or set \
 GIRARD_CODEX_PATH."
-        );
-    }
-
-    #[test]
-    fn matrix() {
-        use HarnessKind::*;
-        use ProviderKind::*;
-        assert_eq!(route(ClaudeCode, ClaudeSubscription), Some(Route::Native));
-        assert_eq!(route(Codex, ClaudeSubscription), None);
-        assert_eq!(route(ClaudeCode, ChatGpt), None);
-        assert_eq!(route(Codex, ChatGpt), Some(Route::Native));
-        assert_eq!(route(CopilotCli, Copilot), Some(Route::Native));
-        assert_eq!(
-            route(ClaudeCode, Copilot),
-            Some(Route::Gateway(WireApi::Messages))
-        );
-        assert_eq!(
-            route(Codex, OpenAiCompatible),
-            Some(Route::Gateway(WireApi::Responses))
         );
         for h in HarnessKind::ALL {
             assert_eq!(HarnessKind::from_id(h.id()), Some(h));

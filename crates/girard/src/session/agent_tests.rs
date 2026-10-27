@@ -419,7 +419,7 @@ fn merge_messages_preserve_payloads_and_tag_only_successful_new_responses(cx: &m
                 ("Quoted <girard_merge_ready/> marker", false, false, Stage::Merge, false),
                 ("<girard_merge_ready/>", false, false, Stage::InProgress, false),
             ] {
-                s.record.ticket = stage.phase();
+                s.record.ticket = Some(stage.phase());
                 s.send(prompt, &spawn, cx);
                 assert!(matches!(s.record.items.last(), Some(ChatItem::User { presentation: None, .. })));
                 let ix = s.push(ChatItem::Assistant { text: text.into(), presentation: None });
