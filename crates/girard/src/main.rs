@@ -7,7 +7,6 @@ mod agents;
 mod allow_list;
 mod app_bundle;
 mod assets;
-mod assistant_migration;
 mod attachments;
 mod automation_dialog;
 mod automations;
@@ -35,7 +34,6 @@ mod image_viewer;
 mod inline_name;
 mod kanban;
 mod launch;
-mod legacy_migration;
 mod local_server;
 mod markdown;
 mod marketplace;
@@ -56,6 +54,7 @@ mod plan_text;
 mod project_analytics;
 mod provider_hub;
 mod question_card;
+mod relocation;
 mod review_card;
 mod rich_copy;
 mod runtime;
@@ -332,15 +331,9 @@ fn main() {
     // Before any other thread exists: these may replace the process and
     // change its environment.
     app_bundle::ensure();
-    // Before anything reads the data folder; the login environment is
-    // cached in it.
-    let moved = legacy_migration::move_data_dir();
     shell_env::load_login_env();
     perf::mark("login_env");
     crash::install();
-    if let Some(moved) = moved {
-        moved.finish();
-    }
     // Start the IO runtime before any window exists.
     runtime::rt();
     providers::api_cost::set_cache_dir(store::data_dir());
@@ -356,7 +349,6 @@ fn main() {
             girard_tools::init(cx);
             search_tool::init(cx);
             skills::init(cx);
-            sandboxes::migrate();
             sandboxes::init(cx);
             agents::init(cx);
             code_editor::init(cx);
@@ -398,10 +390,7 @@ fn main() {
                 ],
             );
             canvas::browser::init(cx);
-            // Large folders; deleted off the main thread so the window opens
-            // without waiting.
             canvas::browser::hub::remove_forgotten_profiles();
-            std::thread::spawn(canvas::browser::remove_old_files);
             shell_env::refresh_in_background();
             gpui_web::init(
                 gpui_web::RuntimeOptions {

@@ -505,8 +505,8 @@ impl Workspace {
                     let repaired = cx
                         .background_executor()
                         .spawn(async move {
-                            crate::legacy_migration::move_claude_conversations(&old, &path);
-                            crate::legacy_migration::repair_worktrees_in(&path, &worktrees)
+                            crate::relocation::move_claude_conversations(&old, &path);
+                            crate::relocation::repair_worktrees_in(&path, &worktrees)
                         })
                         .await;
                     if let Err(error) = repaired {
@@ -542,7 +542,7 @@ impl Workspace {
                 if s.record.project_id.as_deref() != Some(project_id) {
                     return;
                 }
-                let Some(cwd) = crate::legacy_migration::rebased(&s.record.cwd, &old, &path) else {
+                let Some(cwd) = crate::relocation::rebased(&s.record.cwd, &old, &path) else {
                     return;
                 };
                 s.record.cwd = cwd;

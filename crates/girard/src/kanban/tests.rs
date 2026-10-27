@@ -160,6 +160,8 @@ fn tickets_from_before_code_review_load_unreviewed() {
 }
 
 use super::*;
+use crate::store::SessionRecord;
+use git_workflow::head;
 struct Repo {
     _temp: tempfile::TempDir,
     _data: store::TestDataDir,
@@ -613,52 +615,6 @@ fn two_tickets_integrate_sequentially_from_the_same_base() {
     merge(&r.project, &mut b).unwrap();
     assert!(r.project.path.join("a").exists());
     assert!(r.project.path.join("b").exists());
-}
-#[test]
-fn migration_preserves_history_and_uncommitted_files() {
-    let r = Repo::new();
-    let mut old = SessionRecord::new(&r.project, AgentSetup::default());
-    old.title = "Old task".into();
-    old.items.push(ChatItem::User {
-        presentation: None,
-        text: "task".into(),
-        attachments: Vec::new(),
-    });
-    old.harness_session_id = Some("old-resume".into());
-    let recent = SessionRecord::new(&r.project, AgentSetup::default());
-    let orchestrator_id = recent.id.clone();
-    let old_id = old.id.clone();
-    let mut records = vec![old, recent];
-    let mut projects = vec![r.project.clone()];
-    let mut tickets = vec![];
-    std::fs::write(r.project.path.join("dirty"), "preserve").unwrap();
-    migrate(
-        &mut projects,
-        &mut records,
-        &mut tickets,
-        AgentSetup::default(),
-    )
-    .unwrap();
-    assert_eq!(
-        projects[0].orchestrator_session_id.as_ref(),
-        Some(&orchestrator_id)
-    );
-    assert_eq!(tickets.len(), 1);
-    assert_eq!(tickets[0].session_id, old_id);
-    assert_eq!(records[0].items.len(), 1);
-    assert_eq!(records[0].harness_session_id, None);
-    prepare(&projects[0], &mut tickets[0]).unwrap();
-    assert!(!tickets[0].worktree.join("dirty").exists());
-    assert!(r.project.path.join("dirty").exists());
-    migrate(
-        &mut projects,
-        &mut records,
-        &mut tickets,
-        AgentSetup::default(),
-    )
-    .unwrap();
-    assert_eq!(tickets.len(), 1);
-    assert!(store::data_dir().join("backups/pre-kanban.json").exists());
 }
 #[test]
 fn explicit_plan_only() {

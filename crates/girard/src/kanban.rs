@@ -6,7 +6,7 @@ use crate::session::TicketPhase;
 use crate::token_usage::TicketSessionUsage;
 use crate::{
     git::{git, git_stdout},
-    store::{self, AgentSetup, ChatItem, ProjectRecord, SessionRecord},
+    store::{self, AgentSetup, ProjectRecord},
 };
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Utc};
@@ -511,7 +511,6 @@ mod repo;
 pub mod sync;
 pub use git_workflow::Destination;
 pub use git_workflow::destination;
-use git_workflow::head;
 pub use git_workflow::local;
 pub use git_workflow::merge;
 pub use git_workflow::merge_base;
@@ -522,7 +521,5 @@ pub use git_workflow::start_commit;
 pub use git_workflow::target;
 use git_workflow::text;
 pub use git_workflow::waiting_for_checks;
-mod migration;
-pub use migration::migrate;
 #[cfg(test)]
 mod tests;

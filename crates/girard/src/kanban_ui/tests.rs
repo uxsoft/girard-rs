@@ -98,8 +98,10 @@ fn kanban_ui_preview() {
             ticket.save().unwrap();
         }
     }
-    let mut settings = Settings::default();
-    settings.active_board = Some(project.id.clone());
+    let settings = Settings {
+        active_board: Some(project.id.clone()),
+        ..Default::default()
+    };
     store::save_settings(&settings).unwrap();
     // Invalid presentation metadata must warn after Root is installed, never
     // prevent the workspace from opening or lock the ticket workflow.
@@ -918,7 +920,6 @@ fn code_review_moves_and_findings() {
             assert_eq!(reason(w, Stage::Merge, cx), None);
             cx.set_global(CodeReviewPrefs {
                 agent: Some("gone".into()),
-                reviewer: None,
             });
             assert_eq!(
                 reason(w, Stage::CodeReview, cx).as_deref(),
@@ -927,7 +928,6 @@ fn code_review_moves_and_findings() {
             // A reviewer may use the ticket's own harness and model.
             cx.set_global(CodeReviewPrefs {
                 agent: Some(reviewer.clone()),
-                reviewer: None,
             });
             let blocked = reason(w, Stage::CodeReview, cx);
             assert!(
@@ -1038,8 +1038,10 @@ fn review_card_preview() {
         record.items.push(findings(false));
         let id = record.id.clone();
         store::save_session(&record).unwrap();
-        let mut settings = Settings::default();
-        settings.active_session = Some(id);
+        let settings = Settings {
+            active_session: Some(id),
+            ..Default::default()
+        };
         store::save_settings(&settings).unwrap();
         let mut cx = HeadlessAppContext::with_platform(
             Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
