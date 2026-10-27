@@ -410,7 +410,12 @@ fn main() {
                     },
                     log_level: gpui_web::LogLevel::Warning,
                     log_file: Some(canvas::browser::cef_dir().join("chromium.log")),
-                    user_agent_product: Some(format!("Girard/{}", env!("CARGO_PKG_VERSION"))),
+                    // Chrome's own user agent: sites look for it.
+                    user_agent_product: None,
+                    // Corporate networks route by DNS (Zscaler), and behind
+                    // them public services can resolve to local addresses.
+                    system_dns: true,
+                    allow_local_network: true,
                     subprocess_path: None,
                 },
                 cx,
