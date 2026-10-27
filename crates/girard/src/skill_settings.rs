@@ -603,10 +603,10 @@ impl SkillSettings {
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .child(Icon::new(IconName::File).size(px(12.)))
-                .child(match s.files.len() {
-                    1 => "1 file next to SKILL.md".to_string(),
-                    n => format!("{n} files next to SKILL.md"),
-                })
+                .child(format!(
+                    "{} next to SKILL.md",
+                    crate::text::count(s.files.len(), "file", "files")
+                ))
                 .tooltip(move |window, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(list.clone()).build(window, cx)
                 })

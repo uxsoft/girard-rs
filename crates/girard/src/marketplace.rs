@@ -188,10 +188,7 @@ fn load_entry(folder: &Path, id: &str, icons: &Path) -> Result<Entry> {
     ensure!(!entry.name.trim().is_empty(), "it has no name");
     match entry.kind {
         McpKind::Stdio => ensure!(!entry.command.trim().is_empty(), "it has no command"),
-        McpKind::Http => ensure!(
-            entry.url.starts_with("https://") || entry.url.starts_with("http://"),
-            "it has no HTTP URL"
-        ),
+        McpKind::Http => ensure!(crate::text::is_http_url(&entry.url), "it has no HTTP URL"),
     }
     entry.icon = std::fs::read(folder.join("icon.svg")).ok().and_then(|svg| {
         crate::agents::icons::cache_icon(&svg, icons)

@@ -15,9 +15,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::{
-    chat::human_tokens,
     design,
     session::{ContextState, Session},
+    text::human_tokens,
 };
 
 const SECTION_ROWS: usize = 8;

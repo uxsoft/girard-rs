@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::{
-    local_server::{self, Sender, ToolCall},
+    local_server::{Sender, ToolCall},
     wakeups::{self, MAX_PER_SESSION, Wakeup, WakeupStore},
 };
 
@@ -87,7 +87,7 @@ with cancel_wakeup first."
                         format!(
                             "Wake-up call scheduled for {}: {}",
                             wakeups::format_local(due),
-                            local_server::excerpt(&wakeup.message, 120)
+                            crate::text::excerpt(&wakeup.message, 120)
                         ),
                         cx,
                     )
@@ -255,7 +255,7 @@ will keep trying."
                     PopupMenuItem::new(format!(
                         "Cancel · {} · {}",
                         wakeups::format_local(w.due_at),
-                        local_server::excerpt(&w.message, 40)
+                        crate::text::excerpt(&w.message, 40)
                     ))
                     .icon(IconName::CircleX)
                     .on_click(move |_, _, cx| {

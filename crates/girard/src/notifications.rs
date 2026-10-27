@@ -159,8 +159,8 @@ fn first_line(text: &str) -> Option<String> {
     const MAX: usize = 140;
     let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
     let line = line.trim_start_matches(['#', '>', '-', '*', ' ']);
+    let cut = crate::text::prefix_chars(line, MAX - 1);
     Some(if line.chars().count() > MAX {
-        let cut: String = line.chars().take(MAX - 1).collect();
         format!("{}…", cut.trim_end())
     } else {
         line.to_string()

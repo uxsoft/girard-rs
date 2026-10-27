@@ -24,6 +24,7 @@ use crate::{
     store::{
         ChatItem, ChatPresentation, Decision, NoticeAction, NoticeKind, SavedAttachment, SavedImage,
     },
+    text::{clip, format_elapsed, human_tokens, one_line},
 };
 
 /// A bounded viewport allows GPUI to cache the transcript's layout and paint.
@@ -220,25 +221,6 @@ fn row_copy(item: &ChatItem) -> ChatItem {
         },
         item => item.clone(),
     }
-}
-
-pub(crate) fn clip(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let mut out: String = s.chars().take(max).collect();
-        out.push_str("\n… (truncated)");
-        out
-    }
-}
-
-fn one_line(s: &str, max: usize) -> String {
-    let line = s.lines().next().unwrap_or("");
-    let mut out: String = line.chars().take(max).collect();
-    if line.chars().count() > max || s.lines().nth(1).is_some() {
-        out.push('…');
-    }
-    out
 }
 
 fn decision_label(d: Decision) -> &'static str {
@@ -813,9 +795,9 @@ pub fn render_item(
                 }),
             )
             .child(format!(
-                "{:.1}s · {num_turns} turn{} · {} in · {} out",
+                "{:.1}s · {} · {} in · {} out",
                 duration_ms as f64 / 1000.0,
-                if num_turns == 1 { "" } else { "s" },
+                crate::text::count(num_turns as usize, "turn", "turns"),
                 human_tokens(input_tokens),
                 human_tokens(output_tokens)
             ))
@@ -1035,27 +1017,6 @@ fn turn_status_row(sid: &str, indicator: &TurnIndicator, cx: &App) -> AnyElement
             )
         })
         .into_any_element()
-}
-
-/// `12s`, `1m 05s`, `1h 02m`, `2d 03h`.
-pub fn format_elapsed(elapsed: std::time::Duration) -> String {
-    let secs = elapsed.as_secs();
-    match secs {
-        0..60 => format!("{secs}s"),
-        60..3600 => format!("{}m {:02}s", secs / 60, secs % 60),
-        3600..86400 => format!("{}h {:02}m", secs / 3600, secs % 3600 / 60),
-        _ => format!("{}d {:02}h", secs / 86400, secs % 86400 / 3600),
-    }
-}
-
-pub fn human_tokens(n: u64) -> String {
-    if n >= 1_000_000 {
-        format!("{:.1}M", n as f64 / 1e6)
-    } else if n >= 1000 {
-        format!("{:.1}k", n as f64 / 1e3)
-    } else {
-        n.to_string()
-    }
 }
 
 #[cfg(test)]

@@ -571,7 +571,7 @@ fn clicking_a_tool_image_opens_the_conversation_gallery(cx: &mut TestAppContext)
 #[::core::prelude::v1::test]
 fn elapsed_time_reads_at_a_glance() {
     use std::time::Duration;
-    let f = |secs| super::format_elapsed(Duration::from_secs(secs));
+    let f = |secs| crate::text::format_elapsed(Duration::from_secs(secs));
     assert_eq!(f(0), "0s");
     assert_eq!(f(59), "59s");
     assert_eq!(f(61), "1m 01s");

@@ -1023,7 +1023,7 @@ impl Render for CloneDialog {
                                         .flex_shrink_0()
                                         .text_xs()
                                         .text_color(theme.muted_foreground)
-                                        .child(crate::workspace::ago(at)),
+                                        .child(crate::text::ago(at)),
                                 )
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {

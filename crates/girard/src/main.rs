@@ -68,6 +68,7 @@ mod shortcuts;
 mod skill_settings;
 mod skills;
 mod store;
+mod text;
 mod ticket_dialog;
 mod titled_doc;
 mod todos;

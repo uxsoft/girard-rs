@@ -298,7 +298,7 @@ impl McpSettings {
             }
             McpKind::Http => {
                 url = text(&form.url);
-                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                if !crate::text::is_http_url(&url) {
                     return Err("The URL must start with http:// or https://.".into());
                 }
             }
@@ -599,10 +599,7 @@ impl McpSettings {
                     div()
                         .text_xs()
                         .text_color(theme.success)
-                        .child(match tools.len() {
-                            1 => "1 tool".to_string(),
-                            n => format!("{n} tools"),
-                        })
+                        .child(crate::text::count(tools.len(), "tool", "tools"))
                         .into_any_element(),
                 ),
                 Health::Busy(text) if !self.signing_in.contains_key(&s.id) => Some(

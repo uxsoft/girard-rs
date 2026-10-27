@@ -66,7 +66,7 @@ pub async fn report(server: McpServer) -> Value {
                 .map(|t| {
                     json!({
                         "name": t["name"],
-                        "description": crate::local_server::excerpt(
+                        "description": crate::text::excerpt(
                             t["description"].as_str().unwrap_or_default(),
                             MAX_DESCRIPTION_CHARS,
                         ),

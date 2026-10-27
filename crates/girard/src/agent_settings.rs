@@ -105,8 +105,7 @@ fn count(list: &Option<BTreeSet<String>>, one: &str, many: &str) -> String {
     match list {
         None => format!("All {many}"),
         Some(list) if list.is_empty() => format!("No {many}"),
-        Some(list) if list.len() == 1 => format!("1 {one}"),
-        Some(list) => format!("{} {many}", list.len()),
+        Some(list) => crate::text::count(list.len(), one, many),
     }
 }
 

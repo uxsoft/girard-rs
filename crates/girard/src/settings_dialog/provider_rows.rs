@@ -165,10 +165,7 @@ impl SettingsDialog {
             ProviderStatus::Connected(conn) => {
                 let mut parts = vec![conn.account.clone()];
                 parts.extend(conn.detail.clone());
-                parts.push(match conn.models.len() {
-                    1 => "1 model".into(),
-                    n => format!("{n} models"),
-                });
+                parts.push(crate::text::count(conn.models.len(), "model", "models"));
                 (dot(theme.success), parts.join(" · "), None)
             }
             ProviderStatus::Error(err) => {

@@ -710,7 +710,7 @@ pub fn validate_file(file: &McpFile) -> Result<()> {
                     server.name
                 ),
                 McpKind::Http => anyhow::ensure!(
-                    server.url.starts_with("https://") || server.url.starts_with("http://"),
+                    crate::text::is_http_url(&server.url),
                     "MCP server {} needs an HTTP URL.",
                     server.name
                 ),

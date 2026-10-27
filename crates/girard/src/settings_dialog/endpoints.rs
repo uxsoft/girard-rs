@@ -101,7 +101,7 @@ impl SettingsDialog {
             cx.notify();
             return;
         }
-        if !(base_url.starts_with("http://") || base_url.starts_with("https://")) {
+        if !crate::text::is_http_url(&base_url) {
             form.error = Some("The base URL must start with http:// or https://.".into());
             cx.notify();
             return;

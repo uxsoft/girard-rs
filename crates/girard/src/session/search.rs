@@ -9,9 +9,10 @@ use gpui_kit::base::{RangeHighlight, RenderedText, TextViewState};
 use gpui_kit::*;
 
 use super::{Session, pretty_json};
-use crate::chat::{MAX_BLOCK_CHARS, clip};
+use crate::chat::MAX_BLOCK_CHARS;
 use crate::markdown::plain_text_markdown;
 use crate::store::{ChatItem, ChatPresentation};
+use crate::text::clip;
 
 /// A piece of a transcript row shown in its own text view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

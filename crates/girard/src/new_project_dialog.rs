@@ -647,11 +647,7 @@ fn short_description(idea: &str) -> String {
     if sentence.len() <= LIMIT {
         return sentence.to_string();
     }
-    let mut end = LIMIT - 1;
-    while !sentence.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}…", &sentence[..end])
+    crate::text::truncate_bytes(sentence, LIMIT - 1)
 }
 
 /// Removes `dir` in the background after `delay`, giving killed processes a
