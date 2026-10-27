@@ -1337,3 +1337,35 @@ fn card_picker_sets_the_ticket_agent() {
     );
     assert_eq!(saved(&started.id), setup);
 }
+
+#[::core::prelude::v1::test]
+fn a_refused_retry_keeps_the_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Girard".into(), temp.path().into());
+    let mut ticket = Ticket::new(&project, "T".into(), "P".into(), AgentSetup::default());
+    ticket.error = Some("Merge failed".into());
+    ticket.save().unwrap();
+    let saved_error = |id: &str| {
+        crate::kanban::load()
+            .unwrap()
+            .into_iter()
+            .find(|t| t.id == id)
+            .unwrap()
+            .error
+    };
+
+    assert_eq!(
+        super::operations::begin_operation(&mut ticket, true),
+        Err("Wait for the session to finish before retrying.".into())
+    );
+    assert_eq!(ticket.error.as_deref(), Some("Merge failed"));
+    assert_eq!(saved_error(&ticket.id).as_deref(), Some("Merge failed"));
+
+    assert_eq!(
+        super::operations::begin_operation(&mut ticket, false),
+        Ok(())
+    );
+    assert_eq!(ticket.error, None);
+    assert_eq!(saved_error(&ticket.id), None);
+}

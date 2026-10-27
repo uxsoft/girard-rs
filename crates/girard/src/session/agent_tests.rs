@@ -1834,3 +1834,33 @@ fn container_agents_wait_for_their_container_and_never_run_on_the_host(cx: &mut 
         s.handle_event(result(false), cx);
     });
 }
+
+#[gpui_kit::test]
+fn steering_nothing_keeps_the_final_plan(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let spawn = fake_spawn(HarnessKind::Codex, &observed);
+    let mut record = SessionRecord::new(&project, AgentSetup::default());
+    record.setup.harness = HarnessKind::Codex;
+    record.ticket = Some(crate::session::TicketPhase::Planning);
+    record.final_plan = Some("# Plan\nDo it".into());
+    let session = cx.new(|cx| Session::new(record, cx));
+    session.update(cx, |s, cx| {
+        // Nothing queued to steer.
+        s.steer(0, &spawn, cx);
+        assert!(s.record.final_plan.is_some());
+        // A workflow operation holds the queue.
+        s.queue.push("Change it".into());
+        s.workflow_running = true;
+        s.steer(0, &spawn, cx);
+        assert!(s.record.final_plan.is_some());
+        assert_eq!(s.queue.len(), 1);
+        // Sent: the plan it answers is no longer final.
+        s.workflow_running = false;
+        s.steer(0, &spawn, cx);
+        assert!(s.queue.is_empty());
+        assert_eq!(s.record.final_plan, None);
+    });
+}

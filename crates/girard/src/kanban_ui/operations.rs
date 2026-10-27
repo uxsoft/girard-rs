@@ -29,19 +29,16 @@ impl Workspace {
             window.push_notification("Wait for the Orchestrator and other merges to finish.", cx);
             return;
         }
-        ticket.error = None;
-        if let Err(error) = ticket.save() {
-            window.push_notification(format!("Cannot start operation: {error:#}"), cx);
+        let session = self.ticket_session(&ticket, cx);
+        let busy = session.as_ref().is_some_and(|s| {
+            let s = s.read(cx);
+            s.is_busy() || s.status() == Status::NeedsInput || !s.queue.is_empty()
+        });
+        if let Err(error) = begin_operation(&mut ticket, busy) {
+            window.push_notification(error, cx);
             return;
         }
-        if let Some(s) = self.ticket_session(&ticket, cx) {
-            if s.read(cx).is_busy()
-                || s.read(cx).status() == Status::NeedsInput
-                || !s.read(cx).queue.is_empty()
-            {
-                window.push_notification("Wait for the session to finish before retrying.", cx);
-                return;
-            }
+        if let Some(s) = session {
             s.update(cx, |s, cx| {
                 s.stop(cx);
                 s.record.workflow_blocked = !merging;
@@ -307,6 +304,18 @@ impl Workspace {
         self.workflow.merge_assisting.remove(&ticket.id);
         self.workflow.background_tickets.remove(&ticket.id);
     }
+}
+
+/// Clears `ticket`'s error for a retry and saves it, unless its session is
+/// `busy`: a refused retry keeps the error, on disk too.
+pub(super) fn begin_operation(ticket: &mut Ticket, busy: bool) -> Result<(), String> {
+    if busy {
+        return Err("Wait for the session to finish before retrying.".into());
+    }
+    ticket.error = None;
+    ticket
+        .save()
+        .map_err(|error| format!("Cannot start operation: {error:#}"))
 }
 
 /// Claims a To Do ticket's issue before planning starts here. True when

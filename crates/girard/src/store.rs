@@ -448,7 +448,9 @@ pub fn assign_projects(
 ) -> Vec<usize> {
     let mut changed = Vec::new();
     for (ix, session) in sessions.iter_mut().enumerate() {
-        if session.automation_id.is_some() || session.skills_sync {
+        // A reviewer of a removed project goes at startup with its ticket;
+        // its worktree is no project's folder.
+        if session.automation_id.is_some() || session.skills_sync || session.review_of.is_some() {
             continue;
         }
         let known = session
@@ -1809,6 +1811,17 @@ mod tests {
         assert!(assign_projects(&mut projects, &mut sessions).is_empty());
         assert!(projects.is_empty());
         assert_eq!(sessions[0].project_id, None);
+    }
+
+    #[test]
+    fn orphaned_reviewers_make_no_project() {
+        let mut projects = Vec::new();
+        let mut reviewer = session("/data/worktrees/p/t", Some("gone"));
+        reviewer.review_of = Some("t".into());
+        let mut sessions = vec![reviewer];
+        assert!(assign_projects(&mut projects, &mut sessions).is_empty());
+        assert!(projects.is_empty());
+        assert_eq!(sessions[0].project_id.as_deref(), Some("gone"));
     }
 
     #[test]
