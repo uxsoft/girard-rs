@@ -188,9 +188,6 @@ pub enum Event {
     },
 }
 
-/// The generic name for [`Event`].
-pub type AgentEvent = Event;
-
 #[derive(Clone, Debug)]
 pub enum PermissionDecision {
     Allow {

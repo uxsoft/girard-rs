@@ -1,7 +1,7 @@
 //! Connects to one AWS profile and prints the Claude models it can reach,
 //! then streams a one-word answer to prove invocation works.
 //!
-//! `cargo run -p bedrock --example models -- [profile] [region]`
+//! `cargo run -p bedrock --example bedrock_models -- [profile] [region]`
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {

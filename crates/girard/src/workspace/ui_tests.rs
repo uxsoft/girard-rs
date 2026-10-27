@@ -4705,7 +4705,7 @@ fn project_analytics_preview() {
                     assert_eq!(input.tickets.len(), 4);
                     let workspace = cx.entity();
                     cx.new(|cx| {
-                        super::project_analytics::ProjectAnalyticsView::new(
+                        super::analytics_dialog::ProjectAnalyticsView::new(
                             &workspace,
                             project.id.clone(),
                             cx,
@@ -4715,7 +4715,7 @@ fn project_analytics_preview() {
                 let dialog = view.clone();
                 window.open_dialog(cx, move |d, _, _| {
                     d.title("Project analytics")
-                        .w(design::layout_px(super::project_analytics::WIDTH))
+                        .w(design::layout_px(super::analytics_dialog::WIDTH))
                         .child(dialog.clone())
                 });
                 window.render_frame(cx);

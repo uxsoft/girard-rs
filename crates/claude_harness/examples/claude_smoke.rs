@@ -1,8 +1,9 @@
 //! End-to-end check: Claude Code -> (gateway to Copilot | fake upstream) with one tool call.
 //!
-//! `cargo run -p claude_harness --example smoke -- [--fake http://127.0.0.1:PORT] [--model ID] [--mode manual|acceptEdits|plan|auto] [prompt]`
+//! `cargo run -p claude_harness --example claude_smoke -- [--fake http://127.0.0.1:PORT] [--model ID] [--mode manual|acceptEdits|plan|auto] [prompt]`
 use std::{collections::BTreeMap, sync::Arc};
 
+use agent_core::{Event, PermissionDecision};
 use anyhow::{Context, Result};
 use claude_harness::*;
 use futures::StreamExt;

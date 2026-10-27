@@ -56,7 +56,6 @@ fn test_driver(script: &str) -> (Driver, EventStream, mpsc::UnboundedReceiver<In
         next_request: 0,
         files: HashMap::new(),
         usage: Usage::default(),
-        output_total: None,
         usage_total: None,
         last_text: None,
         last_error: None,
@@ -302,7 +301,7 @@ async fn reports_output_tokens_per_usage_update() {
     update(&mut driver, 250, 150);
     assert_eq!(output(), [100, 150]);
     // A new turn knows only the latest response at first.
-    driver.output_total = None;
+    driver.usage_total = None;
     update(&mut driver, 400, 150);
     update(&mut driver, 400, 0);
     assert_eq!(output(), [150]);

@@ -110,12 +110,12 @@ impl Workspace {
         project_id: &str,
         cx: &mut Context<Self>,
     ) {
-        if self.workflow.workflow_error.is_some()
-            || !self.project(project_id).is_some_and(|p| p.sync_issues)
-        {
+        if self.workflow.workflow_error.is_some() {
             return;
         }
-        let project = self.project(project_id).cloned().unwrap();
+        let Some(project) = self.project(project_id).filter(|p| p.sync_issues).cloned() else {
+            return;
+        };
         let watched = sync::watched(project_id, &self.workflow.tickets);
         let state = &mut self.workflow.issue_sync;
         if !state.running.insert(project_id.to_owned()) {

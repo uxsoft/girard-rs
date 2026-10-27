@@ -44,7 +44,6 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
 agent_core.workspace = true
-copilot_auth.workspace = true
 gateway.workspace = true
 claude_harness.workspace = true
 codex_harness.workspace = true

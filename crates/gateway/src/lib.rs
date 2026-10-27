@@ -9,18 +9,18 @@
 //! * `/v1/chat/completions` — OpenAI Chat Completions (Copilot CLI).
 //!
 //! A request is passed through when the upstream serves the model in the
-//! client's format. Otherwise it is decoded into the wire-neutral [`ir`] and
+//! client's format. Otherwise it is decoded into the wire-neutral `ir` and
 //! encoded in a format the upstream does serve, and the answer comes back
-//! the same way (see [`wire`]). Each format has one codec, so any harness
+//! the same way (see `wire`). Each format has one codec, so any harness
 //! reaches any model in one translation, and a harness speaking a new format
 //! needs only a codec for it.
 //!
 //! Requests are authenticated with a per-launch secret; upstream credentials
 //! (refreshed Copilot tokens, API keys) never leave the app.
 
-pub mod ir;
+mod ir;
 mod server;
-pub mod wire;
+mod wire;
 
 use anyhow::Result;
 use bytes::Bytes;

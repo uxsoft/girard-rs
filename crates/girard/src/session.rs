@@ -677,13 +677,9 @@ impl Session {
         self.record.items.flags().pending()
     }
 
-    // MARK: Commands
+    // MARK: Rows
 
-    fn harness_label(&self) -> &'static str {
-        self.record.setup.harness.label()
-    }
-
-    /// Sends `text`, or queues it while the agent is working.
+    /// Expands or collapses the transcript row at `ix`.
     pub fn toggle_expanded(&mut self, ix: usize, cx: &mut Context<Self>) {
         if !self.expanded.remove(&ix) {
             self.expanded.insert(ix);
@@ -693,6 +689,10 @@ impl Session {
     }
 
     // MARK: Helpers
+
+    fn harness_label(&self) -> &'static str {
+        self.record.setup.harness.label()
+    }
 
     fn cancel_pending(&mut self) {
         if let Some(ix) = self.record.items.cancel_pending() {

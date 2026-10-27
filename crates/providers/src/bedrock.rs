@@ -89,7 +89,7 @@ fn anthropic_sse(
 
 /// [`Upstream`] backed by one AWS profile: it answers the Anthropic path
 /// itself rather than being proxied to.
-pub struct BedrockUpstream {
+pub(crate) struct BedrockUpstream {
     session: Arc<bedrock::Session>,
     models: Vec<UpstreamModel>,
 }
@@ -190,10 +190,6 @@ impl BedrockProvider {
     pub fn new(config: BedrockConfig) -> Self {
         let session = Arc::new(bedrock::Session::new(&config.profile, &config.region));
         Self { config, session }
-    }
-
-    pub fn config(&self) -> &BedrockConfig {
-        &self.config
     }
 }
 
@@ -393,7 +389,6 @@ mod tests {
     fn keeps_the_status_bedrock_answered() {
         let err = anyhow::Error::new(bedrock::ServiceError {
             status: Some(429),
-            code: Some("ThrottlingException".into()),
             message: "slow down".into(),
         })
         .context("Bedrock rejected a request");

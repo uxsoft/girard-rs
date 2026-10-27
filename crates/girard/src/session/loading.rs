@@ -40,7 +40,7 @@ impl Session {
         if self.transcript_loaded() || self.loading.is_some() {
             return;
         }
-        let path = store::session_file(&self.record.id);
+        let path = store::session_path(&self.record.id);
         if std::fs::metadata(&path).map_or(0, |m| m.len()) <= READ_AT_ONCE {
             return self.ensure_transcript(cx);
         }
@@ -134,7 +134,7 @@ impl Session {
         self.release_view_state(cx);
         let digest = TranscriptDigest::of(&self.record.items, self.record.approved_plan_item);
         self.record.items =
-            Transcript::unloaded_from(digest, &store::session_file(&self.record.id));
+            Transcript::unloaded_from(digest, &store::session_path(&self.record.id));
         self.tool_index.clear();
         self.expanded.clear();
         self.streaming_text = None;
@@ -263,7 +263,7 @@ mod tests {
         });
         store::flush_session_saves();
         let id = session.read_with(cx, |s, _| s.id().to_string());
-        let saved = store::read_transcript(&store::session_file(&id)).unwrap();
+        let saved = store::read_transcript(&store::session_path(&id)).unwrap();
         assert_eq!(saved.len(), 3, "nothing was lost");
     }
 
@@ -276,7 +276,7 @@ mod tests {
         let id = session.read_with(cx, |s, _| s.id().to_string());
         session.update(cx, |s, cx| s.unload_transcript(cx));
         store::flush_session_saves();
-        let file = store::session_file(&id);
+        let file = store::session_path(&id);
         std::fs::write(&file, b"{ not json").unwrap();
         session.update(cx, |s, cx| {
             s.ensure_transcript(cx);

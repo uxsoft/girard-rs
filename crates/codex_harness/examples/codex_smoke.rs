@@ -1,6 +1,6 @@
 //! End-to-end check: Codex -> Girard gateway -> GitHub Copilot.
 //!
-//! `cargo run -p codex_harness --example smoke -- [model] [prompt]`
+//! `cargo run -p codex_harness --example codex_smoke -- [model] [prompt]`
 
 use std::sync::Arc;
 
