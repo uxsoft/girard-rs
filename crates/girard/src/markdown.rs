@@ -92,12 +92,25 @@ fn is_url(s: &str) -> bool {
 /// and paths relative to `cwd`.
 pub(crate) fn local_path(link: &str, cwd: &Path) -> Option<PathBuf> {
     let path = match link.strip_prefix("file://") {
-        Some(path) => path,
+        // `#` starts the URL's fragment; `%23` is a `#` in the name.
+        Some(url) => {
+            let path = url.split_once('#').map_or(url, |(path, _)| path);
+            percent_encoding::percent_decode_str(path)
+                .decode_utf8()
+                .ok()?
+        }
         None if is_url(link) => return None,
-        None => link,
+        // Drop a `#L12`-style anchor, unless the file's name has the `#`.
+        None => match link.rsplit_once('#') {
+            Some((path, _)) if !resolve(link, cwd)?.exists() => path.into(),
+            _ => link.into(),
+        },
     };
-    // Drop a `#L12`-style anchor.
-    let path = path.split_once('#').map_or(path, |(path, _)| path);
+    resolve(&path, cwd)
+}
+
+/// `path`, with `~/` as the home folder and relative to `cwd`.
+fn resolve(path: &str, cwd: &Path) -> Option<PathBuf> {
     let path = match path.strip_prefix("~/") {
         Some(rest) => dirs::home_dir()?.join(rest),
         None => PathBuf::from(path),
@@ -167,21 +180,19 @@ fn gallery_image(url: &str, alt: &str, cwd: &Path) -> GalleryImage {
 }
 
 /// Decodes a `data:image/png;base64,…` URL. Images ask on every draw, so
-/// the last few decoded are kept.
+/// the last few decoded are kept, found by comparing URLs: cheaper than
+/// hashing them, as different ones mostly differ in length or early on.
 fn data_url_image(url: &str) -> Option<Arc<Image>> {
-    use std::hash::{Hash as _, Hasher as _};
-    static DECODED: std::sync::Mutex<Vec<(u64, Arc<Image>)>> = std::sync::Mutex::new(Vec::new());
+    static DECODED: std::sync::Mutex<Vec<(Arc<str>, Arc<Image>)>> =
+        std::sync::Mutex::new(Vec::new());
     const KEPT: usize = 32;
     if !url.starts_with("data:") {
         return None;
     }
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    url.hash(&mut hasher);
-    let key = hasher.finish();
     let mut decoded = DECODED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(ix) = decoded.iter().position(|(k, _)| *k == key) {
+    if let Some(ix) = decoded.iter().position(|(k, _)| **k == *url) {
         let entry = decoded.remove(ix);
         let image = entry.1.clone();
         decoded.push(entry);
@@ -191,7 +202,7 @@ fn data_url_image(url: &str) -> Option<Arc<Image>> {
     if decoded.len() >= KEPT {
         decoded.remove(0);
     }
-    decoded.push((key, image.clone()));
+    decoded.push((url.into(), image.clone()));
     Some(image)
 }
 
@@ -237,7 +248,7 @@ fn open_link(link: &str, cwd: &Path, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_url, local_link_path, local_path, plain_text_markdown};
+    use super::{data_url_image, is_url, local_link_path, local_path, plain_text_markdown};
 
     #[test]
     fn file_links_drop_editor_locations() {
@@ -306,5 +317,43 @@ mod tests {
             Some(PathBuf::from("/tmp/out.png"))
         );
         assert_eq!(local_path("https://example.com/a.png", cwd), None);
+    }
+
+    #[test]
+    fn decodes_file_urls() {
+        let cwd = Path::new("/repo");
+        assert_eq!(
+            local_path("file:///tmp/my%20chart.png", cwd),
+            Some(PathBuf::from("/tmp/my chart.png"))
+        );
+        assert_eq!(
+            local_path("file:///tmp/a%23b.png#x", cwd),
+            Some(PathBuf::from("/tmp/a#b.png"))
+        );
+        assert_eq!(local_path("file:///tmp/%FF.png", cwd), None);
+    }
+
+    #[test]
+    fn keeps_a_hash_that_names_an_existing_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("notes#1.md");
+        std::fs::write(&path, "notes").unwrap();
+        assert_eq!(local_path("notes#1.md", directory.path()), Some(path));
+        assert_eq!(
+            local_path("notes#2.md", directory.path()),
+            Some(directory.path().join("notes"))
+        );
+    }
+
+    #[test]
+    fn decoded_data_urls_are_kept() {
+        // A 1×1 transparent PNG.
+        let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+        let first = data_url_image(png).unwrap();
+        let again = data_url_image(&String::from_iter(png.chars())).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&first, &again));
+        let other = data_url_image(&png.replace("60e6", "60e7")).unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&first, &other));
+        assert!(data_url_image("https://example.com/a.png").is_none());
     }
 }

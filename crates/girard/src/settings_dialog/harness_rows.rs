@@ -36,17 +36,6 @@ fn route_mark(route: Option<Route>) -> (Lucide, &'static str) {
     }
 }
 
-/// The path with the home folder as `~`.
-fn tilde(path: &std::path::Path) -> String {
-    let path = path.display().to_string();
-    match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() && path.starts_with(&home) => {
-            format!("~{}", &path[home.len()..])
-        }
-        _ => path,
-    }
-}
-
 const COLUMN: f32 = 76.;
 
 impl SettingsDialog {
@@ -98,7 +87,7 @@ impl SettingsDialog {
                 let spec = kind.spec();
                 let status = match &binary {
                     Some(path) => {
-                        let path = tilde(path);
+                        let path = crate::workspace::display_path(path);
                         div()
                             .id(SharedString::from(format!("harness-path-{}", spec.binary)))
                             .text_xs()
@@ -254,21 +243,5 @@ impl SettingsDialog {
             )
             .child(legend)
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::tilde;
-
-    #[test]
-    fn paths_in_the_home_folder_start_with_a_tilde() {
-        let home = std::env::var("HOME").unwrap();
-        let inside = std::path::Path::new(&home).join(".local/bin/claude");
-        assert_eq!(tilde(&inside), "~/.local/bin/claude");
-        assert_eq!(
-            tilde(std::path::Path::new("/usr/bin/codex")),
-            "/usr/bin/codex"
-        );
     }
 }

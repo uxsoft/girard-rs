@@ -188,6 +188,27 @@ fn a_harness_switch_changes_a_containers_fingerprint_but_not_its_image() {
 }
 
 #[::core::prelude::v1::test]
+fn a_runtime_switch_changes_a_containers_fingerprint_but_not_its_image() {
+    let vm = ContainerSpec {
+        runtime: ContainerRuntime::MicroVm,
+        ..spec()
+    };
+    assert_ne!(vm.runtime, spec().runtime);
+    assert_eq!(vm.image(), spec().image());
+    assert_ne!(vm.fingerprint(), spec().fingerprint());
+}
+
+#[::core::prelude::v1::test]
+fn an_agent_switch_changes_a_containers_fingerprint_but_not_its_image() {
+    let other = ContainerSpec {
+        agent_id: "other-agent".into(),
+        ..spec()
+    };
+    assert_eq!(other.image(), spec().image());
+    assert_ne!(other.fingerprint(), spec().fingerprint());
+}
+
+#[::core::prelude::v1::test]
 fn mounts_change_a_containers_fingerprint_but_not_its_image() {
     let mut off = SandboxMounts::default();
     off.set(MountKind::Images, false);

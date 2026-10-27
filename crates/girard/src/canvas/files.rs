@@ -186,14 +186,16 @@ pub fn create_dir(dir: &Path, name: &str) -> io::Result<PathBuf> {
 }
 
 /// Renames `path` to `name` in the same folder, without replacing anything.
-/// A change of case alone is allowed on file systems that ignore it.
+/// A change of case alone is allowed on file systems that ignore it, where
+/// the new name finds the file itself.
 pub fn rename(path: &Path, name: &str) -> io::Result<PathBuf> {
     let parent = path.parent().unwrap_or(Path::new("/"));
     let target = parent.join(name);
     let same_name = path
         .file_name()
         .is_some_and(|old| old.to_string_lossy().to_lowercase() == name.to_lowercase());
-    if !same_name && std::fs::symlink_metadata(&target).is_ok() {
+    let itself = same_name && same_file::is_same_file(path, &target).unwrap_or(false);
+    if !itself && std::fs::symlink_metadata(&target).is_ok() {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             format!("“{name}” already exists"),
@@ -351,5 +353,22 @@ mod tests {
         assert_eq!(renamed, path.join("b.txt"));
         assert!(renamed.is_file() && !file.exists());
         assert_eq!(rename(&renamed, "B.txt").unwrap(), path.join("B.txt"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_change_of_case_never_replaces_another_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let lower = dir.path().join("a.txt");
+        let upper = dir.path().join("A.txt");
+        std::fs::write(&lower, "lower").unwrap();
+        std::fs::write(&upper, "upper").unwrap();
+        if std::fs::read_to_string(&lower).unwrap() != "lower" {
+            // The file system ignores case: both names are one file.
+            return;
+        }
+        let err = rename(&lower, "A.txt").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&lower).unwrap(), "lower");
+        assert_eq!(std::fs::read_to_string(&upper).unwrap(), "upper");
     }
 }

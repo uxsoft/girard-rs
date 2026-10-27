@@ -119,17 +119,18 @@ impl Owners {
 }
 
 /// Where a scope's pages keep their profile: cookies, storage and sign-ins.
+/// Its folder name keeps letters, digits and `-`, writes `:` as `_` (as
+/// older versions did, so `session:<id>` keeps its folder) and every other
+/// byte as `%XX`, so no two scopes share a folder.
 pub fn profile_dir(scope: &str) -> PathBuf {
-    let name: String = scope
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
+    let mut name = String::with_capacity(scope.len());
+    for byte in scope.bytes() {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' => name.push(byte as char),
+            b':' => name.push('_'),
+            _ => name.push_str(&format!("%{byte:02X}")),
+        }
+    }
     // Chromium keeps profiles directly in its own directory.
     cef_dir().join(format!("scope-{name}"))
 }
@@ -299,6 +300,18 @@ mod tests {
     #[::core::prelude::v1::test]
     fn profiles_are_named_after_their_scope() {
         let dir = profile_dir("session:abc/../x");
-        assert_eq!(dir.file_name().unwrap(), "scope-session_abc____x");
+        assert_eq!(dir.file_name().unwrap(), "scope-session_abc%2F%2E%2E%2Fx");
+        // Older versions' folders stay.
+        let id = "0f6c1d2e-3b4a-4c5d-8e9f-a0b1c2d3e4f5";
+        assert_eq!(
+            profile_dir(&format!("session:{id}")).file_name().unwrap(),
+            format!("scope-session_{id}").as_str()
+        );
+        assert_eq!(
+            profile_dir(id).file_name().unwrap(),
+            format!("scope-{id}").as_str()
+        );
+        assert_ne!(profile_dir("a:b"), profile_dir("a_b"));
+        assert_ne!(profile_dir("a_b"), profile_dir("a%5Fb"));
     }
 }
