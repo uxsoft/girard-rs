@@ -269,6 +269,8 @@ cargo run -p claude_harness --example claude_smoke -- --fake http://127.0.0.1:87
 cargo run -p claude_harness --example claude_smoke -- --model claude-sonnet-4.5       # same, live via Copilot
 ```
 
+`cargo test -p girard --release harness_live -- --ignored --test-threads=1` runs the live harness suite: every built-in feature, through a headless workspace, on the real harness CLIs and your own subscriptions (Claude Code by default; `GIRARD_LIVE_HARNESSES=claude,codex,copilot` for all three). `harness_live_report` compiles its outcomes into [docs/harness-integration.md](docs/harness-integration.md), which also covers the options.
+
 The canvas browser's Chromium comes from [`gpui_web`](https://github.com/uxsoft/gpui-web), whose build downloads CEF. Where that can't be downloaded, build without it: `cargo build -p girard --no-default-features` (or `cargo test --workspace --no-default-features`). Everything but the browser works; browser tabs say it isn't built in.
 
 Dev-only hooks (active only with `GIRARD_DEV_UPSTREAM`, which adds a *Dev upstream* provider): `GIRARD_DEV_PROMPT` auto-sends a prompt on startup, `GIRARD_DEV_AUTO_ALLOW` auto-approves permission prompts. `GIRARD_DEV_SETTINGS=<tab index>` opens Settings on that tab at launch.

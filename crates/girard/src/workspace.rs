@@ -832,6 +832,8 @@ pub(crate) use chat_search::register_find_actions;
 mod command_palette;
 mod composer;
 mod flags;
+#[cfg(all(test, target_os = "linux"))]
+mod harness_live;
 mod launch_dev;
 mod main_view;
 #[cfg(all(test, target_os = "linux"))]
