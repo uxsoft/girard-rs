@@ -100,11 +100,7 @@ type Shared = Arc<AppState>;
 /// The client upstream requests go out on. Upstreams that need their own
 /// user agent (Copilot) send it with their credentials.
 fn http_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .user_agent(concat!("girard/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .build()
-        .unwrap_or_default()
+    agent_core::http::streaming_client()
 }
 
 /// The largest request the gateway buffers: twice Anthropic's 32 MB cap, so

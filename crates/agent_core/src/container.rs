@@ -66,7 +66,7 @@ impl ContainerExec {
     /// over.
     pub fn wrap(&self, cmd: Command, tty: bool) -> (Command, ExecGuard) {
         let std = cmd.as_std();
-        let pid_file = format!("/tmp/girard-exec-{}.pid", uuid_like());
+        let pid_file = format!("/tmp/girard-exec-{}.pid", uuid::Uuid::new_v4().simple());
         let mut exec = Command::new(&self.podman);
         exec.arg("exec").arg("-i");
         if tty {
@@ -95,21 +95,6 @@ impl ContainerExec {
         };
         (exec, guard)
     }
-}
-
-/// A name unique enough for a pid file: time and a counter.
-fn uuid_like() -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default();
-    format!(
-        "{}-{nanos:x}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )
 }
 
 #[cfg(test)]

@@ -41,9 +41,9 @@ fn claude_credentials() -> Result<Value> {
             return Ok(v["claudeAiOauth"].clone());
         }
     }
-    let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(std::path::PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|h| h.join(".claude")))
+    let dir = agent_core::HarnessKind::ClaudeCode
+        .spec()
+        .config_dir()
         .context("No home directory")?;
     let bytes = std::fs::read(dir.join(".credentials.json"))
         .context("Claude Code's sign-in wasn't found; open Claude Code to sign in again")?;
@@ -60,9 +60,16 @@ pub fn subscription_access_token() -> Option<String> {
         .map(str::to_string)
 }
 
-/// Keeps a global Bedrock/Vertex/Foundry setup (env or settings.json) from
-/// masking the subscription sign-in.
-const FIRST_PARTY: &str = r#"{"env":{"CLAUDE_CODE_USE_BEDROCK":"0","CLAUDE_CODE_USE_VERTEX":"0","CLAUDE_CODE_USE_FOUNDRY":"0"}}"#;
+/// `--settings` that keep a global Bedrock/Vertex/Foundry setup (env or
+/// settings.json) from masking the subscription sign-in.
+fn first_party() -> String {
+    let off = |flag: &str| (flag.to_string(), Value::from("0"));
+    let env: serde_json::Map<String, Value> = agent_core::CLAUDE_PROVIDER_FLAGS
+        .into_iter()
+        .map(off)
+        .collect();
+    serde_json::json!({ "env": env }).to_string()
+}
 
 #[derive(Default)]
 pub struct ClaudeProvider;
@@ -70,13 +77,11 @@ pub struct ClaudeProvider;
 fn claude(args: &[&str]) -> Result<tokio::process::Command> {
     let binary = agent_core::HarnessKind::ClaudeCode.locate()?;
     let mut cmd = tokio::process::Command::new(binary);
-    cmd.arg("--settings")
-        .arg(FIRST_PARTY)
-        .args(args)
-        .env_remove("CLAUDE_CODE_USE_BEDROCK")
-        .env_remove("CLAUDE_CODE_USE_VERTEX")
-        .env_remove("CLAUDE_CODE_USE_FOUNDRY")
-        .env_remove("ANTHROPIC_API_KEY")
+    cmd.arg("--settings").arg(first_party()).args(args);
+    for flag in agent_core::CLAUDE_PROVIDER_FLAGS {
+        cmd.env_remove(flag);
+    }
+    cmd.env_remove("ANTHROPIC_API_KEY")
         .env_remove("ANTHROPIC_AUTH_TOKEN")
         .env_remove("ANTHROPIC_BASE_URL")
         .stdin(Stdio::null())
@@ -272,7 +277,8 @@ impl Provider for ClaudeProvider {
                 result.note = Some("Use Claude Code once to refresh its sign-in.".into());
                 return Ok(Some(result));
             }
-            let v: Value = reqwest::Client::new()
+            let v: Value = agent_core::http::builder()
+                .build()?
                 .get(USAGE_URL)
                 .bearer_auth(token)
                 .header("anthropic-beta", "oauth-2025-04-20")
@@ -290,36 +296,16 @@ impl Provider for ClaudeProvider {
 
     fn login(&self, prompt: PromptFn) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
-            let mut child = claude(&["auth", "login", "--claudeai"])?
+            let child = claude(&["auth", "login", "--claudeai"])?
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
-                .spawn()?;
-            let mut lines = futures::stream::select(
-                tokio_stream_lines(child.stdout.take()),
-                tokio_stream_lines(child.stderr.take()),
-            );
-            let mut output = String::new();
-            let mut prompted = false;
-            let read = async {
-                use futures::StreamExt;
-                while let Some(line) = lines.next().await {
-                    if !prompted && let Some(url) = find_url(&line) {
-                        prompted = true;
-                        // Claude Code opens the browser itself.
-                        prompt(LoginPrompt::Browser { url, opened: true });
-                    }
-                    output.push_str(&line);
-                    output.push('\n');
-                }
-            };
-            tokio::time::timeout(Duration::from_secs(600), read)
-                .await
-                .context("Claude sign-in timed out")?;
-            let status = child.wait().await?;
-            if !status.success() {
-                bail!("Claude sign-in failed: {}", output.trim());
-            }
-            Ok(())
+                .spawn()
+                .context("Could not run `claude auth login`")?;
+            // Claude Code opens the browser itself.
+            agent_core::cli_login::run(child, "Claude", "Claude sign-in failed", |url| {
+                prompt(LoginPrompt::Browser { url, opened: true })
+            })
+            .await
         })
     }
 
@@ -335,28 +321,6 @@ impl Provider for ClaudeProvider {
             Ok(())
         })
     }
-}
-
-fn tokio_stream_lines(
-    r: Option<impl tokio::io::AsyncRead + Unpin + Send + 'static>,
-) -> futures::stream::BoxStream<'static, String> {
-    use futures::StreamExt;
-    match r {
-        Some(r) => futures::stream::unfold(BufReader::new(r).lines(), |mut lines| async move {
-            lines.next_line().await.ok().flatten().map(|l| (l, lines))
-        })
-        .boxed(),
-        None => futures::stream::empty().boxed(),
-    }
-}
-
-fn find_url(line: &str) -> Option<String> {
-    let start = line.find("https://")?;
-    let url: String = line[start..]
-        .chars()
-        .take_while(|c| !c.is_whitespace())
-        .collect();
-    Some(url)
 }
 
 #[cfg(test)]
@@ -407,14 +371,6 @@ mod tests {
                 "email": "a@b.c", "subscriptionType": "max"})
             ),
             Some(("a@b.c".into(), Some("max".into())))
-        );
-    }
-
-    #[test]
-    fn finds_login_url() {
-        assert_eq!(
-            find_url("Visit https://claude.ai/oauth?x=1 to continue").as_deref(),
-            Some("https://claude.ai/oauth?x=1")
         );
     }
 }

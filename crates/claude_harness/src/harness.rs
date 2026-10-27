@@ -56,11 +56,7 @@ impl Harness for ClaudeHarness {
             Binding::Native => {
                 // A Claude subscription: don't let a global Bedrock/Vertex
                 // setup take over.
-                for flag in [
-                    "CLAUDE_CODE_USE_BEDROCK",
-                    "CLAUDE_CODE_USE_VERTEX",
-                    "CLAUDE_CODE_USE_FOUNDRY",
-                ] {
+                for flag in agent_core::CLAUDE_PROVIDER_FLAGS {
                     settings_env.insert(flag.to_string(), "0".to_string());
                 }
                 None

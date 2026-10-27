@@ -77,7 +77,7 @@ pub fn clear_key(provider: Provider) -> anyhow::Result<()> {
 fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
+        agent_core::http::builder()
             .timeout(std::time::Duration::from_secs(20))
             .build()
             .unwrap_or_default()
