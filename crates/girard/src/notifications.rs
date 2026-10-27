@@ -5,13 +5,9 @@ use gpui_kit::*;
 
 use crate::{
     session::Status,
-    store::{ChatItem, Decision},
+    store::{ChatItem, Decision, SettingFile},
 };
 
-const FILE: &str = "notifications.json";
-
-/// Kept in its own file, like the appearance, so stale workspace saves
-/// can't undo a change made in the settings dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct NotificationPrefs {
@@ -58,9 +54,13 @@ impl NotificationPrefs {
 }
 impl Global for NotificationPrefs {}
 
+impl SettingFile for NotificationPrefs {
+    const FILE: &'static str = "notifications.json";
+    const WHAT: &'static str = "the notification settings";
+}
+
 pub fn init(cx: &mut App) {
-    let saved = crate::store::read_json(&crate::store::data_dir().join(FILE)).unwrap_or_default();
-    cx.set_global::<NotificationPrefs>(saved);
+    cx.set_global(NotificationPrefs::load());
     #[cfg(target_os = "macos")]
     if let Some(id) = crate::app_bundle::running_bundle_id()
         && let Err(err) = notify_rust::set_application(&id)
@@ -76,8 +76,7 @@ pub fn preference(cx: &App) -> NotificationPrefs {
 }
 
 pub fn set(value: NotificationPrefs, window: &mut Window, cx: &mut App) {
-    crate::store::save_setting(FILE, &value, "the notification settings", window, cx);
-    cx.set_global(value);
+    value.save(window, cx);
 }
 
 /// What a status change is worth telling the user about.

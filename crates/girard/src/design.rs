@@ -5,6 +5,8 @@ use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, ThemeRegistry};
 use gpui_kit::component::{Sizable as _, button::Button, switch::Switch};
 use gpui_kit::*;
 
+use crate::store::SettingFile;
+
 // Fixed dimensions complement the theme's 15.4px rem. Relative spacing and
 // typography already inherit the 10% increase; never scale them again.
 pub const CONTROL: f32 = 32.;
@@ -75,7 +77,7 @@ pub fn init(cx: &mut App) {
     if let Some(theme) = dark {
         Theme::global_mut(cx).dark_theme = theme;
     }
-    cx.set_global(load_preference());
+    cx.set_global(Appearance::load());
     apply(None, cx);
 }
 
@@ -91,10 +93,9 @@ pub enum Appearance {
 }
 impl Global for Appearance {}
 
-const APPEARANCE_FILE: &str = "appearance.json";
-
-fn load_preference() -> Appearance {
-    crate::store::read_json(&crate::store::data_dir().join(APPEARANCE_FILE)).unwrap_or_default()
+impl SettingFile for Appearance {
+    const FILE: &'static str = "appearance.json";
+    const WHAT: &'static str = "appearance";
 }
 
 pub fn preference(cx: &App) -> Appearance {
@@ -110,8 +111,7 @@ fn apply(window: Option<&mut Window>, cx: &mut App) {
 }
 
 pub fn set_appearance(value: Appearance, window: &mut Window, cx: &mut App) {
-    crate::store::save_setting(APPEARANCE_FILE, &value, "appearance", window, cx);
-    cx.set_global(value);
+    value.save(window, cx);
     apply(Some(window), cx);
 }
 

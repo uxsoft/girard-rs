@@ -420,7 +420,7 @@ impl Ticket {
         }
     }
     pub fn save(&self) -> Result<()> {
-        store::write_atomic(&ticket_path(&self.id), &serde_json::to_vec_pretty(self)?)
+        store::write_json(&ticket_path(&self.id), self)
     }
 
     /// Whether the ticket's branch is the one made for it, named as now or

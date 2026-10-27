@@ -77,24 +77,14 @@ impl Default for Prefs {
 }
 
 impl Prefs {
-    fn path() -> PathBuf {
-        store::data_dir().join("new_project.json")
-    }
+    const FILE: &str = "new_project.json";
 
     fn load() -> Self {
-        std::fs::read(Self::path())
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        store::load_setting(Self::FILE)
     }
 
     fn save(&self) {
-        let result = serde_json::to_vec_pretty(self)
-            .map_err(anyhow::Error::from)
-            .and_then(|bytes| store::write_atomic(&Self::path(), &bytes));
-        if let Err(err) = result {
-            tracing::warn!("saving new project preferences: {err:#}");
-        }
+        store::save_quietly(Self::FILE, self, "new project preferences");
     }
 }
 

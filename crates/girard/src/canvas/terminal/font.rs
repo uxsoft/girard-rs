@@ -3,10 +3,10 @@
 
 use std::sync::OnceLock;
 
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
-const FILE: &str = "terminal.json";
+use crate::store::SettingFile;
 
 /// The sizes the settings accept, in pixels.
 pub const MIN_SIZE: f32 = 8.;
@@ -15,8 +15,6 @@ pub const MAX_SIZE: f32 = 32.;
 /// Characters whose advances must match for a family to count as monospace.
 const PROBE: &str = "imW.";
 
-/// Kept in its own file, like the appearance, so stale workspace saves cannot
-/// overwrite a change made in the settings dialog.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct TerminalFont {
@@ -27,15 +25,13 @@ pub struct TerminalFont {
 }
 impl Global for TerminalFont {}
 
-fn parse(bytes: &[u8]) -> TerminalFont {
-    serde_json::from_slice(bytes).unwrap_or_default()
+impl SettingFile for TerminalFont {
+    const FILE: &'static str = "terminal.json";
+    const WHAT: &'static str = "the terminal font";
 }
 
 pub fn init(cx: &mut App) {
-    let saved = std::fs::read(crate::store::data_dir().join(FILE))
-        .map(|bytes| parse(&bytes))
-        .unwrap_or_default();
-    cx.set_global(saved);
+    cx.set_global(TerminalFont::load());
 }
 
 pub fn preference(cx: &App) -> TerminalFont {
@@ -43,17 +39,7 @@ pub fn preference(cx: &App) -> TerminalFont {
 }
 
 pub fn set(value: TerminalFont, window: &mut Window, cx: &mut App) {
-    let result = serde_json::to_vec_pretty(&value)
-        .map_err(anyhow::Error::from)
-        .and_then(|bytes| crate::store::write_atomic(&crate::store::data_dir().join(FILE), &bytes));
-    if let Err(err) = result {
-        tracing::warn!("saving terminal font: {err:#}");
-        window.push_notification(
-            "Couldn't save the terminal font. The change applies until restart.",
-            cx,
-        );
-    }
-    cx.set_global(value);
+    value.save(window, cx);
 }
 
 /// The family and size terminals draw with.
@@ -148,7 +134,12 @@ fn is_monospace(advances: &[f32]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{FILE, MIN_SIZE, TerminalFont, init, is_monospace, parse, pick, preference};
+    use super::{MIN_SIZE, TerminalFont, init, is_monospace, pick, preference};
+    use crate::store::SettingFile as _;
+
+    fn parse(bytes: &[u8]) -> TerminalFont {
+        serde_json::from_slice(bytes).unwrap_or_default()
+    }
     use gpui_kit::{SharedString, TestAppContext, px};
 
     #[test]
@@ -184,7 +175,11 @@ mod tests {
         let _data = crate::store::TestDataDir::new(temp.path().to_path_buf());
         cx.update(|cx| {
             assert_eq!(preference(cx), TerminalFont::default());
-            std::fs::write(temp.path().join(FILE), br#"{ "family": "Menlo" }"#).unwrap();
+            std::fs::write(
+                temp.path().join(TerminalFont::FILE),
+                br#"{ "family": "Menlo" }"#,
+            )
+            .unwrap();
             init(cx);
             assert_eq!(
                 preference(cx),

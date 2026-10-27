@@ -187,9 +187,7 @@ pub struct McpHub {
 impl McpHub {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let path = store::data_dir().join("mcp.json");
-        let servers = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<McpFile>(&bytes).ok())
+        let servers = store::read_json::<McpFile>(&path)
             .unwrap_or_default()
             .servers;
         let ids = load_list(&servers);
@@ -650,7 +648,7 @@ isn't running.",
         let file = McpFile {
             servers: self.servers.clone(),
         };
-        store::write_atomic(&self.path, &serde_json::to_vec_pretty(&file)?)
+        store::write_json(&self.path, &file)
             .with_context(|| format!("saving {}", self.path.display()))
     }
 

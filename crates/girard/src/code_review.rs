@@ -5,14 +5,14 @@ use anyhow::Result;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
-use crate::{agents::AgentConfig, store::AgentSetup};
+use crate::{
+    agents::AgentConfig,
+    store::{AgentSetup, SettingFile},
+};
 
-const FILE: &str = "code_review.json";
 /// The name of the agent made from a reviewer set before reviewers were agents.
 const MIGRATED_NAME: &str = "Code Reviewer";
 
-/// Kept in its own file, like the notification settings, so stale workspace
-/// saves can't undo a change made in the settings dialog.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CodeReviewPrefs {
@@ -25,6 +25,11 @@ pub struct CodeReviewPrefs {
     pub reviewer: Option<LegacyReviewer>,
 }
 impl Global for CodeReviewPrefs {}
+
+impl SettingFile for CodeReviewPrefs {
+    const FILE: &'static str = "code_review.json";
+    const WHAT: &'static str = "the code review settings";
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LegacyReviewer {
@@ -114,14 +119,14 @@ fn migrate(legacy: &LegacyReviewer) -> Result<String> {
 }
 
 pub fn init(cx: &mut App) {
-    let path = crate::store::data_dir().join(FILE);
-    let mut prefs: CodeReviewPrefs = crate::store::read_json(&path).unwrap_or_default();
+    let mut prefs = CodeReviewPrefs::load();
     if prefs.agent.is_none()
         && let Some(legacy) = prefs.reviewer.take()
     {
         match crate::agents::change(cx, || migrate(&legacy)) {
             Ok(id) => {
                 prefs.agent = Some(id);
+                let path = crate::store::data_dir().join(CodeReviewPrefs::FILE);
                 if let Err(e) = crate::store::write_json(&path, &prefs) {
                     tracing::warn!("Cannot save the code review agent: {e:#}");
                 }
@@ -152,8 +157,7 @@ pub fn set(agent: Option<String>, window: &mut Window, cx: &mut App) {
         agent,
         reviewer: None,
     };
-    crate::store::save_setting(FILE, &value, "the code review settings", window, cx);
-    cx.set_global(value);
+    value.save(window, cx);
 }
 
 #[cfg(test)]
