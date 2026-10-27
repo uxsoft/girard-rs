@@ -5,7 +5,7 @@ pub mod order;
 use crate::session::TicketPhase;
 use crate::token_usage::TicketSessionUsage;
 use crate::{
-    git::git,
+    git::{git, git_stdout},
     store::{self, AgentSetup, ChatItem, ProjectRecord, SessionRecord},
 };
 use anyhow::{Context, Result, bail, ensure};

@@ -251,10 +251,21 @@ impl Workspace {
         for automation in self.project_automations(project_id, cx) {
             self.delete_automation_now(&automation, window, cx);
         }
-        for session in self.project_sessions(project_id, cx) {
+        let mut failures = Vec::new();
+        // Its reviewers too, which `project_sessions` leaves out.
+        let sessions: Vec<_> = self
+            .sessions
+            .iter()
+            .filter(|s| removed_with_project(&s.read(cx).record, project_id))
+            .cloned()
+            .collect();
+        for session in sessions {
             session.update(cx, |s, cx| s.stop(cx));
             let id = session.read(cx).id().to_string();
-            let _ = store::delete_session(&id);
+            if let Err(error) = store::delete_session(&id) {
+                tracing::warn!("Deleting session {id}: {error:#}");
+                failures.push(error);
+            }
             self.forget_wakeups(&id, cx);
             self.forget_draft(&id);
             self.sessions.retain(|s| s != &session);
@@ -269,7 +280,16 @@ impl Workspace {
             .iter()
             .filter(|t| t.project_id == project_id)
         {
-            let _ = crate::kanban::remove(&ticket.id);
+            if let Err(error) = crate::kanban::remove(&ticket.id) {
+                tracing::warn!("Deleting ticket {}: {error:#}", ticket.id);
+                failures.push(error);
+            }
+        }
+        if let Some(error) = failures.first() {
+            window.push_notification(
+                format!("Some of the project's records couldn't be deleted: {error:#}"),
+                cx,
+            );
         }
         self.workflow.tickets.retain(|t| t.project_id != project_id);
         self.workflow.board_views.remove(project_id);
@@ -732,6 +752,13 @@ impl Workspace {
     }
 }
 
+/// Whether removing `project_id` deletes the session of `record`: any of
+/// the project's, reviewers included, but its automations', which go with
+/// their automation.
+fn removed_with_project(record: &SessionRecord, project_id: &str) -> bool {
+    record.project_id.as_deref() == Some(project_id) && record.automation_id.is_none()
+}
+
 /// Moves those of `paths` that exist to the Trash in the background, and
 /// says which couldn't go.
 fn trash_files_later(paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -818,8 +845,25 @@ pub(super) fn check_repository(
 
 #[cfg(test)]
 mod tests {
-    use super::{check_repository, trash_refusal};
+    use super::{check_repository, removed_with_project, trash_refusal};
+    use crate::store::{AgentSetup, ProjectRecord, SessionRecord};
     use std::path::Path;
+
+    #[::core::prelude::v1::test]
+    fn removing_a_project_deletes_its_reviewers() {
+        let project = ProjectRecord::new("P".into(), "/r/p".into());
+        let other = ProjectRecord::new("O".into(), "/r/o".into());
+        let session = SessionRecord::new(&project, AgentSetup::default());
+        assert!(removed_with_project(&session, &project.id));
+        let mut reviewer = SessionRecord::new(&project, AgentSetup::default());
+        reviewer.review_of = Some("ticket".into());
+        assert!(removed_with_project(&reviewer, &project.id));
+        let mut automation = SessionRecord::new(&project, AgentSetup::default());
+        automation.automation_id = Some("a".into());
+        assert!(!removed_with_project(&automation, &project.id));
+        let elsewhere = SessionRecord::new(&other, AgentSetup::default());
+        assert!(!removed_with_project(&elsewhere, &project.id));
+    }
 
     fn git(path: &Path, args: &[&str]) -> String {
         let out = crate::git::git_stdout(path, args).unwrap();

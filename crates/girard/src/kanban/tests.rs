@@ -300,10 +300,6 @@ fn deletion_protects_orchestrator_and_rejects_unmanaged_resources() {
     r.project.orchestrator_session_id = None;
     let mut record = SessionRecord::new(&r.project, AgentSetup::default());
     record.id = t.session_id.clone();
-    record.project_orchestrator = true;
-    store::save_session(&record).unwrap();
-    assert!(delete_ticket(&r.project, &t).is_err());
-    record.project_orchestrator = false;
     store::save_session(&record).unwrap();
     let original = t.worktree.clone();
     t.worktree = r.project.path.clone();

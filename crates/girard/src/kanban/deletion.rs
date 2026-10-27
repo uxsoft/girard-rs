@@ -3,7 +3,7 @@ use super::*;
 /// How many files in `worktree` aren't committed (changed or untracked), or
 /// `None` when it's gone or git can't tell.
 pub fn uncommitted_files(worktree: &Path) -> Option<usize> {
-    let status = git(
+    let status = git_stdout(
         worktree,
         &["status", "--porcelain", "--untracked-files=all"],
     )
@@ -21,12 +21,6 @@ pub fn delete_ticket(project: &ProjectRecord, ticket: &Ticket) -> Result<()> {
     );
     ensure!(
         project.orchestrator_session_id.as_deref() != Some(&ticket.session_id),
-        "Orchestrator cannot be deleted"
-    );
-    ensure!(
-        !store::load_sessions()
-            .iter()
-            .any(|s| s.id == ticket.session_id && s.project_orchestrator),
         "Orchestrator cannot be deleted"
     );
     // UUIDs prevent path traversal even when persisted metadata was edited.

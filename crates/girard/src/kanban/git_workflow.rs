@@ -3,13 +3,15 @@ use crate::github::with_account_repair;
 use pulls::{Checks, PullRequests, PullState};
 
 pub(super) fn text(path: &Path, args: &[&str]) -> Result<String> {
-    Ok(String::from_utf8(git(path, args)?)?.trim().to_string())
+    Ok(String::from_utf8(git_stdout(path, args)?)?
+        .trim()
+        .to_string())
 }
 pub(super) fn head(path: &Path) -> Result<String> {
     text(path, &["rev-parse", "HEAD"])
 }
 pub(super) fn clean(path: &Path) -> Result<bool> {
-    Ok(git(path, &["status", "--porcelain", "--untracked-files=all"])?.is_empty())
+    Ok(git_stdout(path, &["status", "--porcelain", "--untracked-files=all"])?.is_empty())
 }
 /// Whether `project`'s tickets merge into a local branch: it was set to no
 /// remote, or its remote doesn't exist.
@@ -27,9 +29,10 @@ pub struct Destination {
 }
 
 pub fn destination(project: &ProjectRecord) -> Destination {
+    let local = local(project);
     Destination {
-        local: local(project),
-        branch: target(project).ok(),
+        local,
+        branch: target_for(project, local).ok(),
     }
 }
 
@@ -47,7 +50,11 @@ fn local_head(path: &Path, branch: &str) -> Result<String> {
 }
 
 pub fn target(project: &ProjectRecord) -> Result<String> {
-    let local = local(project);
+    target_for(project, local(project))
+}
+
+/// [`target`], knowing whether the project is [`local`].
+fn target_for(project: &ProjectRecord, local: bool) -> Result<String> {
     let branch = if let Some(b) = &project.target_branch {
         b.clone()
     } else if local {
@@ -249,7 +256,7 @@ fn commit(ticket: &mut Ticket, path: &Path) -> Result<()> {
 /// Orchestrator has nothing the target lacks.
 fn fetch_target(project: &ProjectRecord, path: &Path, branch: &str, local: bool) -> Result<String> {
     ensure!(
-        git(path, &["diff", "--name-only", "--diff-filter=U"])?.is_empty(),
+        git_stdout(path, &["diff", "--name-only", "--diff-filter=U"])?.is_empty(),
         "Resolve merge conflicts in the ticket session, commit, then Retry merge"
     );
     // A pending merge needs a commit, even when all conflicts have been staged.
