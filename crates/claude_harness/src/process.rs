@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, HashSet},
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::Stdio,
     sync::{
         Arc, Mutex,
@@ -20,7 +20,7 @@ use tokio::{
 
 use agent_core::{
     Attachment, Event, McpServer, McpTransport, PermissionDecision, container::ContainerExec,
-    secret_var, unique_keys, with_files_note,
+    secret_var, unique_keys, with_files_note, write_private_file,
 };
 
 use crate::parse::{Parsed, context_usage, parse_line};
@@ -185,27 +185,6 @@ pub fn mcp_tool_timeout_ms(servers: &[McpServer]) -> Option<u64> {
         .filter_map(|s| s.tool_timeout_secs)
         .max()
         .map(|secs| secs.saturating_mul(1000))
-}
-
-/// Writes `body` to a new file in `dir` only the user can read.
-fn write_private_file(dir: &Path, prefix: &str, body: &Value) -> Result<PathBuf> {
-    std::fs::create_dir_all(dir)?;
-    let path = dir.join(format!("{prefix}-{}.json", uuid::Uuid::new_v4().simple()));
-    let body = serde_json::to_vec_pretty(body)?;
-    #[cfg(unix)]
-    {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)?;
-        f.write_all(&body)?;
-    }
-    #[cfg(not(unix))]
-    std::fs::write(&path, body)?;
-    Ok(path)
 }
 
 impl ClaudeProcess {

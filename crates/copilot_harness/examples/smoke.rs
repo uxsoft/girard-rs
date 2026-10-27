@@ -63,6 +63,7 @@ async fn main() -> anyhow::Result<()> {
         effort: None,
         default_effort: None,
         mcp_servers: Vec::new(),
+        read_dirs: Vec::new(),
         container: None,
         cwd: cwd.clone(),
         model: Some(model.clone()),

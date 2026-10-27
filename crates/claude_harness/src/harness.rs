@@ -94,6 +94,7 @@ impl Harness for ClaudeHarness {
         if endpoint.is_some() {
             extra_args.extend(gateway_args());
         }
+        extra_args.extend(add_dir_args(&req.read_dirs));
         let (process, events) = ClaudeProcess::spawn(SpawnOptions {
             claude_path,
             cwd: req.cwd,
@@ -117,6 +118,14 @@ impl Harness for ClaudeHarness {
 /// argument, so the variadic option can't take any that follow.
 fn gateway_args() -> [String; 1] {
     ["--disallowedTools=WebSearch".into()]
+}
+
+/// `--add-dir` for each of `dirs`, so Claude Code reads there without
+/// asking. One argument each, as in [`gateway_args`].
+fn add_dir_args(dirs: &[std::path::PathBuf]) -> Vec<String> {
+    dirs.iter()
+        .map(|d| format!("--add-dir={}", d.display()))
+        .collect()
 }
 
 /// Claude Code only offers its to-do tools (`TodoWrite`, `TaskCreate`, …) to
@@ -206,6 +215,14 @@ impl AgentProcess for ClaudeProcess {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_dirs_are_added_one_argument_each() {
+        assert_eq!(
+            add_dir_args(&["/data/skills".into()]),
+            ["--add-dir=/data/skills"]
+        );
+    }
 
     #[test]
     fn gateway_sessions_leave_out_web_search() {
