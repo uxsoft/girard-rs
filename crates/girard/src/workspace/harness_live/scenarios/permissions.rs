@@ -67,21 +67,12 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "Plan card: approve and implement",
         mechanism: "`ExitPlanMode` (native for Claude, synthetic for Codex) → `respond_plan`",
-        expected: &[
-            (
-                HarnessKind::Codex,
-                Expect::Fail,
-                "`respond_plan` switches the mode before answering (session/decisions.rs:79-82), \
-                 but the driver only starts the implementation on a mode switch after the \
-                 answer (codex_harness/src/driver.rs:111-119)",
-            ),
-            (
-                HarnessKind::CopilotCli,
-                Expect::Fail,
-                "ACP has no plan proposal; outside a ticket nothing turns a `<proposed_plan>` \
+        expected: &[(
+            HarnessKind::CopilotCli,
+            Expect::Fail,
+            "ACP has no plan proposal; outside a ticket nothing turns a `<proposed_plan>` \
                  into a card (session.rs:564)",
-            ),
-        ],
+        )],
         run: plan_approve,
     },
     Scenario {

@@ -84,25 +84,58 @@ async fn plan_approval_exposes_the_exact_generated_prompt_once() {
     "#;
     let (mut driver, mut events, mut incoming) = test_driver(script);
     driver.pending.insert("plan".into(), Pending::Plan);
-    driver.respond(
-        "plan",
-        PermissionDecision::Allow {
-            updated_input: json!({}),
-        },
-    );
+    driver.on_command(approve_plan()).await;
+    assert!(events.next().now_or_never().is_none());
     driver.on_command(Command::Mode("auto".into())).await;
-    let request = captured_request(&mut incoming).await;
-    let Event::ImplementationRequest { text } = events.next().await.unwrap() else {
-        panic!("missing implementation prompt event");
-    };
-    assert_eq!(text, IMPLEMENT_PLAN);
-    assert_eq!(request["method"], "turn/start");
-    assert_eq!(request["params"]["input"][0]["text"], text);
-    assert_eq!(request["params"]["collaborationMode"]["mode"], "default");
+    assert_implementation_started(&mut events, &mut incoming).await;
     driver.on_command(Command::Mode("auto".into())).await;
     assert!(!driver.implement_plan);
     assert!(events.next().now_or_never().is_none());
     driver.rpc.kill();
+}
+
+#[tokio::test]
+async fn plan_approval_after_mode_switch_starts_the_implementation() {
+    // The app's order: `respond_plan` leaves plan mode before answering.
+    let script = r#"
+        read -r line
+        printf '{"method":"captured","params":%s}\n' "$line"
+        echo '{"id":1,"result":{}}'
+    "#;
+    let (mut driver, mut events, mut incoming) = test_driver(script);
+    driver.pending.insert("plan".into(), Pending::Plan);
+    driver.on_command(Command::Mode("auto".into())).await;
+    assert!(events.next().now_or_never().is_none());
+    driver.on_command(approve_plan()).await;
+    assert_implementation_started(&mut events, &mut incoming).await;
+    assert!(!driver.implement_plan);
+    driver.on_command(Command::Mode("auto".into())).await;
+    assert!(events.next().now_or_never().is_none());
+    driver.rpc.kill();
+}
+
+fn approve_plan() -> Command {
+    Command::Permission(
+        "plan".into(),
+        PermissionDecision::Allow {
+            updated_input: json!({}),
+        },
+    )
+}
+
+async fn assert_implementation_started(
+    events: &mut EventStream,
+    incoming: &mut mpsc::UnboundedReceiver<Incoming>,
+) {
+    // Emitted before the turn starts, so it is already there.
+    let Some(Some(Event::ImplementationRequest { text })) = events.next().now_or_never() else {
+        panic!("missing implementation prompt event");
+    };
+    let request = captured_request(incoming).await;
+    assert_eq!(text, IMPLEMENT_PLAN);
+    assert_eq!(request["method"], "turn/start");
+    assert_eq!(request["params"]["input"][0]["text"], text);
+    assert_eq!(request["params"]["collaborationMode"]["mode"], "default");
 }
 
 #[tokio::test]

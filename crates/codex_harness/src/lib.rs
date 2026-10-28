@@ -189,7 +189,7 @@ struct Driver {
     last_error: Option<String>,
     /// The plan proposed in this turn, offered for approval when it ends.
     proposed_plan: Option<String>,
-    /// A plan was approved: implement it once the new mode is set.
+    /// A plan was approved: implement it once the mode leaves plan mode.
     implement_plan: bool,
 }
 
