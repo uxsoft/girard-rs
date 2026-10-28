@@ -69,6 +69,19 @@ impl Session {
             return;
         }
         let request_id = request_id.clone();
+        // A plan captured from the reply: its turn is over, so approving it
+        // starts the implementation as a new turn.
+        if crate::plan_text::is_text_plan(&request_id) {
+            *decision = match approve {
+                Some(_) => Decision::Allowed,
+                None => Decision::Denied,
+            };
+            if let Some(mode) = approve {
+                self.set_mode(mode, cx);
+                cx.emit(SessionEvent::ImplementPlan { item: ix });
+            }
+            return self.after_decision(ix, cx);
+        }
         match approve {
             Some(mode) => {
                 *decision = Decision::Allowed;
@@ -96,6 +109,62 @@ impl Session {
             }
         }
         self.after_decision(ix, cx);
+    }
+
+    /// Sends the implementation of the plan approved on text plan card `ix`.
+    pub fn implement_plan(&mut self, ix: usize, spawn: &SpawnContext, cx: &mut Context<Self>) {
+        let Some(ChatItem::Plan {
+            request_id,
+            input,
+            decision: Decision::Allowed,
+        }) = self.record.items.get(ix)
+        else {
+            return;
+        };
+        if !crate::plan_text::is_text_plan(request_id) {
+            return;
+        }
+        let plan = input["plan"].as_str().unwrap_or_default();
+        let text = format!("{}{plan}", crate::plan_text::IMPLEMENT_PLAN_PREFIX);
+        self.dispatch_message(text.into(), true, spawn, cx);
+        self.save();
+    }
+
+    /// Adds a plan card for the plan the turn's reply proposes, when the
+    /// harness can't propose it itself ([`Session::text_plans`]).
+    pub(super) fn propose_text_plan(&mut self) {
+        if !self.text_plans() {
+            return;
+        }
+        let plan = self
+            .record
+            .items
+            .iter()
+            .rev()
+            .take_while(|i| {
+                !matches!(
+                    i,
+                    ChatItem::User { .. }
+                        | ChatItem::ImplementationRequest { .. }
+                        | ChatItem::Question { .. }
+                )
+            })
+            .find_map(|item| match item {
+                ChatItem::Assistant { text, .. } => {
+                    let parsed = crate::plan_text::parse(text, false);
+                    parsed.wrapped.then_some(parsed)
+                }
+                _ => None,
+            })
+            .filter(|parsed| !parsed.incomplete)
+            .and_then(|parsed| parsed.plan);
+        if let Some(plan) = plan {
+            self.push(ChatItem::Plan {
+                request_id: crate::plan_text::text_plan_id(),
+                input: serde_json::json!({ "plan": plan }),
+                decision: Decision::Pending,
+            });
+        }
     }
 
     /// Answers every question of an `AskUserQuestion` request, allowing the

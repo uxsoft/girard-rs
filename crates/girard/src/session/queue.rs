@@ -250,6 +250,25 @@ impl Session {
             for i in pending {
                 self.respond_plan(i, None, cx);
             }
+        } else {
+            // Writing back instead of approving keeps planning.
+            let pending: Vec<_> = self
+                .record
+                .items
+                .iter()
+                .enumerate()
+                .filter_map(|(i, item)| match item {
+                    ChatItem::Plan {
+                        request_id,
+                        decision: Decision::Pending,
+                        ..
+                    } if crate::plan_text::is_text_plan(request_id) => Some(i),
+                    _ => None,
+                })
+                .collect();
+            for i in pending {
+                self.respond_plan(i, None, cx);
+            }
         }
         if self.process.is_none()
             && let Some(spec) = &spawn.container
@@ -289,7 +308,14 @@ impl Session {
             }
         }
         if let Some(p) = &self.process {
-            let message = match &spawn.agent_context {
+            let propose = self
+                .text_plans()
+                .then_some(crate::plan_text::PROPOSE_INSTRUCTIONS);
+            let context = match (&spawn.agent_context, propose) {
+                (Some(context), Some(propose)) => Some(format!("{context}\n{propose}")),
+                (context, propose) => context.clone().or(propose.map(str::to_string)),
+            };
+            let message = match context {
                 Some(context) if !text.starts_with('/') => {
                     format!("{context}\nUser request:\n{text}")
                 }

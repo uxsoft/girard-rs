@@ -72,6 +72,13 @@ fn normalizes_modes() {
 }
 
 #[test]
+fn plans_are_captured_from_replies() {
+    // Girard turns a `<proposed_plan>` reply into the plan card instead.
+    assert!(!CopilotHarness.proposes_plans());
+    assert_eq!(CopilotHarness.plan_mode().as_deref(), Some("plan"));
+}
+
+#[test]
 fn joins_tool_content() {
     let c = json!([
         {"type": "content", "content": {"type": "text", "text": "out"}},

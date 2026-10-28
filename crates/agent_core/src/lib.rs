@@ -328,6 +328,12 @@ pub trait Harness: Send + Sync {
         None
     }
 
+    /// Whether the agent proposes its plan as an `ExitPlanMode` permission
+    /// request. If not, Girard turns a plan in the reply into a plan card.
+    fn proposes_plans(&self) -> bool {
+        true
+    }
+
     /// Launches the CLI. Must be called from within a tokio runtime context.
     fn spawn(&self, req: SpawnRequest) -> Result<(Box<dyn AgentProcess>, EventStream)>;
 }
