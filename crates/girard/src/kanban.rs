@@ -561,7 +561,7 @@ pub const PLAN_INSTRUCTIONS: &str = concat!(
     crate::plan_text::plan_open!(),
     " and ",
     crate::plan_text::plan_close!(),
-    " tags, and use the native plan proposal mechanism if available. Remain in plan mode until your plan is approved. Approval of your plan proposal means the user has moved the ticket to In Progress in Girard; then implement the approved plan immediately. While implementing, track the plan's steps with your native to-do tool (TodoWrite, or TaskCreate/TaskUpdate, in Claude Code; the plan tool in Codex), keeping exactly one step in progress and marking each completed as you finish it; Girard shows that list to the user. You cannot see the board, so never refuse or delay because of the ticket's column. Every subsequent planning discussion requires a new final plan."
+    " tags, and use the native plan proposal mechanism if available. Remain in plan mode until your plan is approved. Approval of your plan proposal means the user has moved the ticket to In Progress in Girard; then implement the approved plan immediately. While implementing, track the plan's steps with your native to-do tool (TodoWrite, or TaskCreate/TaskUpdate, in Claude Code; the plan tool in Codex; the `todos` table of the sql tool in Copilot CLI), keeping exactly one step in progress and marking each completed as you finish it; Girard shows that list to the user. You cannot see the board, so never refuse or delay because of the ticket's column. Every subsequent planning discussion requires a new final plan."
 );
 /// What a merge preparation reply ends with once the ticket is ready to
 /// merge; the instructions ask for it.

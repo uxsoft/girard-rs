@@ -21,6 +21,25 @@ const TAGS: [&str; 4] = [
     "</proposed_plan>",
 ];
 
+/// Sent ahead of each message in plan mode to agents whose harness can't
+/// propose a plan itself ([`agent_core::Harness::proposes_plans`]).
+pub const PROPOSE_INSTRUCTIONS: &str = "You are in plan mode. When your plan is ready for the user's approval, end your reply with the complete plan inside <proposed_plan> and </proposed_plan> tags; Girard shows it as a plan card the user approves or rejects. Don't implement it until it is approved.";
+
+/// Starts the message that implements a plan approved on a text plan card.
+pub const IMPLEMENT_PLAN_PREFIX: &str = "The user approved your plan. Implement it now:\n";
+
+const TEXT_PLAN_ID: &str = "text-plan-";
+
+/// The request id of a plan card captured from a reply, which no harness
+/// request stands behind.
+pub fn text_plan_id() -> String {
+    format!("{TEXT_PLAN_ID}{}", uuid::Uuid::new_v4().simple())
+}
+
+pub fn is_text_plan(request_id: &str) -> bool {
+    request_id.starts_with(TEXT_PLAN_ID)
+}
+
 pub struct PlanText {
     pub display: String,
     pub plan: Option<String>,

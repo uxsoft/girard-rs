@@ -64,6 +64,11 @@ impl Harness for CopilotHarness {
         Some("plan".into())
     }
 
+    /// ACP has no plan proposal (as of Copilot CLI 1.0.104).
+    fn proposes_plans(&self) -> bool {
+        false
+    }
+
     fn spawn(&self, req: SpawnRequest) -> Result<(Box<dyn AgentProcess>, EventStream)> {
         let binary = match &req.container {
             Some(_) => HarnessKind::CopilotCli.spec().binary.into(),

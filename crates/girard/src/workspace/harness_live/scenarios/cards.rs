@@ -22,8 +22,9 @@ pub(in super::super) const ALL: &[Scenario] = &[
         expected: &[(
             HarnessKind::CopilotCli,
             Expect::Fail,
-            "only `session/request_permission` is handled; other requests get -32601 \
-             (copilot_harness/src/events.rs:11-47)",
+            "Copilot's ACP server has no question request: it sends only `session/update` \
+             and `session/request_permission` (CLI 1.0.104); `ask_user` is in its SDK \
+             protocol only",
         )],
         run: question,
     },

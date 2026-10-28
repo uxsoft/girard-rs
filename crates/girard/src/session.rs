@@ -78,6 +78,11 @@ pub enum SessionEvent {
         item: usize,
     },
     ModeChanged,
+    /// The user approved text plan card `item`: the workspace starts its
+    /// implementation.
+    ImplementPlan {
+        item: usize,
+    },
     CommandsChanged,
     /// The turn ended and the next queued message should be sent.
     SendQueued,
@@ -566,6 +571,16 @@ impl Session {
             return None;
         }
         self.current_plan_item()
+    }
+
+    /// Whether a plan in the reply becomes the plan card: plan mode outside
+    /// tickets and reviews, on a harness that can't propose one itself.
+    pub(crate) fn text_plans(&self) -> bool {
+        let harness = harnesses::get(self.record.setup.harness);
+        self.record.ticket.is_none()
+            && self.record.review_of.is_none()
+            && !harness.proposes_plans()
+            && harness.plan_mode().as_deref() == Some(self.record.setup.mode.as_str())
     }
 
     fn current_plan_item(&self) -> Option<usize> {

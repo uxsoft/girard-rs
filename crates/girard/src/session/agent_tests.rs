@@ -292,6 +292,159 @@ fn ticket_approval_tracks_latest_plan_and_restores_generated_messages(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn copilot_plan_mode_turns_proposed_plans_into_cards(cx: &mut TestAppContext) {
+    use crate::plan_text::{IMPLEMENT_PLAN_PREFIX, PROPOSE_INSTRUCTIONS};
+    use crate::store::Decision;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let spawn = SpawnContext {
+        effort: None,
+        harness: Arc::new(FakeHarness(HarnessKind::CopilotCli, observed.clone())),
+        binding: Binding::Native,
+        env: vec![],
+        mcp_servers: vec![],
+        mcp_skipped: vec![],
+        container: None,
+        agent_context: None,
+        read_dirs: Vec::new(),
+    };
+    let mut record = SessionRecord::new(&project, AgentSetup::default());
+    record.setup.harness = HarnessKind::CopilotCli;
+    record.setup.mode = "plan".into();
+    let session = cx.new(|cx| Session::new(record, cx));
+    let implement = Arc::new(Mutex::new(Vec::new()));
+    let received = implement.clone();
+    let _sub = cx.update(|cx| {
+        cx.subscribe(&session, move |_, event, _| {
+            if let SessionEvent::ImplementPlan { item } = event {
+                received.lock().unwrap().push(*item);
+            }
+        })
+    });
+    let pending_plans = |s: &Session| {
+        s.record
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, item)| {
+                matches!(
+                    item,
+                    ChatItem::Plan {
+                        decision: Decision::Pending,
+                        ..
+                    }
+                )
+                .then_some(ix)
+            })
+            .collect::<Vec<_>>()
+    };
+    let reply = |s: &mut Session, text: &str| {
+        s.push(ChatItem::Assistant {
+            text: text.into(),
+            presentation: None,
+        });
+    };
+    session.update(cx, |s, cx| {
+        // Plan mode asks for the plan in tags.
+        s.send("Plan it", &spawn, cx);
+        assert_eq!(
+            *observed.lock().unwrap().messages.last().unwrap(),
+            format!("{PROPOSE_INSTRUCTIONS}\nUser request:\nPlan it")
+        );
+        // A reply without a plan, or an interrupted turn, leaves no card.
+        reply(s, "Which file?");
+        s.handle_event(result(false), cx);
+        assert!(pending_plans(s).is_empty());
+        s.send("PLAN.txt", &spawn, cx);
+        reply(s, "<proposed_plan>\nWrite it\n</proposed_plan>");
+        let mut interrupted = result(false);
+        if let Event::Result(info) = &mut interrupted {
+            info.subtype = "interrupted".into();
+        }
+        s.handle_event(interrupted, cx);
+        assert!(pending_plans(s).is_empty());
+
+        // A proposed plan becomes a card; rejecting it keeps planning.
+        s.send("Go on", &spawn, cx);
+        reply(s, "Here it is.\n<proposed_plan>\n# Plan\nWrite PLAN.txt\n</proposed_plan>");
+        s.handle_event(result(false), cx);
+        let card = pending_plans(s)[0];
+        assert!(matches!(&s.record.items[card], ChatItem::Plan { input, .. } if input["plan"] == "# Plan\nWrite PLAN.txt"));
+        assert!(s.plan_shown_in_card(card - 1));
+        s.respond_plan(card, None, cx);
+        assert!(matches!(s.record.items[card], ChatItem::Plan { decision: Decision::Denied, .. }));
+        assert_eq!(s.record.setup.mode, "plan");
+
+        // Writing back declines a pending card too.
+        s.send("Revise it", &spawn, cx);
+        reply(s, "<proposed_plan>\nWrite PLAN.txt twice\n</proposed_plan>");
+        s.handle_event(result(false), cx);
+        let stale = pending_plans(s)[0];
+        s.send("Once is enough", &spawn, cx);
+        assert!(matches!(s.record.items[stale], ChatItem::Plan { decision: Decision::Denied, .. }));
+        // No harness request stands behind these cards.
+        assert!(!observed.lock().unwrap().controls.iter().any(|c| c.starts_with("allow:") || c.starts_with("deny:")));
+
+        // Approving switches the mode and starts the implementation.
+        reply(s, "<proposed_plan>\nWrite PLAN.txt once\n</proposed_plan>");
+        s.handle_event(result(false), cx);
+        let approved = pending_plans(s)[0];
+        s.respond_plan(approved, Some("autopilot".into()), cx);
+        assert_eq!(s.record.setup.mode, "autopilot");
+        assert!(observed.lock().unwrap().controls.contains(&"mode:autopilot".to_string()));
+    });
+    cx.run_until_parked();
+    let approved = *implement.lock().unwrap().last().unwrap();
+    session.update(cx, |s, cx| {
+        s.implement_plan(approved, &spawn, cx);
+        let text = format!("{IMPLEMENT_PLAN_PREFIX}Write PLAN.txt once");
+        assert!(matches!(s.record.items.last(), Some(ChatItem::ImplementationRequest { text: sent }) if *sent == text));
+        // Out of plan mode, nothing asks for tags.
+        assert_eq!(*observed.lock().unwrap().messages.last().unwrap(), text);
+        // Only an approved card starts an implementation.
+        let sent = observed.lock().unwrap().messages.len();
+        s.implement_plan(approved + 1, &spawn, cx);
+        assert_eq!(observed.lock().unwrap().messages.len(), sent);
+        s.handle_event(result(false), cx);
+        s.stop(cx);
+    });
+    assert_eq!(implement.lock().unwrap().len(), 1);
+}
+
+#[gpui_kit::test]
+fn text_plans_need_plan_mode_outside_tickets_on_copilot(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let mut record = SessionRecord::new(&project, AgentSetup::default());
+    record.setup.harness = HarnessKind::CopilotCli;
+    record.setup.mode = "plan".into();
+    let session = cx.new(|cx| Session::new(record, cx));
+    session.update(cx, |s, _| {
+        assert!(s.text_plans());
+        s.record.setup.mode = "agent".into();
+        assert!(!s.text_plans());
+        s.record.setup.mode = "plan".into();
+        s.record.ticket = Some(crate::session::TicketPhase::Planning);
+        assert!(!s.text_plans());
+        s.record.ticket = None;
+        s.record.review_of = Some("other".into());
+        assert!(!s.text_plans());
+        s.record.review_of = None;
+        // Codex proposes its plans itself.
+        s.record.setup.harness = HarnessKind::Codex;
+        s.record.setup.mode = harnesses_plan_mode(HarnessKind::Codex);
+        assert!(!s.text_plans());
+    });
+}
+
+fn harnesses_plan_mode(kind: HarnessKind) -> String {
+    crate::harnesses::get(kind).plan_mode().unwrap()
+}
+
+#[gpui_kit::test]
 fn deletion_requires_idle_and_detached_sessions_cannot_recreate_records(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let _data = TestDataDir::new(temp.path().join("data"));
