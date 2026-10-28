@@ -28,8 +28,8 @@ impl Driver {
                 }
                 self.rpc.respond(id, json!({"answers": answers}));
             }
-            // Approval is followed by the mode switch, which starts the
-            // implementation in the new mode.
+            // The implementation starts once the mode has left plan mode,
+            // whether the switch came before the approval or comes after.
             Pending::Plan => {
                 self.implement_plan = matches!(decision, PermissionDecision::Allow { .. });
             }
