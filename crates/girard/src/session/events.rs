@@ -499,6 +499,10 @@ in again; the session restarts to load it."
         self.streaming_text = None;
         self.streaming_thinking = None;
         self.cancel_pending();
+        // After cancelling, which would end the card too.
+        if !info.is_error && info.subtype != "interrupted" {
+            self.propose_text_plan();
+        }
         let error_notice = info.is_error.then(|| {
             let msg = info
                 .result

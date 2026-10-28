@@ -66,13 +66,9 @@ pub(in super::super) const ALL: &[Scenario] = &[
         id: "plan_approve",
         area: AREA,
         feature: "Plan card: approve and implement",
-        mechanism: "`ExitPlanMode` (native for Claude, synthetic for Codex) → `respond_plan`",
-        expected: &[(
-            HarnessKind::CopilotCli,
-            Expect::Fail,
-            "ACP has no plan proposal; outside a ticket nothing turns a `<proposed_plan>` \
-                 into a card (session.rs:564)",
-        )],
+        mechanism: "`ExitPlanMode` (native for Claude, synthetic for Codex), or a \
+                    `<proposed_plan>` reply for Copilot → `respond_plan`",
+        expected: &[],
         run: plan_approve,
     },
     Scenario {
@@ -80,11 +76,7 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "Plan card: keep planning",
         mechanism: "`respond_plan(None)` → deny with interrupt",
-        expected: &[(
-            HarnessKind::CopilotCli,
-            Expect::Fail,
-            "no plan card to reject (see `plan_approve`)",
-        )],
+        expected: &[],
         run: plan_reject,
     },
     Scenario {
