@@ -99,7 +99,10 @@ impl Driver {
         match cmd {
             Command::Send(text, attachments) => self.send(text, attachments).await,
             Command::Steer(text, attachments) => self.steer(text, attachments).await,
-            Command::Permission(id, decision) => self.respond(&id, decision),
+            Command::Permission(id, decision) => {
+                self.respond(&id, decision);
+                self.implement_approved_plan().await;
+            }
             Command::Interrupt => {
                 if let Some(turn) = &self.turn_id {
                     self.rpc.request_detached(
@@ -110,18 +113,27 @@ impl Driver {
             }
             Command::Mode(m) => {
                 self.mode = mode(&m).id.to_string();
-                if std::mem::take(&mut self.implement_plan) && !self.thread_id.is_empty() {
-                    self.emit(Event::ImplementationRequest {
-                        text: IMPLEMENT_PLAN.into(),
-                    });
-                    self.send(IMPLEMENT_PLAN.into(), Vec::new()).await;
-                }
+                self.implement_approved_plan().await;
             }
             Command::Model(m) => self.model = Some(m),
             Command::Effort(e, d) => {
                 self.effort = e;
                 self.default_effort = d;
             }
+        }
+    }
+
+    /// Starts an approved plan's implementation once plan mode is left. The
+    /// app switches the mode before answering the plan, but either order works.
+    async fn implement_approved_plan(&mut self) {
+        if mode(&self.mode).collaboration == "plan" {
+            return;
+        }
+        if std::mem::take(&mut self.implement_plan) && !self.thread_id.is_empty() {
+            self.emit(Event::ImplementationRequest {
+                text: IMPLEMENT_PLAN.into(),
+            });
+            self.send(IMPLEMENT_PLAN.into(), Vec::new()).await;
         }
     }
 
