@@ -1298,7 +1298,8 @@ impl Workspace {
     }
 
     /// A project session's context menu: Flag or Unflag, then Delete for
-    /// all but the Orchestrator, disabled for `delete_reason`.
+    /// all but the Orchestrator, disabled for `delete_reason`, and Reset for
+    /// the Orchestrator, disabled while the project merges.
     fn session_menu(
         &self,
         session: &Entity<Session>,
@@ -1307,19 +1308,35 @@ impl Workspace {
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
         let (flagged, toggle) = self.session_flag_toggle(session, cx);
         let s = session.read(cx);
-        let delete = (!self.session_is_orchestrator(s)).then_some(if s.record.ticket.is_some() {
+        let orchestrator = self.session_is_orchestrator(s);
+        let delete = (!orchestrator).then_some(if s.record.ticket.is_some() {
             "Delete ticket and session…"
         } else {
             "Delete session…"
         });
+        let merging = orchestrator
+            && s.record
+                .project_id
+                .as_deref()
+                .is_some_and(|p| self.other_merge_running(p, None));
         let this = cx.entity().downgrade();
         let session = session.clone();
         move |menu, _, _| {
             let menu = menu.item(flags::flag_menu_item(flagged, toggle.clone()));
-            let Some(label) = delete else {
-                return menu;
-            };
             let (this, session) = (this.clone(), session.clone());
+            let Some(label) = delete else {
+                return menu.separator().item(
+                    PopupMenuItem::new("Reset Orchestrator…")
+                        .icon(IconName::RefreshCw)
+                        .disabled(merging)
+                        .on_click(move |_, window, cx| {
+                            this.update(cx, |this, cx| {
+                                this.reset_orchestrator(session.clone(), window, cx)
+                            })
+                            .ok();
+                        }),
+                );
+            };
             menu.separator().item(
                 PopupMenuItem::new(label)
                     .icon(Icon::new(gpui_kit::assets::IconName::Trash))
