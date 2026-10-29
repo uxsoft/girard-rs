@@ -140,8 +140,9 @@ impl SettingsDialog {
     }
 
     #[cfg(test)]
-    pub(crate) fn preview_sandboxes(&mut self) {
+    pub(crate) fn preview_sandboxes(&mut self) -> Entity<crate::sandbox_settings::SandboxSettings> {
         self.tab = 7;
+        self.sandboxes.clone()
     }
 
     #[cfg(test)]
