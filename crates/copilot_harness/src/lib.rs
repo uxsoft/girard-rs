@@ -98,11 +98,7 @@ impl Harness for CopilotHarness {
             turn_started: None,
             last_text: String::new(),
             in_message: false,
-            read_dirs: req
-                .read_dirs
-                .iter()
-                .map(|d| d.canonicalize().unwrap_or_else(|_| d.clone()))
-                .collect(),
+            read_dirs: agent_core::read_only::canonical_dirs(&req.read_dirs),
             mcp_file,
         };
         // Off its own sign-in, the model is set at launch (`COPILOT_MODEL`).

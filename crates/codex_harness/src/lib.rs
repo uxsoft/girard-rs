@@ -148,6 +148,7 @@ impl Harness for CodexHarness {
             last_error: None,
             proposed_plan: None,
             implement_plan: false,
+            read_dirs: agent_core::read_only::canonical_dirs(&req.read_dirs),
         };
         tokio::spawn(driver.run(req, incoming, cmd_rx));
         let process = ChannelProcess::new(rpc, cmd_tx).steering().setting_effort();
@@ -194,6 +195,9 @@ struct Driver {
     proposed_plan: Option<String>,
     /// A plan was approved: implement it once the mode leaves plan mode.
     implement_plan: bool,
+    /// The folders the agent may read without asking (its skills),
+    /// canonical.
+    read_dirs: Vec<PathBuf>,
 }
 
 mod launch;

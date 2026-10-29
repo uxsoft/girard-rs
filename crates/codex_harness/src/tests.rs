@@ -61,6 +61,7 @@ fn test_driver(script: &str) -> (Driver, EventStream, mpsc::UnboundedReceiver<In
         last_error: None,
         proposed_plan: None,
         implement_plan: false,
+        read_dirs: Vec::new(),
     };
     (driver, stream, incoming)
 }
@@ -265,9 +266,9 @@ fn mcp_overrides_keep_secrets_off_the_command_line() {
     assert_eq!(
         config,
         [
-            r#"mcp_servers.github.command="npx""#,
-            r#"mcp_servers.github.args=["-y","@x/github"]"#,
-            r#"mcp_servers.github.env_vars=["GITHUB_TOKEN"]"#,
+            r#"mcp_servers.github.command="/bin/sh""#,
+            r#"mcp_servers.github.args=["-c","export GITHUB_TOKEN=\"$GIRARD_MCP_0_GITHUB_TOKEN\"; unset GIRARD_MCP_0_GITHUB_TOKEN; exec \"$@\"","sh","npx","-y","@x/github"]"#,
+            r#"mcp_servers.github.env_vars=["GIRARD_MCP_0_GITHUB_TOKEN"]"#,
             r#"mcp_servers.docs.url="https://mcp.example.com""#,
             r#"mcp_servers.docs.env_http_headers={ "Authorization" = "GIRARD_MCP_1_AUTHORIZATION" }"#,
             "mcp_servers.docs.tool_timeout_sec=3600",
@@ -279,13 +280,88 @@ fn mcp_overrides_keep_secrets_off_the_command_line() {
     assert_eq!(
         env,
         [
-            ("GITHUB_TOKEN".to_string(), "ghp_secret".to_string()),
+            (
+                "GIRARD_MCP_0_GITHUB_TOKEN".to_string(),
+                "ghp_secret".to_string()
+            ),
             (
                 "GIRARD_MCP_1_AUTHORIZATION".to_string(),
                 "Bearer tok_secret".to_string()
             ),
         ]
     );
+}
+
+#[test]
+fn mcp_servers_sharing_a_variable_keep_their_own_values() {
+    use agent_core::{McpServer, McpTransport};
+    let stdio = |name: &str, env: Vec<(String, String)>| McpServer {
+        name: name.into(),
+        transport: McpTransport::Stdio {
+            command: "env".into(),
+            args: vec![],
+            env,
+        },
+        tool_timeout_secs: None,
+        trusted: false,
+    };
+    let servers = [
+        stdio("one", vec![("API_KEY".into(), "key one".into())]),
+        stdio(
+            "two",
+            vec![
+                ("API_KEY".into(), "key-two".into()),
+                ("REGION".into(), "eu".into()),
+            ],
+        ),
+        stdio("plain", vec![]),
+        stdio("odd", vec![("my-key".into(), "odd_secret".into())]),
+    ];
+    let (config, env) = super::mcp_overrides(&servers);
+    assert_eq!(
+        env,
+        [
+            ("GIRARD_MCP_0_API_KEY".to_string(), "key one".to_string()),
+            ("GIRARD_MCP_1_API_KEY".to_string(), "key-two".to_string()),
+            ("GIRARD_MCP_1_REGION".to_string(), "eu".to_string()),
+            // A name `sh` can't set is forwarded as it is.
+            ("my-key".to_string(), "odd_secret".to_string()),
+        ]
+    );
+    assert!(
+        config
+            .iter()
+            .all(|c| !c.contains("key one") && !c.contains("key-two"))
+    );
+    assert!(config.iter().all(|c| !c.contains("odd_secret")));
+    assert!(config.contains(&r#"mcp_servers.one.env_vars=["GIRARD_MCP_0_API_KEY"]"#.to_string()));
+    assert!(config.contains(
+        &r#"mcp_servers.two.env_vars=["GIRARD_MCP_1_API_KEY","GIRARD_MCP_1_REGION"]"#.to_string()
+    ));
+    assert!(config.contains(&r#"mcp_servers.plain.command="env""#.to_string()));
+    assert!(config.contains(&r#"mcp_servers.plain.args=[]"#.to_string()));
+    assert!(config.contains(&r#"mcp_servers.odd.command="env""#.to_string()));
+    assert!(config.contains(&r#"mcp_servers.odd.env_vars=["my-key"]"#.to_string()));
+
+    // Each wrapped server sees its own value under the variable's own name,
+    // given only the variables Codex forwards to it.
+    for (key, expected) in [("one", "API_KEY=key one"), ("two", "API_KEY=key-two")] {
+        let value = |field: &str| {
+            let prefix = format!("mcp_servers.{key}.{field}=");
+            let value = config.iter().find_map(|c| c.strip_prefix(&prefix)).unwrap();
+            serde_json::from_str::<Vec<String>>(value).unwrap()
+        };
+        let forwarded = value("env_vars");
+        let out = std::process::Command::new("/bin/sh")
+            .args(value("args"))
+            .env_clear()
+            .envs(env.iter().filter(|(n, _)| forwarded.contains(n)).cloned())
+            .output()
+            .unwrap();
+        let out = String::from_utf8(out.stdout).unwrap();
+        assert!(out.lines().any(|l| l == expected), "{key}: {out}");
+        assert!(!out.contains("GIRARD_MCP_"), "{key}: {out}");
+    }
 }
 
 use super::*;
@@ -538,4 +614,93 @@ async fn mcp_tool_approval_becomes_a_permission_card() {
     );
     assert!(events.next().now_or_never().is_none());
     driver.rpc.kill();
+}
+
+#[tokio::test]
+async fn reads_of_the_skills_are_approved_without_asking() {
+    let script = r#"
+        read -r line
+        printf '{"method":"captured","params":%s}\n' "$line"
+        sleep 5
+    "#;
+    let root = std::env::temp_dir()
+        .join(format!("codex-read-dirs-{}", std::process::id()))
+        .join("skills");
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+    std::fs::write(root.join("notes/SKILL.md"), "x").unwrap();
+    let (mut driver, mut events, mut incoming) = test_driver(script);
+    driver.read_dirs = agent_core::read_only::canonical_dirs(std::slice::from_ref(&root));
+    let skill = driver.read_dirs[0]
+        .join("notes/SKILL.md")
+        .display()
+        .to_string();
+    let approval = |command: String| json!({"threadId": "t", "turnId": "u", "itemId": "i", "command": command, "cwd": "/workspace/project"});
+    // Each of these asks the user.
+    let mut network = approval(format!("cat {skill}"));
+    network["networkApprovalContext"] = json!({"host": "example.com"});
+    let mut stdin = approval(format!("cat {skill}"));
+    stdin["kind"] = json!("stdin");
+    for (n, params) in [
+        approval("/bin/bash -lc 'cat /etc/passwd'".into()),
+        approval(format!("/bin/bash -lc 'cat {skill} > /tmp/out'")),
+        approval(format!("/bin/bash -lc 'rm {skill}'")),
+        approval(format!("/usr/bin/python3 -c 'open(\"{skill}\")'")),
+        network,
+        stdin,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        driver.request(json!(n), "item/commandExecution/requestApproval", params);
+        let Some(Some(Event::PermissionRequest(req))) = events.next().now_or_never() else {
+            panic!("request {n} wasn't asked");
+        };
+        assert_eq!(req.tool_name, "Bash");
+    }
+    driver.request(
+        json!(99),
+        "item/commandExecution/requestApproval",
+        approval(format!("/bin/bash -lc 'cat {skill} | head -50'")),
+    );
+    assert!(events.next().now_or_never().is_none());
+    let answer = captured_request(&mut incoming).await;
+    assert_eq!(answer["id"], 99);
+    assert_eq!(answer["result"]["decision"], "accept");
+    driver.rpc.kill();
+    std::fs::remove_dir_all(root.parent().unwrap()).ok();
+}
+
+#[tokio::test]
+async fn without_read_dirs_reads_ask() {
+    let (mut driver, mut events, _incoming) = test_driver("sleep 5");
+    driver.request(
+        json!(1),
+        "item/commandExecution/requestApproval",
+        json!({"itemId": "i", "command": "/bin/bash -lc 'cat /tmp/x'"}),
+    );
+    assert!(matches!(
+        events.next().now_or_never(),
+        Some(Some(Event::PermissionRequest(_)))
+    ));
+    driver.rpc.kill();
+}
+
+#[test]
+fn shell_script_unwraps_the_login_shell() {
+    use super::permissions::shell_script;
+    assert_eq!(
+        shell_script("/bin/bash -lc 'cat a | head'").as_deref(),
+        Some("cat a | head")
+    );
+    assert_eq!(shell_script("zsh -c 'ls x'").as_deref(), Some("ls x"));
+    assert_eq!(shell_script("cat /x").as_deref(), Some("cat /x"));
+    assert_eq!(
+        shell_script("/bin/bash -lc 'cat a' extra").as_deref(),
+        Some("/bin/bash -lc 'cat a' extra")
+    );
+    assert_eq!(
+        shell_script("python3 -c 'x'").as_deref(),
+        Some("python3 -c 'x'")
+    );
+    assert_eq!(shell_script("cat 'unclosed"), None);
 }
