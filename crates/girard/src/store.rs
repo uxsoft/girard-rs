@@ -1215,7 +1215,7 @@ fn run_write_batch(batch: Vec<WriteOp>) {
 }
 
 /// Copilot CLI's token use with the Copilot provider since `since`, from
-/// Girard's transcripts (Copilot CLI keeps no token log of its own).
+/// the turn footers of Girard's transcripts.
 pub fn copilot_tally(since: DateTime<Utc>) -> providers::api_cost::Tally {
     use providers::api_cost::{Tally, TokenCount};
     flush_session_saves();

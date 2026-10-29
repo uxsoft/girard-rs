@@ -63,6 +63,7 @@ fn test_driver(script: &str) -> (Driver, EventStream, mpsc::UnboundedReceiver<In
         proposed_plan: None,
         implement_plan: false,
         read_dirs: Vec::new(),
+        subagents: HashMap::new(),
     };
     (driver, stream, incoming)
 }
@@ -803,4 +804,101 @@ fn shell_script_unwraps_the_login_shell() {
         Some("python3 -c 'x'")
     );
     assert_eq!(shell_script("cat 'unclosed"), None);
+}
+
+/// Notifications as Codex 0.165 sent them for a spawned subagent that ran a
+/// command, trimmed.
+#[tokio::test]
+async fn subagent_calls_nest_under_their_spawn() {
+    let (mut driver, mut events, _incoming) = test_driver("read -r line");
+    let (parent, child) = ("old-thread", "child-thread");
+    let item = |method: &str, thread: &str, item: Value| {
+        driver_notification(method, json!({"threadId": thread, "item": item}))
+    };
+    let spawn = |status: &str, receivers: Value| {
+        json!({"type": "collabAgentToolCall", "id": "call_1", "tool": "spawnAgent",
+            "status": status, "senderThreadId": parent, "receiverThreadIds": receivers,
+            "prompt": "CHILD-TASK: run echo child-ran\nthen reply", "model": "",
+            "agentsStates": {}})
+    };
+    let command = |status: &str| {
+        json!({"type": "commandExecution", "id": "call_3", "command": "echo child-ran",
+            "cwd": "/w", "status": status, "aggregatedOutput": "child-ran\n", "exitCode": 0})
+    };
+    let turn_completed = |thread: &str| {
+        driver_notification(
+            "turn/completed",
+            json!({"threadId": thread, "turn": {"id": "t", "status": "completed"}}),
+        )
+    };
+    for (method, params) in [
+        item("item/started", parent, spawn("inProgress", json!([]))),
+        item("item/completed", parent, spawn("completed", json!([child]))),
+        // Before it was spawned, a thread's notifications aren't ours.
+        item("item/started", "stranger", command("inProgress")),
+        item("item/started", child, command("inProgress")),
+        item("item/completed", child, command("completed")),
+        item(
+            "item/completed",
+            child,
+            json!({"type": "agentMessage", "id": "m1", "text": "child done"}),
+        ),
+        turn_completed(child),
+        turn_completed(child),
+    ] {
+        driver.notification(&method, &params);
+    }
+    let mut seen = Vec::new();
+    while let Some(Some(event)) = events.next().now_or_never() {
+        seen.push(event);
+    }
+    let [
+        Event::Assistant {
+            parent_tool_use_id: None,
+            content: spawned,
+            ..
+        },
+        Event::Assistant {
+            parent_tool_use_id: Some(in_bash),
+            content: bash,
+            ..
+        },
+        Event::ToolResults {
+            parent_tool_use_id: Some(in_result),
+            ..
+        },
+        Event::Assistant {
+            parent_tool_use_id: Some(in_reply),
+            ..
+        },
+        Event::ToolResults {
+            parent_tool_use_id: None,
+            results,
+        },
+    ] = seen.as_slice()
+    else {
+        panic!("unexpected events: {seen:#?}");
+    };
+    let [ContentBlock::ToolUse { name, input, .. }] = spawned.as_slice() else {
+        panic!("expected the spawn: {spawned:?}");
+    };
+    assert_eq!(name, "Agent");
+    assert_eq!(input["description"], "CHILD-TASK: run echo child-ran");
+    assert!(matches!(&bash[..], [ContentBlock::ToolUse { name, .. }] if name == "Bash"));
+    assert!(
+        [in_bash, in_result, in_reply]
+            .iter()
+            .all(|p| *p == "call_1")
+    );
+    // The subagent's first turn ends the call, once, with its reply; the
+    // parent's turn goes on.
+    assert_eq!(results[0].tool_use_id, "call_1");
+    assert_eq!(results[0].content, "child done");
+    assert!(!results[0].is_error);
+    assert_eq!(driver.last_text, None);
+    driver.rpc.kill();
+}
+
+fn driver_notification(method: &str, params: Value) -> (String, Value) {
+    (method.to_string(), params)
 }

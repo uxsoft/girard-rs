@@ -87,6 +87,18 @@ impl Session {
         }
     }
 
+    /// Leaves a mode the session's model refuses (`unsupported`) for the
+    /// harness's default.
+    pub fn revalidate_mode(&mut self, unsupported: &[String], cx: &mut Context<Self>) {
+        if self.read_only() {
+            return;
+        }
+        self.unsupported_modes = unsupported.to_vec();
+        let setup = &self.record.setup;
+        let mode = harnesses::fit_mode(setup.harness, &setup.mode, unsupported);
+        self.set_mode(mode, cx);
+    }
+
     pub fn has_process(&self) -> bool {
         self.process.is_some()
     }
@@ -117,6 +129,18 @@ impl Session {
             ),
             None => None,
         };
+        // A chat saved in a mode its model refuses (Claude's Auto on Haiku
+        // 4.5) starts in the default instead, without a fallback notice.
+        self.unsupported_modes = spawn.unsupported_modes.clone();
+        let fitted = harnesses::fit_mode(
+            self.record.setup.harness,
+            &self.record.setup.mode,
+            &spawn.unsupported_modes,
+        );
+        if fitted != self.record.setup.mode {
+            self.record.setup.mode = fitted;
+            cx.emit(SessionEvent::ModeChanged);
+        }
         let req = SpawnRequest {
             effort: self.record.setup.effort.clone(),
             default_effort: spawn.effort.as_ref().and_then(|c| c.default.clone()),

@@ -134,6 +134,25 @@ fn earlier_chat(r: &store::SessionRecord) -> Option<String> {
     }
 }
 
+/// The instructions for `r`'s role: its ticket `phase` (which may be the
+/// one it's entering), an automation run, or a code review.
+fn instructions(
+    r: &store::SessionRecord,
+    phase: Option<crate::session::TicketPhase>,
+    via_pr: bool,
+) -> Option<&'static str> {
+    use crate::session::TicketPhase;
+    match phase {
+        Some(TicketPhase::Planning) => Some(crate::kanban::PLAN_INSTRUCTIONS),
+        Some(TicketPhase::Implementing) if via_pr => Some(crate::kanban::PR_IMPLEMENT_INSTRUCTIONS),
+        Some(TicketPhase::Merging) if via_pr => Some(crate::kanban::MERGE_PR_INSTRUCTIONS),
+        Some(TicketPhase::Merging) => Some(crate::kanban::MERGE_INSTRUCTIONS),
+        _ if r.automation_id.is_some() => Some(crate::automations::AUTOMATION_INSTRUCTIONS),
+        _ if r.review_of.is_some() => Some(crate::kanban::review::REVIEW_INSTRUCTIONS),
+        _ => None,
+    }
+}
+
 impl Workspace {
     /// Gives the composer the draft of the conversation in view, keeping the
     /// one it held for its own session.
@@ -181,6 +200,17 @@ impl Workspace {
     pub(super) fn spawn_context(
         &self,
         session: &Entity<Session>,
+        cx: &App,
+    ) -> Result<SpawnContext, String> {
+        self.spawn_context_as(session, session.read(cx).record.ticket, cx)
+    }
+
+    /// [`Self::spawn_context`] for the ticket `phase` the session is
+    /// entering, which picks its instructions.
+    pub(super) fn spawn_context_as(
+        &self,
+        session: &Entity<Session>,
+        phase: Option<crate::session::TicketPhase>,
         cx: &App,
     ) -> Result<SpawnContext, String> {
         let r = &session.read(cx).record;
@@ -281,7 +311,7 @@ impl Workspace {
             ctx.mcp_servers.push(peers.browser_mcp_server(&r.id, &npx));
         }
         // A ticket that merges through a pull request keeps it up to date.
-        let via_pr = r.ticket.is_some()
+        let via_pr = phase.is_some()
             && self
                 .workflow
                 .tickets
@@ -289,24 +319,7 @@ impl Workspace {
                 .find(|t| t.session_id == r.id)
                 .zip(r.project_id.as_deref().and_then(|p| self.project(p)))
                 .is_some_and(|(t, p)| crate::kanban::via_pull_request(p, t));
-        if r.ticket == Some(crate::session::TicketPhase::Planning) {
-            ctx.agent_context = Some(crate::kanban::PLAN_INSTRUCTIONS.into());
-        } else if r.ticket == Some(crate::session::TicketPhase::Implementing) && via_pr {
-            ctx.agent_context = Some(crate::kanban::PR_IMPLEMENT_INSTRUCTIONS.into());
-        } else if r.ticket == Some(crate::session::TicketPhase::Merging) {
-            ctx.agent_context = Some(
-                if via_pr {
-                    crate::kanban::MERGE_PR_INSTRUCTIONS
-                } else {
-                    crate::kanban::MERGE_INSTRUCTIONS
-                }
-                .into(),
-            );
-        } else if r.automation_id.is_some() {
-            ctx.agent_context = Some(crate::automations::AUTOMATION_INSTRUCTIONS.into());
-        } else if r.review_of.is_some() {
-            ctx.agent_context = Some(crate::kanban::review::REVIEW_INSTRUCTIONS.into());
-        }
+        ctx.agent_context = instructions(r, phase, via_pr).map(str::to_string);
         // A container mounts the skills its agent may use, each its own
         // folder, as they were when it started.
         let readable: Option<Vec<String>> = ctx.container.as_ref().map(|spec| {
@@ -779,7 +792,9 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Draft, InputContent, earlier_chat, previous_conversation, swap_draft};
+    use super::{
+        Draft, InputContent, earlier_chat, instructions, previous_conversation, swap_draft,
+    };
     use crate::store;
     use std::collections::HashMap;
 
@@ -905,6 +920,27 @@ mod tests {
         // Once the new harness's conversation started, it resumes.
         r.harness_session_id = Some("new".into());
         assert_eq!(earlier_chat(&r), None);
+    }
+
+    #[test]
+    fn instructions_follow_the_phase_being_entered() {
+        use crate::session::TicketPhase;
+        let project = store::ProjectRecord::new("p".into(), "/p".into());
+        let mut r = store::SessionRecord::new(&project, store::AgentSetup::default());
+        // Moving to In Progress: the record is still planning.
+        r.ticket = Some(TicketPhase::Planning);
+        assert_eq!(
+            instructions(&r, Some(TicketPhase::Implementing), true),
+            Some(crate::kanban::PR_IMPLEMENT_INSTRUCTIONS)
+        );
+        assert_eq!(
+            instructions(&r, Some(TicketPhase::Implementing), false),
+            None
+        );
+        assert_eq!(
+            instructions(&r, r.ticket, false),
+            Some(crate::kanban::PLAN_INSTRUCTIONS)
+        );
     }
 
     #[test]

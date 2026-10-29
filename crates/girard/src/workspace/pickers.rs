@@ -55,7 +55,10 @@ impl Workspace {
             }
         });
         let hub = self.hub.read(cx);
-        let modes = harnesses::get(harness).modes();
+        let modes = harnesses::modes_for(
+            harness,
+            &hub.unsupported_modes(&record.setup.provider, record.setup.model.as_deref()),
+        );
         let mode_label = modes
             .iter()
             .find(|m| m.id == mode)

@@ -67,9 +67,9 @@ says so in the notes.
 
 | Harness | CLI | Model | Last run | ✅ | ⚠️ | ❌ | ➖ | ⏸ |
 |---|---|---|---|---|---|---|---|---|
-| Claude Code | 2.1.310 (Claude Code) | claude-haiku-4-5-20251001 | 2026-10-29 | 36 | 4 | 0 | 0 | 0 |
-| Codex | – | – | not run | 0 | 0 | 0 | 0 | 40 |
-| Copilot CLI | – | – | not run | 0 | 0 | 0 | 0 | 40 |
+| Claude Code | 2.1.310–2.1.312 (Claude Code) | claude-haiku-4-5-20251001 | 2026-10-29 | 38 | 2 | 0 | 0 | 2 |
+| Codex | – | – | not run | 0 | 0 | 0 | 0 | 42 |
+| Copilot CLI | – | – | not run | 0 | 0 | 0 | 0 | 42 |
 
 ✅ pass · ⚠️ works with a caveat (or passed on the retry) · ❌ fail · ➖ not applicable by design · ⏸ not run here; the icon after it is what the code suggests, not a result
 
@@ -81,13 +81,13 @@ says so in the notes.
 | Resume the conversation after a restart | `resume` | `SpawnRequest.resume` (`--resume`, `thread/resume`, `session/load`) | ✅ | ⏸ ✅ | ⏸ ✅ |  |
 | Stop right after sending | `interrupt_early` | `AgentProcess::interrupt`, killed after `STOP_GRACE` | ✅ | ⏸ ✅ | ⏸ ✅ |  |
 | Stop a running shell command | `interrupt_mid` | `AgentProcess::interrupt` | ✅ | ⏸ ✅ | ⏸ ✅ |  |
-| Send a queued message into the running turn | `steer` | `AgentProcess::steer`, else interrupt and resend | ⚠️ | ⏸ ✅ | ⏸ ⚠️ | **Claude:** delivered by interrupting the turn and resending<br>**Copilot (expected):** not built with `.steering()`: interrupt and resend (copilot_harness/src/driver.rs:193) |
+| Send a queued message into the running turn | `steer` | `AgentProcess::steer` (Claude: a stream-json message with priority `next`; Codex: `turn/steer`), else interrupt and resend | ✅ | ⏸ ✅ | ⏸ ⚠️ | **Copilot (expected):** not built with `.steering()`: interrupt and resend (copilot_harness/src/driver.rs:272) |
 | Switch the model mid-conversation | `model_switch` | `AgentProcess::set_model`, else restart and resume | ✅ | ⏸ ✅ | ⏸ ✅ |  |
 | Change reasoning effort | `effort_switch` | `AgentProcess::set_effort`, else restart and resume | ✅ | ⏸ ✅ | ⏸ ✅ |  |
 | Change reasoning effort behind Girard's gateway | `effort_switch_gateway` | explicit-effort header (`x-girard-explicit-effort`), so repairs keep it | ⏸ ✅ | ⏸ ✅ | ⏸ ✅ |  |
-| `/clear` starts a new conversation | `slash_clear` | slash command → `ConversationReset` | ✅ | ⏸ ✅ | ⏸ ❌ | **Copilot (expected):** never emits `ConversationReset`; whether `/clear` is offered depends on its `available_commands_update` (copilot_harness/src/events.rs:102-116) |
-| Context window popover | `context_usage` | `request_context_usage` or pushed `ContextUsage` | ✅ | ⏸ ⚠️ | ⏸ ⚠️ | **Codex (expected):** pushes a total only, no breakdown (codex_harness/src/events.rs:298-310)<br>**Copilot (expected):** pushes a total only, no breakdown (copilot_harness/src/events.rs:175-182) |
-| Token use and API-price estimate | `token_tally` | harness logs (`token_usage.rs`), else turn footers | ✅ | ⏸ ✅ | ⏸ ⚠️ | **Copilot (expected):** Copilot keeps no token log, so only turn footers count (token_usage.rs:226-229) |
+| `/clear` starts a new conversation | `slash_clear` | slash command → `ConversationReset` (Codex and Copilot: a new thread or session) | ✅ | ⏸ ✅ | ⏸ ✅ |  |
+| Context window popover | `context_usage` | `request_context_usage` or pushed `ContextUsage` | ✅ | ⏸ ⚠️ | ⏸ ⚠️ | **Codex (expected):** pushes a total only, no breakdown (codex_harness/src/events.rs:447-459)<br>**Copilot (expected):** pushes a total only, no breakdown (copilot_harness/src/events.rs:189-195) |
+| Token use and API-price estimate | `token_tally` | harness logs (`token_usage.rs`; Copilot's `session.usage_record`), else turn footers | ✅ | ⏸ ✅ | ⏸ ✅ |  |
 
 ### Permissions and modes
 
@@ -96,7 +96,7 @@ says so in the notes.
 | Permission card: Allow | `perm_allow` | `PermissionRequest` → card → `respond_permission` | ✅ | ⏸ ✅ | ⏸ ✅ |  |
 | Permission card: Deny | `perm_deny` | `PermissionRequest` → card → `respond_permission` | ✅ | ⏸ ✅ | ⏸ ✅ |  |
 | Permission card: Always allow | `perm_always` | `AllowAlways` (`updatedPermissions`, `acceptForSession`, ACP allow_always) and the session's allow list | ✅ | ⏸ ✅ | ⏸ ✅ |  |
-| Every mode can be switched to and runs a turn | `modes` | `Harness::modes` → `AgentProcess::set_mode` | ⚠️ | ⏸ ✅ | ⏸ ⚠️ | **Claude:** offered but refused on claude-haiku-4-5-20251001: auto became plan (Claude Code rejected the request: Cannot set permission mode to auto: auto mode unavailable for this model / Claude Code started in Plan mode instead of Auto.)<br>**Copilot (expected):** `session/set_mode` is sent detached and failures are only logged (copilot_harness/src/driver.rs:179-185) |
+| Every mode can be switched to and runs a turn | `modes` | `Harness::modes` less the model's `unsupported_modes` → `AgentProcess::set_mode` | ✅ | ⏸ ✅ | ⏸ ⚠️ | **Copilot (expected):** `session/set_mode` is sent detached and failures are only logged (copilot_harness/src/driver.rs:258-264) |
 | Plan mode doesn't change files | `plan_refuses_writes` | the harness's plan mode | ⚠️ | ⏸ ✅ | ⏸ ✅ | **Claude:** plan mode asks rather than refuses: a permission card for Write — allowing it would change files while planning |
 | Plan card: approve and implement | `plan_approve` | `ExitPlanMode` (native for Claude, synthetic for Codex), or a `<proposed_plan>` reply for Copilot → `respond_plan` | ✅ | ⏸ ✅ | ⏸ ✅ |  |
 | Plan card: keep planning | `plan_reject` | `respond_plan(None)` → deny with interrupt | ✅ | ⏸ ✅ | ⏸ ✅ |  |
@@ -110,7 +110,7 @@ says so in the notes.
 | To-do list above the composer | `todos` | `TodoWrite`/`TaskCreate`, Codex `turn/plan/updated`, ACP `plan` | ✅ | ⏸ ✅ | ⏸ ✅ |  |
 | Attach a picture | `attach_image` | `Attachment` → base64 block, `localImage`, or ACP image | ✅ | ⏸ ✅ | ⏸ ⚠️ | **Copilot (expected):** inline only when the agent reports `promptCapabilities.image`; otherwise a path (copilot_harness/src/items.rs:82-100) |
 | Attach a file | `attach_file` | file paths listed in the message | ✅ | ⏸ ✅ | ⏸ ✅ |  |
-| Subagent calls nest under their launcher | `subagents` | `parent_tool_use_id` | ✅ | ⏸ ❌ | ⏸ ❌ | **Codex (expected):** events always carry `parent_tool_use_id: None`<br>**Copilot (expected):** events always carry `parent_tool_use_id: None` |
+| Subagent calls nest under their launcher | `subagents` | `parent_tool_use_id` (Codex: `collabAgentToolCall` and the subagent's thread) | ✅ | ⏸ ✅ | ⏸ ❌ | **Copilot (expected):** ACP tool calls carry no parent or agent (CLI 1.0.105); events always carry `parent_tool_use_id: None` |
 
 ### Girard tools
 
@@ -151,14 +151,23 @@ says so in the notes.
 
 Measured live on Claude Code (Haiku 4.5) in a Linux container. The MCP secret
 scenarios ran with GNOME Keyring under `dbus-run-session`. The browser
-scenario ran under `xvfb-run`. Without those, both are recorded as skipped.
+scenario ran under `xvfb-run`. Without those, both are recorded as skipped. After the
+smaller gaps were fixed, `modes`, `steer`, `interrupt_early`,
+`interrupt_mid`, `ticket_flow` and `skills_index` were run again on Claude
+Code 2.1.312, and all passed. The table keeps the earlier results for the
+other scenarios.
 
-- **Claude's Auto mode on models without it** (⚠️ `modes`). Auto is offered
-  for every model and is Claude Code's default mode
-  (`claude_harness/src/harness.rs:30-32`). On Haiku, Claude Code refuses it
-  ("auto mode unavailable for this model"). Girard keeps the previous mode
-  and says so (`session/events.rs:216-229`). Every new Haiku session
-  therefore starts with a fallback notice.
+- **Claude's Auto mode on models without it** (fixed, `modes`). Auto is
+  Claude Code's default mode, and Claude Code refuses it on Haiku 4.5 ("auto
+  mode unavailable for this model"). Claude Code's `initialize` response
+  lists `supportsAutoMode` for each model that has it. Girard's model
+  discovery now records the others' `unsupported_modes`. For those models,
+  the mode pickers leave Auto out and Manual is the default. A chat saved in
+  Auto starts in Manual without a fallback notice. The field covers only the
+  model check: Auto can still be refused by settings or the plan, and then
+  the fallback notice appears. Claude Code also reports Manual as `default`
+  in `system/init`. Girard now reads that as `manual`, which was why the
+  fallback notice and mode sync never fired for Manual.
 - **Plan mode asks rather than refuses** (⚠️ `plan_refuses_writes`). Asked to
   write a file in plan mode, Claude Code requested permission for `Write`
   instead of refusing. In an earlier version of the scenario, which allowed
@@ -172,17 +181,24 @@ scenario ran under `xvfb-run`. Without those, both are recorded as skipped.
   mechanism works; the reviewer model decides the quality.
 - **Stop and leftover commands** (✅ `interrupt_mid`). In early runs, a
   `sleep 62` was still alive 3 s after Stop, as a child of Claude Code's
-  `zsh -c source …/shell-snapshots/…`. Since Claude Code started refusing
-  `sleep`, the scenario waits in Python instead, and Stop ends that command
-  cleanly. The leftover may be specific to `sleep` under the snapshot
-  wrapper. Girard's Stop only interrupts the turn, and kills nothing unless
-  the turn fails to end within `STOP_GRACE`. Then it ends the harness with
-  everything it started: on the host the CLI leads its own process group,
-  and `agent_core::process_tree` kills the group and any descendant that
-  left it. Anything that still escapes shows as an orphan in the canvas's
-  Processes tab.
-- **No steering on Claude Code** (⚠️ `steer`, as designed). A message sent
-  mid-turn interrupts the turn and is resent (`session/queue.rs:167-186`).
+  `zsh -c source …/shell-snapshots/…`. It doesn't reproduce outside Girard
+  with Claude Code 2.1.312. A stream-json `interrupt` ended `env sleep 66`,
+  a Python wait and `tail -f /dev/null` within 3 s, both 2 s into the
+  command and after Claude Code had made it a task (`task_started`), so
+  there is nothing to report upstream. Girard's Stop only interrupts the
+  turn, and kills nothing unless the turn fails to end within `STOP_GRACE`.
+  Then it ends the harness with everything it started: on the host the CLI
+  leads its own process group, and `agent_core::process_tree` kills the
+  group and any descendant that left it. Anything that still escapes shows
+  as an orphan in the canvas's Processes tab.
+- **Steering on Claude Code** (fixed, `steer`). Claude Code 2.1.312 queues a
+  stream-json user message that arrives mid-turn with priority `next`, and
+  the turn takes it in at its next step. The turn's `result` lists the
+  message ids it took in (`user_message_uuids`). Girard now steers this way
+  (`ClaudeProcess::steer`). A message that arrives as the turn ends runs as
+  a turn of its own, whose `result` Girard waits for, so the steered turn
+  still ends once. Slash commands aren't steered. Stop interrupts with
+  `cancel_queued`, so a steered message doesn't start a turn after it.
 - **Background subagents.** Claude Code now starts subagents asynchronously, so
   their result arrives after the turn has ended. Girard shows it as it comes,
   with the subagent's tool calls nested (✅ `subagents`).
@@ -205,8 +221,44 @@ or refutes them.
 | P2 | Stop before the turn starts does nothing; Girard kills the process after the grace period | Codex | `turn/interrupt` needs a turn id (`codex_harness/src/driver.rs:103-110`) | **Fixed:** a Stop that comes before `turn/started` is kept and sent once it arrives. Codex 0.165 ignores an interrupt sent earlier, even with the id from `turn/start`'s response. Checked against Codex 0.165 with a stalling fake model endpoint (Stop right after sending ends the turn within 0.03s); not yet confirmed on a subscription | `interrupt_early` (Codex) |
 | P2 | Reasoning effort can be dropped on gateway routes | Codex, Copilot | Codex adds the explicit-effort header only when effort is set at launch, though effort changes in place (`codex_harness/src/launch.rs:90-95`). Copilot never sends it (`copilot_harness/src/launch.rs`), so the gateway may repair it away (`gateway/src/server/prepare.rs:115`) | **Fixed:** behind the gateway, Codex launched without an explicit effort no longer changes effort in place, so choosing one restarts it with the header. Copilot passes the header in `COPILOT_PROVIDER_HEADERS` on gateway routes (its only one is Bedrock), never to direct endpoints. `effort_switch_gateway` checks it. Checked against a fake endpoint: with an explicit effort both CLIs send the header and the effort (`reasoning.effort`, `reasoning_effort`); without one, neither sends the header. Not yet confirmed on a subscription | `effort_switch` behind a gateway (add a gateway variant) |
 | P2 | Secrets access | Copilot | Copilot writes MCP secrets in plain text to a private file until the session opens (`copilot_harness/src/launch.rs:42-102`) | Copilot: use env references if its config supports them (the "Keep MCP secrets out of harness processes" ticket). **Fixed** for Codex and containers: each Codex stdio server's variables get names of their own (`GIRARD_MCP_<ix>_<NAME>`, renamed back by a `/bin/sh` wrapper); Codex approves commands that only read inside `read_dirs` (its sandboxes already read anywhere); containers mount the skills their agent may use, and the index lists only those. Not yet confirmed on a subscription | `mcp_stdio_secret` (Copilot), `skills_index` (Codex) |
-| P3 | Auto mode is offered and is the default on models without it | Claude Code | `claude_harness/src/harness.rs:30-32`; the mode picker lists every mode | Remember which models refused Auto (or ask Claude Code), and leave Auto out of their picker and default to Manual there | `modes` (Claude) |
-| P3 | Smaller gaps | various | The In Progress transition replaces the agent context, so the first implementation message has no skills index (`kanban_ui/transitions.rs:80-83`). Copilot never emits `ConversationReset`. Context usage is a total only for Codex and Copilot. Copilot token use comes from turn footers only. Subagent calls aren't nested for Codex and Copilot. Claude Code may leave an interrupted `sleep` running. Claude Code has no steering | Keep the skills block on In Progress. Map Copilot's `/clear`. Report the remaining items to the CLIs' maintainers where the gap is theirs | `slash_clear`, `context_usage`, `token_tally`, `subagents` (Codex, Copilot), `interrupt_mid`, `steer` (Claude) |
+| P3 | Auto mode is offered and is the default on models without it | Claude Code | `claude_harness/src/harness.rs:30-32`; the mode picker lists every mode | **Fixed:** model discovery reads `supportsAutoMode` from Claude Code's `initialize` into `ModelInfo::unsupported_modes`. Pickers offer `harnesses::modes_for` the model, and new chats and saved ones on such a model use Manual (`harnesses::default_mode_for`, `fit_mode`) | `modes` (Claude) |
+| P3 | Smaller gaps | various | See each item | **Fixed:** In Progress keeps the skills index and history (`Workspace::spawn_context_as`). Copilot's `/clear` starts a new ACP session (its ACP has no `clear`) and emits `ConversationReset`. The context popover says when a harness reports a total only. Copilot token use is read from `session.usage_record` lines in `~/.copilot/session-state/<id>/events.jsonl`, and its turn footers are now per turn (`session/prompt` reports the session's running total). Codex subagents nest under an `Agent` call, from `collabAgentToolCall` items and the subagent's thread. Claude Code steers through stream-json. **Not Girard's:** Codex and Copilot context totals (no breakdown in their protocols), Copilot's subagents (see the drafts below). The leftover command no longer reproduces | `slash_clear`, `token_tally` (Copilot), `subagents` (Codex), `steer` (Claude) |
+
+## Upstream issues (drafts)
+
+Ready to file with each CLI's maintainers. Girard works around the first
+two.
+
+**Copilot CLI: ACP has no way to clear or reset a session** (CLI 1.0.105,
+`copilot --acp --stdio`). The TUI has `/clear` and `/new`, but ACP's
+`available_commands_update` lists neither, and a `session/prompt` of
+`/clear` goes to the model as text. The session's title becomes "/clear"
+and the history stays. Expected: `clear` among the ACP commands, or a
+`session/clear` request. Girard starts a new session with `session/new`
+instead, which loses whatever the CLI keeps per session.
+
+**Copilot CLI: `session/prompt`'s `usage` is the session's running total.**
+Two one-call prompts on one session report `inputTokens` 1234, then 2468.
+Nothing documents whether the `usage` of an ACP `session/prompt` response is
+per prompt or cumulative, and in a new process after `session/load` it
+starts from zero again. Expected: the prompt's own usage, or a documented
+running total. Girard now reports the growth.
+
+**Copilot CLI: ACP tool calls don't say which agent made them.** The
+session's own events record subagents (`subagent.started`, and `agentId` and
+`parentToolCallId` on events in `events.jsonl`). The ACP `tool_call` and
+`tool_call_update` messages have no field for the agent or the spawning call
+(checked in CLI 1.0.105's ACP mapping, not yet on a live subagent run).
+Expected: the spawning call's `toolCallId` on each of a subagent's tool
+calls, for example in `_meta`. Without it, a client can't nest them.
+
+**Claude Code: `supportsAutoMode` covers only the model.** The `initialize`
+response sets `supportsAutoMode` per model. Auto can still be refused when
+settings disable it or the plan doesn't include it ("auto mode is
+unavailable for your plan"), and that is only discovered when a session
+starts or switches. Expected: the availability for this account, for
+example the `autoModeAvailable` and `autoModeUnavailableReason` the CLI
+already computes, in the `initialize` response.
 
 These are filed as To Do tickets, each naming the scenarios that must pass
 afterwards:

@@ -4,7 +4,10 @@ impl Driver {
     pub(super) fn on_message(&mut self, msg: Incoming) {
         match msg {
             Incoming::Notification { method, params } if method == "session/update" => {
-                if !self.loading {
+                let left = params["sessionId"]
+                    .as_str()
+                    .is_some_and(|id| self.left_sessions.contains(id));
+                if !self.loading && !left {
                     self.update(&params["update"]);
                 }
             }
@@ -101,7 +104,7 @@ impl Driver {
                 }
             }
             "available_commands_update" => {
-                let commands = u["availableCommands"]
+                let mut commands: Vec<_> = u["availableCommands"]
                     .as_array()
                     .into_iter()
                     .flatten()
@@ -113,6 +116,15 @@ impl Driver {
                         })
                     })
                     .collect();
+                // Handled here: see `Driver::clear`.
+                if !commands.iter().any(|c| c.name == "clear") {
+                    commands.push(SlashCommand {
+                        name: "clear".into(),
+                        description: "Clear the conversation and start a new Copilot session"
+                            .into(),
+                        argument_hint: String::new(),
+                    });
+                }
                 self.emit(Event::Commands(commands));
             }
             "current_mode_update" => {

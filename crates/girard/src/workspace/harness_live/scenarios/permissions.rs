@@ -46,12 +46,13 @@ pub(in super::super) const ALL: &[Scenario] = &[
         id: "modes",
         area: AREA,
         feature: "Every mode can be switched to and runs a turn",
-        mechanism: "`Harness::modes` → `AgentProcess::set_mode`",
+        mechanism: "`Harness::modes` less the model's `unsupported_modes` → \
+                    `AgentProcess::set_mode`",
         expected: &[(
             HarnessKind::CopilotCli,
             Expect::Partial,
             "`session/set_mode` is sent detached and failures are only logged \
-             (copilot_harness/src/driver.rs:179-185)",
+             (copilot_harness/src/driver.rs:258-264)",
         )],
         run: modes,
     },
@@ -190,7 +191,16 @@ fn modes(h: HarnessKind) -> Outcome {
             // Modes the harness refused and Girard said so: offered, but not
             // for this model.
             let mut refused = Vec::new();
-            for mode in harnesses::get(h).modes() {
+            // Only the modes offered for this model.
+            let (provider, model) = (rig.provider.clone(), rig.model.clone());
+            let unsupported = rig.cx.update(|cx| {
+                rig.workspace
+                    .read(cx)
+                    .hub
+                    .read(cx)
+                    .unsupported_modes(&provider, Some(&model))
+            });
+            for mode in harnesses::modes_for(h, &unsupported) {
                 let seen = rig.items().len();
                 rig.with_session(|s, cx| s.set_mode(mode.id.clone(), cx));
                 rig.turn("Reply only with OK. Don't use any tools.")?;

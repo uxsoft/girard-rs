@@ -53,20 +53,13 @@ pub(in super::super) const ALL: &[Scenario] = &[
         id: "steer",
         area: AREA,
         feature: "Send a queued message into the running turn",
-        mechanism: "`AgentProcess::steer`, else interrupt and resend",
-        expected: &[
-            (
-                HarnessKind::ClaudeCode,
-                Expect::Partial,
-                "no `steer`: the turn is interrupted and the message resent \
-                 (session/queue.rs:167-186)",
-            ),
-            (
-                HarnessKind::CopilotCli,
-                Expect::Partial,
-                "not built with `.steering()`: interrupt and resend (copilot_harness/src/driver.rs:193)",
-            ),
-        ],
+        mechanism: "`AgentProcess::steer` (Claude: a stream-json message with priority `next`; \
+                    Codex: `turn/steer`), else interrupt and resend",
+        expected: &[(
+            HarnessKind::CopilotCli,
+            Expect::Partial,
+            "not built with `.steering()`: interrupt and resend (copilot_harness/src/driver.rs:272)",
+        )],
         run: steer,
     },
     Scenario {
@@ -97,13 +90,9 @@ pub(in super::super) const ALL: &[Scenario] = &[
         id: "slash_clear",
         area: AREA,
         feature: "`/clear` starts a new conversation",
-        mechanism: "slash command → `ConversationReset`",
-        expected: &[(
-            HarnessKind::CopilotCli,
-            Expect::Fail,
-            "never emits `ConversationReset`; whether `/clear` is offered depends on its \
-             `available_commands_update` (copilot_harness/src/events.rs:102-116)",
-        )],
+        mechanism: "slash command → `ConversationReset` (Codex and Copilot: a new thread or \
+                    session)",
+        expected: &[],
         run: slash_clear,
     },
     Scenario {
@@ -115,12 +104,12 @@ pub(in super::super) const ALL: &[Scenario] = &[
             (
                 HarnessKind::Codex,
                 Expect::Partial,
-                "pushes a total only, no breakdown (codex_harness/src/events.rs:298-310)",
+                "pushes a total only, no breakdown (codex_harness/src/events.rs:447-459)",
             ),
             (
                 HarnessKind::CopilotCli,
                 Expect::Partial,
-                "pushes a total only, no breakdown (copilot_harness/src/events.rs:175-182)",
+                "pushes a total only, no breakdown (copilot_harness/src/events.rs:189-195)",
             ),
         ],
         run: context_usage,
@@ -129,12 +118,9 @@ pub(in super::super) const ALL: &[Scenario] = &[
         id: "token_tally",
         area: AREA,
         feature: "Token use and API-price estimate",
-        mechanism: "harness logs (`token_usage.rs`), else turn footers",
-        expected: &[(
-            HarnessKind::CopilotCli,
-            Expect::Partial,
-            "Copilot keeps no token log, so only turn footers count (token_usage.rs:226-229)",
-        )],
+        mechanism: "harness logs (`token_usage.rs`; Copilot's `session.usage_record`), else turn \
+                    footers",
+        expected: &[],
         run: token_tally,
     },
 ];

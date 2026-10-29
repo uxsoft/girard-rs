@@ -130,6 +130,40 @@ pub struct ClaudeProcess {
     /// `None` in a container.
     pid: Option<u32>,
     exited: Arc<AtomicBool>,
+    turn: Arc<Mutex<Turn>>,
+}
+
+/// Whether a turn runs, and the messages steered into it that it hasn't
+/// taken in yet.
+#[derive(Default)]
+struct Turn {
+    running: bool,
+    steered: HashSet<String>,
+}
+
+impl Turn {
+    /// A message steered into the running turn: its id, or `None` when no
+    /// turn runs.
+    fn steer(&mut self) -> Option<String> {
+        if !self.running {
+            return None;
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        self.steered.insert(id.clone());
+        Some(id)
+    }
+
+    /// A turn ended, having taken in messages `consumed`: whether that ends
+    /// the turn for Girard. A steered message it didn't take in (it arrived
+    /// as the turn ended) runs as a turn of its own right after, which
+    /// continues this one.
+    fn finished(&mut self, consumed: &[String]) -> bool {
+        for id in consumed {
+            self.steered.remove(id);
+        }
+        self.running = !self.steered.is_empty();
+        !self.running
+    }
 }
 
 /// Claude Code's `--mcp-config` for `servers`. Secret values are `${VAR}`
@@ -306,6 +340,8 @@ impl ClaudeProcess {
         let out_tx = events_tx.clone();
         let context_requests = Arc::new(Mutex::new(HashSet::new()));
         let pending_context = context_requests.clone();
+        let turn = Arc::new(Mutex::new(Turn::default()));
+        let reader_turn = turn.clone();
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
@@ -314,6 +350,17 @@ impl ClaudeProcess {
                 }
                 tracing::trace!(bytes = line.len(), "received Claude message");
                 match parse_line(&line) {
+                    Some(Parsed::Event(ev @ Event::Result(_))) => {
+                        let ends = reader_turn
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .finished(&consumed_messages(&line));
+                        if ends {
+                            let _ = out_tx.unbounded_send(ev);
+                        } else {
+                            tracing::debug!("steered message runs next; the turn goes on");
+                        }
+                    }
                     Some(Parsed::Event(ev)) => {
                         let _ = out_tx.unbounded_send(ev);
                     }
@@ -391,6 +438,7 @@ impl ClaudeProcess {
             context_requests,
             pid,
             exited,
+            turn,
         };
         process.control(json!({ "subtype": "initialize", "hooks": null }));
         Ok((process, events_rx))
@@ -407,7 +455,27 @@ impl ClaudeProcess {
     }
 
     pub fn send_user_message(&self, text: &str, attachments: &[Attachment]) {
+        self.turn.lock().unwrap_or_else(|e| e.into_inner()).running = true;
         self.send(user_message(text, attachments));
+    }
+
+    /// Adds a message to the running turn, which takes it in at its next
+    /// step (Claude Code 2.1.312 queues it with priority `next`); `false`
+    /// when no turn runs. Slash commands wait for the turn to end.
+    pub fn steer(&self, text: &str, attachments: &[Attachment]) -> bool {
+        if text.trim_start().starts_with('/') {
+            return false;
+        }
+        // Held while sending, so the turn's result can't slip in between.
+        let mut turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(id) = turn.steer() else {
+            return false;
+        };
+        let mut message = user_message(text, attachments);
+        message["uuid"] = json!(id);
+        message["priority"] = json!("next");
+        self.send(message);
+        true
     }
 
     pub fn respond_permission(&self, request_id: &str, decision: PermissionDecision) {
@@ -435,8 +503,15 @@ impl ClaudeProcess {
         }));
     }
 
+    /// Stops the turn, and the messages steered into it that it hasn't
+    /// taken in yet.
     pub fn interrupt(&self) {
-        self.control(json!({ "subtype": "interrupt" }));
+        self.turn
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .steered
+            .clear();
+        self.control(json!({ "subtype": "interrupt", "cancel_queued": true }));
     }
 
     pub fn set_permission_mode(&self, mode: PermissionMode) {
@@ -500,6 +575,21 @@ fn user_message(text: &str, attachments: &[Attachment]) -> Value {
     })
 }
 
+/// The ids of the messages a `result` line says its turn took in.
+fn consumed_messages(line: &str) -> Vec<String> {
+    serde_json::from_str::<Value>(line)
+        .ok()
+        .and_then(|v| {
+            let ids = v["user_message_uuids"].as_array()?;
+            Some(
+                ids.iter()
+                    .filter_map(|id| Some(id.as_str()?.to_string()))
+                    .collect(),
+            )
+        })
+        .unwrap_or_default()
+}
+
 /// The event for a `get_context_usage` reply.
 fn context_event(error: Option<String>, response: &Value) -> Event {
     match (error, context_usage(response)) {
@@ -520,6 +610,29 @@ impl Drop for ClaudeProcess {
 #[cfg(test)]
 mod tests {
     use super::PermissionMode;
+
+    #[test]
+    fn steered_messages_continue_the_turn_until_taken_in() {
+        use super::{Turn, consumed_messages};
+        let mut turn = Turn::default();
+        assert_eq!(turn.steer(), None, "no turn to steer into");
+        turn.running = true;
+        let id = turn.steer().unwrap();
+        // Taken into the running turn: its result ends it.
+        assert!(turn.finished(std::slice::from_ref(&id)));
+        assert_eq!(turn.steer(), None);
+        // Sent as the turn ended: the turn it runs in continues this one.
+        turn.running = true;
+        let late = turn.steer().unwrap();
+        assert!(!turn.finished(&[]));
+        assert!(turn.running);
+        assert!(turn.finished(&[late]));
+        assert_eq!(
+            consumed_messages(r#"{"type":"result","user_message_uuids":["a","b"]}"#),
+            ["a", "b"]
+        );
+        assert!(consumed_messages(r#"{"type":"result"}"#).is_empty());
+    }
 
     #[test]
     fn user_messages_carry_images_and_paths() {
