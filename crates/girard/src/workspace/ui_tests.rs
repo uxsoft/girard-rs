@@ -10,6 +10,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 fn effort_ui_preview() {
     use crate::{kanban::Ticket, session::Session, store, ticket_dialog::TicketDialog};
     use agent_core::HarnessKind;
+    use gpui_kit::Styled as _;
     let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/effort-ui-test");
     std::fs::create_dir_all(&output).unwrap();
     let temp = tempfile::tempdir().unwrap();
@@ -216,6 +217,40 @@ fn effort_ui_preview() {
                 assert!(window.try_find("effort-picker").is_none());
             })
             .unwrap();
+            // A ticket dialog dragged taller: the document fills it and the
+            // buttons stay at the bottom.
+            cx.update_window(handle.into(), |_, window, cx| {
+                workspace.update(cx, |w, cx| {
+                    let ticket = Ticket::new(
+                        &project,
+                        "Resized ticket".into(),
+                        "The document grows with the dialog.".into(),
+                        store::AgentSetup {
+                            harness: HarnessKind::Codex,
+                            mode: "auto".into(),
+                            ..Default::default()
+                        },
+                    );
+                    let view =
+                        cx.new(|cx| TicketDialog::new(ticket, false, w.hub.clone(), window, cx));
+                    window.open_dialog(cx, move |dialog, _, _| {
+                        dialog
+                            .title("New ticket")
+                            .w(px(640.))
+                            .h(px(height - 80.))
+                            .child(view.clone())
+                    });
+                });
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("ticket-tall-{appearance}-{width}.png")))
+                .unwrap();
         }
     }
 }
