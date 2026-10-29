@@ -148,6 +148,20 @@ impl Session {
             .filter(|(_, server)| crate::mcp_oauth::is_proxied(server))
             .map(|(key, server)| (key, server.name.clone()))
             .collect();
+        let mcp_servers = agent_core::unique_keys(&spawn.mcp_servers)
+            .into_iter()
+            .zip(&spawn.mcp_servers)
+            .map(|(key, server)| {
+                let id = server.name.clone();
+                (
+                    key,
+                    McpServerRef {
+                        id,
+                        trusted: server.trusted,
+                    },
+                )
+            })
+            .collect();
         let process_effort = (req.effort.clone(), req.default_effort.clone());
         let (process, events) = {
             let _guard = runtime::rt().enter();
@@ -163,6 +177,7 @@ impl Session {
         self.got_init = false;
         self.mcp_reported.clear();
         self.mcp_oauth = mcp_oauth;
+        self.mcp_servers = mcp_servers;
         self.stderr_tail.clear();
         self.events_generation += 1;
         self._events = Some(Self::spawn_event_loop(events, cx));

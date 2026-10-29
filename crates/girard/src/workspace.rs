@@ -583,6 +583,9 @@ impl Workspace {
                         values,
                     } => this.mcp_decided(request_id, *allow, values.clone(), cx),
                     SessionEvent::McpSignIn { server } => this.notice_sign_in(session, server, cx),
+                    SessionEvent::TrustMcpServer { server } => {
+                        this.trust_mcp_server(server, window, cx)
+                    }
                     SessionEvent::ReviewDecided { item, send } => {
                         this.review_decided(session, *item, *send, window, cx)
                     }

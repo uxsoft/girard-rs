@@ -12,8 +12,8 @@ pub struct McpServer {
     /// How long the harness should wait for one tool call, when longer than
     /// its default: some tools wait for the user to answer.
     pub tool_timeout_secs: Option<u64>,
-    /// Girard's own servers: harnesses run their tools without asking for
-    /// permission, in every mode.
+    /// Girard's own servers, and those the user trusts: harnesses run their
+    /// tools without asking for permission, in every mode.
     pub trusted: bool,
 }
 

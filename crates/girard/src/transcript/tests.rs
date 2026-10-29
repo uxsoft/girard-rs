@@ -168,6 +168,7 @@ fn item(rng: &mut Rng, ix: usize) -> ChatItem {
             input: Value::Null,
             reason: None,
             suggestions: Value::Null,
+            mcp_server: None,
             decision: rng.decision(),
         },
         5 => ChatItem::Plan {

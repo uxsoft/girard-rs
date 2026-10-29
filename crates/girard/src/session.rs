@@ -57,8 +57,21 @@ pub enum Status {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PermissionChoice {
     Allow,
+    /// Allow, and this tool (a `Bash` command: that command) for the rest of
+    /// the session.
     AllowAlways,
+    /// Allow, and trust the tool's MCP server: its tools run without asking
+    /// in every session.
+    TrustServer,
     Deny,
+}
+
+/// One of the running process's MCP servers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct McpServerRef {
+    /// The server's id in Girard's MCP settings.
+    id: String,
+    trusted: bool,
 }
 
 /// The context window popover's data.
@@ -96,6 +109,10 @@ pub enum SessionEvent {
     },
     /// The user asked to sign in to OAuth MCP server `server` from a notice.
     McpSignIn {
+        server: String,
+    },
+    /// The user trusted MCP server `server` (its id) from a permission card.
+    TrustMcpServer {
         server: String,
     },
     /// The user sent (or dismissed) code review checklist `item`.
@@ -234,6 +251,12 @@ pub struct Session {
     /// The running process's OAuth MCP servers: their id by the name the
     /// harness knows them by.
     mcp_oauth: HashMap<String, String>,
+    /// The running process's MCP servers, by the name the harness knows
+    /// them by.
+    mcp_servers: HashMap<String, McpServerRef>,
+    /// What the user allowed for the rest of the session, kept across
+    /// restarts of its process: see [`decisions::allow_key`].
+    always_allowed: HashSet<String>,
     last_error: Option<String>,
     /// Recovery from a conversation too large to send.
     recovery: recovery::Recovery,
@@ -352,6 +375,8 @@ impl Session {
             got_init: false,
             mcp_reported: HashSet::new(),
             mcp_oauth: HashMap::new(),
+            mcp_servers: HashMap::new(),
+            always_allowed: HashSet::new(),
             last_error: None,
             recovery: recovery::Recovery::Idle,
             compacted: false,

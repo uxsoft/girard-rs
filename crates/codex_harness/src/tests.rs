@@ -457,3 +457,85 @@ async fn turn_plan_updates_become_todo_lists() {
     assert!(!results[0].is_error);
     driver.rpc.kill();
 }
+
+#[tokio::test]
+async fn mcp_tool_approval_becomes_a_permission_card() {
+    // Echoes each line Girard writes back as a notification.
+    let script = r#"
+        while read -r line; do
+            printf '{"method":"captured","params":%s}\n' "$line"
+        done
+    "#;
+    let (mut driver, mut events, mut incoming) = test_driver(script);
+    let params = |kind: &str| {
+        json!({
+            "serverName": "jira",
+            "threadId": "t",
+            "mode": "form",
+            "message": "Allow the jira MCP server to run tool \"search\"?",
+            "requestedSchema": {"type": "object", "properties": {}},
+            "_meta": {
+                "codex_approval_kind": kind,
+                "tool_name": "search",
+                "tool_params": {"query": "bugs"},
+            },
+        })
+    };
+    driver.request(
+        json!(7),
+        "mcpServer/elicitation/request",
+        params("mcp_tool_call"),
+    );
+    let Some(Event::PermissionRequest(req)) = events.next().await else {
+        panic!("expected a permission request")
+    };
+    assert_eq!(req.tool_name, "mcp__jira__search");
+    assert_eq!(req.input, json!({"query": "bugs"}));
+    assert_eq!(req.mcp_server.as_deref(), Some("jira"));
+    driver
+        .on_command(Command::Permission(
+            req.request_id,
+            PermissionDecision::AllowAlways {
+                updated_input: json!({}),
+                suggestions: req.permission_suggestions,
+            },
+        ))
+        .await;
+    let reply = captured_request(&mut incoming).await;
+    assert_eq!(reply["id"], 7);
+    assert_eq!(
+        reply["result"],
+        json!({"action": "accept", "content": {}, "_meta": {"persist": "session"}})
+    );
+
+    driver.request(
+        json!(8),
+        "mcpServer/elicitation/request",
+        params("mcp_tool_call"),
+    );
+    let Some(Event::PermissionRequest(req)) = events.next().await else {
+        panic!("expected a permission request")
+    };
+    driver
+        .on_command(Command::Permission(
+            req.request_id,
+            PermissionDecision::Deny {
+                message: String::new(),
+                interrupt: false,
+            },
+        ))
+        .await;
+    assert_eq!(
+        captured_request(&mut incoming).await["result"],
+        json!({"action": "decline"})
+    );
+
+    // Other elicitations are still declined without asking.
+    driver.request(json!(9), "mcpServer/elicitation/request", params("other"));
+    assert_eq!(
+        captured_request(&mut incoming).await["result"],
+        json!({"action": "decline"})
+    );
+    assert!(events.next().now_or_never().is_none());
+    driver.rpc.kill();
+}

@@ -52,6 +52,10 @@ pub struct McpServerConfig {
     /// for [`mcp_oauth::default_client_name`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_client_name: Option<String>,
+    /// The user trusts it: harnesses run its tools without asking. Only the
+    /// user sets this, from a permission card or Settings.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trusted: bool,
 }
 
 fn enabled() -> bool {
@@ -471,7 +475,7 @@ isn't running.",
             name: s.id.clone(),
             transport,
             tool_timeout_secs: None,
-            trusted: false,
+            trusted: s.trusted,
         })
     }
 
@@ -602,6 +606,7 @@ isn't running.",
                 .oauth_client_name
                 .map(|name| name.trim().to_string())
                 .filter(|name| oauth && !name.is_empty()),
+            trusted: self.server(&id).is_some_and(|s| s.trusted),
         };
         // A sign-in only holds for the URL it was made at.
         let sign_out = self
@@ -641,6 +646,26 @@ isn't running.",
         if let Err(err) = self.write() {
             if let Some(s) = self.servers.iter_mut().find(|s| s.id == id) {
                 s.enabled = was;
+            }
+            tracing::warn!("{err:#}");
+            return Err(err);
+        }
+        self.revision += 1;
+        cx.notify();
+        Ok(())
+    }
+
+    /// Trusts server `id` or stops trusting it; leaves it as it was if that
+    /// can't be saved. Sessions started after this follow it.
+    pub fn set_trusted(&mut self, id: &str, trusted: bool, cx: &mut Context<Self>) -> Result<()> {
+        self.writable()?;
+        let Some(s) = self.servers.iter_mut().find(|s| s.id == id) else {
+            return Ok(());
+        };
+        let was = std::mem::replace(&mut s.trusted, trusted);
+        if let Err(err) = self.write() {
+            if let Some(s) = self.servers.iter_mut().find(|s| s.id == id) {
+                s.trusted = was;
             }
             tracing::warn!("{err:#}");
             return Err(err);
@@ -807,6 +832,7 @@ mod tests {
             value_names: Vec::new(),
             oauth: false,
             oauth_client_name: None,
+            trusted: false,
         }
     }
     fn hub(servers: Vec<McpServerConfig>, cx: &mut TestAppContext) -> McpHub {
@@ -874,6 +900,26 @@ mod tests {
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].name, "search");
         assert!(hub(vec![server("docs", false)], cx).resolved().0.is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn trusted_servers_are_saved_and_reach_harnesses(cx: &mut TestAppContext) {
+        let plain = serde_json::to_value(server("docs", true)).unwrap();
+        assert!(plain.get("trusted").is_none());
+        let old: McpServerConfig = serde_json::from_value(plain).unwrap();
+        assert!(!old.trusted);
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut hub = hub(vec![server("docs", true)], cx);
+        hub.path = dir.path().join("mcp.json");
+        assert!(!hub.resolved().0[0].trusted);
+        let hub = cx.new(|_| hub);
+        hub.update(cx, |hub, cx| hub.set_trusted("docs", true, cx).unwrap());
+        assert!(hub.read_with(cx, |hub, _| hub.resolved().0[0].trusted));
+        let saved = store::load_json::<McpFile>(&dir.path().join("mcp.json"))
+            .unwrap()
+            .unwrap();
+        assert!(saved.servers[0].trusted);
     }
 
     #[gpui_kit::test]

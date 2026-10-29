@@ -37,7 +37,8 @@ pub(in super::super) const ALL: &[Scenario] = &[
         id: "perm_always",
         area: AREA,
         feature: "Permission card: Always allow",
-        mechanism: "`AllowAlways` (`updatedPermissions`, `acceptForSession`, ACP allow_always)",
+        mechanism: "`AllowAlways` (`updatedPermissions`, `acceptForSession`, ACP allow_always) \
+                    and the session's allow list",
         expected: &[],
         run: perm_always,
     },
