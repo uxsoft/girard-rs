@@ -6,7 +6,7 @@ use std::time::Duration;
 use agent_core::HarnessKind;
 
 use super::super::{
-    Expect, Outcome, Scenario,
+    Outcome, Scenario,
     rig::{LiveRig, asking_mode, ensure, free_mode, live},
 };
 use crate::{
@@ -53,13 +53,9 @@ pub(in super::super) const ALL: &[Scenario] = &[
         id: "skills_index",
         area: AREA,
         feature: "Use a global skill without asking",
-        mechanism: "skills index in the message context, `read_dirs`",
-        expected: &[(
-            HarnessKind::Codex,
-            Expect::Partial,
-            "`read_dirs` is ignored (no `--add-dir` equivalent), so reads of the skills folder \
-             rely on the sandbox allowing them",
-        )],
+        mechanism: "skills index in the message context, `read_dirs` (Claude `--add-dir`; Codex \
+                    and Copilot approve reads inside them)",
+        expected: &[],
         run: skills_index,
     },
     Scenario {

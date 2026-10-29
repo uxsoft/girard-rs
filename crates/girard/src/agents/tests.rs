@@ -4,8 +4,8 @@ use agent_core::HarnessKind;
 
 use super::icons::{IconKind, MAX_PNG_BYTES, PNG_MAGIC};
 use super::{
-    AgentConfig, AgentSetup, Icon, IconChange, apply, create, delete, dir, load, slug, store,
-    update, valid_id,
+    AgentConfig, AgentSetup, Icon, IconChange, apply, container_skills, create, delete, dir, load,
+    slug, store, update, valid_id,
 };
 
 const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>"#;
@@ -227,4 +227,20 @@ fn folder_icons_round_trip() {
     let (preview, error) = read_folder_icon(&folder);
     assert_eq!(preview, None);
     assert!(error.is_some());
+}
+
+#[test]
+fn containers_mount_the_skills_the_agent_may_use() {
+    use crate::containers::{MountKind, SandboxMounts};
+    let tmp = tempfile::tempdir().unwrap();
+    let _dir = store::TestDataDir::new(tmp.path().into());
+    crate::skills::save("alpha", "First", "Do A").unwrap();
+    crate::skills::save("beta", "Second", "Do B").unwrap();
+    let on = SandboxMounts::default();
+    assert_eq!(container_skills(None, &on), ["alpha", "beta"]);
+    let narrowed = BTreeSet::from(["beta".to_string()]);
+    assert_eq!(container_skills(Some(&narrowed), &on), ["beta"]);
+    let mut off = SandboxMounts::default();
+    off.set(MountKind::Skills, false);
+    assert!(container_skills(None, &off).is_empty());
 }

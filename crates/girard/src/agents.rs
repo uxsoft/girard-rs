@@ -289,7 +289,24 @@ fn sandbox_spec(
         session_id: session_id.to_string(),
         cwd: cwd.to_path_buf(),
         mounts: config.mounts,
+        skills: container_skills(
+            agent.config.as_ref().ok().and_then(|c| c.skills.as_ref()),
+            &config.mounts,
+        ),
     })
+}
+
+/// The global skills a container of the agent allowing `allowed` mounts:
+/// none when its sandbox doesn't mount skills.
+fn container_skills(
+    allowed: Option<&BTreeSet<String>>,
+    mounts: &crate::containers::SandboxMounts,
+) -> Vec<String> {
+    if mounts.enabled(crate::containers::MountKind::Skills) {
+        crate::skills::mountable(allowed)
+    } else {
+        Vec::new()
+    }
 }
 
 /// The container ticket `ticket`'s session runs in, read from disk for work

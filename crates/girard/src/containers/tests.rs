@@ -13,6 +13,7 @@ fn spec() -> ContainerSpec {
         session_id: "s1".into(),
         cwd: PathBuf::from("/data/worktrees/p/t"),
         mounts: SandboxMounts::default(),
+        skills: Vec::new(),
     }
 }
 
@@ -109,6 +110,7 @@ fn leaves_out_mounts_the_sandbox_switched_off() {
         MountKind::Git,
         MountKind::GitConfig,
         MountKind::Images,
+        MountKind::Skills,
         MountKind::Harness,
         MountKind::GhAuth,
     ] {
@@ -136,6 +138,45 @@ fn leaves_out_mounts_the_sandbox_switched_off() {
         "Sees the session's folder, Girard's runtime files and a home volume of its own, on \
          this computer's network."
     );
+}
+
+#[::core::prelude::v1::test]
+fn mounts_each_skill_read_only_unless_switched_off() {
+    let temp = tempfile::tempdir().unwrap();
+    let _dir = crate::store::TestDataDir::new(temp.path().into());
+    crate::skills::save("alpha", "First", "Do A").unwrap();
+    crate::skills::save("beta", "Second", "Do B").unwrap();
+    let home = temp.path().join("home");
+    let skills = ContainerSpec {
+        // A skill deleted since the spec was made isn't mounted.
+        skills: vec!["alpha".into(), "beta".into(), "gone".into()],
+        ..spec()
+    };
+    let all = mounts(&skills, &home, None, None);
+    let dir = crate::skills::dir();
+    assert!(all.contains(&Mount::ro(dir.join("alpha"))));
+    assert!(all.contains(&Mount::ro(dir.join("beta"))));
+    assert!(
+        !all.iter()
+            .any(|m| m.path == dir || m.path == dir.join("gone"))
+    );
+    // Saving a skill doesn't restart a running container.
+    assert_eq!(skills.fingerprint(), spec().fingerprint());
+    let mut off = SandboxMounts::default();
+    off.set(MountKind::Skills, false);
+    let off = ContainerSpec {
+        mounts: off,
+        ..skills
+    };
+    assert!(
+        !mounts(&off, &home, None, None)
+            .iter()
+            .any(|m| m.path.starts_with(&dir))
+    );
+    assert_ne!(off.fingerprint(), spec().fingerprint());
+    assert!(!off.mounts.summary().contains("skills"));
+    let saved: SandboxMounts = serde_json::from_str(r#"{"git": false}"#).unwrap();
+    assert!(saved.skills);
 }
 
 #[::core::prelude::v1::test]
@@ -308,6 +349,7 @@ fn podman_runs_sessions_in_containers() {
         session_id: format!("itest-{}", std::process::id()),
         cwd: work.clone(),
         mounts: SandboxMounts::default(),
+        skills: Vec::new(),
     };
     let rt = crate::runtime::rt();
     let log = rt
