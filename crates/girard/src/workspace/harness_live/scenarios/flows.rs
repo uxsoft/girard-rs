@@ -7,7 +7,7 @@ use agent_core::HarnessKind;
 use gpui_kit::Entity;
 
 use super::super::{
-    Expect, Outcome, Scenario,
+    Outcome, Scenario,
     rig::{LiveRig, ensure, free_mode, live},
 };
 use crate::{
@@ -48,25 +48,9 @@ pub(in super::super) const ALL: &[Scenario] = &[
         id: "automation_no_project",
         area: AREA,
         feature: "An automation without a project has Girard's tools",
-        mechanism: "Girard MCP server only for project sessions (workspace/composer.rs:265)",
-        expected: &[
-            (
-                HarnessKind::ClaudeCode,
-                Expect::Fail,
-                "sessions without a project get no `girard` MCP server, so no wake-ups, \
-                 skills tools or web search (workspace/composer.rs:265)",
-            ),
-            (
-                HarnessKind::Codex,
-                Expect::Fail,
-                "sessions without a project get no `girard` MCP server (workspace/composer.rs:265)",
-            ),
-            (
-                HarnessKind::CopilotCli,
-                Expect::Fail,
-                "sessions without a project get no `girard` MCP server (workspace/composer.rs:265)",
-            ),
-        ],
+        mechanism: "`girard` MCP server for every non-review session; project-only tools \
+                    hidden (`LocalServer` session scope)",
+        expected: &[],
         run: automation_no_project,
     },
 ];
