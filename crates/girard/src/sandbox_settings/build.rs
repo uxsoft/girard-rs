@@ -75,12 +75,12 @@ fn tail(text: &str, lines: usize) -> &str {
 }
 
 impl SandboxSettings {
-    /// Builds the Dockerfile in the editor; `no_cache` rebuilds every layer.
+    /// Builds the form's Dockerfile; `no_cache` rebuilds every layer.
     fn build_image(&mut self, no_cache: bool, cx: &mut Context<Self>) {
         let Some(form) = &self.form else {
             return;
         };
-        let dockerfile = form.dockerfile.read(cx).text(cx);
+        let dockerfile = form.dockerfile.clone();
         if dockerfile.trim().is_empty() {
             self.update_form(cx, |form| {
                 form.error = Some("Write a Dockerfile first.".into())
@@ -198,18 +198,18 @@ impl SandboxSettings {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = id.to_string();
-        let dockerfile = form.dockerfile.read(cx).text(cx);
+        let dockerfile = &form.dockerfile;
         let hub = images::hub(cx);
         let hub = hub.read(cx);
-        let status = hub.status(&id, &dockerfile);
+        let status = hub.status(&id, dockerfile);
         // An edited Dockerfile whose saved one is built.
-        let saved_ready = form.dockerfile.read(cx).is_dirty(cx)
+        let saved_ready = *dockerfile != form.saved_dockerfile
             && matches!(
-                hub.status(&id, form.dockerfile.read(cx).original()),
+                hub.status(&id, &form.saved_dockerfile),
                 ImageStatus::Ready(_)
             );
         let log = hub
-            .build_of(&id, &dockerfile)
+            .build_of(&id, dockerfile)
             .map(|b| b.log.text.clone())
             .unwrap_or_default();
         let podman = self.podman.is_some();

@@ -160,11 +160,11 @@ pub(crate) const FOCUS_COMPOSER_KEY: &str = "secondary-j";
 
 /// Matches the macOS bundle id and the Linux `.desktop` file, through which
 /// Wayland and X11 desktops find the app's icon.
-const APP_ID: &str = "dev.uxsoft.Girard";
+pub(crate) const APP_ID: &str = "dev.uxsoft.Girard";
 
 /// The window icon; only X11 takes one from the app, so it is decoded only
 /// there.
-fn window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
+pub(crate) fn window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     let x11 = gpui_kit::guess_compositor() == "X11";
     #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
@@ -415,9 +415,15 @@ fn main() {
                 cx,
             );
             cx.set_menus(app_menus());
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
+            // Windows such as a sandbox's Dockerfile don't keep Girard
+            // running once its main window is gone.
+            let main_window = std::rc::Rc::new(std::cell::Cell::new(None));
+            cx.on_window_closed({
+                let main_window = main_window.clone();
+                move |cx, closed| {
+                    if cx.windows().is_empty() || main_window.get() == Some(closed) {
+                        cx.quit();
+                    }
                 }
             })
             .detach();
@@ -445,6 +451,7 @@ fn main() {
                 cx.new(|cx| workspace::Workspace::new(window, cx))
             }) {
                 Ok((window, workspace)) => {
+                    main_window.set(Some(window.window_id()));
                     if perf::enabled() {
                         // The second frame starts once the first is shown.
                         window
