@@ -307,10 +307,23 @@ impl Workspace {
         } else if r.review_of.is_some() {
             ctx.agent_context = Some(crate::kanban::review::REVIEW_INSTRUCTIONS.into());
         }
-        let skills = crate::skills::context_for(cx, allowed_skills.as_ref());
-        // The skills folder isn't mounted into containers.
-        if !skills.is_empty() && ctx.container.is_none() {
-            ctx.read_dirs = vec![crate::skills::dir()];
+        // A container mounts the skills its agent may use, each its own
+        // folder, as they were when it started.
+        let readable: Option<Vec<String>> = ctx.container.as_ref().map(|spec| {
+            let mounted = crate::hub::try_get::<crate::containers::sessions::ContainerHub>(cx)
+                .and_then(|hub| hub.read(cx).mounted_skills(spec).map(<[String]>::to_vec));
+            mounted
+                .unwrap_or_else(|| spec.skills.clone())
+                .into_iter()
+                .filter(|name| allowed_skills.as_ref().is_none_or(|a| a.contains(name)))
+                .collect()
+        });
+        let skills = crate::skills::context_for(cx, allowed_skills.as_ref(), readable.as_deref());
+        if !skills.is_empty() {
+            ctx.read_dirs = match &readable {
+                Some(names) => names.iter().map(|n| crate::skills::dir().join(n)).collect(),
+                None => vec![crate::skills::dir()],
+            };
         }
         ctx.agent_context = crate::skills::with_context(ctx.agent_context, &skills);
         if let Some(history) = earlier_chat(r) {

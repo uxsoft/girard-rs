@@ -18,6 +18,7 @@ pub use effort::{EffortCapabilities, EffortLevel};
 mod mcp;
 pub mod models;
 pub mod process_tree;
+pub mod read_only;
 pub mod rpc;
 pub mod sse;
 mod tools;

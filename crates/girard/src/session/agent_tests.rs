@@ -2031,6 +2031,7 @@ fn container_agents_wait_for_their_container_and_never_run_on_the_host(cx: &mut 
         session_id: record.id.clone(),
         cwd: record.cwd.clone(),
         mounts: Default::default(),
+        skills: Vec::new(),
     };
     let mut spawn = fake_spawn(record.setup.harness, &observed);
     spawn.container = Some(spec.clone());

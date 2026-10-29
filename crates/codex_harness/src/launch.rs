@@ -7,8 +7,9 @@ pub(super) fn toml_str(s: &str) -> String {
 /// `-c` overrides adding `servers` to Codex's `mcp_servers`, and the
 /// environment carrying their secret values. The overrides end up on the
 /// command line, so they only name variables, never values: a stdio server's
-/// env is forwarded by name with `env_vars`, an HTTP server's headers are read
-/// from `env_http_headers` variables.
+/// env is forwarded with `env_vars` and an HTTP server's headers are read from
+/// `env_http_headers` variables, each named for its server
+/// ([`secret_var`]).
 pub(super) fn mcp_overrides(servers: &[McpServer]) -> (Vec<String>, Vec<(String, String)>) {
     let mut config = Vec::new();
     let mut env: Vec<(String, String)> = Vec::new();
@@ -20,19 +21,33 @@ pub(super) fn mcp_overrides(servers: &[McpServer]) -> (Vec<String>, Vec<(String,
                 args,
                 env: vars,
             } => {
-                config.push(format!("{p}.command={}", toml_str(command)));
-                config.push(format!("{p}.args={}", json!(args)));
-                if !vars.is_empty() {
-                    let names: Vec<&String> = vars.iter().map(|(name, _)| name).collect();
+                // Codex forwards a variable under the name it has in its own
+                // environment, so every server's variables get names of their
+                // own there, which a shell renames back as the server starts.
+                if let Some(script) = rename_script(ix, vars) {
+                    let mut wrapped = vec!["-c".to_string(), script, "sh".into(), command.clone()];
+                    wrapped.extend(args.iter().cloned());
+                    config.push(format!("{p}.command={}", toml_str(SHELL)));
+                    config.push(format!("{p}.args={}", json!(wrapped)));
+                    let names: Vec<String> =
+                        vars.iter().map(|(name, _)| secret_var(ix, name)).collect();
                     config.push(format!("{p}.env_vars={}", json!(names)));
-                }
-                for (name, value) in vars {
-                    // Codex forwards variables under their own name, so two
-                    // servers can't give the same one different values.
-                    if env.iter().any(|(n, _)| n == name) {
-                        tracing::warn!("MCP env var {name} is set by more than one server");
-                    } else {
-                        env.push((name.clone(), value.clone()));
+                    env.extend(server.secret_env(ix));
+                } else {
+                    config.push(format!("{p}.command={}", toml_str(command)));
+                    config.push(format!("{p}.args={}", json!(args)));
+                    if !vars.is_empty() {
+                        let names: Vec<&String> = vars.iter().map(|(name, _)| name).collect();
+                        config.push(format!("{p}.env_vars={}", json!(names)));
+                    }
+                    for (name, value) in vars {
+                        // Forwarded under their own name, two servers can't
+                        // give the same variable different values.
+                        if env.iter().any(|(n, _)| n == name) {
+                            tracing::warn!("MCP env var {name} is set by more than one server");
+                        } else {
+                            env.push((name.clone(), value.clone()));
+                        }
                     }
                 }
             }
@@ -59,6 +74,55 @@ pub(super) fn mcp_overrides(servers: &[McpServer]) -> (Vec<String>, Vec<(String,
         }
     }
     (config, env)
+}
+
+/// The shell that renames a stdio server's variables back.
+const SHELL: &str = "/bin/sh";
+
+/// A `sh -c` script that sets the variables `vars` of the server at `ix`
+/// from their [`secret_var`] copies and runs the server (`"$@"`). `None`
+/// without variables, off Unix, or for a name a shell can't set, or two
+/// names sharing a copy: those are forwarded under their own names.
+fn rename_script(ix: usize, vars: &[(String, String)]) -> Option<String> {
+    if vars.is_empty() || !cfg!(unix) {
+        return None;
+    }
+    let mut exports = Vec::new();
+    let mut copies: Vec<String> = Vec::new();
+    for (name, _) in vars {
+        let copy = secret_var(ix, name);
+        if !shell_name(name) || copies.contains(&copy) {
+            return None;
+        }
+        exports.push(format!("{name}=\"${copy}\""));
+        copies.push(copy);
+    }
+    let unset: Vec<&String> = copies
+        .iter()
+        .filter(|copy| !vars.iter().any(|(name, _)| name == *copy))
+        .collect();
+    let unset = if unset.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " unset {};",
+            unset
+                .iter()
+                .map(|c| c.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        )
+    };
+    Some(format!("export {};{unset} exec \"$@\"", exports.join(" ")))
+}
+
+/// Whether `name` is a variable name `sh` can set.
+fn shell_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Whether effort can change in place. The gateway is told an effort is

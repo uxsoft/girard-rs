@@ -21,6 +21,8 @@ struct Started {
     /// The container's [`ContainerSpec::fingerprint`].
     fingerprint: String,
     exec: ContainerExec,
+    /// The global skills it mounts, by name.
+    skills: Vec<String>,
 }
 
 pub struct ContainerHub {
@@ -163,6 +165,16 @@ impl ContainerHub {
             .map(|started| started.exec.clone())
     }
 
+    /// The global skills the running container of `spec`'s session mounts,
+    /// when it runs `spec`'s image with its mounts. A skill saved since it
+    /// started isn't among them.
+    pub fn mounted_skills(&self, spec: &ContainerSpec) -> Option<&[String]> {
+        self.running
+            .get(&spec.session_id)
+            .filter(|started| started.fingerprint == spec.fingerprint())
+            .map(|started| started.skills.as_slice())
+    }
+
     /// Resolves to the session's running container, starting it (again,
     /// when its image or mounts changed) if needed. The image must exist.
     pub fn ensure_running(
@@ -202,15 +214,17 @@ impl ContainerHub {
                 let Some((_, waiters)) = this.starting.remove(&session) else {
                     return;
                 };
-                if let Ok(exec) = &result {
+                let result = result.map(|(exec, skills)| {
                     this.running.insert(
                         session,
                         Started {
                             fingerprint,
                             exec: exec.clone(),
+                            skills,
                         },
                     );
-                }
+                    exec
+                });
                 for waiter in waiters {
                     let _ = waiter.send(result.clone());
                 }
@@ -236,6 +250,7 @@ impl ContainerHub {
             Started {
                 fingerprint: spec.fingerprint(),
                 exec,
+                skills: spec.skills.clone(),
             },
         );
     }
@@ -280,21 +295,18 @@ pub fn start_blocking(spec: &ContainerSpec) -> Result<ContainerExec> {
             spec.sandbox_name
         );
     }
-    start(&podman, spec)
+    start(&podman, spec).map(|(exec, _)| exec)
 }
 
 /// Starts `spec`'s container unless it already runs its image with its
-/// mounts.
-fn start(podman: &Path, spec: &ContainerSpec) -> Result<ContainerExec> {
+/// mounts; with the global skills it mounts.
+fn start(podman: &Path, spec: &ContainerSpec) -> Result<(ContainerExec, Vec<String>)> {
     let name = spec.name();
     let exec = ContainerExec {
         podman: podman.to_path_buf(),
         container: name.clone(),
     };
-    let label = format!(
-        "{{{{index .Config.Labels \"{}\"}}}}",
-        super::FINGERPRINT_LABEL
-    );
+    let label = |name: &str| format!("{{{{index .Config.Labels \"{name}\"}}}}");
     if let Ok(state) = podman_output(
         podman,
         &[
@@ -302,11 +314,17 @@ fn start(podman: &Path, spec: &ContainerSpec) -> Result<ContainerExec> {
             "inspect",
             &name,
             "--format",
-            &format!("{{{{.State.Running}}}} {label}"),
+            &format!(
+                "{{{{.State.Running}}}} {} {}",
+                label(super::FINGERPRINT_LABEL),
+                label(super::SKILLS_LABEL)
+            ),
         ],
-    ) && state.trim() == format!("true {}", spec.fingerprint())
-    {
-        return Ok(exec);
+    ) {
+        let mut words = state.split_whitespace();
+        if words.next() == Some("true") && words.next() == Some(spec.fingerprint().as_str()) {
+            return Ok((exec, label_skills(words.next().unwrap_or_default())));
+        }
     }
     let _ = podman_output(podman, &["rm", "-f", "-t", "0", &name]);
     let home = dirs::home_dir().context("No home folder")?;
@@ -331,12 +349,23 @@ fn start(podman: &Path, spec: &ContainerSpec) -> Result<ContainerExec> {
     let args = super::run_args(spec, &home, &mounts, &env);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     podman_output(podman, &args).context("Starting the container")?;
+    let skills = super::mounted_skills(&mounts);
     if spec.mounts.enabled(super::MountKind::GhAuth)
         && let Err(err) = copy_gh_sign_ins(podman, &name)
     {
         tracing::warn!("Copying gh sign-ins into {name}: {err:#}");
     }
-    Ok(exec)
+    Ok((exec, skills))
+}
+
+/// The skill names in a container's [`super::SKILLS_LABEL`]; podman shows a
+/// missing label as `<no value>`.
+fn label_skills(label: &str) -> Vec<String> {
+    label
+        .split(',')
+        .filter(|name| crate::skills::validate_name(name).is_ok())
+        .map(str::to_string)
+        .collect()
 }
 
 /// Writes the accounts the host's `gh` is signed in to into container
@@ -402,5 +431,12 @@ mod tests {
         let busy = format!("{idle}claude --output-format stream-json\n");
         assert!(!only_idle(&busy));
         assert!(!only_idle(&format!("{idle}bash -l\n")));
+    }
+
+    #[::core::prelude::v1::test]
+    fn reads_the_skills_label() {
+        assert_eq!(label_skills("alpha,beta"), ["alpha", "beta"]);
+        assert!(label_skills("").is_empty());
+        assert!(label_skills("<no value>").is_empty());
     }
 }

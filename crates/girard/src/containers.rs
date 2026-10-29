@@ -63,6 +63,8 @@ pub const SESSION_LABEL: &str = "dev.uxsoft.girard.session";
 /// A container's [`ContainerSpec::fingerprint`]: its image, mounts, harness,
 /// runtime and agent.
 pub const FINGERPRINT_LABEL: &str = "dev.uxsoft.girard.fingerprint";
+/// The global skills a container mounts, by name, comma-separated.
+pub const SKILLS_LABEL: &str = "dev.uxsoft.girard.skills";
 
 /// Whether this platform can run containers at all.
 pub const SUPPORTED: bool = cfg!(unix);
@@ -170,6 +172,8 @@ pub enum MountKind {
     Runtime,
     /// Images Girard saved for the model to see.
     Images,
+    /// The global skills the agent may use, one folder each.
+    Skills,
     /// The user's git config.
     GitConfig,
     /// The harness's sign-in and conversations folder.
@@ -181,11 +185,12 @@ pub enum MountKind {
 }
 
 impl MountKind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Session,
         Self::Git,
         Self::Runtime,
         Self::Images,
+        Self::Skills,
         Self::GitConfig,
         Self::Harness,
         Self::GhAuth,
@@ -198,6 +203,7 @@ impl MountKind {
             Self::Git => "Git repository",
             Self::Runtime => "Girard runtime files",
             Self::Images => "Saved images",
+            Self::Skills => "Global skills",
             Self::GitConfig => "Git config",
             Self::Harness => "Harness sign-in folder",
             Self::GhAuth => "GitHub CLI sign-in",
@@ -215,7 +221,7 @@ impl MountKind {
         // The sign-ins are copies: nothing done with them changes the host's.
         matches!(
             self,
-            Self::Runtime | Self::Images | Self::GitConfig | Self::GhAuth
+            Self::Runtime | Self::Images | Self::Skills | Self::GitConfig | Self::GhAuth
         )
     }
 
@@ -225,6 +231,7 @@ impl MountKind {
             Self::Git => "git fails in ticket worktrees, whose history lives in the main checkout",
             Self::GitConfig => "commits lack your name and email",
             Self::Images => "the agent can't open attached or saved images",
+            Self::Skills => "the agent can't use global skills",
             Self::Harness => {
                 "the agent signs in inside the sandbox; the sign-in is kept in its home volume"
             }
@@ -240,6 +247,7 @@ impl MountKind {
             Self::Git => "its git repository",
             Self::Runtime => "Girard's runtime files",
             Self::Images => "saved images",
+            Self::Skills => "the agent's global skills",
             Self::GitConfig => "your git config",
             Self::Harness => "the harness's sign-in folder",
             Self::GhAuth => "your GitHub CLI sign-ins",
@@ -254,6 +262,7 @@ impl MountKind {
             Self::Images => 4,
             Self::Harness => 8,
             Self::GhAuth => 16,
+            Self::Skills => 32,
             Self::Session | Self::Runtime | Self::Home => 0,
         }
     }
@@ -269,6 +278,7 @@ pub struct SandboxMounts {
     pub images: bool,
     pub harness: bool,
     pub gh_auth: bool,
+    pub skills: bool,
 }
 
 impl Default for SandboxMounts {
@@ -279,6 +289,7 @@ impl Default for SandboxMounts {
             images: true,
             harness: true,
             gh_auth: true,
+            skills: true,
         }
     }
 }
@@ -291,6 +302,7 @@ impl SandboxMounts {
             MountKind::Images => self.images,
             MountKind::Harness => self.harness,
             MountKind::GhAuth => self.gh_auth,
+            MountKind::Skills => self.skills,
             MountKind::Session | MountKind::Runtime | MountKind::Home => true,
         }
     }
@@ -303,6 +315,7 @@ impl SandboxMounts {
             MountKind::Images => self.images = on,
             MountKind::Harness => self.harness = on,
             MountKind::GhAuth => self.gh_auth = on,
+            MountKind::Skills => self.skills = on,
             MountKind::Session | MountKind::Runtime | MountKind::Home => {}
         }
     }
@@ -362,6 +375,10 @@ pub struct ContainerSpec {
     pub session_id: String,
     pub cwd: PathBuf,
     pub mounts: SandboxMounts,
+    /// The global skills the container mounts, by name; none when the
+    /// sandbox doesn't mount skills. Not in the fingerprint: a skill saved
+    /// later shows up in the session's next container.
+    pub skills: Vec<String>,
 }
 
 impl ContainerSpec {
@@ -408,9 +425,9 @@ pub fn home_volume(agent_id: &str) -> String {
 }
 
 /// What a session container mounts: its folder, the git folder of the
-/// checkout it is a worktree of, Girard's per-process files and saved images
-/// (read-only), the user's git config (read-only) and the harness's config
-/// folder; those the sandbox switched off left out. `harness_dir` is
+/// checkout it is a worktree of, Girard's per-process files, saved images and
+/// the agent's global skills (read-only), the user's git config (read-only)
+/// and the harness's config folder; those the sandbox switched off left out. `harness_dir` is
 /// `None` when the harness's folder isn't mounted.
 pub fn mounts(
     spec: &ContainerSpec,
@@ -430,6 +447,18 @@ pub fn mounts(
     if on(MountKind::Images) {
         mounts.push(Mount::ro(crate::store::images_dir()));
     }
+    if on(MountKind::Skills) {
+        // Podman can't bind a folder that isn't there.
+        for dir in spec
+            .skills
+            .iter()
+            .map(|name| crate::skills::dir().join(name))
+        {
+            if dir.is_dir() {
+                mounts.push(Mount::ro(dir));
+            }
+        }
+    }
     if on(MountKind::GitConfig) {
         for config in git_config_paths(home) {
             if config.exists() {
@@ -443,6 +472,16 @@ pub fn mounts(
         mounts.push(Mount::rw(dir.to_path_buf()));
     }
     mounts
+}
+
+/// The global skills among `mounts`, by name.
+pub fn mounted_skills(mounts: &[Mount]) -> Vec<String> {
+    let dir = crate::skills::dir();
+    mounts
+        .iter()
+        .filter(|m| m.path.parent() == Some(dir.as_path()))
+        .filter_map(|m| Some(m.path.file_name()?.to_str()?.to_string()))
+        .collect()
 }
 
 /// The user's git config files, which containers may mount.
@@ -471,6 +510,8 @@ pub fn run_args(
         &format!("{SANDBOX_LABEL}={}", spec.sandbox_id),
         "--label",
         &format!("{FINGERPRINT_LABEL}={}", spec.fingerprint()),
+        "--label",
+        &format!("{SKILLS_LABEL}={}", mounted_skills(mounts).join(",")),
         "--userns=keep-id",
         "--network=host",
         "--init",

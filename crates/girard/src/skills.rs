@@ -719,9 +719,21 @@ pub fn hub(cx: &mut App) -> Entity<SkillHub> {
 
 /// The context block for a new session, from the shared hub, limited to
 /// the skills in `allowed` (`None` allows every skill).
-pub fn context_for(cx: &App, allowed: Option<&BTreeSet<String>>) -> String {
+/// `readable` narrows it further to the skills a session container mounts
+/// (`None`: the session reads the whole skills folder).
+pub fn context_for(
+    cx: &App,
+    allowed: Option<&BTreeSet<String>>,
+    readable: Option<&[String]>,
+) -> String {
     crate::hub::try_get::<SkillHub>(cx)
-        .map(|hub| context_block(&allowed_skills(hub.read(cx).skills(), allowed)))
+        .map(|hub| {
+            let mut skills = allowed_skills(hub.read(cx).skills(), allowed);
+            if let Some(readable) = readable {
+                skills.retain(|s| readable.contains(&s.name));
+            }
+            context_block(&skills)
+        })
         .unwrap_or_default()
 }
 
@@ -732,6 +744,26 @@ fn allowed_skills(skills: &[Skill], allowed: Option<&BTreeSet<String>>) -> Vec<S
         .filter(|s| allowed.is_none_or(|a| a.contains(&s.name)))
         .cloned()
         .collect()
+}
+
+/// The names of the skills on disk that are on and that `allowed` lets
+/// through: those a session container mounts. Reads only the folder
+/// listing, not the skills.
+pub fn mountable(allowed: Option<&BTreeSet<String>>) -> Vec<String> {
+    let disabled = disabled();
+    let Ok(entries) = std::fs::read_dir(dir()) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| {
+            !disabled.contains(name) && allowed.is_none_or(|a| a.contains(name)) && exists(name)
+        })
+        .collect();
+    names.sort();
+    names
 }
 
 /// Runs `change` and refreshes the hub, whatever the outcome; the change
@@ -749,7 +781,7 @@ pub fn change<T>(cx: &mut App, change: impl FnOnce() -> Result<T>) -> Result<T> 
 mod tests {
     use super::{
         BTreeMap, BTreeSet, allowed_skills, context_block, delete, dir, disabled, exists, get,
-        load, parse, rename, render, safe_file, save, save_files, set_enabled, store,
+        load, mountable, parse, rename, render, safe_file, save, save_files, set_enabled, store,
         validate_name, with_context,
     };
 
@@ -844,6 +876,24 @@ mod tests {
             context_block(&allowed_skills(&skills, Some(&BTreeSet::new()))),
             ""
         );
+    }
+
+    #[test]
+    fn containers_mount_allowed_skills_that_are_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _dir = store::TestDataDir::new(tmp.path().into());
+        assert!(mountable(None).is_empty());
+        save("alpha", "First", "Do A").unwrap();
+        save("beta", "Second", "Do B").unwrap();
+        save("gamma", "Third", "Do C").unwrap();
+        set_enabled("gamma", false).unwrap();
+        // Neither a Git folder nor a folder without a SKILL.md is a skill.
+        std::fs::create_dir_all(dir().join(".git")).unwrap();
+        std::fs::create_dir_all(dir().join("empty")).unwrap();
+        assert_eq!(mountable(None), ["alpha", "beta"]);
+        let allowed = BTreeSet::from(["beta".to_string(), "gamma".to_string()]);
+        assert_eq!(mountable(Some(&allowed)), ["beta"]);
+        assert!(mountable(Some(&BTreeSet::new())).is_empty());
     }
 
     #[test]

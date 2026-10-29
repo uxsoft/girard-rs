@@ -51,6 +51,20 @@ impl Driver {
         }
     }
 
+    /// Whether command approval `params` asks only to run a command that
+    /// reads inside the folders the agent may read, nothing more (no
+    /// network, stdin or extra permissions).
+    fn only_reads_skills(&self, params: &Value) -> bool {
+        !self.read_dirs.is_empty()
+            && params["kind"].as_str().is_none_or(|k| k == "command")
+            && params["networkApprovalContext"].is_null()
+            && params["additionalPermissions"].is_null()
+            && params["command"]
+                .as_str()
+                .and_then(shell_script)
+                .is_some_and(|script| agent_core::read_only::reads_within(&script, &self.read_dirs))
+    }
+
     pub(super) fn request_id(&mut self) -> String {
         self.next_request += 1;
         format!("codex-{}", self.next_request)
@@ -59,6 +73,11 @@ impl Driver {
     pub(super) fn request(&mut self, id: Value, method: &str, params: Value) {
         match method {
             "item/commandExecution/requestApproval" => {
+                // Reading Girard's skills needs nobody's permission.
+                if self.only_reads_skills(&params) {
+                    self.rpc.respond(id, json!({"decision": "accept"}));
+                    return;
+                }
                 let request_id = self.request_id();
                 self.pending
                     .insert(request_id.clone(), Pending::Approval(id));
@@ -170,4 +189,20 @@ impl Driver {
             }
         }
     }
+}
+
+/// The shell script approval `command` runs: Codex joins the argv it runs,
+/// usually `/bin/bash -lc '<script>'`; any other argv is the command itself.
+/// `None` when it can't be split.
+pub(super) fn shell_script(command: &str) -> Option<String> {
+    let words = shlex::split(command)?;
+    if let [shell, flag, script] = words.as_slice()
+        && matches!(flag.as_str(), "-c" | "-lc")
+        && std::path::Path::new(shell)
+            .file_name()
+            .is_some_and(|name| matches!(name.to_str(), Some("bash" | "zsh" | "sh")))
+    {
+        return Some(script.clone());
+    }
+    Some(command.to_string())
 }
