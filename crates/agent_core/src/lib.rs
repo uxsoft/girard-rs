@@ -211,6 +211,9 @@ pub enum Binding {
         small_model: Option<String>,
         /// Shown by harnesses that label their provider.
         provider_name: String,
+        /// The endpoint is Girard's gateway, which reads [`gateway_headers`];
+        /// otherwise it is the provider's own.
+        gateway: bool,
     },
 }
 

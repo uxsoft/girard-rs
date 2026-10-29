@@ -1,11 +1,12 @@
 use super::*;
 
-/// The command starting Copilot CLI for `req`, and the MCP config file it
-/// reads at start-up, which the caller deletes once the session is open.
+/// The command starting Copilot CLI for `req`, the MCP config file it
+/// reads at start-up, which the caller deletes once the session is open,
+/// and the folder it logs to, watched for MCP servers that fail.
 pub(super) fn launch_command(
     binary: PathBuf,
     req: &SpawnRequest,
-) -> Result<(tokio::process::Command, Option<PathBuf>)> {
+) -> Result<(tokio::process::Command, Option<PathBuf>, Option<PathBuf>)> {
     let mut cmd = tokio::process::Command::new(binary);
     cmd.args(["--acp", "--stdio"])
         .current_dir(&req.cwd)
@@ -23,6 +24,7 @@ pub(super) fn launch_command(
             base_url,
             api_key,
             wire,
+            gateway,
             ..
         } => {
             let wire = match wire {
@@ -36,6 +38,14 @@ pub(super) fn launch_command(
                 .env("COPILOT_PROVIDER_WIRE_API", wire);
             if let Some(model) = &req.model {
                 cmd.env("COPILOT_MODEL", model);
+            }
+            // Tells the gateway the effort is the user's choice, which its
+            // repairs must keep. Copilot restarts to change effort.
+            if *gateway && req.effort.is_some() {
+                cmd.env(
+                    "COPILOT_PROVIDER_HEADERS",
+                    format!("{}: true", agent_core::gateway_headers::EXPLICIT_EFFORT),
+                );
             }
         }
     }
@@ -56,7 +66,16 @@ pub(super) fn launch_command(
         }
         Some(path)
     };
-    Ok((cmd, mcp_path))
+    // A container can't write to the runtime folder, so its failures go
+    // unreported.
+    let log_dir = mcp_path
+        .as_ref()
+        .filter(|_| req.container.is_none())
+        .map(|path| path.with_extension("logs"));
+    if let Some(dir) = &log_dir {
+        cmd.arg("--log-dir").arg(dir);
+    }
+    Ok((cmd, mcp_path, log_dir))
 }
 
 /// `servers` as Copilot CLI's MCP config, under their [`unique_keys`].

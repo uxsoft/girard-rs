@@ -124,6 +124,9 @@ pub enum Event {
         /// MCP servers the harness couldn't use: (server name, why).
         mcp_problems: Vec<(String, String)>,
     },
+    /// MCP servers the harness found it couldn't use after [`Event::Init`]:
+    /// (server name, why).
+    McpProblems(Vec<(String, String)>),
     /// A complete assistant message (or one content block of it).
     Assistant {
         message_id: Option<String>,

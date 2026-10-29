@@ -51,19 +51,9 @@ pub(in super::super) const ALL: &[Scenario] = &[
         id: "mcp_startup_failure",
         area: AREA,
         feature: "A server that fails to start is reported",
-        mechanism: "`Init.mcp_problems` → error notice",
-        expected: &[
-            (
-                HarnessKind::Codex,
-                Expect::Fail,
-                "`mcp_problems` is always empty (codex_harness/src/driver.rs:93)",
-            ),
-            (
-                HarnessKind::CopilotCli,
-                Expect::Fail,
-                "`mcp_problems` is always empty (copilot_harness/src/driver.rs:145)",
-            ),
-        ],
+        mechanism: "`Init.mcp_problems`, or a later `McpProblems` (Codex's startup status, \
+                    Copilot's log) → error notice",
+        expected: &[],
         run: mcp_startup_failure,
     },
 ];

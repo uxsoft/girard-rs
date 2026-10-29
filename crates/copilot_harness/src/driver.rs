@@ -23,6 +23,10 @@ impl Driver {
         mut incoming: mpsc::UnboundedReceiver<Incoming>,
         commands: mpsc::UnboundedReceiver<Command>,
     ) {
+        let watching = self.log_dir.clone().map(|dir| {
+            let servers = unique_keys(&req.mcp_servers);
+            tokio::spawn(mcp_log::watch(dir, servers, self.commands.clone()))
+        });
         // Notifications that arrive while we wait on start-up requests are
         // handled in order by `start` itself.
         let started = self.start(&req, &mut incoming).await;
@@ -33,7 +37,14 @@ impl Driver {
             self.emit(Event::Stderr(format!("{e:#}")));
             self.rpc.kill();
         }
+        let log_dir = self.log_dir.take();
         agent_core::rpc::drive(self, incoming, commands).await;
+        if let Some(watching) = watching {
+            watching.abort();
+        }
+        if let Some(dir) = log_dir {
+            std::fs::remove_dir_all(dir).ok();
+        }
     }
 
     /// Runs `fut` while still dispatching incoming messages.
@@ -150,6 +161,9 @@ impl Driver {
     pub(super) fn on_command(&mut self, cmd: Command) {
         let cmd = match cmd {
             Command::PromptDone(r) => return self.finish_turn(r),
+            Command::McpProblem(name, why) => {
+                return self.emit(Event::McpProblems(vec![(name, why)]));
+            }
             Command::Process(cmd) => cmd,
         };
         match cmd {
