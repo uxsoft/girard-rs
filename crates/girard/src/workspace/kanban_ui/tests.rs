@@ -1453,3 +1453,79 @@ fn a_refused_retry_keeps_the_error() {
     assert_eq!(ticket.error, None);
     assert_eq!(saved_error(&ticket.id), None);
 }
+
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan"]
+fn a_remote_pointed_at_another_repository_stops_the_issue_sync() {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let mut project = ProjectRecord::new("Girard".into(), temp.path().into());
+    project.remote = String::new();
+    project.target_branch = Some("dev".into());
+    project.sync_issues = true;
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let mut ticket = Ticket::new(&project, "T".into(), "P".into(), AgentSetup::default());
+    ticket.issue = Some(kanban::IssueLink {
+        number: 7,
+        url: "https://github.com/uxsoft/girard/issues/7".into(),
+        title: "T".into(),
+        body: "P".into(),
+        stage: Stage::Todo,
+        closed: false,
+    });
+    ticket.save().unwrap();
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(crate::assets::Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::design::init(cx);
+    });
+    let mut workspace = None;
+    let handle = cx
+        .open_window(size(px(1100.), px(700.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let workspace = workspace.unwrap();
+    let (id, ticket_id) = (project.id.clone(), ticket.id.clone());
+    let link_closed = |w: &Workspace| {
+        let live = w.workflow.tickets.iter().find(|t| t.id == ticket_id);
+        live.unwrap().issue.as_ref().unwrap().closed
+    };
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            // The same repository at a new URL selects origin and keeps the rest.
+            assert!(w.remote_url_changed(&id, "origin", false, window, cx));
+            let saved = w.project(&id).unwrap();
+            assert_eq!(saved.remote, "origin");
+            assert_eq!(saved.target_branch.as_deref(), Some("dev"));
+            assert!(saved.sync_issues && !link_closed(w));
+
+            // Another repository merges into its own default, without the
+            // old repository's issues.
+            assert!(w.remote_url_changed(&id, "origin", true, window, cx));
+            let saved = w.project(&id).unwrap();
+            assert_eq!(saved.target_branch, None);
+            assert!(!saved.sync_issues && link_closed(w));
+        });
+    })
+    .unwrap();
+    let saved = kanban::load()
+        .unwrap()
+        .tickets
+        .into_iter()
+        .find(|t| t.id == ticket.id)
+        .unwrap();
+    assert!(saved.issue.unwrap().closed);
+    let project = store::load_projects()
+        .into_iter()
+        .find(|p| p.id == id)
+        .unwrap();
+    assert!(!project.sync_issues && project.target_branch.is_none());
+}
