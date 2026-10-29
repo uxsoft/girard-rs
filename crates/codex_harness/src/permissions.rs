@@ -17,6 +17,21 @@ impl Driver {
                 };
                 self.rpc.respond(id, json!({"decision": decision}));
             }
+            Pending::McpApproval(id) => {
+                let response = match decision {
+                    PermissionDecision::Allow { .. } => json!({"action": "accept", "content": {}}),
+                    PermissionDecision::AllowAlways { .. } => json!({
+                        "action": "accept",
+                        "content": {},
+                        "_meta": {"persist": "session"},
+                    }),
+                    PermissionDecision::Deny {
+                        interrupt: true, ..
+                    } => json!({"action": "cancel"}),
+                    PermissionDecision::Deny { .. } => json!({"action": "decline"}),
+                };
+                self.rpc.respond(id, response);
+            }
             Pending::Questions(id, questions) => {
                 let mut answers = serde_json::Map::new();
                 if let PermissionDecision::Allow { updated_input } = &decision {
@@ -55,6 +70,7 @@ impl Driver {
                     decision_reason: params["reason"].as_str().map(str::to_string),
                     blocked_path: None,
                     permission_suggestions: json!([{"type": "session"}]),
+                    mcp_server: None,
                 }));
             }
             "item/fileChange/requestApproval" => {
@@ -75,6 +91,7 @@ impl Driver {
                     decision_reason: params["reason"].as_str().map(str::to_string),
                     blocked_path: params["grantRoot"].as_str().map(str::to_string),
                     permission_suggestions: json!([{"type": "session"}]),
+                    mcp_server: None,
                 }));
             }
             "item/tool/requestUserInput" => {
@@ -108,6 +125,35 @@ impl Driver {
                     decision_reason: None,
                     blocked_path: None,
                     permission_suggestions: Value::Null,
+                    mcp_server: None,
+                }));
+            }
+            // How Codex asks before an MCP tool runs.
+            "mcpServer/elicitation/request"
+                if params["_meta"]["codex_approval_kind"] == "mcp_tool_call" =>
+            {
+                let request_id = self.request_id();
+                self.pending
+                    .insert(request_id.clone(), Pending::McpApproval(id));
+                let meta = &params["_meta"];
+                let server = params["serverName"].as_str().unwrap_or_default();
+                let tool = meta["tool_name"]
+                    .as_str()
+                    .or_else(|| meta["tool_title"].as_str())
+                    .unwrap_or("tool");
+                let input = match &meta["tool_params"] {
+                    Value::Object(_) => meta["tool_params"].clone(),
+                    _ => json!({}),
+                };
+                self.emit(Event::PermissionRequest(PermissionRequest {
+                    request_id,
+                    tool_name: format!("mcp__{server}__{tool}"),
+                    tool_use_id: None,
+                    input,
+                    decision_reason: params["message"].as_str().map(str::to_string),
+                    blocked_path: None,
+                    permission_suggestions: json!([{"type": "session"}]),
+                    mcp_server: (!server.is_empty()).then(|| server.to_string()),
                 }));
             }
             "mcpServer/elicitation/request" => {

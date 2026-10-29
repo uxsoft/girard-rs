@@ -668,12 +668,19 @@ pub fn render_item(
             tool_name,
             input,
             reason,
-            suggestions,
+            mcp_server,
             decision,
             ..
         } => {
             let pending = decision == Decision::Pending;
-            let can_always = suggestions.as_array().is_some_and(|a| !a.is_empty());
+            let trust = pending
+                .then(|| {
+                    session
+                        .read(cx)
+                        .trust_target(mcp_server.as_deref())
+                        .map(str::to_string)
+                })
+                .flatten();
             let respond = |choice: PermissionChoice| {
                 let session = session.clone();
                 move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
@@ -711,13 +718,22 @@ pub fn render_item(
                                 .primary()
                                 .on_click(respond(PermissionChoice::Allow)),
                         )
-                        .when(can_always, |d| {
+                        .child(
+                            crate::design::button(("always", ix))
+                                .label("Always allow")
+                                .small()
+                                .secondary()
+                                .tooltip(always_tooltip(&tool_name))
+                                .on_click(respond(PermissionChoice::AllowAlways)),
+                        )
+                        .when_some(trust, |d, server| {
                             d.child(
-                                crate::design::button(("always", ix))
-                                    .label("Always allow")
+                                crate::design::button(("trust", ix))
+                                    .label(format!("Trust {server}"))
                                     .small()
                                     .secondary()
-                                    .on_click(respond(PermissionChoice::AllowAlways)),
+                                    .tooltip("Run all of this MCP server's tools without asking, in every session")
+                                    .on_click(respond(PermissionChoice::TrustServer)),
                             )
                         })
                         .child(
@@ -944,6 +960,14 @@ pub(crate) fn icon_tile(icon: IconName, brand: &design::Brand) -> Div {
         .rounded(px(7.))
         .bg(brand.accent_soft)
         .child(Icon::new(icon).xsmall().text_color(brand.accent_text))
+}
+
+/// What a permission card's "Always allow" covers.
+fn always_tooltip(tool_name: &str) -> String {
+    match tool_name {
+        "Bash" => "Allow this exact command for the rest of the session".into(),
+        tool => format!("Allow {tool} for the rest of the session"),
+    }
 }
 
 pub(crate) fn decided(theme: &gpui_kit::component::Theme, decision: Decision) -> AnyElement {

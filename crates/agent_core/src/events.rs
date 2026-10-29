@@ -107,6 +107,8 @@ pub struct PermissionRequest {
     pub blocked_path: Option<String>,
     /// Rules the harness suggests persisting when the user picks "always allow".
     pub permission_suggestions: Value,
+    /// The key ([`crate::unique_keys`]) of the MCP server whose tool this is.
+    pub mcp_server: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

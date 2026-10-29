@@ -89,6 +89,9 @@ pub enum ChatItem {
         input: Value,
         reason: Option<String>,
         suggestions: Value,
+        /// The harness's key for the MCP server whose tool this is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mcp_server: Option<String>,
         decision: Decision,
     },
     Plan {
