@@ -63,7 +63,7 @@ impl TicketDialog {
             CodeEditor::new(
                 ticket_document(&ticket),
                 code_editor::Options::language("markdown")
-                    .lines(12)
+                    .grow(12)
                     .soft_wrap()
                     .borderless()
                     .placeholder("# Title\n\nWhat should the agent work on?"),
@@ -350,7 +350,10 @@ impl Render for TicketDialog {
         } else {
             "Ctrl+Enter"
         };
+        // A dialog resized taller or shorter stretches the document, keeping
+        // the buttons at its bottom.
         v_flex()
+            .size_full()
             .gap_3()
             // Cmd+Enter (Ctrl+Enter elsewhere) saves from anywhere in the form.
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -702,6 +705,47 @@ mod tests {
             });
             assert!(view.read(cx).has_unsaved_changes(cx));
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_taller_dialog_grows_the_document(cx: &mut TestAppContext) {
+        use gpui_kit::{Bounds, ParentElement as _, Pixels, component::WindowExt as _};
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().into());
+        let (view, cx) = open(cx, defaults());
+        // The dialog and its save button, with the dialog as tall as the
+        // edges were dragged to, or as its content when `None`.
+        let mut measure = |height: Option<f32>| -> (Bounds<Pixels>, Bounds<Pixels>) {
+            let view = view.clone();
+            cx.update(|window, cx| {
+                window.close_all_dialogs(cx);
+                window.open_dialog(cx, move |dialog, _, _| {
+                    let dialog = dialog.w(px(640.)).child(view.clone());
+                    match height {
+                        Some(height) => dialog.h(px(height)),
+                        None => dialog,
+                    }
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                window.render_frame(cx);
+            });
+            let dialog = cx.debug_bounds("dialog-0").unwrap();
+            let save = cx.update(|window, _| window.find("save-ticket").bounds());
+            (dialog, save)
+        };
+        let (natural, natural_save) = measure(None);
+        let (tall, tall_save) = measure(Some(700.));
+        assert!(tall.size.height > natural.size.height + px(100.));
+        // The buttons follow the bottom edge, so the document took the room.
+        let gap = |dialog: Bounds<Pixels>, save: Bounds<Pixels>| dialog.bottom() - save.bottom();
+        assert!(
+            (gap(tall, tall_save) - gap(natural, natural_save)).abs() < px(1.),
+            "the save button stays as far from the bottom: {natural:?} {natural_save:?}, \
+             {tall:?} {tall_save:?}"
+        );
     }
 
     #[gpui_kit::test]
