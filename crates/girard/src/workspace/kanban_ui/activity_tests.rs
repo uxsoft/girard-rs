@@ -44,6 +44,7 @@ fn ticket_activity_tracks_session_requests(cx: &mut TestAppContext) {
                 input: serde_json::json!({}),
                 reason: None,
                 suggestions: serde_json::json!([]),
+                mcp_server: None,
                 decision: Decision::Pending,
             },
         ] {
@@ -201,6 +202,7 @@ fn code_review_badges_follow_the_review(cx: &mut TestAppContext) {
             input: serde_json::json!({}),
             reason: None,
             suggestions: serde_json::json!([]),
+            mcp_server: None,
             decision: Decision::Pending,
         })
     });

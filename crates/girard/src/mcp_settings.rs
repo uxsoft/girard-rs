@@ -376,6 +376,18 @@ impl McpSettings {
 
     /// Asks before removing server `id`, with the secrets and sign-in that
     /// go with it.
+    fn set_trusted(
+        &mut self,
+        id: &str,
+        trusted: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(err) = self.hub.update(cx, |h, cx| h.set_trusted(id, trusted, cx)) {
+            window.push_notification(format!("Couldn't save: {err:#}"), cx);
+        }
+    }
+
     fn confirm_remove(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(server) = self.hub.read(cx).server(&id).cloned() else {
             return;
@@ -556,6 +568,7 @@ impl McpSettings {
         let this = cx.entity().downgrade();
         let menu_id = s.id.clone();
         let oauth = s.oauth;
+        let trusted = s.trusted;
         let menu = crate::design::compact_button(btn("menu"))
             .icon(IconName::Ellipsis)
             .xsmall()
@@ -581,6 +594,22 @@ impl McpSettings {
                 menu = menu.item(PopupMenuItem::new("Edit…").on_click(act(
                     |this, id, window, cx| this.open_form(Some(id.to_string()), window, cx),
                 )));
+                let (label, trust): (_, fn(&mut McpSettings, &str, &mut Window, &mut Context<_>)) =
+                    if trusted {
+                        ("Ask before running its tools", |this, id, window, cx| {
+                            this.set_trusted(id, false, window, cx)
+                        })
+                    } else {
+                        (
+                            "Trust: run its tools without asking",
+                            |this, id, window, cx| this.set_trusted(id, true, window, cx),
+                        )
+                    };
+                menu = menu.item(
+                    PopupMenuItem::new(label)
+                        .icon(Icon::new(Lucide::ShieldCheck))
+                        .on_click(act(trust)),
+                );
                 if oauth && signed_in {
                     menu = menu.item(PopupMenuItem::new("Sign out").on_click(act(
                         |this, id, _, cx| this.hub.update(cx, |h, cx| h.sign_out(id, cx)),
@@ -681,6 +710,17 @@ impl McpSettings {
             })
             .when(matches!(health, Health::Off), |d| d.opacity(0.7))
             .child(header)
+            .when(s.trusted, |d| {
+                d.child(
+                    h_flex()
+                        .pl(px(30.))
+                        .gap_1()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(Icon::new(Lucide::ShieldCheck).size(px(12.)))
+                        .child("Trusted: its tools run without asking"),
+                )
+            })
             .when(!secrets.is_empty(), |d| {
                 d.child(
                     h_flex()

@@ -8,10 +8,11 @@ use sha2::Digest as _;
 
 use super::super::{
     Expect, Outcome, Scenario,
-    rig::{LiveRig, ensure, free_mode, live},
+    rig::{LiveRig, asking_mode, ensure, free_mode, live},
 };
 use crate::{
     mcp::{McpDraft, McpKind},
+    session::PermissionChoice,
     store::{ChatItem, Decision, NoticeKind},
 };
 
@@ -55,6 +56,20 @@ pub(in super::super) const ALL: &[Scenario] = &[
                     Copilot's log) → error notice",
         expected: &[],
         run: mcp_startup_failure,
+    },
+    Scenario {
+        id: "mcp_trust",
+        area: AREA,
+        feature: "Trusting an MCP server from its permission card",
+        mechanism: "`PermissionRequest.mcp_server` → Trust button → `McpServerConfig::trusted` \
+                    (Codex: `mcpServer/elicitation/request` with `codex_approval_kind`)",
+        expected: &[(
+            HarnessKind::CopilotCli,
+            Expect::Fail,
+            "ACP's `session/request_permission` doesn't name the MCP server, so the card \
+             has only Always allow (copilot_harness/src/events.rs)",
+        )],
+        run: mcp_trust,
     },
 ];
 
@@ -324,6 +339,74 @@ fn mcp_startup_failure(h: HarnessKind) -> Outcome {
                     if text.contains(&id) && text.contains("unavailable"))
                 });
                 ensure!(reported, "the broken server wasn't reported");
+                Ok(Outcome::Pass)
+            })();
+            remove_server(rig, &id);
+            outcome
+        },
+    )
+}
+
+fn mcp_trust(h: HarnessKind) -> Outcome {
+    live(
+        "mcp_trust",
+        h,
+        |s| s.record.setup.mode = asking_mode(h).into(),
+        |rig| {
+            let d = draft(
+                "live-trust",
+                McpKind::Stdio,
+                "python3",
+                vec!["-I".into(), echo_server().display().to_string()],
+                "",
+            );
+            let id = match add_server(rig, d) {
+                Err(e) if e.contains("keychain") => return Ok(no_keychain(e)),
+                id => id?,
+            };
+            let outcome = (|| {
+                let ask = "Call the `echo_secret` tool of the live-trust MCP server once, \
+                           then reply DONE.";
+                rig.send(ask)?;
+                let card = rig.wait_for_item(Duration::from_secs(180), |i| {
+                    matches!(i, ChatItem::Permission { mcp_server: Some(_), decision, .. }
+                        if *decision == Decision::Pending)
+                });
+                let Some(ix) = card else {
+                    return Err(format!(
+                        "no permission card naming the server; tools: {:?}",
+                        rig.tools().iter().map(|t| t.0.clone()).collect::<Vec<_>>()
+                    ));
+                };
+                rig.with_session(|s, cx| {
+                    s.respond_permission(ix, PermissionChoice::TrustServer, cx)
+                });
+                rig.wait_idle(Duration::from_secs(180))?;
+                let trusted = rig.cx.update(|cx| {
+                    let hub = rig.workspace.read(cx).mcp.read(cx);
+                    hub.server(&id).is_some_and(|s| s.trusted)
+                });
+                ensure!(trusted, "the server wasn't saved as trusted");
+                let cards = |rig: &mut LiveRig| {
+                    rig.items()
+                        .iter()
+                        .filter(|i| matches!(i, ChatItem::Permission { .. }))
+                        .count()
+                };
+                let before = cards(rig);
+                rig.send(ask)?;
+                rig.wait_until(Duration::from_secs(180), |r| !r.busy() || cards(r) > before);
+                ensure!(
+                    cards(rig) == before,
+                    "asked again after trusting the server"
+                );
+                rig.wait_idle(Duration::from_secs(120))?;
+                let runs = rig
+                    .tools()
+                    .iter()
+                    .filter(|t| t.0.ends_with("echo_secret") && t.2.is_some() && !t.3)
+                    .count();
+                ensure!(runs >= 2, "the tool ran {runs} times, not twice");
                 Ok(Outcome::Pass)
             })();
             remove_server(rig, &id);

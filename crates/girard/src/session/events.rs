@@ -402,12 +402,29 @@ in again; the session restarts to load it."
                     decision: Decision::Pending,
                 }
             }
+            _ if self.allowed_without_asking(
+                &req.tool_name,
+                &req.input,
+                req.mcp_server.as_deref(),
+            ) =>
+            {
+                if let Some(p) = &self.process {
+                    p.respond_permission(
+                        &req.request_id,
+                        PermissionDecision::Allow {
+                            updated_input: req.input,
+                        },
+                    );
+                }
+                return;
+            }
             _ => ChatItem::Permission {
                 request_id: req.request_id,
                 tool_name: req.tool_name,
                 input: req.input,
                 reason: req.decision_reason,
                 suggestions: req.permission_suggestions,
+                mcp_server: req.mcp_server,
                 decision: Decision::Pending,
             },
         };

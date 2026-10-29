@@ -165,6 +165,9 @@ type Command = ProcessCommand;
 enum Pending {
     /// Command or file-change approval: answered with `{decision}`.
     Approval(Value),
+    /// An MCP tool call's approval, asked as an MCP elicitation: answered
+    /// with `{action}`.
+    McpApproval(Value),
     /// `item/tool/requestUserInput`: question text → question id.
     Questions(Value, Vec<(String, String)>),
     /// A proposed plan shown for approval. Codex has no request for it: the

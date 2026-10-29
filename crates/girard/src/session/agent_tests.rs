@@ -1288,6 +1288,7 @@ fn working_row_tracks_activity_tokens_and_turn_end(cx: &mut TestAppContext) {
                 decision_reason: None,
                 blocked_path: None,
                 permission_suggestions: Value::Null,
+                mcp_server: None,
             }),
             cx,
         );
@@ -1970,6 +1971,7 @@ fn batched_events_end_as_events_handled_one_by_one(cx: &mut TestAppContext) {
                 decision_reason: None,
                 blocked_path: None,
                 permission_suggestions: serde_json::Value::Null,
+                mcp_server: None,
             }),
             Event::System {
                 subtype: "hook".into(),
@@ -2099,5 +2101,106 @@ fn steering_nothing_keeps_the_final_plan(cx: &mut TestAppContext) {
         s.steer(0, &spawn, cx);
         assert!(s.queue.is_empty());
         assert_eq!(s.record.final_plan, None);
+    });
+}
+
+#[gpui_kit::test]
+fn always_allow_and_trusted_servers_answer_without_a_card(cx: &mut TestAppContext) {
+    use super::PermissionChoice;
+    use crate::store::Decision;
+    use agent_core::{McpServer, McpTransport, PermissionRequest};
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let server = |name: &str, trusted| McpServer {
+        name: name.into(),
+        transport: McpTransport::Stdio {
+            command: "mcp".into(),
+            args: vec![],
+            env: vec![],
+        },
+        tool_timeout_secs: None,
+        trusted,
+    };
+    let mut spawn = fake_spawn(HarnessKind::ClaudeCode, &observed);
+    spawn.mcp_servers = vec![server("jira", false), server("girard", true)];
+    let session =
+        cx.new(|cx| Session::new(SessionRecord::new(&project, AgentSetup::default()), cx));
+    let ask = |id: &str, tool: &str, input: serde_json::Value| {
+        let mcp_server = tool
+            .strip_prefix("mcp__")
+            .and_then(|t| t.split_once("__"))
+            .map(|(server, _)| server.to_string());
+        Event::PermissionRequest(PermissionRequest {
+            request_id: id.into(),
+            tool_name: tool.into(),
+            tool_use_id: None,
+            input,
+            decision_reason: None,
+            blocked_path: None,
+            permission_suggestions: serde_json::Value::Null,
+            mcp_server,
+        })
+    };
+    let cards = |s: &Session| -> Vec<(String, Decision)> {
+        s.record
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                ChatItem::Permission {
+                    request_id,
+                    decision,
+                    ..
+                } => Some((request_id.clone(), *decision)),
+                _ => None,
+            })
+            .collect()
+    };
+    let controls = || std::mem::take(&mut observed.lock().unwrap().controls);
+    session.update(cx, |s, cx| {
+        s.send("Go", &spawn, cx);
+        controls();
+
+        // Girard's own server is trusted from the start.
+        s.handle_event(ask("g", "mcp__girard__list_tickets", json!({})), cx);
+        assert!(cards(s).is_empty());
+        assert_eq!(controls(), ["allow:g"]);
+
+        // Always allow covers that exact command for the rest of the session.
+        s.handle_event(ask("b1", "Bash", json!({"command": "ls"})), cx);
+        let ix = s.record.items.len() - 1;
+        s.respond_permission(ix, PermissionChoice::AllowAlways, cx);
+        s.handle_event(ask("b2", "Bash", json!({"command": "ls"})), cx);
+        s.handle_event(ask("b3", "Bash", json!({"command": "rm -rf x"})), cx);
+        assert_eq!(controls(), ["allow:b1", "allow:b2"]);
+        assert_eq!(
+            cards(s),
+            [
+                ("b1".into(), Decision::AllowedAlways),
+                ("b3".into(), Decision::Pending)
+            ]
+        );
+
+        // Trusting a server allows its other pending and later tool calls.
+        assert_eq!(s.trust_target(Some("jira")), Some("jira"));
+        assert_eq!(s.trust_target(Some("girard")), None);
+        s.handle_event(ask("j1", "mcp__jira__search", json!({})), cx);
+        let ix = s.record.items.len() - 1;
+        s.handle_event(ask("j2", "mcp__jira__get_issue", json!({"id": 1})), cx);
+        s.respond_permission(ix, PermissionChoice::TrustServer, cx);
+        assert_eq!(controls(), ["allow:j1", "allow:j2"]);
+        assert_eq!(s.trust_target(Some("jira")), None);
+        s.handle_event(ask("j3", "mcp__jira__comment", json!({})), cx);
+        assert_eq!(controls(), ["allow:j3"]);
+        assert_eq!(
+            cards(s)[2..],
+            [
+                ("j1".into(), Decision::AllowedAlways),
+                ("j2".into(), Decision::Allowed)
+            ]
+        );
+        s.stop(cx);
     });
 }
