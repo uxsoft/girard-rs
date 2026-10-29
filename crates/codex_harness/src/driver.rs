@@ -69,6 +69,7 @@ impl Driver {
         self.thread_id = thread_id;
         if reset {
             self.turn_id = None;
+            self.interrupt_pending = false;
             self.pending.clear();
             self.files.clear();
             self.usage = Usage::default();
@@ -103,14 +104,11 @@ impl Driver {
                 self.respond(&id, decision);
                 self.implement_approved_plan().await;
             }
-            Command::Interrupt => {
-                if let Some(turn) = &self.turn_id {
-                    self.rpc.request_detached(
-                        "turn/interrupt",
-                        json!({"threadId": self.thread_id, "turnId": turn}),
-                    );
-                }
-            }
+            // `turn/interrupt` needs the turn's id, which may not be known yet.
+            Command::Interrupt => match self.turn_id {
+                Some(_) => self.interrupt(),
+                None => self.interrupt_pending = true,
+            },
             Command::Mode(m) => {
                 self.mode = mode(&m).id.to_string();
                 self.implement_approved_plan().await;
@@ -120,6 +118,16 @@ impl Driver {
                 self.effort = e;
                 self.default_effort = d;
             }
+        }
+    }
+
+    /// Interrupts the running turn.
+    pub(super) fn interrupt(&self) {
+        if let Some(turn) = &self.turn_id {
+            self.rpc.request_detached(
+                "turn/interrupt",
+                json!({"threadId": self.thread_id, "turnId": turn}),
+            );
         }
     }
 
@@ -177,6 +185,8 @@ impl Driver {
             }));
             return;
         }
+        // A Stop handled before this turn was asked for belongs to an earlier one.
+        self.interrupt_pending = false;
         self.last_text = None;
         self.last_error = None;
         self.proposed_plan = None;
@@ -201,6 +211,8 @@ impl Driver {
                 "settings": {"model": model, "reasoning_effort": effort, "developer_instructions": null},
             });
         }
+        // The response names the turn too, but Codex (0.165) ignores an
+        // interrupt sent before `turn/started`; Stop waits for it instead.
         if let Err(e) = self.rpc.request("turn/start", params).await {
             self.emit(Event::Result(ResultInfo {
                 subtype: "error".into(),

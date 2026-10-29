@@ -125,6 +125,7 @@ impl Harness for CodexHarness {
             None => HarnessKind::Codex.locate()?,
         };
         let (cmd, model_provider) = launch::command(binary, &req)?;
+        let in_place = launch::sets_effort_in_place(&req);
         let (rpc, incoming) = RpcClient::spawn_in(cmd, req.container.as_ref())?;
         let (events_tx, events_rx) = fmpsc::unbounded();
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
@@ -135,6 +136,7 @@ impl Harness for CodexHarness {
             cwd: req.cwd.clone(),
             model_provider: Some(model_provider),
             turn_id: None,
+            interrupt_pending: false,
             mode: self.normalize_mode(&req.mode),
             model: req.model.clone(),
             effort: req.effort.clone(),
@@ -150,7 +152,10 @@ impl Harness for CodexHarness {
             implement_plan: false,
         };
         tokio::spawn(driver.run(req, incoming, cmd_rx));
-        let process = ChannelProcess::new(rpc, cmd_tx).steering().setting_effort();
+        let mut process = ChannelProcess::new(rpc, cmd_tx).steering();
+        if in_place {
+            process = process.setting_effort();
+        }
         Ok((Box::new(process), events_rx))
     }
 }
@@ -177,6 +182,8 @@ struct Driver {
     cwd: PathBuf,
     model_provider: Option<String>,
     turn_id: Option<String>,
+    /// Stop arrived before the turn's id was known; sent once it is.
+    interrupt_pending: bool,
     mode: String,
     model: Option<String>,
     effort: Option<String>,

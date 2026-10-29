@@ -48,6 +48,7 @@ fn test_driver(script: &str) -> (Driver, EventStream, mpsc::UnboundedReceiver<In
         cwd: PathBuf::from("/workspace/project"),
         model_provider: Some("custom-provider".into()),
         turn_id: None,
+        interrupt_pending: false,
         mode: "plan".into(),
         model: Some("selected-model".into()),
         effort: None,
@@ -455,6 +456,105 @@ async fn turn_plan_updates_become_todo_lists() {
     };
     assert_eq!(&results[0].tool_use_id, id);
     assert!(!results[0].is_error);
+    driver.rpc.kill();
+}
+
+/// Answers `n` requests, capturing each, the first with `first`.
+fn answering(n: u32, first: &str) -> String {
+    let mut script = String::new();
+    for id in 1..=n {
+        let result = if id == 1 { first } else { "{}" };
+        script.push_str(&format!(
+            "read -r line\nprintf '{{\"method\":\"captured\",\"params\":%s}}\\n' \"$line\"\n\
+             echo '{{\"id\":{id},\"result\":{result}}}'\n"
+        ));
+    }
+    script.push_str("sleep 5\n");
+    script
+}
+
+#[tokio::test]
+async fn stop_before_the_turn_id_is_known_interrupts_once_it_is() {
+    let (mut driver, _events, mut incoming) = test_driver(&answering(2, "{}"));
+    driver.send("Go".into(), Vec::new()).await;
+    assert_eq!(
+        captured_request(&mut incoming).await["method"],
+        "turn/start"
+    );
+    driver.on_command(Command::Interrupt).await;
+    driver.notification(
+        "turn/started",
+        &json!({"threadId": "old-thread", "turn": {"id": "turn-1"}}),
+    );
+    let req = captured_request(&mut incoming).await;
+    assert_eq!(req["method"], "turn/interrupt");
+    assert_eq!(req["params"]["turnId"], "turn-1");
+    assert!(!driver.interrupt_pending);
+    driver.rpc.kill();
+}
+
+#[tokio::test]
+async fn stop_waits_for_turn_started_though_turn_start_names_the_turn() {
+    // Codex ignores an interrupt that comes before `turn/started`.
+    let (mut driver, _events, mut incoming) =
+        test_driver(&answering(2, r#"{"turn":{"id":"turn-9"}}"#));
+    driver.send("Go".into(), Vec::new()).await;
+    captured_request(&mut incoming).await;
+    driver.on_command(Command::Interrupt).await;
+    let early = tokio::time::timeout(std::time::Duration::from_millis(300), incoming.recv()).await;
+    assert!(early.is_err(), "interrupted too early: {early:?}");
+    driver.notification(
+        "turn/started",
+        &json!({"threadId": "old-thread", "turn": {"id": "turn-9"}}),
+    );
+    let req = captured_request(&mut incoming).await;
+    assert_eq!(req["method"], "turn/interrupt");
+    assert_eq!(req["params"]["turnId"], "turn-9");
+    driver.rpc.kill();
+}
+
+#[tokio::test]
+async fn stop_while_idle_leaves_the_next_turn_alone() {
+    let (mut driver, _events, mut incoming) = test_driver(&answering(2, "{}"));
+    driver.on_command(Command::Interrupt).await;
+    driver.send("Go".into(), Vec::new()).await;
+    captured_request(&mut incoming).await;
+    driver.notification(
+        "turn/started",
+        &json!({"threadId": "old-thread", "turn": {"id": "turn-1"}}),
+    );
+    let next = tokio::time::timeout(std::time::Duration::from_millis(300), incoming.recv()).await;
+    assert!(next.is_err(), "unexpected request: {next:?}");
+    driver.rpc.kill();
+}
+
+#[tokio::test]
+async fn failed_mcp_servers_are_reported() {
+    let (mut driver, mut events, _) = test_driver("sleep 5");
+    let status = |status: &str, error: Value| json!({"threadId": null, "name": "docs", "status": status, "error": error});
+    driver.notification(
+        "mcpServer/startupStatus/updated",
+        &status("starting", Value::Null),
+    );
+    driver.notification(
+        "mcpServer/startupStatus/updated",
+        &status("ready", Value::Null),
+    );
+    assert!(events.next().now_or_never().is_none());
+    driver.notification(
+        "mcpServer/startupStatus/updated",
+        &status("failed", json!("No such file or directory (os error 2)")),
+    );
+    let Some(Some(Event::McpProblems(problems))) = events.next().now_or_never() else {
+        panic!("no MCP problem reported");
+    };
+    assert_eq!(
+        problems,
+        [(
+            "docs".to_string(),
+            "No such file or directory (os error 2)".to_string()
+        )]
+    );
     driver.rpc.kill();
 }
 
