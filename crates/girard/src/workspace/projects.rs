@@ -731,20 +731,118 @@ impl Workspace {
             window.push_notification(format!("Could not delete session: {error:#}"), cx);
             return;
         }
-        self.sessions.retain(|s| s != &session);
-        self.forget_wakeups(&id, cx);
-        self.forget_draft(&id);
-        self.forget_canvas_tabs(&format!("session:{id}"), cx);
-        if self.settings.active_session.as_deref() == Some(&id) {
-            self.settings.active_session = None;
-        }
-        if self.active.as_ref() == Some(&session) {
-            self.switch_chat_search(None, cx);
-            self.active = None;
+        if self.forget_session(&session, &id, cx) {
             if let Some(project) = project_id.filter(|p| self.project(p).is_some()) {
                 self.open_board(&project, cx);
             } else if let Some(next) = self.sessions.first().cloned() {
                 self.activate(next, window, cx);
+            }
+        }
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// Drops a deleted session and what Girard keeps for it. Returns whether
+    /// it was the active one, which leaves nothing active.
+    fn forget_session(
+        &mut self,
+        session: &Entity<Session>,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.sessions.retain(|s| s != session);
+        self.forget_wakeups(id, cx);
+        self.forget_draft(id);
+        self.forget_canvas_tabs(&format!("session:{id}"), cx);
+        if self.settings.active_session.as_deref() == Some(id) {
+            self.settings.active_session = None;
+        }
+        let active = self.active.as_ref() == Some(session);
+        if active {
+            self.switch_chat_search(None, cx);
+            self.active = None;
+        }
+        active
+    }
+
+    /// Asks to replace the project's Orchestrator with a new one, for when it
+    /// no longer works. A busy Orchestrator is stopped.
+    pub(super) fn reset_orchestrator(
+        &mut self,
+        session: Entity<Session>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let s = session.read(cx);
+        if !self.session_is_orchestrator(s) {
+            return;
+        }
+        let Some(project) = s.record.project_id.clone() else {
+            return;
+        };
+        if self.other_merge_running(&project, None) {
+            window.push_notification(
+                "Wait for the project's merges to finish before resetting the Orchestrator",
+                cx,
+            );
+            return;
+        }
+        use gpui_kit::assets::IconName;
+        let mut confirm = crate::confirm::Confirm::new("Reset the Orchestrator?", "Reset")
+            .item(IconName::MessageSquare, "Its chat history")
+            .item(
+                IconName::Bot,
+                "Its agent conversation and settings; the new one uses your defaults",
+            );
+        if !s.deletion_idle() {
+            confirm = confirm.item(IconName::Square, "Its running turn and queued messages");
+        }
+        let this = cx.entity().downgrade();
+        confirm.irreversible().open(window, cx, move |window, cx| {
+            this.update(cx, |this, cx| {
+                this.reset_orchestrator_now(session.clone(), window, cx)
+            })
+            .ok();
+            true
+        });
+    }
+
+    /// Deletes the Orchestrator `session` and gives its project a new one.
+    pub(super) fn reset_orchestrator_now(
+        &mut self,
+        session: Entity<Session>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let project = session.read(cx).record.project_id.clone();
+        let Some(project) = project.filter(|p| {
+            self.sessions.contains(&session)
+                && self.session_is_orchestrator(session.read(cx))
+                && !self.other_merge_running(p, None)
+        }) else {
+            window.push_notification(
+                "Orchestrator changed; reopen Reset to check its current state.",
+                cx,
+            );
+            return;
+        };
+        session.update(cx, |s, cx| s.detach_for_deletion(cx));
+        let id = session.read(cx).id().to_string();
+        // The old one goes first, so a restart never finds two.
+        if let Err(error) = store::delete_session(&id) {
+            session.update(cx, |s, cx| s.restore_after_delete_failure(cx));
+            window.push_notification(format!("Could not reset the Orchestrator: {error:#}"), cx);
+            return;
+        }
+        let active = self.forget_session(&session, &id, cx);
+        if let Some(p) = self.projects.iter_mut().find(|p| p.id == project) {
+            p.orchestrator_session_id = None;
+        }
+        let fresh = self.ensure_orchestrator(&project, window, cx);
+        if active {
+            match fresh {
+                Some(fresh) => self.activate(fresh, window, cx),
+                None => self.open_board(&project, cx),
             }
         }
         self.save_settings();
