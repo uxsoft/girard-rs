@@ -428,6 +428,8 @@ enum ScanKind {
     /// The assistant messages read.
     Claude(Vec<(String, String, TokenCount)>),
     Codex(CodexState),
+    /// The API calls read: model and tokens.
+    Copilot(Vec<(String, TokenCount)>),
 }
 
 static SCANS: Mutex<Option<HashMap<PathBuf, Scan>>> = Mutex::new(None);
@@ -684,6 +686,77 @@ fn codex_scanned(path: &Path, tally: &mut Tally) {
     })
 }
 
+/// Copilot CLI's token use in sessions `ids`; `None` unless every session's
+/// log is on this computer.
+pub fn copilot_sessions_tally(ids: &[&str]) -> Option<Tally> {
+    copilot_sessions_tally_in(&HarnessKind::CopilotCli.spec().config_dir()?, ids)
+}
+
+fn copilot_sessions_tally_in(copilot_home: &Path, ids: &[&str]) -> Option<Tally> {
+    let mut tally = Tally::default();
+    for id in ids {
+        let path = copilot_home
+            .join("session-state")
+            .join(id)
+            .join("events.jsonl");
+        if !path.is_file() {
+            return None;
+        }
+        copilot_scanned(&path, &mut tally);
+    }
+    Some(tally)
+}
+
+/// One API call of a Copilot CLI session log (CLI 1.0.105): its model and
+/// tokens.
+fn copilot_entry(v: &Value) -> Option<(String, TokenCount)> {
+    if v["type"] != "session.usage_record" {
+        return None;
+    }
+    let u = &v["data"]["usage"];
+    let model = u["model"].as_str()?;
+    let n = |k: &str| u[k].as_u64().unwrap_or_default();
+    let (cache_read, cache_write) = (n("cacheReadTokens"), n("cacheWriteTokens"));
+    Some((
+        model.to_string(),
+        TokenCount {
+            // Input counts the cached tokens too.
+            input: n("inputTokens").saturating_sub(cache_read + cache_write),
+            output: n("outputTokens"),
+            cache_read,
+            cache_write,
+            cache_write_1h: 0,
+        },
+    ))
+}
+
+fn copilot_file(path: &Path, tally: &mut Tally) {
+    for (model, tokens) in lines(path).filter_map(|v| copilot_entry(&v)) {
+        tally.add(&model, tokens);
+    }
+}
+
+/// [`copilot_file`], reading only what the log gained since it was last
+/// counted.
+fn copilot_scanned(path: &Path, tally: &mut Tally) {
+    let fresh = || ScanKind::Copilot(Vec::new());
+    with_scan(path, fresh, |scan| {
+        if !matches!(scan.kind, ScanKind::Copilot(_)) {
+            scan.offset = 0;
+            scan.kind = fresh();
+        }
+        let (lines, tail) = appended(path, scan, fresh, &["session.usage_record"]);
+        let ScanKind::Copilot(entries) = &mut scan.kind else {
+            return;
+        };
+        entries.extend(lines.iter().filter_map(copilot_entry));
+        let tail = tail.as_ref().and_then(copilot_entry);
+        for (model, tokens) in entries.iter().chain(tail.as_ref()) {
+            tally.add(model, *tokens);
+        }
+    })
+}
+
 /// `source` priced, or `None` when nothing was used or prices are unavailable.
 pub async fn estimate(tally: Tally, source: String) -> Option<ApiValue> {
     if tally.0.is_empty() {
@@ -856,6 +929,47 @@ mod tests {
         tally
     }
 
+    fn copilot_whole(path: &Path) -> Tally {
+        let mut tally = Tally::default();
+        copilot_file(path, &mut tally);
+        tally
+    }
+
+    fn copilot_line(n: u64) -> String {
+        serde_json::json!({"type": "session.usage_record", "id": format!("e{n}"),
+            "data": {"usage": {"model": format!("gpt-{}", n % 3), "inputTokens": n * 10,
+                "outputTokens": n, "cacheReadTokens": n * 2, "cacheWriteTokens": 0,
+                "apiCallId": "same"}}})
+        .to_string()
+    }
+
+    #[test]
+    fn copilot_sessions_count_each_api_call() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("session-state").join("s1");
+        std::fs::create_dir_all(&dir).unwrap();
+        // As Copilot CLI 1.0.105 logs it, around other events.
+        let log = [
+            r#"{"type":"session.start","data":{"sessionId":"s1"}}"#,
+            r#"{"type":"session.usage_record","data":{"usage":{"model":"gpt-5-mini","inputTokens":1234,"outputTokens":5,"cacheReadTokens":1000,"cacheWriteTokens":0,"apiCallId":"c1"}},"id":"a"}"#,
+            r#"{"type":"assistant.message","data":{"model":"gpt-5-mini","content":"OK"}}"#,
+            r#"{"type":"session.usage_record","data":{"usage":{"model":"gpt-5-mini","inputTokens":1234,"outputTokens":5,"cacheReadTokens":1000,"cacheWriteTokens":0,"apiCallId":"c2"}},"id":"b"}"#,
+        ];
+        std::fs::write(dir.join("events.jsonl"), log.join("\n") + "\n").unwrap();
+        let tally = copilot_sessions_tally_in(home.path(), &["s1"]).unwrap();
+        assert_eq!(
+            tally.0["gpt-5-mini"],
+            TokenCount {
+                input: 468,
+                output: 10,
+                cache_read: 2000,
+                ..Default::default()
+            }
+        );
+        // A session logged elsewhere (in a container) leaves it to Girard.
+        assert_eq!(copilot_sessions_tally_in(home.path(), &["s1", "s2"]), None);
+    }
+
     fn codex_whole(path: &Path) -> Tally {
         let mut tally = Tally::default();
         codex_file(path, None, &mut tally);
@@ -900,6 +1014,11 @@ mod tests {
             ("codex.jsonl", codex_line, codex_whole, |p: &Path| {
                 let mut t = Tally::default();
                 codex_scanned(p, &mut t);
+                t
+            }),
+            ("copilot.jsonl", copilot_line, copilot_whole, |p: &Path| {
+                let mut t = Tally::default();
+                copilot_scanned(p, &mut t);
                 t
             }),
         ] {

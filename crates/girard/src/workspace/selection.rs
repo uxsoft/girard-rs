@@ -32,15 +32,16 @@ impl Workspace {
             .unwrap_or_default()
     }
 
-    /// The last mode used with `harness`, or its default.
-    pub(super) fn mode_for(&self, harness: HarnessKind) -> String {
-        let h = harnesses::get(harness);
+    /// The last mode used with `harness`, or its default, among those the
+    /// model accepts (it refuses `unsupported`).
+    pub(super) fn mode_for(&self, harness: HarnessKind, unsupported: &[String]) -> String {
+        let modes = harnesses::modes_for(harness, unsupported);
         self.settings
             .last_modes
             .get(&harness)
-            .filter(|m| h.modes().iter().any(|x| &x.id == *m))
+            .filter(|m| modes.iter().any(|x| &x.id == *m))
             .cloned()
-            .unwrap_or_else(|| h.default_mode())
+            .unwrap_or_else(|| harnesses::default_mode_for(harness, unsupported))
     }
 
     /// Harness, model and mode for a new session: the last ones used, when
@@ -52,6 +53,10 @@ impl Workspace {
             self.settings.last_provider.as_deref(),
             self.settings.last_model.as_deref(),
         );
+        let unsupported = choice
+            .as_ref()
+            .map(|c| c.model.unsupported_modes.clone())
+            .unwrap_or_default();
         let (provider, model) = match choice {
             Some(c) => (c.provider_id, Some(c.model.id)),
             None => (
@@ -68,7 +73,7 @@ impl Workspace {
             harness,
             provider,
             model,
-            mode: self.mode_for(harness),
+            mode: self.mode_for(harness, &unsupported),
         }
     }
 
@@ -120,18 +125,23 @@ impl Workspace {
             let r = &session.read(cx).record;
             (r.setup.provider.clone(), r.setup.model.clone())
         };
-        let mode = self.mode_for(kind);
         let choice =
             self.hub
                 .read(cx)
                 .default_choice(kind, Some(provider.as_str()), model.as_deref());
+        let mode = self.mode_for(
+            kind,
+            choice
+                .as_ref()
+                .map_or(&[][..], |c| &c.model.unsupported_modes),
+        );
         session.update(cx, |s, cx| {
             s.set_harness(kind, mode, cx);
             if let Some(c) = choice {
                 s.set_model(c.provider_id, c.model.id, cx);
             }
         });
-        self.revalidate_effort_of(session, cx);
+        self.revalidate_for_model(session, cx);
         cx.notify();
     }
 
@@ -155,7 +165,7 @@ impl Workspace {
     ) {
         let (provider, model) = (key.provider.to_string(), key.model.to_string());
         session.update(cx, |s, cx| s.set_model(provider, model, cx));
-        self.revalidate_effort_of(session, cx);
+        self.revalidate_for_model(session, cx);
         cx.notify();
     }
 
@@ -194,18 +204,21 @@ impl Workspace {
         }
     }
 
-    pub(super) fn revalidate_effort_of(
+    /// Drops an effort or mode `session`'s model doesn't support.
+    pub(super) fn revalidate_for_model(
         &mut self,
         session: &Entity<Session>,
         cx: &mut Context<Self>,
     ) {
         let r = &session.read(cx).record;
-        let caps = self.hub.read(cx).effort_capabilities(
-            r.setup.harness,
-            &r.setup.provider,
-            r.setup.model.as_deref(),
-        );
-        session.update(cx, |s, cx| s.revalidate_effort(caps.as_ref(), cx));
+        let hub = self.hub.read(cx);
+        let caps =
+            hub.effort_capabilities(r.setup.harness, &r.setup.provider, r.setup.model.as_deref());
+        let unsupported = hub.unsupported_modes(&r.setup.provider, r.setup.model.as_deref());
+        session.update(cx, |s, cx| {
+            s.revalidate_effort(caps.as_ref(), cx);
+            s.revalidate_mode(&unsupported, cx);
+        });
     }
 
     pub(super) fn apply_effort(&mut self, effort: Option<String>, cx: &mut Context<Self>) {
@@ -305,14 +318,15 @@ impl Workspace {
         let mut setup = r.setup.clone();
         crate::agents::apply(id, &config, &mut setup);
         if setup.harness != r.setup.harness {
-            let mode = self.mode_for(setup.harness);
+            // The model's own modes are checked once it's set, below.
+            let mode = self.mode_for(setup.harness, &[]);
             session.update(cx, |s, cx| s.set_harness(setup.harness, mode, cx));
         }
         session.update(cx, |s, cx| {
             s.set_model(setup.provider, config.model.clone(), cx);
             s.set_effort(setup.effort, cx);
         });
-        self.revalidate_effort_of(session, cx);
+        self.revalidate_for_model(session, cx);
         true
     }
 
@@ -384,9 +398,15 @@ impl Workspace {
         else {
             return;
         };
-        let harness = harnesses::get(r.setup.harness);
-        if !harness.modes().iter().any(|m| m.id == ticket.setup.mode) {
-            ticket.setup.mode = harness.default_mode();
+        let unsupported = self
+            .hub
+            .read(cx)
+            .unsupported_modes(&r.setup.provider, r.setup.model.as_deref());
+        if !harnesses::modes_for(r.setup.harness, &unsupported)
+            .iter()
+            .any(|m| m.id == ticket.setup.mode)
+        {
+            ticket.setup.mode = harnesses::default_mode_for(r.setup.harness, &unsupported);
         }
         ticket.setup.harness = r.setup.harness;
         ticket.setup.provider = r.setup.provider.clone();

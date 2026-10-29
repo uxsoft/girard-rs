@@ -106,7 +106,13 @@ pub(crate) fn parse_line(line: &str) -> Option<Parsed> {
             session_id: s(&v["session_id"]).unwrap_or_default(),
             model: s(&v["model"]).unwrap_or_default(),
             cwd: s(&v["cwd"]).unwrap_or_default(),
-            permission_mode: s(&v["permissionMode"]).unwrap_or_default(),
+            // Claude Code reports Manual as "default".
+            permission_mode: s(&v["permissionMode"])
+                .map(|m| match crate::PermissionMode::from_cli(&m) {
+                    Some(mode) => mode.cli_value().to_string(),
+                    None => m,
+                })
+                .unwrap_or_default(),
             tools: v["tools"]
                 .as_array()
                 .map(|t| t.iter().filter_map(s).collect())
@@ -388,6 +394,24 @@ mod tests {
             parse_line(r#"{"type":"stream_event","event":{"type":"message_delta","delta":{}}}"#),
             Some(Parsed::Ignore)
         ));
+    }
+
+    #[test]
+    fn reports_manual_mode_by_its_id() {
+        let mode = |reported: &str| {
+            let line =
+                format!(r#"{{"type":"system","subtype":"init","permissionMode":"{reported}"}}"#);
+            let Event::Init {
+                permission_mode, ..
+            } = event(&line)
+            else {
+                panic!("expected Init");
+            };
+            permission_mode
+        };
+        assert_eq!(mode("default"), "manual");
+        assert_eq!(mode("acceptEdits"), "acceptEdits");
+        assert_eq!(mode("bypassPermissions"), "bypassPermissions");
     }
 
     #[test]

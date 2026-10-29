@@ -309,19 +309,19 @@ fn prompts_carry_images_only_when_supported() {
     std::fs::remove_dir_all(dir).ok();
 }
 
-#[tokio::test]
-async fn plan_updates_become_todo_lists() {
-    use futures::StreamExt;
-    let mut command = tokio::process::Command::new("sh");
-    command.arg("-c").arg("read -r line");
-    let (rpc, _incoming) = RpcClient::spawn(command).unwrap();
-    let (events, mut stream) = fmpsc::unbounded();
-    let (commands, _commands) = mpsc::unbounded_channel();
-    let mut driver = Driver {
+fn test_driver(
+    rpc: &Arc<RpcClient>,
+    events: fmpsc::UnboundedSender<Event>,
+    commands: mpsc::UnboundedSender<Command>,
+) -> Driver {
+    Driver {
         rpc: rpc.clone(),
         events,
         commands,
         session_id: "session".into(),
+        left_sessions: HashSet::new(),
+        cwd: "/workspace".into(),
+        model: None,
         mode: "agent".into(),
         prompt_images: false,
         loading: false,
@@ -330,11 +330,121 @@ async fn plan_updates_become_todo_lists() {
         tools: HashMap::new(),
         turn_started: None,
         last_text: String::new(),
-        in_message: true,
+        in_message: false,
+        usage_total: Usage::default(),
         read_dirs: Vec::new(),
         mcp_file: None,
         log_dir: None,
+    }
+}
+
+/// A driver whose Copilot reads requests and never answers.
+fn silent_driver() -> (Driver, fmpsc::UnboundedReceiver<Event>, Arc<RpcClient>) {
+    let mut command = tokio::process::Command::new("sh");
+    command.arg("-c").arg("cat > /dev/null");
+    let (rpc, _incoming) = RpcClient::spawn(command).unwrap();
+    let (events, stream) = fmpsc::unbounded();
+    let (commands, _commands) = mpsc::unbounded_channel();
+    (test_driver(&rpc, events, commands), stream, rpc)
+}
+
+fn drain(stream: &mut fmpsc::UnboundedReceiver<Event>) -> Vec<Event> {
+    std::iter::from_fn(|| stream.try_recv().ok()).collect()
+}
+
+#[tokio::test]
+async fn clear_continues_in_a_new_session() {
+    let (mut driver, mut stream, rpc) = silent_driver();
+    driver
+        .pending
+        .insert("acp-1".into(), (json!(3), Vec::new()));
+    driver.cleared(Ok(
+        json!({"sessionId": "fresh", "models": {"currentModelId": "m"}}),
+    ));
+    assert_eq!(driver.session_id, "fresh");
+    let events = drain(&mut stream);
+    assert!(
+        matches!(&events[0], Event::PermissionCancelled { request_id } if request_id == "acp-1")
+    );
+    assert!(matches!(events[1], Event::ConversationReset));
+    assert!(matches!(&events[2], Event::Init { session_id, .. } if session_id == "fresh"));
+    assert!(matches!(&events[3], Event::Result(r) if !r.is_error && r.num_turns == 0));
+    // The old session's late updates are dropped.
+    let chunk = |session: &str| Incoming::Notification {
+        method: "session/update".into(),
+        params: json!({"sessionId": session, "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}}}),
     };
+    driver.on_message(chunk("session"));
+    assert!(drain(&mut stream).is_empty());
+    driver.on_message(chunk("fresh"));
+    assert!(matches!(drain(&mut stream)[..], [Event::TextDelta { .. }]));
+    // A failed `session/new` keeps the conversation and ends the turn.
+    driver.cleared(Err(anyhow::anyhow!("no")));
+    assert_eq!(driver.session_id, "fresh");
+    assert!(matches!(&drain(&mut stream)[..], [Event::Result(r)] if r.is_error));
+    rpc.kill();
+}
+
+#[tokio::test]
+async fn clear_waits_for_the_turn_and_is_offered() {
+    let (mut driver, mut stream, rpc) = silent_driver();
+    driver.turn_started = Some(Instant::now());
+    driver.on_command(Command::Process(ProcessCommand::Send(
+        "/clear".into(),
+        Vec::new(),
+    )));
+    assert!(matches!(
+        drain(&mut stream)[..],
+        [Event::ControlError { .. }]
+    ));
+    assert_eq!(driver.session_id, "session");
+    driver.update(&json!({"sessionUpdate": "available_commands_update",
+        "availableCommands": [{"name": "compact", "description": "Compact"}]}));
+    let [Event::Commands(commands)] = &drain(&mut stream)[..] else {
+        panic!("expected commands");
+    };
+    let names: Vec<_> = commands.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["compact", "clear"]);
+    rpc.kill();
+}
+
+#[tokio::test]
+async fn turn_usage_is_the_growth_of_the_session_total() {
+    let (mut driver, _stream, rpc) = silent_driver();
+    let usage = |input: u64, output: u64, cached: u64| json!({"inputTokens": input, "outputTokens": output, "cachedReadTokens": cached, "cachedWriteTokens": 0});
+    let first = driver.turn_usage(&usage(1234, 5, 1000));
+    assert_eq!(
+        (
+            first.input_tokens,
+            first.output_tokens,
+            first.cache_read_input_tokens
+        ),
+        (234, 5, 1000)
+    );
+    // Copilot CLI 1.0.105 reports the second turn as the session's total.
+    let second = driver.turn_usage(&usage(2468, 10, 2000));
+    assert_eq!(
+        (
+            second.input_tokens,
+            second.output_tokens,
+            second.cache_read_input_tokens
+        ),
+        (234, 5, 1000)
+    );
+    rpc.kill();
+}
+
+#[tokio::test]
+async fn plan_updates_become_todo_lists() {
+    use futures::StreamExt;
+    let mut command = tokio::process::Command::new("sh");
+    command.arg("-c").arg("read -r line");
+    let (rpc, _incoming) = RpcClient::spawn(command).unwrap();
+    let (events, mut stream) = fmpsc::unbounded();
+    let (commands, _commands) = mpsc::unbounded_channel();
+    let mut driver = test_driver(&rpc, events, commands);
+    driver.in_message = true;
     driver.update(&json!({
         "sessionUpdate": "plan",
         "entries": [
@@ -377,24 +487,8 @@ async fn reads_of_girards_skills_are_allowed_without_asking() {
     let (rpc, _incoming) = RpcClient::spawn(command).unwrap();
     let (events, mut stream) = fmpsc::unbounded();
     let (commands, _commands) = mpsc::unbounded_channel();
-    let mut driver = Driver {
-        rpc: rpc.clone(),
-        events,
-        commands,
-        session_id: "session".into(),
-        mode: "agent".into(),
-        prompt_images: false,
-        loading: false,
-        pending: HashMap::new(),
-        next_request: 0,
-        tools: HashMap::new(),
-        turn_started: None,
-        last_text: String::new(),
-        in_message: false,
-        read_dirs: vec![dir.clone()],
-        mcp_file: None,
-        log_dir: None,
-    };
+    let mut driver = test_driver(&rpc, events, commands);
+    driver.read_dirs = vec![dir.clone()];
     let options = json!([
         {"optionId": "yes", "kind": "allow_once", "name": "Allow"},
         {"optionId": "no", "kind": "reject_once", "name": "Reject"},

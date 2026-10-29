@@ -225,8 +225,7 @@ pub fn tally(input: &UsageInput) -> UsageTotal {
     tally_with(input, |harness, ids| match harness {
         HarnessKind::ClaudeCode => api_cost::claude_code_conversations_tally(ids),
         HarnessKind::Codex => api_cost::codex_threads_tally(ids),
-        // Copilot CLI keeps no token log of its own.
-        HarnessKind::CopilotCli => None,
+        HarnessKind::CopilotCli => api_cost::copilot_sessions_tally(ids),
     })
 }
 

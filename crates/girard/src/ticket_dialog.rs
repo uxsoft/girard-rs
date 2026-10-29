@@ -97,7 +97,7 @@ impl TicketDialog {
                 if caps.is_some() {
                     // Resetting an unsupported effort is not the user's change.
                     let untouched = this.ticket.setup.clone() == this.opened;
-                    this.normalize_effort(cx);
+                    this.normalize_for_model(cx);
                     if untouched {
                         this.opened = this.ticket.setup.clone();
                     }
@@ -116,7 +116,14 @@ impl TicketDialog {
             editing,
         }
     }
-    fn normalize_effort(&mut self, cx: &mut Context<Self>) {
+    /// Drops an effort or mode the ticket's model doesn't support.
+    fn normalize_for_model(&mut self, cx: &mut Context<Self>) {
+        let setup = &self.ticket.setup;
+        let unsupported = self
+            .hub
+            .read(cx)
+            .unsupported_modes(&setup.provider, setup.model.as_deref());
+        self.ticket.setup.mode = harnesses::fit_mode(setup.harness, &setup.mode, &unsupported);
         let caps = self.hub.read(cx).effort_capabilities(
             self.ticket.setup.harness,
             &self.ticket.setup.provider,
@@ -144,7 +151,7 @@ impl TicketDialog {
                 if let Some(config) = config {
                     crate::agents::apply(&id, &config, &mut self.ticket.setup);
                     self.effort_notice = false;
-                    self.normalize_effort(cx);
+                    self.normalize_for_model(cx);
                 }
             }
             None => self.ticket.setup.agent = None,
@@ -155,7 +162,7 @@ impl TicketDialog {
     /// Picks a harness and model without an agent.
     fn select_custom(&mut self, pick: &CustomPick, cx: &mut Context<Self>) {
         agent_picker::apply_custom(&mut self.ticket.setup, pick);
-        self.normalize_effort(cx);
+        self.normalize_for_model(cx);
         cx.notify();
     }
     /// Validates the form and emits [`Saved`]; the opener closes the dialog.
@@ -173,7 +180,7 @@ impl TicketDialog {
             .read(cx)
             .provider_connected(&self.ticket.setup.provider)
         {
-            self.normalize_effort(cx);
+            self.normalize_for_model(cx);
         }
         self.ticket.title = title;
         self.ticket.prompt = prompt;
@@ -233,8 +240,11 @@ impl Render for TicketDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let weak = cx.entity().downgrade();
         let harness = self.ticket.setup.harness;
-        let modes = harnesses::get(harness)
-            .modes()
+        let unsupported = self.hub.read(cx).unsupported_modes(
+            &self.ticket.setup.provider,
+            self.ticket.setup.model.as_deref(),
+        );
+        let modes = harnesses::modes_for(harness, &unsupported)
             .into_iter()
             .filter(|m| Some(m.id.clone()) != harnesses::get(harness).plan_mode())
             .collect::<Vec<_>>();
@@ -324,7 +334,7 @@ impl Render for TicketDialog {
                                         weak.update(cx, |this, cx| {
                                             this.ticket.setup.effort = Some(id.clone());
                                             this.effort_notice = false;
-                                            this.normalize_effort(cx);
+                                            this.normalize_for_model(cx);
                                         })
                                         .ok();
                                     }),

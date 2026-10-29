@@ -88,7 +88,7 @@ impl Driver {
             init["agentCapabilities"]["promptCapabilities"]["image"].as_bool() == Some(true);
         // MCP servers are passed on the command line; see `launch_command`.
         let mcp_servers: [Value; 0] = [];
-        let cwd = req.cwd.display().to_string();
+        let cwd = self.cwd.clone();
         let resp = match &req.resume {
             Some(id) => {
                 self.loading = true;
@@ -118,45 +118,111 @@ impl Driver {
         if self.session_id.is_empty() {
             bail!("Copilot CLI did not return a session id");
         }
+        let (model, follow_up) = self.session_setup(&resp);
+        for (method, params) in follow_up {
+            self.call(incoming, method, params).await?;
+        }
+        self.emit_init(model);
+        Ok(())
+    }
+
+    /// The model a new session `resp` uses, and the requests that give it
+    /// the session's model and mode.
+    fn session_setup(&self, resp: &Value) -> (String, Vec<(&'static str, Value)>) {
         let mut model = resp["models"]["currentModelId"]
             .as_str()
             .unwrap_or_default()
             .to_string();
-        if let Some(wanted) = &req.model
+        let mut follow_up = Vec::new();
+        if let Some(wanted) = &self.model
             && *wanted != model
-            && matches!(req.binding, Binding::Native)
         {
-            self.call(
-                incoming,
+            follow_up.push((
                 "session/set_model",
                 json!({"sessionId": self.session_id, "modelId": wanted}),
-            )
-            .await?;
+            ));
             model = wanted.clone();
         }
-        let current_mode = current_mode(&resp);
-        if current_mode.as_deref() != Some(self.mode.as_str()) {
-            self.call(
-                incoming,
+        if current_mode(resp).as_deref() != Some(self.mode.as_str()) {
+            follow_up.push((
                 "session/set_mode",
                 json!({"sessionId": self.session_id, "modeId": format!("{MODE_URI}{}", self.mode)}),
-            )
-            .await?;
+            ));
         }
+        (model, follow_up)
+    }
+
+    fn emit_init(&self, model: String) {
         self.emit(Event::Init {
             session_id: self.session_id.clone(),
             model,
-            cwd,
+            cwd: self.cwd.clone(),
             permission_mode: self.mode.clone(),
             tools: Vec::new(),
             mcp_problems: Vec::new(),
         });
-        Ok(())
+    }
+
+    /// `/clear`: Copilot's ACP has no command for it (CLI 1.0.105), so the
+    /// conversation continues in a new session.
+    fn clear(&mut self) {
+        if self.turn_started.is_some() {
+            self.emit(Event::ControlError {
+                error: "Wait for the current turn to finish before clearing the conversation"
+                    .into(),
+            });
+            return;
+        }
+        let rpc = self.rpc.clone();
+        let tx = self.commands.clone();
+        // MCP servers are passed on the command line; see `launch_command`.
+        let params = json!({"cwd": self.cwd, "mcpServers": []});
+        tokio::spawn(async move {
+            let r = rpc.request("session/new", params).await;
+            let _ = tx.send(Command::Cleared(r));
+        });
+    }
+
+    pub(super) fn cleared(&mut self, r: Result<Value>) {
+        let r = r.and_then(|resp| match resp["sessionId"].as_str() {
+            Some(id) if !id.is_empty() => Ok((id.to_string(), resp)),
+            _ => bail!("Copilot CLI did not return a session id"),
+        });
+        let error = match r {
+            Ok((id, resp)) => {
+                let old = std::mem::replace(&mut self.session_id, id);
+                self.left_sessions.insert(old);
+                for (request_id, _) in std::mem::take(&mut self.pending) {
+                    self.emit(Event::PermissionCancelled { request_id });
+                }
+                self.tools.clear();
+                self.last_text.clear();
+                self.in_message = false;
+                self.usage_total = Usage::default();
+                let (model, follow_up) = self.session_setup(&resp);
+                for (method, params) in follow_up {
+                    self.rpc.request_detached(method, params);
+                }
+                self.emit(Event::ConversationReset);
+                self.emit_init(model);
+                None
+            }
+            Err(e) => Some(format!("{e:#}")),
+        };
+        self.emit(Event::Result(ResultInfo {
+            subtype: if error.is_none() { "success" } else { "error" }.into(),
+            is_error: error.is_some(),
+            result: error,
+            duration_ms: 0,
+            num_turns: 0,
+            usage: Usage::default(),
+        }));
     }
 
     pub(super) fn on_command(&mut self, cmd: Command) {
         let cmd = match cmd {
             Command::PromptDone(r) => return self.finish_turn(r),
+            Command::Cleared(r) => return self.cleared(r),
             Command::McpProblem(name, why) => {
                 return self.emit(Event::McpProblems(vec![(name, why)]));
             }
@@ -166,6 +232,9 @@ impl Driver {
             ProcessCommand::Send(text, attachments) => {
                 if self.session_id.is_empty() {
                     return;
+                }
+                if text.trim() == "/clear" {
+                    return self.clear();
                 }
                 self.turn_started = Some(Instant::now());
                 self.last_text.clear();
@@ -198,6 +267,7 @@ impl Driver {
                     "session/set_model",
                     json!({"sessionId": self.session_id, "modelId": model}),
                 );
+                self.model = Some(model);
             }
             // The process isn't built with steering or in-place effort.
             ProcessCommand::Steer(..) | ProcessCommand::Effort(..) => {}
@@ -216,9 +286,7 @@ impl Driver {
         let info = match r {
             Ok(v) => {
                 let stop = v["stopReason"].as_str().unwrap_or("end_turn");
-                let u = &v["usage"];
-                let cached = u["cachedReadTokens"].as_u64().unwrap_or(0);
-                let written = u["cachedWriteTokens"].as_u64().unwrap_or(0);
+                let usage = self.turn_usage(&v["usage"]);
                 ResultInfo {
                     subtype: match stop {
                         "end_turn" => "success",
@@ -230,15 +298,7 @@ impl Driver {
                     result: Some(std::mem::take(&mut self.last_text)),
                     duration_ms,
                     num_turns: 1,
-                    usage: Usage {
-                        input_tokens: u["inputTokens"]
-                            .as_u64()
-                            .unwrap_or(0)
-                            .saturating_sub(cached + written),
-                        output_tokens: u["outputTokens"].as_u64().unwrap_or(0),
-                        cache_read_input_tokens: cached,
-                        cache_creation_input_tokens: written,
-                    },
+                    usage,
                 }
             }
             Err(e) => ResultInfo {
@@ -251,5 +311,32 @@ impl Driver {
             },
         };
         self.emit(Event::Result(info));
+    }
+
+    /// This turn's share of `u`, the session's running total that
+    /// `session/prompt` reports (CLI 1.0.105).
+    pub(super) fn turn_usage(&mut self, u: &Value) -> Usage {
+        let cached = u["cachedReadTokens"].as_u64().unwrap_or(0);
+        let written = u["cachedWriteTokens"].as_u64().unwrap_or(0);
+        let total = Usage {
+            input_tokens: u["inputTokens"]
+                .as_u64()
+                .unwrap_or(0)
+                .saturating_sub(cached + written),
+            output_tokens: u["outputTokens"].as_u64().unwrap_or(0),
+            cache_read_input_tokens: cached,
+            cache_creation_input_tokens: written,
+        };
+        let last = std::mem::replace(&mut self.usage_total, total.clone());
+        Usage {
+            input_tokens: total.input_tokens.saturating_sub(last.input_tokens),
+            output_tokens: total.output_tokens.saturating_sub(last.output_tokens),
+            cache_read_input_tokens: total
+                .cache_read_input_tokens
+                .saturating_sub(last.cache_read_input_tokens),
+            cache_creation_input_tokens: total
+                .cache_creation_input_tokens
+                .saturating_sub(last.cache_creation_input_tokens),
+        }
     }
 }

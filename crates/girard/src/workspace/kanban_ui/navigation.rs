@@ -89,12 +89,15 @@ impl Workspace {
                     Some(c) => (c.provider_id, Some(c.model.id)),
                     None => (last.provider.clone(), None),
                 };
-                let mode = if h.modes().iter().any(|m| m.id == last.mode)
+                let unsupported = hub.unsupported_modes(&provider, model.as_deref());
+                let mode = if harnesses::modes_for(last.harness, &unsupported)
+                    .iter()
+                    .any(|m| m.id == last.mode)
                     && Some(last.mode.clone()) != h.plan_mode()
                 {
                     last.mode.clone()
                 } else {
-                    h.default_mode()
+                    harnesses::default_mode_for(last.harness, &unsupported)
                 };
                 let caps = hub.effort_capabilities(last.harness, &provider, model.as_deref());
                 let effort = last
@@ -111,17 +114,24 @@ impl Workspace {
                 };
                 // The last ticket's agent, while it still exists.
                 if let Some(id) = &last.agent
-                    && let Some(hub) = crate::agents::try_hub(cx)
-                    && let Some(config) = hub.read(cx).config(id)
+                    && let Some(agents) = crate::agents::try_hub(cx)
+                    && let Some(config) = agents.read(cx).config(id)
                 {
                     crate::agents::apply(id, config, &mut setup);
+                    let unsupported =
+                        hub.unsupported_modes(&setup.provider, setup.model.as_deref());
+                    setup.mode = harnesses::fit_mode(setup.harness, &setup.mode, &unsupported);
                 }
                 return setup;
             }
         }
         let mut defaults = self.defaults(cx);
         if Some(defaults.mode.clone()) == harnesses::get(defaults.harness).plan_mode() {
-            defaults.mode = harnesses::get(defaults.harness).default_mode();
+            let unsupported = self
+                .hub
+                .read(cx)
+                .unsupported_modes(&defaults.provider, defaults.model.as_deref());
+            defaults.mode = harnesses::default_mode_for(defaults.harness, &unsupported);
         }
         defaults
     }
