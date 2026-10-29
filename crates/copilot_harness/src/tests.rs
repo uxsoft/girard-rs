@@ -40,6 +40,48 @@ fn launch_effort_is_explicit_and_default_overrides_resumed_effort() {
     assert!(!args(&req).iter().any(|a| a == "--reasoning-effort"));
 }
 
+#[test]
+fn gateway_routes_mark_a_chosen_effort_explicit() {
+    let endpoint = |gateway| Binding::Endpoint {
+        base_url: "http://127.0.0.1:1/p/bedrock/v1".into(),
+        api_key: "key".into(),
+        wire: WireApi::ChatCompletions,
+        small_model: None,
+        provider_name: "Bedrock".into(),
+        gateway,
+    };
+    let headers = |binding: Binding, effort: Option<&str>| {
+        let req = SpawnRequest {
+            cwd: "/workspace".into(),
+            model: Some("model".into()),
+            mode: "auto".into(),
+            resume: None,
+            binding,
+            runtime_dir: "/tmp".into(),
+            env: vec![],
+            mcp_servers: vec![],
+            read_dirs: Vec::new(),
+            container: None,
+            effort: effort.map(str::to_string),
+            default_effort: Some("low".into()),
+            tags: vec![],
+        };
+        let (cmd, ..) = launch_command("copilot".into(), &req).unwrap();
+        cmd.as_std()
+            .get_envs()
+            .find(|(name, _)| *name == "COPILOT_PROVIDER_HEADERS")
+            .and_then(|(_, value)| Some(value?.to_string_lossy().into_owned()))
+    };
+    assert_eq!(
+        headers(endpoint(true), Some("high")).as_deref(),
+        Some("x-girard-explicit-effort: true")
+    );
+    // A model's default stays repairable; other endpoints never see it.
+    assert_eq!(headers(endpoint(true), None), None);
+    assert_eq!(headers(endpoint(false), Some("high")), None);
+    assert_eq!(headers(Binding::Native, Some("high")), None);
+}
+
 use super::*;
 
 #[test]
@@ -155,7 +197,7 @@ fn passes_mcp_servers_in_a_private_file_and_trusts_girards() {
         effort: None,
         default_effort: None,
     };
-    let (cmd, file) = launch_command("copilot".into(), &req).unwrap();
+    let (cmd, file, log_dir) = launch_command("copilot".into(), &req).unwrap();
     let args: Vec<String> = cmd
         .as_std()
         .get_args()
@@ -174,6 +216,13 @@ fn passes_mcp_servers_in_a_private_file_and_trusts_girards() {
         ["--allow-tool=girard"]
     );
     assert!(args.iter().all(|a| !a.contains("secret")));
+    // Its log is watched for servers that fail.
+    let log_dir = log_dir.unwrap();
+    assert!(log_dir.starts_with(&runtime_dir));
+    assert!(
+        args.windows(2)
+            .any(|w| w[0] == "--log-dir" && w[1] == log_dir.display().to_string())
+    );
     let written: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     assert_eq!(written, launch::mcp_config(&servers()));
     #[cfg(unix)]
@@ -187,8 +236,8 @@ fn passes_mcp_servers_in_a_private_file_and_trusts_girards() {
         mcp_servers: Vec::new(),
         ..req
     };
-    let (cmd, file) = launch_command("copilot".into(), &req).unwrap();
-    assert!(file.is_none());
+    let (cmd, file, log_dir) = launch_command("copilot".into(), &req).unwrap();
+    assert!(file.is_none() && log_dir.is_none());
     assert!(
         cmd.as_std()
             .get_args()
@@ -284,6 +333,7 @@ async fn plan_updates_become_todo_lists() {
         in_message: true,
         read_dirs: Vec::new(),
         mcp_file: None,
+        log_dir: None,
     };
     driver.update(&json!({
         "sessionUpdate": "plan",
@@ -343,6 +393,7 @@ async fn reads_of_girards_skills_are_allowed_without_asking() {
         in_message: false,
         read_dirs: vec![dir.clone()],
         mcp_file: None,
+        log_dir: None,
     };
     let options = json!([
         {"optionId": "yes", "kind": "allow_once", "name": "Allow"},
@@ -378,5 +429,62 @@ async fn reads_of_girards_skills_are_allowed_without_asking() {
         Some(Event::PermissionRequest(_))
     ));
     rpc.kill();
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn reads_mcp_failures_from_the_log() {
+    let line = r#"2026-10-29T16:22:03.191Z [WARNING] [rust:copilot_runtime::mcp::native_connector] MCP server connection failed {"server_name":"live-broken","raw_error":"failed to spawn MCP server process: No such file or directory (os error 2)","stderr_detail":""}"#;
+    assert_eq!(
+        mcp_log::failure(line),
+        Some((
+            "live-broken".into(),
+            "failed to spawn MCP server process: No such file or directory (os error 2)".into()
+        ))
+    );
+    let detailed = r#"x MCP server connection failed {"server_name":"s","raw_error":"exited","stderr_detail":"bad token\n"}"#;
+    assert_eq!(
+        mcp_log::failure(detailed),
+        Some(("s".into(), "exited: bad token".into()))
+    );
+    assert_eq!(mcp_log::failure("2026 [INFO] MCP server ready"), None);
+}
+
+#[test]
+fn log_lines_are_read_once_and_only_when_complete() {
+    use std::io::Write;
+    let dir = std::env::temp_dir().join(format!("copilot-log-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("process-1.log");
+    let mut file = std::fs::File::create(&path).unwrap();
+    let mut logs = mcp_log::Logs::default();
+    write!(file, "one\ntw").unwrap();
+    assert_eq!(logs.new_lines(&dir), ["one"]);
+    write!(file, "o\nthree\n").unwrap();
+    assert_eq!(logs.new_lines(&dir), ["two", "three"]);
+    assert!(logs.new_lines(&dir).is_empty());
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
+async fn watched_failures_of_our_servers_are_reported_once() {
+    let dir = std::env::temp_dir().join(format!("copilot-watch-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let fail = |name: &str| {
+        format!(
+            "t [WARNING] [x] MCP server connection failed {{\"server_name\":\"{name}\",\"raw_error\":\"gone\"}}\n"
+        )
+    };
+    let log = [fail("github-mcp-server"), fail("docs"), fail("docs")].concat();
+    std::fs::write(dir.join("process-1.log"), log).unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let watching = tokio::spawn(mcp_log::watch(dir.clone(), vec!["docs".into()], tx));
+    let got = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap();
+    assert!(matches!(got, Some(Command::McpProblem(name, why)) if name == "docs" && why == "gone"));
+    let more = tokio::time::timeout(std::time::Duration::from_millis(800), rx.recv()).await;
+    assert!(more.is_err(), "reported twice, or a built-in server");
+    watching.abort();
     std::fs::remove_dir_all(dir).ok();
 }
