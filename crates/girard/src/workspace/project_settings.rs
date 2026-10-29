@@ -2,7 +2,9 @@
 //! settings and issue sync the board's popovers also hold (the rows are
 //! shared), and a summary of its worktree setup.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, time::Duration};
+
+use crate::github::Reachability;
 
 use super::kanban_ui::SyncPresentation;
 use super::*;
@@ -23,28 +25,221 @@ pub(super) struct ProjectSettingsModel {
     pub worktree: store::WorktreeConfig,
 }
 
+/// Where saving a typed remote URL is.
+#[derive(Clone, PartialEq, Eq)]
+enum UrlStatus {
+    Checking,
+    Failed(String),
+}
+
 pub(super) struct ProjectSettings {
     workspace: WeakEntity<Workspace>,
     project: String,
     branches: Rc<RefCell<Option<RepoBranches>>>,
-    _workspace_changed: Subscription,
+    /// The remote's URL, edited in place.
+    url: Entity<InputState>,
+    /// The remote [`Self::url`] was read from, and its URL; empty without one.
+    loaded: (String, String),
+    url_status: Option<UrlStatus>,
+    _url_task: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl ProjectSettings {
     fn new(
         workspace: &Entity<Workspace>,
         project: String,
-        path: PathBuf,
+        (path, remote): (PathBuf, String),
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let branches = Rc::default();
-        load_repository_branches(path, Rc::clone(&branches), cx.weak_entity(), cx);
-        Self {
+        load_repository_branches(path.clone(), Rc::clone(&branches), cx.weak_entity(), cx);
+        let url = cx.new(|cx| InputState::new(window, cx).placeholder("owner/repo or clone URL"));
+        let subscriptions = vec![
+            cx.observe_in(workspace, window, |this, _, window, cx| {
+                this.load_url(window, cx);
+                cx.notify();
+            }),
+            cx.subscribe_in(&url, window, |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit_url(window, cx),
+                InputEvent::Change | InputEvent::Focus => {}
+            }),
+        ];
+        let mut this = Self {
             workspace: workspace.downgrade(),
             project,
             branches,
-            _workspace_changed: cx.observe(workspace, |_, _, cx| cx.notify()),
+            url,
+            loaded: Default::default(),
+            url_status: None,
+            _url_task: None,
+            _subscriptions: subscriptions,
+        };
+        // The workspace is being updated: it can't be read yet.
+        this.read_url(path, remote, window, cx);
+        this
+    }
+
+    /// The project's folder, its remote and whether its settings can't change
+    /// now; `None` once it's removed.
+    fn repository(&self, cx: &App) -> Option<(PathBuf, String, bool)> {
+        let workspace = self.workspace.upgrade()?;
+        let workspace = workspace.read(cx);
+        let project = workspace.project(&self.project)?;
+        Some((
+            project.path.clone(),
+            project.remote.clone(),
+            workspace.settings_blocked(&self.project),
+        ))
+    }
+
+    /// Reads the URL of the remote picked since into the input.
+    fn load_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((path, remote, _)) = self.repository(cx) else {
+            return;
+        };
+        // A URL being saved selects its remote itself.
+        if remote != self.loaded.0 && self.url_status != Some(UrlStatus::Checking) {
+            self.read_url(path, remote, window, cx);
         }
+    }
+
+    /// Reads `remote`'s URL into the input, unless another is being typed.
+    fn read_url(
+        &mut self,
+        path: PathBuf,
+        remote: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.loaded.0 = remote.clone();
+        self._url_task = None;
+        self.url_status = None;
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let reading = remote.clone();
+            let url = cx
+                .background_executor()
+                .spawn(async move {
+                    if reading.is_empty() {
+                        return String::new();
+                    }
+                    crate::git::remote_url(&path, &reading).unwrap_or_default()
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                if this.loaded.0 == remote {
+                    this.show_url(url, window, cx);
+                }
+            })
+            .ok();
+        });
+        self._url_task = Some(task);
+    }
+
+    /// Shows `url` as the remote's, unless another is being typed.
+    fn show_url(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.url.read(cx).value().trim().to_string();
+        if typed.is_empty() || typed == self.loaded.1 {
+            self.url
+                .update(cx, |i, cx| i.set_value(url.clone(), window, cx));
+        }
+        self.loaded.1 = url;
+        cx.notify();
+    }
+
+    /// Points the remote at the typed URL once it's found reachable, adding
+    /// `origin` to a project without one.
+    fn commit_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.url.read(cx).value().trim().to_string();
+        if text.is_empty() || text == self.loaded.1 || self.url_status == Some(UrlStatus::Checking)
+        {
+            return;
+        }
+        let Some((path, remote, blocked)) = self.repository(cx) else {
+            return;
+        };
+        if blocked {
+            return;
+        }
+        let Some(target) = crate::github::parse_clone_target(&text) else {
+            self.url_status = Some(UrlStatus::Failed("Enter owner/repo or a git URL.".into()));
+            cx.notify();
+            return;
+        };
+        // The `owner/repo` shorthand keeps the remote's protocol.
+        let shorthand = !text.contains("://") && !text.starts_with("git@");
+        let ssh = self.loaded.1.starts_with("git@") || self.loaded.1.starts_with("ssh://");
+        let url = match crate::github::ssh_url(&target.url) {
+            Some(ssh_url) if shorthand && ssh => ssh_url,
+            _ => target.url,
+        };
+        if url == self.loaded.1 {
+            self.url.update(cx, |i, cx| i.set_value(url, window, cx));
+            return;
+        }
+        let repo_changed = !same_repository(&self.loaded.1, &url);
+        let name = if remote.is_empty() {
+            "origin".to_string()
+        } else {
+            remote
+        };
+        self.url_status = Some(UrlStatus::Checking);
+        cx.notify();
+        let (workspace, project) = (self.workspace.clone(), self.project.clone());
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let checking = url.clone();
+            let check = async move {
+                let accounts = crate::github::list_accounts().await.unwrap_or_default();
+                let check = crate::github::check_reachable(checking, accounts);
+                Ok(tokio::time::timeout(Duration::from_secs(15), check)
+                    .await
+                    .unwrap_or_else(|_| Reachability::Error("Timed out checking the URL".into())))
+            };
+            let reached = crate::runtime::on_tokio_cancellable(check)
+                .await
+                .unwrap_or_else(|e| Reachability::Error(format!("{e:#}")));
+            let saved = match reached {
+                Reachability::Reachable { via } => {
+                    let (url, name) = (url.clone(), name.clone());
+                    cx.background_executor()
+                        .spawn(async move {
+                            if let Some(account) = &via {
+                                crate::github::pin_account(&path, account)?;
+                            }
+                            crate::git::set_remote_url(&path, &name, &url)
+                        })
+                        .await
+                }
+                Reachability::NotFound => Err(anyhow::anyhow!(
+                    "Can't find this repository, or no signed-in account can see it."
+                )),
+                Reachability::Error(error) => Err(anyhow::anyhow!(error)),
+            };
+            this.update_in(cx, |this, window, cx| {
+                this._url_task = None;
+                match saved {
+                    Ok(()) => {
+                        this.url_status = None;
+                        this.loaded = (name.clone(), url.clone());
+                        this.url.update(cx, |i, cx| i.set_value(url, window, cx));
+                        workspace
+                            .update(cx, |w, cx| {
+                                w.remote_url_changed(&project, &name, repo_changed, window, cx)
+                            })
+                            .ok();
+                        if let Some((path, ..)) = this.repository(cx) {
+                            let branches = Rc::clone(&this.branches);
+                            load_repository_branches(path, branches, cx.weak_entity(), cx);
+                        }
+                    }
+                    Err(error) => this.url_status = Some(UrlStatus::Failed(format!("{error:#}"))),
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+        self._url_task = Some(task);
     }
 
     /// Calls `f` on the workspace with the project's id.
@@ -120,6 +315,27 @@ impl ProjectSettings {
             .gap_3()
             .child(labelled("Icon", icon, theme))
             .child(labelled("Folder", folder, theme))
+            .into_any_element()
+    }
+
+    /// The remote's URL, and how saving it went.
+    fn render_github(&self, locked: bool, theme: &Theme) -> AnyElement {
+        let checking = self.url_status == Some(UrlStatus::Checking);
+        let status = self.url_status.as_ref().map(|status| {
+            let (text, color) = match status {
+                UrlStatus::Checking => ("Checking…".to_string(), theme.muted_foreground),
+                UrlStatus::Failed(error) => (error.clone(), theme.danger),
+            };
+            div().text_xs().text_color(color).child(text)
+        });
+        v_flex()
+            .gap_1()
+            .child(labelled(
+                "GitHub",
+                Input::new(&self.url).small().disabled(locked || checking),
+                theme,
+            ))
+            .when_some(status, |d, status| d.child(labelled("", status, theme)))
             .into_any_element()
     }
 
@@ -208,6 +424,7 @@ impl Render for ProjectSettings {
                     .truncate()
                     .child(model.name.clone()),
             );
+        let locked = model.repository.blocked.is_some();
         let branches = self.branches.borrow().clone();
         let repository = repository_rows(
             RepositoryRows {
@@ -241,7 +458,14 @@ impl Render for ProjectSettings {
                         v_flex()
                             .gap_4()
                             .child(section("General", self.render_general(&model, &theme)))
-                            .child(section("Repository", repository))
+                            .child(section(
+                                "Repository",
+                                v_flex()
+                                    .gap_3()
+                                    .child(self.render_github(locked, &theme))
+                                    .child(repository)
+                                    .into_any_element(),
+                            ))
                             .child(section("Sync", sync))
                             .child(section(
                                 "Worktree setup",
@@ -292,12 +516,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(path) = self.project(&project_id).map(|p| p.path.clone()) else {
+        let Some(repository) = self
+            .project(&project_id)
+            .map(|p| (p.path.clone(), p.remote.clone()))
+        else {
             return;
         };
         self.refresh_repository(&project_id, cx);
         let workspace = cx.entity();
-        let view = cx.new(|cx| ProjectSettings::new(&workspace, project_id, path, cx));
+        let view =
+            cx.new(|cx| ProjectSettings::new(&workspace, project_id, repository, window, cx));
         window.open_movable_dialog(cx, "Project settings", move |dialog, _, _| {
             dialog
                 .w(crate::design::layout_px(WIDTH))
@@ -608,6 +836,17 @@ pub(super) fn sync_rows(
         .into_any_element()
 }
 
+/// Whether remote URLs `a` and `b` name the same repository: GitHub's in
+/// any protocol and case, others exactly.
+fn same_repository(a: &str, b: &str) -> bool {
+    match (crate::github::repo_path(a), crate::github::repo_path(b)) {
+        (Some((a_host, a_path)), Some((b_host, b_path))) => {
+            a_host.eq_ignore_ascii_case(&b_host) && a_path.eq_ignore_ascii_case(&b_path)
+        }
+        _ => a == b,
+    }
+}
+
 /// A settings row: a 96px muted label, then `control`.
 fn labelled(label: &'static str, control: impl IntoElement, theme: &Theme) -> Div {
     h_flex()
@@ -621,4 +860,23 @@ fn labelled(label: &'static str, control: impl IntoElement, theme: &Theme) -> Di
                 .child(label),
         )
         .child(div().flex_1().min_w_0().child(control))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn same_repository_ignores_protocol_and_case() {
+        let same = super::same_repository;
+        assert!(same(
+            "https://github.com/uxsoft/girard.git",
+            "git@github.com:UXSoft/Girard.git"
+        ));
+        assert!(!same(
+            "https://github.com/uxsoft/girard.git",
+            "https://github.com/uxsoft/other.git"
+        ));
+        assert!(!same("", "https://github.com/uxsoft/girard.git"));
+        assert!(same("/srv/git/app.git", "/srv/git/app.git"));
+        assert!(!same("/srv/git/app.git", "/srv/git/other.git"));
+    }
 }

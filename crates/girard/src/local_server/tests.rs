@@ -982,15 +982,13 @@ fn browser_instructions_follow_the_browser_tools() {
 async fn agents_narrow_a_sessions_tools() {
     let tx = echo();
     let allowed = BTreeSet::from(["list_sessions".to_string(), "tickets".to_string()]);
-    let list = handle_session_rpc(
-        call(1, "tools/list", json!({})),
-        "s1",
-        &tx,
-        &none(),
-        Some(&allowed),
-    )
-    .await
-    .unwrap();
+    let scope = SessionScope {
+        allowed: Some(allowed.clone()),
+        no_project: false,
+    };
+    let list = handle_session_rpc(call(1, "tools/list", json!({})), "s1", &tx, &none(), &scope)
+        .await
+        .unwrap();
     // A group id in the list allows the group's tools.
     assert_eq!(
         tool_names(&list),
@@ -1007,7 +1005,7 @@ async fn agents_narrow_a_sessions_tools() {
         "s1",
         &tx,
         &disabling(&["list_tickets"]),
-        Some(&allowed),
+        &scope,
     )
     .await
     .unwrap();
@@ -1020,7 +1018,7 @@ async fn agents_narrow_a_sessions_tools() {
         "s1",
         &tx,
         &none(),
-        Some(&allowed),
+        &scope,
     )
     .await
     .unwrap();
@@ -1034,7 +1032,7 @@ async fn agents_narrow_a_sessions_tools() {
         "s1",
         &tx,
         &none(),
-        Some(&allowed),
+        &scope,
     )
     .await
     .unwrap();
@@ -1068,9 +1066,125 @@ async fn the_server_applies_each_sessions_agent() {
         }
     };
     let everything = tool_names(&list("free").await).len();
-    server.set_session_tools("agent", Some(BTreeSet::from(["list_sessions".to_string()])));
+    server.set_session_tools(
+        "agent",
+        Some(BTreeSet::from(["list_sessions".to_string()])),
+        true,
+    );
     assert_eq!(tool_names(&list("agent").await), ["list_sessions"]);
     assert_eq!(tool_names(&list("free").await).len(), everything);
-    server.set_session_tools("agent", None);
+    server.set_session_tools("agent", None, true);
     assert_eq!(tool_names(&list("agent").await).len(), everything);
+    // Without a project, the project's tools go.
+    server.set_session_tools("solo", None, false);
+    let solo = list("solo").await;
+    let solo = tool_names(&solo);
+    assert!(solo.contains(&"list_wakeups") && !solo.contains(&"list_tickets"));
+    server.set_session_tools("solo", None, true);
+    assert_eq!(tool_names(&list("solo").await).len(), everything);
+}
+
+#[::core::prelude::v1::test]
+fn project_tools_are_marked() {
+    for tool in [
+        "intercom",
+        "list_sessions",
+        "send_message",
+        "tickets",
+        "edit_ticket",
+    ] {
+        assert!(needs_project(tool), "{tool}");
+    }
+    assert!(needs_project(BROWSER_GROUP));
+    for tool in [
+        "canvas",
+        "open_markdown",
+        "web_search",
+        "save_skill",
+        "list_wakeups",
+    ] {
+        assert!(!needs_project(tool), "{tool}");
+    }
+    assert!(!needs_project("list_mcp_servers"));
+}
+
+#[tokio::test]
+async fn sessions_without_a_project_get_only_project_free_tools() {
+    let tx = echo();
+    let solo = SessionScope {
+        allowed: None,
+        no_project: true,
+    };
+    let list = handle_session_rpc(call(1, "tools/list", json!({})), "s1", &tx, &none(), &solo)
+        .await
+        .unwrap();
+    let names = tool_names(&list);
+    for tool in [
+        "list_wakeups",
+        "web_search",
+        "list_skills",
+        "open_markdown",
+        "list_mcp_servers",
+    ] {
+        assert!(names.contains(&tool), "{tool} missing from {names:?}");
+    }
+    for tool in [
+        "list_sessions",
+        "send_message",
+        "list_tickets",
+        "create_ticket",
+        "edit_ticket",
+    ] {
+        assert!(!names.contains(&tool), "{tool} offered: {names:?}");
+    }
+    let refused = handle_session_rpc(
+        call(2, "tools/call", json!({ "name": "list_tickets" })),
+        "s1",
+        &tx,
+        &none(),
+        &solo,
+    )
+    .await
+    .unwrap();
+    assert_eq!(refused["result"]["isError"], true);
+    assert_eq!(
+        refused["result"]["content"][0]["text"],
+        "This tool needs a project, and your session doesn't belong to one."
+    );
+    let answered = handle_session_rpc(
+        call(3, "tools/call", json!({ "name": "list_wakeups" })),
+        "s1",
+        &tx,
+        &none(),
+        &solo,
+    )
+    .await
+    .unwrap();
+    assert!(answered["result"]["isError"].is_null());
+    let init = handle_session_rpc(call(4, "initialize", json!({})), "s1", &tx, &none(), &solo)
+        .await
+        .unwrap();
+    let text = init["result"]["instructions"].as_str().unwrap();
+    assert!(!text.contains("other agent sessions"), "{text}");
+    assert!(!text.contains("`browser` MCP tools"), "{text}");
+    assert!(!text.contains("list_tickets"), "{text}");
+    assert!(text.contains("schedule_wakeup"), "{text}");
+    // An agent's list narrows what is left.
+    let narrowed = SessionScope {
+        allowed: Some(BTreeSet::from(["list_sessions".into(), "wakeups".into()])),
+        no_project: true,
+    };
+    let list = handle_session_rpc(
+        call(5, "tools/list", json!({})),
+        "s1",
+        &tx,
+        &none(),
+        &narrowed,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        tool_names(&list),
+        ["schedule_wakeup", "list_wakeups", "cancel_wakeup"]
+    );
 }

@@ -37,6 +37,8 @@ pub struct ToolGroup {
     pub name: &'static str,
     pub description: &'static str,
     pub tools: &'static [Tool],
+    /// Whether its tools only work in a project's sessions.
+    pub project_only: bool,
     /// What the server's instructions say about the group, given its tools
     /// that are on.
     pub instructions: fn(&[&str]) -> Option<String>,
@@ -57,6 +59,7 @@ pub const SEARCH_GROUP: &str = "search";
 pub const TOOL_GROUPS: [ToolGroup; 8] = [
     ToolGroup {
         id: "intercom",
+        project_only: true,
         name: "Agent Intercom",
         description: "Let agents see the other sessions in their project and message them.",
         tools: &[
@@ -81,6 +84,7 @@ pub const TOOL_GROUPS: [ToolGroup; 8] = [
     },
     ToolGroup {
         id: "tickets",
+        project_only: true,
         name: "Kanban Tickets",
         description: "Let agents see their project's Kanban board and add or edit To Do tickets. \
 Moving tickets stays with you.",
@@ -173,6 +177,7 @@ Moving tickets stays with you.",
     },
     ToolGroup {
         id: "canvas",
+        project_only: false,
         name: "Canvas",
         description: "Let agents show Markdown files they wrote in the canvas \
 viewer.",
@@ -210,6 +215,7 @@ plan or document, in Girard's canvas next to the conversation."
     },
     ToolGroup {
         id: BROWSER_GROUP,
+        project_only: true,
         name: "Browser",
         description: "Give agents Chrome DevTools (chrome-devtools-mcp, needs \
 Node.js) in Girard's built-in browser. Pages they open show in the canvas; they only see the tabs \
@@ -220,6 +226,7 @@ they opened.",
     },
     ToolGroup {
         id: SEARCH_GROUP,
+        project_only: false,
         name: "Web Search",
         description: "Let agents search the web through DuckDuckGo or Serper \
 (Google). Sessions on GitHub Copilot or an OpenAI-compatible endpoint rely on it, since their \
@@ -268,6 +275,7 @@ harness's own web search doesn't work there.",
     },
     ToolGroup {
         id: "skills",
+        project_only: false,
         name: "Global Skills",
         description: "Let agents list the global skills and create or update \
 them and their supporting files. Deleting skills stays with you.",
@@ -334,6 +342,7 @@ folder; a skill you create is yours to use.",
     },
     ToolGroup {
         id: "wakeups",
+        project_only: false,
         name: "Wake-up Calls",
         description: "Let agents schedule a message to themselves for later, to \
 continue work after waiting — for example until a new hire appears in HR systems.",
@@ -419,6 +428,7 @@ closed arrives when it starts again. It is now {} in the user's time zone.",
     },
     ToolGroup {
         id: "mcp",
+        project_only: false,
         name: "MCP Servers",
         description: "Let agents add, change, remove and test MCP servers, and ask you for \
 secret values. Every change needs your approval; agents never see secret values.",
