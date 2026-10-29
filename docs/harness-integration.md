@@ -67,7 +67,7 @@ says so in the notes.
 
 | Harness | CLI | Model | Last run | ✅ | ⚠️ | ❌ | ➖ | ⏸ |
 |---|---|---|---|---|---|---|---|---|
-| Claude Code | 2.1.310 (Claude Code) | claude-haiku-4-5-20251001 | 2026-10-27 | 35 | 4 | 1 | 0 | 0 |
+| Claude Code | 2.1.310 (Claude Code) | claude-haiku-4-5-20251001 | 2026-10-29 | 36 | 4 | 0 | 0 | 0 |
 | Codex | – | – | not run | 0 | 0 | 0 | 0 | 40 |
 | Copilot CLI | – | – | not run | 0 | 0 | 0 | 0 | 40 |
 
@@ -141,7 +141,7 @@ says so in the notes.
 | Ticket: plan, approve, implement | `ticket_flow` | `PLAN_INSTRUCTIONS` + `<girard_plan>` capture → In Progress | ✅ | ⏸ ✅ | ⏸ ✅ |  |
 | Code review by an agent of the same harness | `code_review` | reviewer session in `plan_mode()` → `<girard_review>` findings | ⚠️ | ⏸ ✅ | ⏸ ✅ | **Claude:** the review ran but missed the planted bug (`a - b` in add) |
 | Run a project automation now | `automation` | `AUTOMATION_INSTRUCTIONS` → `Sender::Automation`, Girard tools | ✅ | ⏸ ✅ | ⏸ ✅ |  |
-| An automation without a project has Girard's tools | `automation_no_project` | Girard MCP server only for project sessions (workspace/composer.rs:265) | ❌ | ⏸ ❌ | ⏸ ❌ | **Claude:** no Girard tools without a project (wake-ups, skills, web search): I don't have a `list_wakeups` tool from a server named girard available in my current environment.  **TOOLS-NO**<br>**Codex (expected):** sessions without a project get no `girard` MCP server (workspace/composer.rs:265)<br>**Copilot (expected):** sessions without a project get no `girard` MCP server (workspace/composer.rs:265) |
+| An automation without a project has Girard's tools | `automation_no_project` | `girard` MCP server for every non-review session; project-only tools hidden (`LocalServer` session scope) | ✅ | ⏸ ✅ | ⏸ ✅ |  |
 
 <!-- harness-live:end -->
 
@@ -151,11 +151,6 @@ Measured live on Claude Code (Haiku 4.5) in a Linux container. The MCP secret
 scenarios ran with GNOME Keyring under `dbus-run-session`. The browser
 scenario ran under `xvfb-run`. Without those, both are recorded as skipped.
 
-- **No Girard tools without a project** (all harnesses, ❌ `automation_no_project`).
-  Automations without a project get no `girard` MCP server at all
-  (`workspace/composer.rs:265`). So they have no wake-ups, skills tools or web
-  search. On gateway routes, the harnesses' own web search is also switched
-  off, so they can't search at all.
 - **Claude's Auto mode on models without it** (⚠️ `modes`). Auto is offered
   for every model and is Claude Code's default mode
   (`claude_harness/src/harness.rs:30-32`). On Haiku, Claude Code refuses it
@@ -199,7 +194,6 @@ or refutes them.
 | P1 | Approving a plan never starts the implementation; the session stays busy | Codex | `respond_plan` sends `set_mode` before `respond_permission` (`session/decisions.rs:79-82`). The driver only sends "Implement the plan." on a `Mode` command that arrives after the approval (`codex_harness/src/driver.rs:111-119`, `permissions.rs:34`) | **Fixed:** the driver starts the implementation when an allowed plan arrives after the mode has left plan mode, and on a later mode switch otherwise. A driver test covers the app's command order. Not yet confirmed by a live Codex run | `plan_approve` (Codex) |
 | P1 | No question card | Copilot | Copilot CLI 1.0.104's ACP server sends only `session/update` and `session/request_permission`, and its `initialize` advertises no extensions. `ask_user` and plan approval exist only in its SDK protocol (`userInput.request`, `exitPlanMode.request`). Plans are handled: in plan mode outside tickets, Girard asks for the plan in `<proposed_plan>` tags and shows it as a plan card (`Harness::proposes_plans`, `Session::propose_text_plan`); approving switches the mode and sends the implementation as a new turn | Wait for ACP question support in Copilot CLI, drive Copilot through its SDK protocol, or give agents without a question tool an `ask_user` tool on Girard's MCP server that shows the question card | `question` (Copilot) |
 | P1 | Codex and Copilot columns are predictions | Codex, Copilot | Not signed in here | Run the suite on a machine signed in to both and regenerate this report | all ⏸ cells |
-| P2 | Project-less automations get no Girard tools | all | `workspace/composer.rs:265` gives the `girard` server only to sessions with a project | Serve the project-free groups (wake-ups, skills, web search, MCP management) to every non-review session. `LocalServer` already scopes tools per session | `automation_no_project` |
 | P2 | Plan mode can change files with one click | Claude Code (others to check) | Claude Code asks via `can_use_tool` in plan mode rather than refusing edits, and Girard shows an ordinary permission card (`session/events.rs`, `PermissionRequest`) | While a session is in its harness's plan mode, deny edit and write tool requests automatically with a "plan mode is read-only" message, or at least mark the card as leaving plan mode. Ticket planning especially | `plan_refuses_writes` |
 | P2 | MCP servers that fail to start aren't reported | Codex, Copilot | `mcp_problems` is always empty (`codex_harness/src/driver.rs:93`, `copilot_harness/src/driver.rs:145`) | Map Codex's MCP startup status notifications and Copilot's MCP status into `Init.mcp_problems` | `mcp_startup_failure` (Codex, Copilot) |
 | P2 | Stop before the turn starts does nothing; Girard kills the process after the grace period | Codex | `turn/interrupt` needs a turn id (`codex_harness/src/driver.rs:103-110`) | Remember a pending interrupt and send it on `turn/started` | `interrupt_early` (Codex) |

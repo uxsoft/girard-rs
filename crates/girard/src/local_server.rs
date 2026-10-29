@@ -1,7 +1,8 @@
 //! A loopback MCP server through which agents see the other sessions of
 //! their project, message them, work with the project's Kanban tickets,
 //! show files in the canvas, keep Girard's global skills, schedule wake-up
-//! calls and manage MCP servers. It also carries the DevTools
+//! calls and manage MCP servers; sessions without a project get only the
+//! tools that don't need one. It also carries the DevTools
 //! connections of the agents' browser tools to the canvas browser, and
 //! their requests to OAuth MCP servers ([`crate::mcp_oauth`]).
 //! Each session reaches it at its own URL,
@@ -79,10 +80,19 @@ fn enabled_now(disabled: &DisabledTools) -> Vec<&'static str> {
     enabled_tools(&disabled.read().unwrap_or_else(|e| e.into_inner()))
 }
 
-/// The tools each session's agent allows, by session id: tool names, and
-/// ids of groups without tools of their own. Sessions without an entry may
-/// use every tool turned on in settings.
-pub type SessionTools = Arc<RwLock<HashMap<String, BTreeSet<String>>>>;
+/// Which of Girard's tools a session may use, beyond those settings turn on.
+#[derive(Clone, Debug, Default)]
+pub struct SessionScope {
+    /// What the session's agent allows: tool names, and ids of groups
+    /// without tools of their own; `None` for no agent.
+    pub allowed: Option<BTreeSet<String>>,
+    /// The session belongs to no project, so it can't use the project's tools.
+    pub no_project: bool,
+}
+
+/// Each session's scope, by session id. Sessions without an entry belong to
+/// a project and may use every tool turned on in settings.
+pub type SessionTools = Arc<RwLock<HashMap<String, SessionScope>>>;
 
 /// Whether an agent's `allowed` list (`None` for no agent) lets `tool` (a
 /// tool name, or a group id) through.
@@ -93,6 +103,19 @@ pub fn agent_allows(allowed: Option<&BTreeSet<String>>, tool: &str) -> bool {
                 .iter()
                 .any(|g| g.has(tool) && allowed.contains(g.id))
     })
+}
+
+/// Whether `tool` (a tool name, or a group id) only works in a project's
+/// sessions.
+pub fn needs_project(tool: &str) -> bool {
+    TOOL_GROUPS
+        .iter()
+        .any(|g| g.project_only && (g.id == tool || g.has(tool)))
+}
+
+/// Whether a session with `scope` may use `tool` (a tool name, or a group id).
+pub fn session_allows(scope: &SessionScope, tool: &str) -> bool {
+    agent_allows(scope.allowed.as_ref(), tool) && !(scope.no_project && needs_project(tool))
 }
 
 /// Whether sessions get the browser tools: the group is on and Node.js's
@@ -226,20 +249,29 @@ impl LocalServer {
         })
     }
 
-    /// Limits session `session_id` to the Girard tools its agent allows;
-    /// `None` lifts the limit.
-    pub fn set_session_tools(&self, session_id: &str, allowed: Option<BTreeSet<String>>) {
+    /// Limits session `session_id` to the Girard tools its agent allows
+    /// (`None` for no limit) and, without a project, to those that don't
+    /// need one.
+    pub fn set_session_tools(
+        &self,
+        session_id: &str,
+        allowed: Option<BTreeSet<String>>,
+        has_project: bool,
+    ) {
         let mut map = self
             .session_tools
             .write()
             .unwrap_or_else(|e| e.into_inner());
-        match allowed {
-            Some(allowed) => {
-                map.insert(session_id.to_string(), allowed);
-            }
-            None => {
-                map.remove(session_id);
-            }
+        if allowed.is_none() && has_project {
+            map.remove(session_id);
+        } else {
+            map.insert(
+                session_id.to_string(),
+                SessionScope {
+                    allowed,
+                    no_project: !has_project,
+                },
+            );
         }
     }
 

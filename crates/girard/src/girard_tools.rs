@@ -64,15 +64,17 @@ pub fn enabled(id: &str, cx: &App) -> bool {
 /// Whether any tool is on, so project sessions get the server.
 #[cfg(test)]
 pub fn any_enabled(cx: &App) -> bool {
-    any_enabled_for(None, cx)
+    any_enabled_for(None, true, cx)
 }
 
 /// Whether any tool is on and allowed by an agent's `allowed` list (`None`
-/// for no agent).
-pub fn any_enabled_for(allowed: Option<&BTreeSet<String>>, cx: &App) -> bool {
-    enabled_tools(&disabled(cx))
-        .into_iter()
-        .any(|tool| crate::local_server::agent_allows(allowed, tool))
+/// for no agent), counting only those that don't need a project for a
+/// session without one.
+pub fn any_enabled_for(allowed: Option<&BTreeSet<String>>, has_project: bool, cx: &App) -> bool {
+    enabled_tools(&disabled(cx)).into_iter().any(|tool| {
+        crate::local_server::agent_allows(allowed, tool)
+            && (has_project || !crate::local_server::needs_project(tool))
+    })
 }
 
 pub fn set_enabled(id: &str, on: bool, window: &mut Window, cx: &mut App) {
