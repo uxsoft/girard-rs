@@ -107,7 +107,13 @@ pub enum EditorHeight {
     Fill,
     /// About this many lines.
     Lines(usize),
+    /// About this many lines at first, then growing or shrinking with its
+    /// container, down to a few lines.
+    Grow(usize),
 }
+
+/// The fewest lines a [`EditorHeight::Grow`] editor shrinks to.
+const MIN_GROW_LINES: usize = 3;
 
 /// How to set up a [`CodeEditor`].
 #[derive(Clone, Debug, Default)]
@@ -140,6 +146,11 @@ impl Options {
 
     pub fn lines(mut self, lines: usize) -> Self {
         self.height = EditorHeight::Lines(lines);
+        self
+    }
+
+    pub fn grow(mut self, lines: usize) -> Self {
+        self.height = EditorHeight::Grow(lines);
         self
     }
 
@@ -291,21 +302,26 @@ impl CodeEditor {
 
 impl Render for CodeEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let height = match self.height {
-            EditorHeight::Fill => None,
-            // Rows plus the editor's own padding.
-            EditorHeight::Lines(lines) => {
-                Some(cx.theme().mono_font_size * 1.5 * lines as f32 + crate::design::layout_px(16.))
-            }
+        // Rows plus the editor's own padding.
+        let rows = |lines: usize| {
+            cx.theme().mono_font_size * 1.5 * lines as f32 + crate::design::layout_px(16.)
         };
+        let height = self.height;
         div()
             .key_context(CONTEXT)
             .on_action(cx.listener(|_, _: &SaveFile, _, cx| cx.emit(CodeEditorEvent::Save)))
             .w_full()
             .min_w_0()
             .map(|this| match height {
-                Some(height) => this.h(height),
-                None => this.flex_1().size_full().min_h_0(),
+                EditorHeight::Fill => this.flex_1().size_full().min_h_0(),
+                EditorHeight::Lines(lines) => this.h(rows(lines)),
+                // Starts at its lines; a container with room to spare or too
+                // little stretches or squeezes it.
+                EditorHeight::Grow(lines) => this
+                    .h(rows(lines))
+                    .flex_grow(1.)
+                    .flex_shrink(1.)
+                    .min_h(rows(lines.min(MIN_GROW_LINES))),
             })
             .child(
                 Editor::new(&self.state)
