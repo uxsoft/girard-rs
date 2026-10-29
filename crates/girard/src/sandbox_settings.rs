@@ -1,7 +1,7 @@
 //! The "Sandboxes" settings tab: the container images agents can run their
 //! sessions in, each a Dockerfile and a runtime, with a form to add or edit
-//! one (its long parts folded to a line each) and its image build's status,
-//! log and controls.
+//! one (its long parts folded to a line each, the Dockerfile edited in a
+//! window of its own) and its image build's status, log and controls.
 
 use std::{collections::HashSet, path::PathBuf};
 
@@ -18,6 +18,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 mod build;
+mod dockerfile_window;
 
 pub(crate) use build::status_text;
 
@@ -62,7 +63,11 @@ struct SandboxForm {
     name: Entity<InputState>,
     runtime: ContainerRuntime,
     mounts: SandboxMounts,
-    dockerfile: Entity<CodeEditor>,
+    dockerfile: String,
+    /// The Dockerfile as the sandbox was saved with it.
+    saved_dockerfile: String,
+    /// The window the Dockerfile is open in, if it is.
+    dockerfile_window: Option<AnyWindowHandle>,
     /// The image build's log is open.
     show_log: bool,
     /// The folded parts that are open.
@@ -93,6 +98,8 @@ impl SandboxSettings {
             cx.observe(&hub, |_, _, cx| cx.notify()),
             cx.observe(&agents, |_, _, cx| cx.notify()),
             cx.observe(&images, |_, _, cx| cx.notify()),
+            // The Dockerfile's window goes with the form.
+            cx.on_release(|this, cx| this.close_form(cx)),
         ];
         Self {
             hub,
@@ -113,54 +120,107 @@ impl SandboxSettings {
         let config = existing.as_ref().and_then(|s| s.config.clone().ok());
         let value = config.as_ref().map(|c| c.name.clone()).unwrap_or_default();
         let name = crate::form::input("Node and Rust", value, false, window, cx);
-        let dockerfile_text = existing
+        let saved_dockerfile = existing
+            .as_ref()
+            .and_then(|s| s.dockerfile.clone())
+            .unwrap_or_default();
+        let dockerfile = existing
             .as_ref()
             .and_then(|s| s.dockerfile.clone())
             .unwrap_or_else(containers::templates::default_dockerfile);
-        let dockerfile = cx.new(|cx| {
-            CodeEditor::new(
-                dockerfile_text,
-                code_editor::Options::language(code_editor::DOCKERFILE).lines(16),
-                window,
-                cx,
-            )
-        });
-        let subscriptions = vec![
-            crate::form::watch(
-                &name,
-                |this: &mut Self| this.form.as_mut().is_some_and(|f| f.error.take().is_some()),
-                None,
-                window,
-                cx,
-            ),
-            cx.subscribe(&dockerfile, |this, _, e: &CodeEditorEvent, cx| match e {
-                CodeEditorEvent::Changed => {
-                    if let Some(form) = &mut this.form {
-                        form.error = None;
-                    }
-                    cx.notify();
-                }
-                CodeEditorEvent::Save => this.save(cx),
-            }),
-        ];
-        // A new sandbox starts from its Dockerfile.
-        let open = if existing.is_none() {
-            HashSet::from([Fold::Dockerfile])
-        } else {
-            HashSet::new()
-        };
+        let subscriptions = vec![crate::form::watch(
+            &name,
+            |this: &mut Self| this.form.as_mut().is_some_and(|f| f.error.take().is_some()),
+            None,
+            window,
+            cx,
+        )];
+        self.close_form(cx);
         self.form = Some(SandboxForm {
             editing: existing.map(|s| s.id),
             name,
             runtime: config.as_ref().map(|c| c.runtime).unwrap_or_default(),
             mounts: config.map(|c| c.mounts).unwrap_or_default(),
             dockerfile,
+            saved_dockerfile,
+            dockerfile_window: None,
             show_log: false,
-            open,
+            open: HashSet::new(),
             error: None,
             _subscriptions: subscriptions,
         });
         cx.notify();
+    }
+
+    /// Closes the form and the Dockerfile's window with it.
+    fn close_form(&mut self, cx: &mut App) {
+        let window = self.form.take().and_then(|form| form.dockerfile_window);
+        if let Some(window) = window {
+            // Already gone when the user closed it.
+            window
+                .update(cx, |_, window, _| window.remove_window())
+                .ok();
+        }
+    }
+
+    /// Opens the form's Dockerfile in a window of its own, or brings that
+    /// window to the front.
+    fn open_dockerfile_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.form else {
+            return;
+        };
+        if let Some(open) = form.dockerfile_window
+            && open
+                .update(cx, |_, window, _| window.activate_window())
+                .is_ok()
+        {
+            return;
+        }
+        let name = form.name.read(cx).value().trim().to_string();
+        let title = format!(
+            "Dockerfile — {}",
+            if name.is_empty() {
+                "New sandbox"
+            } else {
+                &name
+            }
+        );
+        let (handle, editor) =
+            match dockerfile_window::open(form.dockerfile.clone(), title, window, cx) {
+                Ok(opened) => opened,
+                Err(err) => {
+                    form.error = Some(format!("Couldn't open the Dockerfile: {err:#}"));
+                    cx.notify();
+                    return;
+                }
+            };
+        let edited = cx.subscribe(&editor, |this, editor, e: &CodeEditorEvent, cx| {
+            let text = editor.read(cx).text(cx);
+            let Some(form) = &mut this.form else {
+                return;
+            };
+            form.dockerfile = text;
+            form.error = None;
+            match e {
+                CodeEditorEvent::Changed => cx.notify(),
+                CodeEditorEvent::Save => this.save(cx),
+            }
+        });
+        let Some(form) = &mut self.form else {
+            return;
+        };
+        form.dockerfile_window = Some(handle);
+        form._subscriptions.push(edited);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preview_dockerfile_window(&self) -> Option<AnyWindowHandle> {
+        self.form.as_ref().and_then(|form| form.dockerfile_window)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preview_dockerfile(&self) -> Option<&str> {
+        self.form.as_ref().map(|form| form.dockerfile.as_str())
     }
 
     fn update_form(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut SandboxForm)) {
@@ -169,15 +229,6 @@ impl SandboxSettings {
             form.error = None;
             cx.notify();
         }
-    }
-
-    fn reset_dockerfile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(form) = &self.form else {
-            return;
-        };
-        let template = containers::templates::default_dockerfile();
-        form.dockerfile
-            .update(cx, |editor, cx| editor.replace_text(template, window, cx));
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
@@ -190,7 +241,7 @@ impl SandboxSettings {
             mounts: form.mounts,
         };
         let runtime = form.runtime;
-        let dockerfile = form.dockerfile.read(cx).text(cx);
+        let dockerfile = form.dockerfile.clone();
         let editing = form.editing.clone();
         let result = sandboxes::change(cx, || match &editing {
             Some(id) => sandboxes::update(id, config, &dockerfile).map(|()| id.clone()),
@@ -198,7 +249,7 @@ impl SandboxSettings {
         });
         match result {
             Ok(id) => {
-                self.form = None;
+                self.close_form(cx);
                 // Built ahead, so its agents' first sessions start at once.
                 if self.podman.is_some() {
                     images::hub(cx).update(cx, |hub, cx| {
@@ -398,13 +449,19 @@ impl SandboxSettings {
                         .label(if open { "Done" } else { fold.action() })
                         .xsmall()
                         .ghost()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.update_form(cx, |form| {
-                                if !form.open.remove(&fold) {
-                                    form.open.insert(fold);
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                if fold == Fold::Dockerfile {
+                                    this.open_dockerfile_window(window, cx);
+                                    return;
                                 }
-                            })
-                        })),
+                                this.update_form(cx, |form| {
+                                    if !form.open.remove(&fold) {
+                                        form.open.insert(fold);
+                                    }
+                                })
+                            },
+                        )),
                     ),
             )
             .children(body)
@@ -458,8 +515,6 @@ impl SandboxSettings {
             });
         let from = form
             .dockerfile
-            .read(cx)
-            .text(cx)
             .lines()
             .map(str::trim)
             .find(|line| line.to_uppercase().starts_with("FROM "))
@@ -479,34 +534,10 @@ impl SandboxSettings {
             .pl(crate::design::layout_px(110.) + px(12.))
             .into_any_element()
         });
-        let dockerfile = form.open.contains(&Fold::Dockerfile).then(|| {
-            v_flex()
-                .gap_1()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(div().flex_1().child(note(
-                            "The image must install the CLIs of the agents that use it (claude, \
-                             codex or copilot). Each session runs a container of its own from it.",
-                        )))
-                        .child(
-                            crate::design::compact_button("sandbox-dockerfile-reset")
-                                .label("Reset to template")
-                                .xsmall()
-                                .ghost()
-                                .tooltip("Replace it with Girard's Dockerfile, which installs every harness's CLI")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.reset_dockerfile(window, cx)
-                                })),
-                        ),
-                )
-                .child(form.dockerfile.clone())
-                .into_any_element()
-        });
         let mounts_fold = self.render_fold(Fold::Mounts, form.mounts.summary(), mounts, theme, cx);
         let network_fold =
             self.render_fold(Fold::Network, "Host network".into(), network, theme, cx);
-        let dockerfile_fold = self.render_fold(Fold::Dockerfile, from, dockerfile, theme, cx);
+        let dockerfile_fold = self.render_fold(Fold::Dockerfile, from, None, theme, cx);
         v_flex()
             .gap_2()
             .p_4()
@@ -571,7 +602,7 @@ impl SandboxSettings {
                             .small()
                             .secondary()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.form = None;
+                                this.close_form(cx);
                                 cx.notify();
                             })),
                     )

@@ -3693,11 +3693,13 @@ added 3 packages in 6s\n";
         })
         .unwrap();
         shoot(&mut cx, "agent-isolation");
-        cx.update_window(handle.into(), |_, window, cx| {
-            dialog.update(cx, |s, _| s.preview_sandboxes());
-            window.render_frame(cx);
-        })
-        .unwrap();
+        let sandboxes = cx
+            .update_window(handle.into(), |_, window, cx| {
+                let sandboxes = dialog.update(cx, |s, _| s.preview_sandboxes());
+                window.render_frame(cx);
+                sandboxes
+            })
+            .unwrap();
         shoot(&mut cx, "sandboxes");
         let edit = gpui_kit::SharedString::from(format!("sandbox-edit-{node}"));
         cx.update_window(handle.into(), |_, window, cx| {
@@ -3707,6 +3709,71 @@ added 3 packages in 6s\n";
         })
         .unwrap();
         shoot(&mut cx, "sandbox-form");
+        // The Dockerfile opens in a window of its own; edits there are the
+        // form's, and the window goes with the form.
+        let open_dockerfile = |cx: &mut HeadlessAppContext| {
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.click("sandbox-fold-dockerfile", cx);
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update(|cx| sandboxes.read(cx).preview_dockerfile_window())
+                .expect("Edit… opens the Dockerfile's window")
+        };
+        let dockerfile = open_dockerfile(&mut cx);
+        assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+        cx.update_window(dockerfile, |_, window, cx| {
+            window.render_frame(cx);
+            window.press("secondary-a", cx);
+            window.input("FROM alpine:3.20\nRUN apk add git\n", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|cx| sandboxes.read(cx).preview_dockerfile().map(str::to_string))
+                .as_deref(),
+            Some("FROM alpine:3.20\nRUN apk add git\n")
+        );
+        for _ in 0..4 {
+            cx.advance_clock(Duration::from_millis(250));
+            cx.run_until_parked();
+            cx.update_window(dockerfile, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        }
+        cx.capture_screenshot(dockerfile)
+            .unwrap()
+            .save(output.join(format!("sandbox-dockerfile-window-{appearance}.png")))
+            .unwrap();
+        shoot(&mut cx, "sandbox-form-edited");
+        cx.update_window(dockerfile, |_, window, cx| {
+            window.click("sandbox-dockerfile-done", cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1, "Done closes it");
+        assert_eq!(
+            cx.update(|cx| sandboxes.read(cx).preview_dockerfile().map(str::to_string))
+                .as_deref(),
+            Some("FROM alpine:3.20\nRUN apk add git\n"),
+            "the form keeps the edits"
+        );
+        open_dockerfile(&mut cx);
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.click("sandbox-cancel", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1, "Cancel closes it");
+        // The form again, as it was saved.
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(edit.clone(), cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
         cx.update_window(handle.into(), |_, window, cx| {
             window.scroll(
                 "sandbox-runtime",

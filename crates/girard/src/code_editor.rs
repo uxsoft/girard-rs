@@ -259,6 +259,11 @@ impl CodeEditor {
         cx.notify();
     }
 
+    /// Focuses the editor, keeping its cursor where it is.
+    pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| state.focus(window, cx));
+    }
+
     /// Puts the cursor after the text and focuses the editor.
     pub fn move_to_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.state.update(cx, |state, cx| {
