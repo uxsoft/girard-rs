@@ -102,6 +102,7 @@ impl Harness for ClaudeHarness {
             runtime_dir: req.runtime_dir,
             mcp_servers: req.mcp_servers,
             extra_args,
+            tags: req.tags,
             container: req.container,
         })?;
         Ok((Box::new(process), events))
@@ -205,6 +206,10 @@ impl AgentProcess for ClaudeProcess {
 
     fn kill(&self) {
         ClaudeProcess::kill(self);
+    }
+
+    fn pid(&self) -> Option<u32> {
+        ClaudeProcess::pid(self)
     }
 }
 

@@ -17,6 +17,14 @@ use std::time::{Duration, Instant};
 pub const SETUP_FAILED: &str = "Worktree setup failed";
 /// Starts the error of a failed teardown, which "Remove anyway" offers to skip.
 pub const TEARDOWN_FAILED: &str = "Worktree teardown failed";
+/// Starts the error of a merge or deletion stopped by processes still
+/// running in the worktree, which "Show processes" links to.
+pub const PROCESSES_RUNNING: &str = "Processes are still running in the worktree";
+/// How long the processes of a session that was just stopped get to exit
+/// before they count as still running.
+const PROCESS_EXIT_WAIT: Duration = Duration::from_secs(2);
+/// How many running processes that error names.
+const PROCESSES_NAMED: usize = 5;
 /// How long a teardown may run before it counts as failed.
 const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// The most of a setup's output its conversation keeps.
@@ -548,6 +556,34 @@ pub fn run_setup(
             error: Some(format!("{SETUP_FAILED}: timed out")),
         },
         Err(error) => failed(error),
+    }
+}
+
+/// Fails with [`PROCESSES_RUNNING`] when processes still run in `worktree`
+/// (or from a program in it), rather than deleting it under them.
+pub fn ensure_no_processes(worktree: &Path) -> Result<()> {
+    let dir = worktree
+        .canonicalize()
+        .unwrap_or_else(|_| worktree.to_path_buf());
+    let deadline = Instant::now() + PROCESS_EXIT_WAIT;
+    loop {
+        let running = crate::processes::in_dir(&dir);
+        if running.is_empty() {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            let mut list = running
+                .iter()
+                .take(PROCESSES_NAMED)
+                .map(|p| format!("{} ({})", p.name, p.pid))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if running.len() > PROCESSES_NAMED {
+                list.push_str(&format!(" and {} more", running.len() - PROCESSES_NAMED));
+            }
+            bail!("{PROCESSES_RUNNING}: {list}. Stop them in Processes, then retry");
+        }
+        std::thread::sleep(Duration::from_millis(200));
     }
 }
 

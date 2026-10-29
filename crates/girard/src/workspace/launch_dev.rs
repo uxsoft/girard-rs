@@ -333,11 +333,13 @@ impl Workspace {
         }
         self.settings.canvas_open = true;
         self.save_settings();
-        let env = if in_sandbox {
+        let mut env = if in_sandbox {
             sandbox_env(&cwd)
         } else {
             Vec::new()
         };
+        // What the app starts is the session's: Processes groups it there.
+        env.push((crate::processes::SESSION_VAR.to_string(), id.clone()));
         let view = self.terminal_view_with_env(&tab, Some(&cwd), env, cx);
         view.update(cx, |view, _| view.run_command(&launch_command(port)));
         self.launch_terminals.insert(id.clone(), tab.clone());

@@ -208,7 +208,7 @@ impl Workspace {
             });
         }
         if let Some(error) = &ticket.error {
-            window.push_notification(error.clone(), cx);
+            self.notify_ticket_error(&ticket, error.clone(), window, cx);
             if needs_agent
                 && !ticket.conflict_prompt_sent
                 && let Some(session) = session

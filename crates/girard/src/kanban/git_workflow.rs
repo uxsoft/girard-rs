@@ -614,6 +614,7 @@ fn update_orchestrator(
 fn cleanup(project: &ProjectRecord, ticket: &mut Ticket, path: &Path) -> Result<()> {
     if path.exists() {
         hooks::run_teardown(project, ticket)?;
+        hooks::ensure_no_processes(path)?;
         // Integration is already published and present in the Orchestrator checkout. Discard all
         // remaining ticket files, including ignored build artifacts.
         git(

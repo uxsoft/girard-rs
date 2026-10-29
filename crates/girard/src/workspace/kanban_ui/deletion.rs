@@ -252,6 +252,7 @@ impl Workspace {
                             "Deletion failed: {error:#}. Retry deletion to finish cleanup."
                         );
                         ticket.error = Some(message.clone());
+                        this.notify_ticket_error(&ticket, message, window, cx);
                         if let Err(save_error) = ticket.save() {
                             window.push_notification(
                                 format!("Cannot save deletion error: {save_error:#}"),
@@ -263,7 +264,6 @@ impl Workspace {
                         {
                             *saved = ticket;
                         }
-                        window.push_notification(message, cx);
                     }
                 }
                 cx.notify();

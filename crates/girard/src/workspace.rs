@@ -158,6 +158,8 @@ pub struct Workspace {
     file_explorers: HashMap<String, canvas_panel::ExplorerTab>,
     /// Shells of open terminal tabs, by tab id; dropping one ends its shell.
     terminals: HashMap<String, canvas_panel::TerminalTab>,
+    /// Lists of open Processes tabs, by tab id.
+    processes: HashMap<String, Entity<crate::canvas::processes::ProcessesView>>,
     /// The terminal tab each session's Launch button opened, by session id.
     launch_terminals: HashMap<String, String>,
     /// The port each session's launch runs its app on, by session id.
@@ -427,6 +429,7 @@ impl Workspace {
             diff_viewers: HashMap::new(),
             file_explorers: HashMap::new(),
             terminals: HashMap::new(),
+            processes: HashMap::new(),
             launch_terminals: HashMap::new(),
             launch_ports: HashMap::new(),
             launch_probes: HashSet::new(),
@@ -845,6 +848,7 @@ mod launch_dev;
 mod main_view;
 #[cfg(all(test, target_os = "linux"))]
 mod perf_bench;
+mod processes;
 mod project_settings;
 mod projects;
 mod resize_band;
