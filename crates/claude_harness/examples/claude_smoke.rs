@@ -85,6 +85,7 @@ async fn main() -> Result<()> {
         runtime_dir: cwd.join(".run"),
         mcp_servers: vec![],
         extra_args: vec![],
+        tags: Vec::new(),
         container: None,
     })?;
     proc.send_user_message(&prompt, &[]);

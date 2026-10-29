@@ -590,6 +590,16 @@ impl Session {
         self.busy
     }
 
+    /// The harness's pid while it runs on this computer.
+    pub fn harness_pid(&self) -> Option<u32> {
+        self.process.as_ref()?.pid()
+    }
+
+    /// Whether the running harness is in the session's container.
+    pub fn in_container(&self) -> bool {
+        self.process.is_some() && self.process_in_container
+    }
+
     /// One approval affordance for the current proposal, preferring a native card.
     pub fn plan_approval_item(&self) -> Option<usize> {
         if self.record.ticket != Some(TicketPhase::Planning) {

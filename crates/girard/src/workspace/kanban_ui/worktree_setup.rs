@@ -378,6 +378,15 @@ pub(in crate::workspace) fn teardown_failed(ticket: &Ticket) -> bool {
             .is_some_and(|e| e.contains(hooks::TEARDOWN_FAILED))
 }
 
+/// Whether `ticket`'s merge or deletion stopped at processes still running
+/// in its worktree.
+pub(in crate::workspace) fn processes_running(ticket: &Ticket) -> bool {
+    ticket
+        .error
+        .as_deref()
+        .is_some_and(|e| e.contains(hooks::PROCESSES_RUNNING))
+}
+
 /// Whether `ticket`'s worktree waits for a setup that isn't running: it
 /// failed, or never started.
 pub(in crate::workspace) fn setup_stalled(ticket: &Ticket) -> bool {
@@ -554,6 +563,19 @@ mod tests {
         ));
         assert!(teardown_failed(&t));
         t.skip_teardown = true;
+        assert!(!teardown_failed(&t));
+    }
+
+    #[::core::prelude::v1::test]
+    fn running_processes_offer_showing_them() {
+        let project = ProjectRecord::new("P".into(), "/p".into());
+        let mut t = Ticket::new(&project, "T".into(), "P".into(), Default::default());
+        assert!(!processes_running(&t));
+        t.error = Some(format!(
+            "Deletion failed: {}: node (42). Stop them in Processes, then retry. Retry deletion to finish cleanup.",
+            hooks::PROCESSES_RUNNING
+        ));
+        assert!(processes_running(&t));
         assert!(!teardown_failed(&t));
     }
 }

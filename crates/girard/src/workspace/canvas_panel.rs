@@ -216,8 +216,9 @@ impl Workspace {
             }
             return;
         }
-        if tool == CanvasTool::Todos {
-            // One task list per scope: it follows the session on screen.
+        if matches!(tool, CanvasTool::Todos | CanvasTool::Processes) {
+            // One task list and one process list per scope: the task list
+            // follows the session on screen.
             self.update_canvas_tabs(cx, |tabs| {
                 tabs.ensure(tool);
                 if let Some(id) = tabs
@@ -333,13 +334,12 @@ impl Workspace {
         self.terminal_view_with_env(id, cwd, Vec::new(), cx)
     }
 
-    /// [`Self::terminal_view`], whose shell gets `env` when it runs in a
-    /// container.
+    /// [`Self::terminal_view`], whose shell gets `env`.
     pub(super) fn terminal_view_with_env(
         &mut self,
         id: &str,
         cwd: Option<&Path>,
-        container_env: Vec<(String, String)>,
+        env: Vec<(String, String)>,
         cx: &mut Context<Self>,
     ) -> Entity<TerminalView> {
         if let Some(terminal) = self.terminals.get(id) {
@@ -368,9 +368,9 @@ impl Workspace {
             Some(spec) => {
                 let sandbox = spec.sandbox_name.clone();
                 let prepare = crate::containers::sessions::prepare(spec, cx);
-                cx.new(|cx| TerminalView::in_container(&cwd, &sandbox, container_env, prepare, cx))
+                cx.new(|cx| TerminalView::in_container(&cwd, &sandbox, env, prepare, cx))
             }
-            None => cx.new(|cx| TerminalView::new(&cwd, cx)),
+            None => cx.new(|cx| TerminalView::with_env(&cwd, env, cx)),
         };
         let tab = id.to_string();
         let events = cx.subscribe(
@@ -718,6 +718,7 @@ impl Workspace {
         self.diff_viewers.retain(|id, _| open(id));
         self.file_explorers.retain(|id, _| open(id));
         self.terminals.retain(|id, _| open(id));
+        self.processes.retain(|id, _| open(id));
         // Closing a tab closes its page.
         let mut closing = Vec::new();
         self.browsers.retain(|id, tab| {
@@ -801,6 +802,13 @@ impl Workspace {
                 .terminal_view(&tab.id, cwd.as_deref(), cx)
                 .cached(tool_style())
                 .into_any_element(),
+            (CanvasTool::Processes, _) => match self.canvas_scope(cx) {
+                Some(scope) => self
+                    .processes_view(&tab.id, &scope, cx)
+                    .cached(tool_style())
+                    .into_any_element(),
+                None => canvas::placeholder(CanvasTool::Processes, cx),
+            },
             // Not cached: the page under the window follows the view's
             // bounds, which it reports as it paints.
             (CanvasTool::Browser, _) => match self.canvas_scope(cx) {

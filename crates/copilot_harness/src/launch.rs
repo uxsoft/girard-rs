@@ -9,7 +9,8 @@ pub(super) fn launch_command(
     let mut cmd = tokio::process::Command::new(binary);
     cmd.args(["--acp", "--stdio"])
         .current_dir(&req.cwd)
-        .envs(req.env.iter().cloned());
+        .envs(req.env.iter().cloned())
+        .envs(req.tags.iter().cloned());
     // Effort is validated at startup, before ACP session/set_model can run.
     if let Some(model) = &req.model {
         cmd.args(["--model", model]);

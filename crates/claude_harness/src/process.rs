@@ -4,7 +4,7 @@ use std::{
     process::Stdio,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -107,6 +107,9 @@ pub struct SpawnOptions {
     /// Passed with `--mcp-config`; secret values go through the environment.
     pub mcp_servers: Vec<McpServer>,
     pub extra_args: Vec<String>,
+    /// Environment set on the process itself, inherited by everything it
+    /// starts (see [`agent_core::SpawnRequest::tags`]).
+    pub tags: Vec<(String, String)>,
     /// Runs Claude Code in this container; `claude_path` is then the name
     /// it has on the image's `PATH`.
     pub container: Option<ContainerExec>,
@@ -123,6 +126,10 @@ pub struct ClaudeProcess {
     next_id: AtomicU64,
     /// `get_context_usage` requests awaiting their reply.
     context_requests: Arc<Mutex<HashSet<String>>>,
+    /// The process's pid on this computer, leading its own process group;
+    /// `None` in a container.
+    pid: Option<u32>,
+    exited: Arc<AtomicBool>,
 }
 
 /// Claude Code's `--mcp-config` for `servers`. Secret values are `${VAR}`
@@ -238,6 +245,7 @@ impl ClaudeProcess {
         cmd.args(&opts.extra_args);
         cmd.current_dir(&opts.cwd)
             .env("CLAUDE_CODE_ENTRYPOINT", "sdk-rust")
+            .envs(opts.tags.iter().cloned())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -266,7 +274,11 @@ impl ClaudeProcess {
                 let (cmd, guard) = container.wrap(cmd, false);
                 (cmd, Some(guard))
             }
-            None => (cmd, None),
+            None => {
+                let mut cmd = cmd;
+                agent_core::process_tree::own_group(&mut cmd);
+                (cmd, None)
+            }
         };
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -283,6 +295,8 @@ impl ClaudeProcess {
             opts.model,
             opts.resume
         );
+        let pid = if guard.is_none() { child.id() } else { None };
+        let exited = Arc::new(AtomicBool::new(false));
         let mut stdin = child.stdin.take().context("stdin")?;
         let stdout = child.stdout.take().context("stdout")?;
         let stderr = child.stderr.take().context("stderr")?;
@@ -333,6 +347,7 @@ impl ClaudeProcess {
             }
         });
 
+        let task_exited = exited.clone();
         tokio::spawn(async move {
             // Ends the process inside its container once it is done with.
             let _guard = guard;
@@ -349,6 +364,10 @@ impl ClaudeProcess {
                             }
                         }
                         Some(Outgoing::Kill) | None => {
+                            // Not reaped yet, so the pid is still its own.
+                            if let Some(pid) = pid {
+                                agent_core::process_tree::kill_tree(pid);
+                            }
                             let _ = child.start_kill();
                             break child.wait().await;
                         }
@@ -356,6 +375,7 @@ impl ClaudeProcess {
                     status = child.wait() => break status,
                 }
             };
+            task_exited.store(true, Ordering::Relaxed);
             let _ = std::fs::remove_file(&settings_path);
             if let Some(path) = &mcp_path {
                 let _ = std::fs::remove_file(path);
@@ -369,6 +389,8 @@ impl ClaudeProcess {
             tx,
             next_id: AtomicU64::new(1),
             context_requests,
+            pid,
+            exited,
         };
         process.control(json!({ "subtype": "initialize", "hooks": null }));
         Ok((process, events_rx))
@@ -435,8 +457,15 @@ impl ClaudeProcess {
         ids.insert(self.control(json!({ "subtype": "get_context_usage" })));
     }
 
+    /// Ends the process and everything it started.
     pub fn kill(&self) {
         let _ = self.tx.send(Outgoing::Kill);
+    }
+
+    /// The process's pid on this computer while it runs; `None` in a
+    /// container.
+    pub fn pid(&self) -> Option<u32> {
+        self.pid.filter(|_| !self.exited.load(Ordering::Relaxed))
     }
 }
 

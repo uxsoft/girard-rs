@@ -270,6 +270,7 @@ impl Workspace {
             (CanvasTool::Browser, "Open browser"),
             (CanvasTool::Files, "Open files"),
             (CanvasTool::Diff, "Open diff"),
+            (CanvasTool::Processes, "Open processes"),
         ] {
             // A terminal opens in the home folder outside any scope.
             if scoped || tool == CanvasTool::Terminal {

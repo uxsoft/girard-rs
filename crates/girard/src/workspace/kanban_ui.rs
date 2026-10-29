@@ -603,6 +603,9 @@ impl Workspace {
             if !working && worktree_setup::teardown_failed(ticket) {
                 actions.push((CardAction::RemoveWithoutTeardown, false));
             }
+            if !working && worktree_setup::processes_running(ticket) {
+                actions.push((CardAction::ShowProcesses, false));
+            }
             let delete_blocked = if setting_up {
                 Some(SETUP_RUNNING.to_owned())
             } else {
