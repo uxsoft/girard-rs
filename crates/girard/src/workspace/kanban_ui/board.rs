@@ -24,6 +24,8 @@ pub(super) enum CardAction {
     StopSetup,
     /// Remove the worktree without its failed teardown.
     RemoveWithoutTeardown,
+    /// Open the processes that stopped the merge or deletion.
+    ShowProcesses,
 }
 
 impl CardAction {
@@ -42,6 +44,7 @@ impl CardAction {
             Self::ContinueWithoutSetup => "Continue anyway".into(),
             Self::StopSetup => "Stop setup".into(),
             Self::RemoveWithoutTeardown => "Remove anyway".into(),
+            Self::ShowProcesses => "Show processes".into(),
         }
     }
 }
@@ -319,6 +322,9 @@ fn card_surface(
             CardAction::RemoveWithoutTeardown => {
                 button = button.tooltip("Remove the worktree without running its teardown")
             }
+            CardAction::ShowProcesses => {
+                button = button.tooltip("See and end what still runs in the worktree")
+            }
             _ => {}
         }
         if let CardAction::RetryMerge = action {
@@ -342,6 +348,7 @@ fn card_surface(
                                 | CardAction::RetrySetup
                                 | CardAction::StopSetup
                                 | CardAction::RemoveWithoutTeardown
+                                | CardAction::ShowProcesses
                         ) {
                             workspace.workflow.background_tickets.insert(id.clone());
                         } else {
@@ -373,6 +380,7 @@ fn card_surface(
                             CardAction::RemoveWithoutTeardown => {
                                 workspace.remove_without_teardown(&id, window, cx)
                             }
+                            CardAction::ShowProcesses => workspace.show_ticket_processes(&id, cx),
                         }
                     })
                     .ok();

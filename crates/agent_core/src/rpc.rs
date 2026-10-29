@@ -63,6 +63,9 @@ pub struct RpcClient {
     pending: Pending,
     next_id: AtomicU64,
     child: Arc<Mutex<Option<Child>>>,
+    /// The process's pid on this computer, leading its own process group;
+    /// `None` in a container.
+    pid: Option<u32>,
     /// Ends the process inside its container, when it runs in one.
     guard: Mutex<Option<ExecGuard>>,
 }
@@ -84,13 +87,18 @@ impl RpcClient {
                 let (cmd, guard) = container.wrap(cmd, false);
                 (cmd, Some(guard))
             }
-            None => (cmd, None),
+            None => {
+                let mut cmd = cmd;
+                crate::process_tree::own_group(&mut cmd);
+                (cmd, None)
+            }
         };
         cmd.stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
         let mut child = cmd.spawn().context("could not start the agent process")?;
+        let pid = if guard.is_none() { child.id() } else { None };
         let mut stdin = child.stdin.take().context("no stdin")?;
         let stdout = child.stdout.take().context("no stdout")?;
         let stderr = child.stderr.take().context("no stderr")?;
@@ -189,6 +197,9 @@ impl RpcClient {
                     {
                         Ok(Ok(status)) => status.code(),
                         _ => {
+                            if let Some(pid) = pid {
+                                crate::process_tree::kill_tree(pid);
+                            }
                             let _ = child.start_kill();
                             None
                         }
@@ -211,6 +222,7 @@ impl RpcClient {
                 pending,
                 next_id: AtomicU64::new(1),
                 child,
+                pid,
                 guard: Mutex::new(guard),
             }),
             in_rx,
@@ -279,6 +291,13 @@ impl RpcClient {
             .closed
     }
 
+    /// The process's pid on this computer, while it runs; `None` in a
+    /// container.
+    pub fn pid(&self) -> Option<u32> {
+        self.pid.filter(|_| !self.is_closed())
+    }
+
+    /// Ends the process and everything it started.
     pub fn kill(&self) {
         if let Some(child) = self
             .child
@@ -286,6 +305,10 @@ impl RpcClient {
             .unwrap_or_else(PoisonError::into_inner)
             .as_mut()
         {
+            // Only while it hasn't been reaped: the pid could be reused.
+            if let (Some(pid), Ok(None)) = (self.pid, child.try_wait()) {
+                crate::process_tree::kill_tree(pid);
+            }
             let _ = child.start_kill();
         }
         self.guard
@@ -402,6 +425,10 @@ impl<C: From<ProcessCommand> + Send> AgentProcess for ChannelProcess<C> {
 
     fn kill(&self) {
         self.rpc.kill();
+    }
+
+    fn pid(&self) -> Option<u32> {
+        self.rpc.pid()
     }
 }
 

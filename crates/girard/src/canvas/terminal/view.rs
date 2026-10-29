@@ -78,15 +78,16 @@ impl Focusable for TerminalView {
 }
 
 impl TerminalView {
-    /// Starts the user's shell in `cwd`.
-    pub fn new(cwd: &Path, cx: &mut Context<Self>) -> Self {
-        let (core, events) = match TerminalCore::spawn(cwd, None, TerminalSize::default()) {
-            Ok((core, rx)) => (Ok(core), Self::pump(rx, cx)),
-            Err(err) => {
-                tracing::warn!("terminal in {}: {err:#}", cwd.display());
-                (Err(format!("{err:#}")), Task::ready(()))
-            }
-        };
+    /// Starts the user's shell in `cwd`, with `env` set on it.
+    pub fn with_env(cwd: &Path, env: Vec<(String, String)>, cx: &mut Context<Self>) -> Self {
+        let (core, events) =
+            match TerminalCore::spawn_with_env(cwd, None, TerminalSize::default(), env) {
+                Ok((core, rx)) => (Ok(core), Self::pump(rx, cx)),
+                Err(err) => {
+                    tracing::warn!("terminal in {}: {err:#}", cwd.display());
+                    (Err(format!("{err:#}")), Task::ready(()))
+                }
+            };
         Self::with_core(core, events, cx)
     }
 

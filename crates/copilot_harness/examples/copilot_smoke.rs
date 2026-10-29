@@ -72,6 +72,7 @@ async fn main() -> anyhow::Result<()> {
         binding: Binding::Native,
         runtime_dir: cwd.join(".run"),
         env: Vec::new(),
+        tags: Vec::new(),
     };
     let (proc, mut events) = copilot_harness::CopilotHarness.spawn(req(None))?;
     let session = turn(proc.as_ref(), &mut events, &prompt).await;

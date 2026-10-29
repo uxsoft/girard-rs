@@ -2,7 +2,8 @@
 //! project. Diff tabs show a checkout's uncommitted changes, Files tabs browse
 //! its folder, Markdown tabs show a document or picture, Editor tabs edit a
 //! text file, To-dos tabs show the open session's task list, Browser tabs
-//! show web pages and Terminal tabs run a shell.
+//! show web pages, Terminal tabs run a shell and Processes tabs list what
+//! the project's tickets and sessions have running.
 
 use std::path::{Path, PathBuf};
 
@@ -13,6 +14,7 @@ pub mod file_editor;
 pub mod file_explorer;
 pub mod files;
 pub mod markdown_viewer;
+pub mod processes;
 pub mod terminal;
 pub mod todo_panel;
 
@@ -30,19 +32,21 @@ pub enum CanvasTool {
     Todos,
     Browser,
     Terminal,
+    Processes,
     /// A text file being edited. Not offered as a new tab: it opens from
     /// Files.
     Editor,
 }
 
 impl CanvasTool {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Diff,
         Self::Files,
         Self::Markdown,
         Self::Todos,
         Self::Browser,
         Self::Terminal,
+        Self::Processes,
     ];
 
     pub fn label(self) -> &'static str {
@@ -53,6 +57,7 @@ impl CanvasTool {
             Self::Todos => "To-dos",
             Self::Browser => "Browser",
             Self::Terminal => "Terminal",
+            Self::Processes => "Processes",
             Self::Editor => "Editor",
         }
     }
@@ -65,6 +70,7 @@ impl CanvasTool {
             Self::Todos => Lucide::ListChecks,
             Self::Browser => Lucide::Globe,
             Self::Terminal => Lucide::SquareTerminal,
+            Self::Processes => Lucide::Activity,
             Self::Editor => Lucide::FileCode,
         })
     }
@@ -88,11 +94,12 @@ pub struct CanvasTab {
 
 impl CanvasTab {
     /// The file's name, a page's host, else the tool's; a diff is always
-    /// called "Diff", a file explorer "Files" and a task list "To-dos".
+    /// called "Diff", a file explorer "Files", a task list "To-dos" and a
+    /// process list "Processes".
     pub fn label(&self) -> SharedString {
         if matches!(
             self.tool,
-            CanvasTool::Diff | CanvasTool::Files | CanvasTool::Todos
+            CanvasTool::Diff | CanvasTool::Files | CanvasTool::Todos | CanvasTool::Processes
         ) {
             return self.tool.label().into();
         }
@@ -253,6 +260,7 @@ pub fn placeholder(tool: CanvasTool, cx: &App) -> AnyElement {
         CanvasTool::Files => "Open a session or board to see its files",
         CanvasTool::Browser => "Open a session or board to browse",
         CanvasTool::Terminal => "Open a session or board to start a shell",
+        CanvasTool::Processes => "Open a session or board to see its processes",
         CanvasTool::Editor => "Open a file from Files to edit it",
     };
     v_flex()
@@ -394,6 +402,22 @@ mod tests {
         assert_eq!(
             saved.tabs[0].path.as_deref(),
             Some(Path::new("/r/worktree"))
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn processes_tabs_are_offered_once_and_saved() {
+        assert_eq!(CanvasTool::ALL.last(), Some(&CanvasTool::Processes));
+        let mut tabs = CanvasTabs::default();
+        assert!(tabs.ensure(CanvasTool::Processes));
+        assert!(!tabs.ensure(CanvasTool::Processes));
+        assert_eq!(tabs.tabs[0].label(), "Processes");
+        let saved: CanvasTabs =
+            serde_json::from_str(&serde_json::to_string(&tabs).unwrap()).unwrap();
+        assert_eq!(saved.tabs[0].tool, CanvasTool::Processes);
+        assert_eq!(
+            serde_json::to_string(&CanvasTool::Processes).unwrap(),
+            "\"processes\""
         );
     }
 

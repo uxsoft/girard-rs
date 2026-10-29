@@ -104,6 +104,9 @@ tokio-tungstenite = "0.29"
 croner = "4"
 # Unique temporary files for atomic saves.
 tempfile = "3"
+# The canvas's Processes tool: the process table, with working directories
+# and environments, on every platform.
+sysinfo = { version = "0.31", default-features = false, features = ["system"] }
 
 [target.'cfg(unix)'.dependencies]
 # Hands the canvas browser its DevTools pipes (fds 3 and 4).
