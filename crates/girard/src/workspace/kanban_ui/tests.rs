@@ -1529,3 +1529,87 @@ fn a_remote_pointed_at_another_repository_stops_the_issue_sync() {
         .unwrap();
     assert!(!project.sync_issues && project.target_branch.is_none());
 }
+
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan"]
+fn resetting_the_orchestrator_replaces_it_unless_merging() {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Girard".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(crate::assets::Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::design::init(cx);
+    });
+    let mut workspace = None;
+    let handle = cx
+        .open_window(size(px(1100.), px(700.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let workspace = workspace.unwrap();
+    let orchestrator = |w: &Workspace| {
+        w.project(&project.id)
+            .unwrap()
+            .orchestrator_session_id
+            .clone()
+            .unwrap()
+    };
+    let old = workspace.read_with(&cx, |w, _| orchestrator(w));
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            let session = w.session_by_id(&old, cx).unwrap();
+            session.update(cx, |s, _| {
+                s.record.items.push(store::ChatItem::User {
+                    text: "Hello".into(),
+                    presentation: None,
+                    attachments: Vec::new(),
+                });
+                s.record.harness_session_id = Some("broken".into());
+                store::save_session(&s.record).unwrap();
+            });
+            w.activate(session.clone(), window, cx);
+
+            // Not while a ticket of the project merges.
+            let mut merging = Ticket::new(&project, "T".into(), "P".into(), AgentSetup::default());
+            merging.stage = Stage::Merge;
+            w.workflow.tickets.push(merging);
+            w.reset_orchestrator_now(session.clone(), window, cx);
+            assert_eq!(orchestrator(w), old);
+            assert!(w.sessions.contains(&session));
+
+            w.workflow.tickets.clear();
+            w.reset_orchestrator_now(session.clone(), window, cx);
+            assert!(!w.sessions.contains(&session));
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    workspace.read_with(&cx, |w, cx| {
+        let new = orchestrator(w);
+        assert_ne!(new, old);
+        let fresh = w.session_by_id(&new, cx).unwrap();
+        assert_eq!(w.active.as_ref(), Some(&fresh));
+        let record = &fresh.read(cx).record;
+        assert!(record.project_orchestrator);
+        assert_eq!(record.title, "Orchestrator");
+        assert!(record.items.is_empty());
+        assert_eq!(record.harness_session_id, None);
+    });
+    let saved: Vec<_> = store::load_sessions().into_iter().map(|r| r.id).collect();
+    assert!(!saved.contains(&old));
+    let new = workspace.read_with(&cx, |w, _| orchestrator(w));
+    assert!(saved.contains(&new));
+    assert_eq!(
+        store::load_projects()[0].orchestrator_session_id.as_deref(),
+        Some(new.as_str())
+    );
+}

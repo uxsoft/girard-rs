@@ -27,34 +27,35 @@ impl Workspace {
         }
     }
 
+    /// Gives the project an Orchestrator when it has none, and returns the
+    /// one it made.
     pub(in crate::workspace) fn ensure_orchestrator(
         &mut self,
         project_id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let Some(project) = self.project(project_id).cloned() else {
-            return;
-        };
+    ) -> Option<Entity<Session>> {
+        let project = self.project(project_id).cloned()?;
         if project.orchestrator_session_id.is_some() {
-            return;
+            return None;
         }
         let mut record = SessionRecord::new(&project, self.defaults(cx));
         record.project_orchestrator = true;
         record.title = "Orchestrator".into();
         if let Err(error) = store::save_session(&record) {
             window.push_notification(format!("Cannot save Orchestrator: {error:#}"), cx);
-            return;
+            return None;
         }
         let id = record.id.clone();
         let session = cx.new(|cx| Session::new(record, cx));
         self._subscriptions
             .extend(Self::watch_session(&session, window, cx));
-        self.sessions.push(session);
+        self.sessions.push(session.clone());
         if let Some(p) = self.projects.iter_mut().find(|p| p.id == project_id) {
             p.orchestrator_session_id = Some(id);
         }
         self.save_projects();
+        Some(session)
     }
     pub(in crate::workspace) fn open_board(&mut self, project_id: &str, cx: &mut Context<Self>) {
         self.settings.active_board = Some(project_id.to_string());
