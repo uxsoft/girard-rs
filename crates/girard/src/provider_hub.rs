@@ -688,6 +688,14 @@ impl ProviderHub {
             .effort_for(harness, p.kind())
     }
 
+    /// Modes the harness refuses for `model` on `provider`.
+    pub fn unsupported_modes(&self, provider: &str, model: Option<&str>) -> Vec<String> {
+        self.connection(provider)
+            .and_then(|c| c.models.iter().find(|m| Some(m.id.as_str()) == model))
+            .map(|m| m.unsupported_modes.clone())
+            .unwrap_or_default()
+    }
+
     pub fn provider_connected(&self, provider: &str) -> bool {
         self.connection(provider).is_some()
     }
@@ -751,6 +759,7 @@ impl ProviderHub {
             container: None,
             agent_context: None,
             read_dirs: Vec::new(),
+            unsupported_modes: self.unsupported_modes(provider, model),
         })
     }
 }

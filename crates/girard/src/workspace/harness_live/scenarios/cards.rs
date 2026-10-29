@@ -61,19 +61,13 @@ pub(in super::super) const ALL: &[Scenario] = &[
         id: "subagents",
         area: AREA,
         feature: "Subagent calls nest under their launcher",
-        mechanism: "`parent_tool_use_id`",
-        expected: &[
-            (
-                HarnessKind::Codex,
-                Expect::Fail,
-                "events always carry `parent_tool_use_id: None`",
-            ),
-            (
-                HarnessKind::CopilotCli,
-                Expect::Fail,
-                "events always carry `parent_tool_use_id: None`",
-            ),
-        ],
+        mechanism: "`parent_tool_use_id` (Codex: `collabAgentToolCall` and the subagent's thread)",
+        expected: &[(
+            HarnessKind::CopilotCli,
+            Expect::Fail,
+            "ACP tool calls carry no parent or agent (CLI 1.0.105); events always carry \
+             `parent_tool_use_id: None`",
+        )],
         run: subagents,
     },
 ];

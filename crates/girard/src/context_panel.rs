@@ -267,6 +267,7 @@ impl ContextPanel {
                 })
         });
         let session = self.session.read(cx);
+        let note = total_only_note(usage, session.harness_label());
         let ready = session.can_recover();
         let (compact, clear) = (session.offers("compact"), session.offers("clear"));
         let actions = h_flex()
@@ -307,6 +308,14 @@ impl ContextPanel {
                 d.child(stacked_bar(usage, theme, cx))
             })
             .child(legend)
+            .when_some(note, |d, note| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(note),
+                )
+            })
             .when(!usage.sections.is_empty(), |d| {
                 d.child(
                     div()
@@ -319,6 +328,14 @@ impl ContextPanel {
             .when(compact || clear, |d| d.child(actions))
             .into_any_element()
     }
+}
+
+/// Says that `harness` reported only a total, when it gave no breakdown.
+fn total_only_note(usage: &ContextUsage, harness: &str) -> Option<String> {
+    usage
+        .categories
+        .is_empty()
+        .then(|| format!("{harness} reports a total only, no breakdown."))
 }
 
 /// One bar across the window, split by what uses it; the track is free space.
@@ -382,7 +399,7 @@ impl Render for ContextPanel {
 mod tests {
     use agent_core::{ContextCategory, ContextKind, ContextUsage};
 
-    use super::{Fill, slices};
+    use super::{Fill, slices, total_only_note};
 
     fn category(name: &str, tokens: u64, kind: ContextKind) -> ContextCategory {
         ContextCategory {
@@ -508,6 +525,7 @@ mod tests {
             ],
             ..Default::default()
         };
+        assert_eq!(total_only_note(&usage, "Claude Code"), None);
         let fills: Vec<Fill> = slices(&usage).iter().map(|s| s.fill).collect();
         // Only what's used takes a color, numbered in order.
         assert_eq!(
@@ -533,6 +551,10 @@ mod tests {
         assert_eq!(legend.len(), 2);
         assert_eq!(legend[0].fill, Fill::Category(0));
         assert_eq!(legend[1].tokens, 230_000);
+        assert_eq!(
+            total_only_note(&usage, "Codex").as_deref(),
+            Some("Codex reports a total only, no breakdown.")
+        );
         // Without a limit there's no free space to show.
         let usage = ContextUsage {
             used: 1_000,

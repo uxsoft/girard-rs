@@ -151,6 +151,7 @@ impl Harness for CodexHarness {
             proposed_plan: None,
             implement_plan: false,
             read_dirs: agent_core::read_only::canonical_dirs(&req.read_dirs),
+            subagents: HashMap::new(),
         };
         tokio::spawn(driver.run(req, incoming, cmd_rx));
         let mut process = ChannelProcess::new(rpc, cmd_tx).steering();
@@ -205,6 +206,22 @@ struct Driver {
     /// The folders the agent may read without asking (its skills),
     /// canonical.
     read_dirs: Vec<PathBuf>,
+    /// Subagents' threads, by id: their items nest under the call that
+    /// spawned them.
+    subagents: HashMap<String, Subagent>,
+}
+
+/// A thread a `spawnAgent` call started.
+#[derive(Default)]
+struct Subagent {
+    /// The spawning call's item id.
+    call: String,
+    /// The call the spawning call is in, when a subagent made it.
+    within: Option<String>,
+    /// The subagent's latest reply, its call's result.
+    text: Option<String>,
+    /// Its first turn ended, which ended the call.
+    done: bool,
 }
 
 mod launch;

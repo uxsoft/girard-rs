@@ -174,6 +174,13 @@ async fn discover_models() -> Result<Vec<ModelInfo>> {
 
 fn merge_model_capabilities(v: &Value) -> Vec<ModelInfo> {
     let mut result = models();
+    // Claude Code lists `supportsAutoMode` only for the models that have
+    // it; a CLI that reports it for none predates the field.
+    let reports_auto = v
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|m| m.get("supportsAutoMode").is_some());
     for raw in v.as_array().into_iter().flatten() {
         let Some(id) = raw["value"].as_str() else {
             continue;
@@ -193,6 +200,9 @@ fn merge_model_capabilities(v: &Value) -> Vec<ModelInfo> {
             model.effort = Some(agent_core::EffortCapabilities::new(&ids, None));
         } else if raw["supportsEffort"].as_bool() == Some(false) {
             model.effort = Some(agent_core::EffortCapabilities::default());
+        }
+        if reports_auto && raw["supportsAutoMode"].as_bool() != Some(true) {
+            model.unsupported_modes = vec!["auto".into()];
         }
     }
     // opusplan changes models with the mode; offer only their shared levels.
@@ -348,6 +358,29 @@ mod tests {
         assert!(caps("opusplan").supports("high"));
         assert!(caps("haiku").levels.is_empty());
         assert!(super::models().iter().all(|m| m.effort.is_none()));
+    }
+
+    #[test]
+    fn models_without_auto_mode_refuse_it() {
+        let models = merge_model_capabilities(&serde_json::json!([
+            {"value":"opus", "supportsAutoMode":true},
+            {"value":"claude-haiku-4-5-20251001"}
+        ]));
+        let unsupported = |id: &str| {
+            models
+                .iter()
+                .find(|m| m.id == id)
+                .unwrap()
+                .unsupported_modes
+                .clone()
+        };
+        assert!(unsupported("opus").is_empty());
+        assert_eq!(unsupported("claude-haiku-4-5-20251001"), ["auto"]);
+        // Not reported: unknown.
+        assert!(unsupported("sonnet").is_empty());
+        // A CLI that predates the field refuses nothing.
+        let old = merge_model_capabilities(&serde_json::json!([{"value":"haiku"}]));
+        assert!(old.iter().all(|m| m.unsupported_modes.is_empty()));
     }
 
     use super::*;

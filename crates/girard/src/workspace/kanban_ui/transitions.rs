@@ -77,12 +77,12 @@ impl Workspace {
                     return;
                 }
                 let via_pr = kanban::via_pull_request(&project, &ticket);
-                let ctx = match self.spawn_context(&session, cx) {
-                    Ok(mut ctx) => {
-                        ctx.agent_context =
-                            via_pr.then(|| kanban::PR_IMPLEMENT_INSTRUCTIONS.into());
-                        ctx
-                    }
+                let ctx = match self.spawn_context_as(
+                    &session,
+                    Some(crate::session::TicketPhase::Implementing),
+                    cx,
+                ) {
+                    Ok(ctx) => ctx,
                     Err(error) => {
                         window.push_notification(error, cx);
                         return;
@@ -187,7 +187,7 @@ impl Workspace {
         if session.read(cx).is_busy() || session.read(cx).read_only() {
             return;
         }
-        let mut ctx = match self.spawn_context(&session, cx) {
+        let ctx = match self.spawn_context_as(&session, Some(ticket.stage.phase()), cx) {
             Ok(ctx) => ctx,
             Err(error) => {
                 window.push_notification(error, cx);
@@ -213,8 +213,6 @@ impl Workspace {
             && session.read(cx).record.final_plan.is_some()
             && let Some(project) = self.project(&ticket.project_id)
         {
-            let via_pr = kanban::via_pull_request(project, &ticket);
-            ctx.agent_context = via_pr.then(|| kanban::PR_IMPLEMENT_INSTRUCTIONS.into());
             let prefix = kanban::implement_prefix(project, &ticket);
             session.update(cx, |s, cx| {
                 s.record.ticket = Some(ticket.stage.phase());

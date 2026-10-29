@@ -188,6 +188,10 @@ impl AgentProcess for ClaudeProcess {
         ClaudeProcess::interrupt(self);
     }
 
+    fn steer(&self, text: &str, attachments: &[Attachment]) -> bool {
+        ClaudeProcess::steer(self, text, attachments)
+    }
+
     fn set_mode(&self, mode: &str) {
         if let Some(mode) = PermissionMode::from_cli(mode) {
             self.set_permission_mode(mode);

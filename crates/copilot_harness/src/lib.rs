@@ -5,7 +5,12 @@
 mod models;
 pub use models::model_efforts;
 
-use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+    time::Instant,
+};
 
 use agent_core::{
     AgentProcess, Attachment, Binding, ContentBlock, Event, EventStream, Harness, HarnessKind,
@@ -84,11 +89,16 @@ impl Harness for CopilotHarness {
         let (rpc, incoming) = spawned?;
         let (events_tx, events_rx) = fmpsc::unbounded();
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        // Off its own sign-in, the model is set at launch (`COPILOT_MODEL`).
+        let native = matches!(req.binding, Binding::Native);
         let driver = Driver {
             rpc: rpc.clone(),
             events: events_tx,
             commands: cmd_tx.clone(),
             session_id: String::new(),
+            left_sessions: HashSet::new(),
+            cwd: req.cwd.display().to_string(),
+            model: req.model.clone().filter(|_| native),
             mode: self.normalize_mode(&req.mode),
             prompt_images: false,
             loading: false,
@@ -98,12 +108,11 @@ impl Harness for CopilotHarness {
             turn_started: None,
             last_text: String::new(),
             in_message: false,
+            usage_total: Usage::default(),
             read_dirs: agent_core::read_only::canonical_dirs(&req.read_dirs),
             mcp_file,
             log_dir,
         };
-        // Off its own sign-in, the model is set at launch (`COPILOT_MODEL`).
-        let native = matches!(req.binding, Binding::Native);
         tokio::spawn(driver.run(req, incoming, cmd_rx));
         let process = ChannelProcess::new(rpc, cmd_tx);
         let process = if native {
@@ -119,6 +128,8 @@ enum Command {
     Process(ProcessCommand),
     /// `session/prompt` answered: the turn is over.
     PromptDone(Result<Value>),
+    /// `session/new` for `/clear` answered.
+    Cleared(Result<Value>),
     /// Copilot logged that an MCP server failed: (server, why).
     McpProblem(String, String),
 }
@@ -134,6 +145,11 @@ struct Driver {
     events: fmpsc::UnboundedSender<Event>,
     commands: mpsc::UnboundedSender<Command>,
     session_id: String,
+    /// Sessions `/clear` left, whose late updates are dropped.
+    left_sessions: HashSet<String>,
+    cwd: String,
+    /// The model to select in each new session (on Copilot's own sign-in).
+    model: Option<String>,
     mode: String,
     /// The agent accepts image blocks in prompts.
     prompt_images: bool,
@@ -147,6 +163,9 @@ struct Driver {
     turn_started: Option<Instant>,
     last_text: String,
     in_message: bool,
+    /// The usage `session/prompt` reported last: a running total for the
+    /// session in this process.
+    usage_total: Usage,
     /// Folders the agent reads without asking, canonical.
     read_dirs: Vec<PathBuf>,
     /// The MCP config Copilot reads at start-up, deleted once it has.

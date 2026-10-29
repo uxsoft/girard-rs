@@ -50,10 +50,8 @@ pub(super) fn render(
         .child(if pending {
             // Most autonomous first; the plan mode itself is what
             // "Keep planning" stays in.
-            let h = harnesses::get(harness);
-            let plan_mode = h.plan_mode();
-            let modes: Vec<_> = h
-                .modes()
+            let plan_mode = harnesses::get(harness).plan_mode();
+            let modes: Vec<_> = harnesses::modes_for(harness, &session.read(cx).unsupported_modes)
                 .into_iter()
                 .rev()
                 .filter(|m| Some(&m.id) != plan_mode.as_ref())

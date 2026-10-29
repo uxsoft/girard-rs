@@ -44,6 +44,8 @@ pub struct SpawnContext {
     pub agent_context: Option<String>,
     /// Folders outside the session's folder the agent reads without asking.
     pub read_dirs: Vec<std::path::PathBuf>,
+    /// Modes the harness refuses for the session's model.
+    pub unsupported_modes: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -300,6 +302,8 @@ pub struct Session {
     pub todos: Option<Arc<[Todo]>>,
     /// The model the running process said it uses.
     init_model: Option<String>,
+    /// Modes the session's model refuses, as last checked.
+    pub unsupported_modes: Vec<String>,
     /// When the transcript was last drawn, by the executor's clock: its
     /// spinners turn while it shows, and it is let go after a while hidden.
     pub(crate) last_render: std::time::Instant,
@@ -402,6 +406,7 @@ impl Session {
             workflow_running: false,
             todos,
             init_model: None,
+            unsupported_modes: Vec::new(),
             last_render: cx.background_executor().now(),
             loading: None,
             saved_rev: Default::default(),
@@ -740,7 +745,7 @@ impl Session {
 
     // MARK: Helpers
 
-    fn harness_label(&self) -> &'static str {
+    pub(crate) fn harness_label(&self) -> &'static str {
         self.record.setup.harness.label()
     }
 

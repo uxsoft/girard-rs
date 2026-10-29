@@ -155,6 +155,9 @@ pub struct ModelInfo {
     /// None means unknown; an empty list means explicitly unsupported.
     #[serde(default)]
     pub effort: Option<EffortCapabilities>,
+    /// Modes the harness refuses for this model (empty: none known).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsupported_modes: Vec<String>,
 }
 
 impl ModelInfo {
@@ -167,6 +170,7 @@ impl ModelInfo {
             multiplier: None,
             is_default: false,
             effort: None,
+            unsupported_modes: Vec::new(),
         }
     }
 
