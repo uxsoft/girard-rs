@@ -64,6 +64,7 @@ fn gateway_routes_mark_a_chosen_effort_explicit() {
             container: None,
             effort: effort.map(str::to_string),
             default_effort: Some("low".into()),
+            tags: vec![],
         };
         let (cmd, ..) = launch_command("copilot".into(), &req).unwrap();
         cmd.as_std()
