@@ -46,12 +46,13 @@ pub(in super::super) const ALL: &[Scenario] = &[
         id: "modes",
         area: AREA,
         feature: "Every mode can be switched to and runs a turn",
-        mechanism: "`Harness::modes` → `AgentProcess::set_mode`",
+        mechanism: "`Harness::modes` less the model's `unsupported_modes` → \
+                    `AgentProcess::set_mode`",
         expected: &[(
             HarnessKind::CopilotCli,
             Expect::Partial,
             "`session/set_mode` is sent detached and failures are only logged \
-             (copilot_harness/src/driver.rs:179-185)",
+             (copilot_harness/src/driver.rs:258-264)",
         )],
         run: modes,
     },
