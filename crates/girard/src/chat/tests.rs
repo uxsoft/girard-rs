@@ -152,6 +152,7 @@ fn card_and_notice_text_is_selectable(cx: &mut TestAppContext) {
         input: serde_json::json!({ "command": "ls" }),
         reason: Some("A reason worth copying".into()),
         suggestions: Value::Null,
+        mcp_server: None,
         decision: Decision::Pending,
     });
     let window = cx.add_window(|window, cx| {
@@ -189,6 +190,12 @@ fn card_and_notice_text_is_selectable(cx: &mut TestAppContext) {
             "no drag selected {wanted:?}: {selections:?}"
         );
     }
+    // Always allow, even with nothing the harness suggests; no MCP server
+    // to trust.
+    cx.update(|window, _| {
+        assert!(window.try_find(("always", 1usize)).is_some());
+        assert!(window.try_find(("trust", 1usize)).is_none());
+    });
 }
 
 #[gpui_kit::test]

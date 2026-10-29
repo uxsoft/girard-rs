@@ -94,7 +94,7 @@ says so in the notes.
 |---|---|---|:-:|:-:|:-:|---|
 | Permission card: Allow | `perm_allow` | `PermissionRequest` → card → `respond_permission` | ✅ | ⏸ ✅ | ⏸ ✅ |  |
 | Permission card: Deny | `perm_deny` | `PermissionRequest` → card → `respond_permission` | ✅ | ⏸ ✅ | ⏸ ✅ |  |
-| Permission card: Always allow | `perm_always` | `AllowAlways` (`updatedPermissions`, `acceptForSession`, ACP allow_always) | ✅ | ⏸ ✅ | ⏸ ✅ |  |
+| Permission card: Always allow | `perm_always` | `AllowAlways` (`updatedPermissions`, `acceptForSession`, ACP allow_always) and the session's allow list | ✅ | ⏸ ✅ | ⏸ ✅ |  |
 | Every mode can be switched to and runs a turn | `modes` | `Harness::modes` → `AgentProcess::set_mode` | ⚠️ | ⏸ ✅ | ⏸ ⚠️ | **Claude:** offered but refused on claude-haiku-4-5-20251001: auto became plan (Claude Code rejected the request: Cannot set permission mode to auto: auto mode unavailable for this model / Claude Code started in Plan mode instead of Auto.)<br>**Copilot (expected):** `session/set_mode` is sent detached and failures are only logged (copilot_harness/src/driver.rs:179-185) |
 | Plan mode doesn't change files | `plan_refuses_writes` | the harness's plan mode | ⚠️ | ⏸ ✅ | ⏸ ✅ | **Claude:** plan mode asks rather than refuses: a permission card for Write — allowing it would change files while planning |
 | Plan card: approve and implement | `plan_approve` | `ExitPlanMode` (native for Claude, synthetic for Codex), or a `<proposed_plan>` reply for Copilot → `respond_plan` | ✅ | ⏸ ✅ | ⏸ ✅ |  |
@@ -133,6 +133,7 @@ says so in the notes.
 | A local MCP server gets its secret, kept off command lines | `mcp_stdio_secret` | stdio server env (`${GIRARD_MCP_…}` refs, `env_vars`, private file) | ✅ | ⏸ ✅ | ⏸ ⚠️ | **Copilot (expected):** secrets go into a private 0600 file in plain text until the session opens (copilot_harness/src/launch.rs:42-102) |
 | A remote MCP server gets its secret header | `mcp_http_secret` | HTTP server headers (`headers`, `env_http_headers`) | ✅ | ⏸ ✅ | ⏸ ✅ |  |
 | A server that fails to start is reported | `mcp_startup_failure` | `Init.mcp_problems` → error notice | ✅ | ⏸ ❌ | ⏸ ❌ | **Codex (expected):** `mcp_problems` is always empty (codex_harness/src/driver.rs:93)<br>**Copilot (expected):** `mcp_problems` is always empty (copilot_harness/src/driver.rs:145) |
+| Trusting an MCP server from its permission card | `mcp_trust` | `PermissionRequest.mcp_server` → Trust button → `McpServerConfig::trusted` (Codex: `mcpServer/elicitation/request` with `codex_approval_kind`) | ⏸ ✅ | ⏸ ✅ | ⏸ ❌ | **Copilot (expected):** ACP's `session/request_permission` doesn't name the MCP server, so the card has only Always allow (copilot_harness/src/events.rs) |
 
 ### Workflows
 

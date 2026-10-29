@@ -300,6 +300,22 @@ tools reach you from your next turn."
     }
 
     /// The Sign in button of a notice in `session`'s transcript.
+    /// The user trusted MCP server `id` from a permission card: save that,
+    /// and let every session run its tools without asking.
+    pub(super) fn trust_mcp_server(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(err) = self.mcp.update(cx, |h, cx| h.set_trusted(id, true, cx)) {
+            window.push_notification(format!("Couldn't save that you trust {id}: {err:#}"), cx);
+        }
+        for session in self.sessions.clone() {
+            session.update(cx, |s, cx| s.mcp_server_trusted(id, cx));
+        }
+    }
+
     pub(super) fn notice_sign_in(
         &mut self,
         session: &Entity<Session>,
@@ -545,6 +561,7 @@ fn create_request(hub: &McpHub, id: Option<String>, change: McpChange) -> Reques
         value_names: Vec::new(),
         oauth: false,
         oauth_client_name: None,
+        trusted: false,
     };
     let mut config = apply(blank, &change);
     let create = match id {
@@ -753,6 +770,7 @@ mod tests {
             value_names: vec!["GITHUB_TOKEN".into()],
             oauth: false,
             oauth_client_name: None,
+            trusted: false,
         }
     }
 
