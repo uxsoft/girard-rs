@@ -45,6 +45,33 @@ pub(crate) fn repository_branches(path: &Path) -> Result<RepoBranches> {
     })
 }
 
+/// The URL `remote` fetches from.
+pub(crate) fn remote_url(path: &Path, remote: &str) -> Result<String> {
+    Ok(
+        String::from_utf8(git_stdout(path, &["remote", "get-url", "--", remote])?)?
+            .trim()
+            .to_string(),
+    )
+}
+
+/// Points `remote` at `url`, adding it when it's missing, and fetches it so
+/// its branches and default branch are known; another repository's branches
+/// go.
+pub(crate) fn set_remote_url(path: &Path, remote: &str, url: &str) -> Result<()> {
+    let verb = if remote_url(path, remote).is_ok() {
+        "set-url"
+    } else {
+        "add"
+    };
+    git(path, &["remote", verb, "--", remote, url])?;
+    git(path, &["fetch", "--quiet", "--prune", "--", remote])?;
+    // An empty repository has no default branch yet.
+    if let Err(error) = git(path, &["remote", "set-head", remote, "--auto"]) {
+        tracing::warn!("finding {remote}'s default branch: {error:#}");
+    }
+    Ok(())
+}
+
 /// The branch names of `refs/heads/<branch>` refs, sorted.
 fn parse_local_branches(refs: &str) -> Vec<String> {
     let mut found: Vec<String> = refs
@@ -195,5 +222,46 @@ mod tests {
             "refs/heads/main\nrefs/remotes/origin/main\nrefs/heads/feature/x\n",
         );
         assert_eq!(found, ["feature/x", "main"]);
+    }
+
+    /// A bare repository with one commit on `branch`, at `root/name`.
+    fn bare_with_commit(root: &std::path::Path, name: &str, branch: &str) -> String {
+        let bare = root.join(name);
+        let seed = root.join(format!("{name}-seed"));
+        let path = |p: &std::path::Path| p.to_str().unwrap().to_string();
+        let init = format!("--initial-branch={branch}");
+        super::git(root, &["init", "--bare", &init, &path(&bare)]).unwrap();
+        super::git(root, &["init", &init, &path(&seed)]).unwrap();
+        super::git(&seed, &["config", "user.name", "Girard test"]).unwrap();
+        super::git(&seed, &["config", "user.email", "test@example.invalid"]).unwrap();
+        super::git(&seed, &["commit", "--allow-empty", "-m", "initial"]).unwrap();
+        super::git(&seed, &["push", &path(&bare), branch]).unwrap();
+        path(&bare)
+    }
+
+    #[test]
+    fn sets_a_remote_url_adding_the_remote_when_missing() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let first = bare_with_commit(root, "first.git", "main");
+        let second = bare_with_commit(root, "second.git", "trunk");
+        let repo = root.join("repo");
+        super::git(root, &["init", repo.to_str().unwrap()]).unwrap();
+        assert!(super::remote_url(&repo, "origin").is_err());
+
+        super::set_remote_url(&repo, "origin", &first).unwrap();
+        assert_eq!(super::remote_url(&repo, "origin").unwrap(), first);
+        let branches = super::repository_branches(&repo).unwrap();
+        assert_eq!(branches.remotes["origin"], ["main"]);
+
+        super::set_remote_url(&repo, "origin", &second).unwrap();
+        assert_eq!(super::remote_url(&repo, "origin").unwrap(), second);
+        let branches = super::repository_branches(&repo).unwrap();
+        assert_eq!(branches.remotes["origin"], ["trunk"]);
+        let head = super::git_stdout(&repo, &["symbolic-ref", "refs/remotes/origin/HEAD"]);
+        assert_eq!(
+            String::from_utf8(head.unwrap()).unwrap().trim(),
+            "refs/remotes/origin/trunk"
+        );
     }
 }
