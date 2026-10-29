@@ -63,6 +63,7 @@ impl Driver {
                         decision_reason: None,
                         blocked_path: None,
                         permission_suggestions: Value::Null,
+                        mcp_server: None,
                     }));
                 }
             }

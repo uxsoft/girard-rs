@@ -38,6 +38,7 @@ impl Driver {
                     } else {
                         Value::Null
                     },
+                    mcp_server: None,
                 }));
             }
             Incoming::Request { id, method, .. } => {

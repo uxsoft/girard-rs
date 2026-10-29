@@ -9,8 +9,10 @@ impl Session {
     ) {
         let Some(ChatItem::Permission {
             request_id,
+            tool_name,
             input,
             suggestions,
+            mcp_server,
             decision,
             ..
         }) = self.record.items.get_mut(ix)
@@ -27,7 +29,7 @@ impl Session {
                 },
                 Decision::Allowed,
             ),
-            PermissionChoice::AllowAlways => (
+            PermissionChoice::AllowAlways | PermissionChoice::TrustServer => (
                 PermissionDecision::AllowAlways {
                     updated_input: input.clone(),
                     suggestions: suggestions.clone(),
@@ -43,10 +45,86 @@ impl Session {
             ),
         };
         *decision = new_decision;
+        let key = allow_key(tool_name, input);
+        let mcp_server = mcp_server.clone();
         if let Some(p) = &self.process {
             p.respond_permission(request_id, response);
         }
         self.after_decision(ix, cx);
+        match choice {
+            PermissionChoice::AllowAlways => {
+                self.always_allowed.insert(key);
+                self.allow_pending(cx);
+            }
+            PermissionChoice::TrustServer => {
+                if let Some(id) = self.trust_target(mcp_server.as_deref()).map(str::to_string) {
+                    self.mcp_server_trusted(&id, cx);
+                    cx.emit(SessionEvent::TrustMcpServer { server: id });
+                }
+            }
+            PermissionChoice::Allow | PermissionChoice::Deny => {}
+        }
+    }
+
+    /// The id of the MCP server known to the harness as `key`, when the user
+    /// can trust it from a permission card.
+    pub fn trust_target(&self, key: Option<&str>) -> Option<&str> {
+        let server = self.mcp_servers.get(key?)?;
+        (!server.trusted).then_some(server.id.as_str())
+    }
+
+    /// Whether a request to use `tool_name` is answered without asking.
+    pub(super) fn allowed_without_asking(
+        &self,
+        tool_name: &str,
+        input: &Value,
+        mcp_server: Option<&str>,
+    ) -> bool {
+        mcp_server
+            .and_then(|key| self.mcp_servers.get(key))
+            .is_some_and(|server| server.trusted)
+            || self.always_allowed.contains(&allow_key(tool_name, input))
+    }
+
+    /// MCP server `id` is now trusted: its tools run without asking, pending
+    /// requests included.
+    pub fn mcp_server_trusted(&mut self, id: &str, cx: &mut Context<Self>) {
+        let mut changed = false;
+        for server in self.mcp_servers.values_mut() {
+            if server.id == id && !server.trusted {
+                server.trusted = true;
+                changed = true;
+            }
+        }
+        if changed {
+            self.allow_pending(cx);
+            cx.notify();
+        }
+    }
+
+    /// Allows the pending permission requests the user has since allowed
+    /// for the session, such as parallel calls of a tool just always
+    /// allowed.
+    fn allow_pending(&mut self, cx: &mut Context<Self>) {
+        let rows: Vec<usize> = self
+            .record
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                matches!(item, ChatItem::Permission {
+                    tool_name,
+                    input,
+                    mcp_server,
+                    decision: Decision::Pending,
+                    ..
+                } if self.allowed_without_asking(tool_name, input, mcp_server.as_deref()))
+            })
+            .map(|(ix, _)| ix)
+            .collect();
+        for ix in rows {
+            self.respond_permission(ix, PermissionChoice::Allow, cx);
+        }
     }
 
     /// Approve the plan (switching to `mode`) or reject it to keep planning.
@@ -355,4 +433,15 @@ impl Session {
     }
 
     // MARK: Events
+}
+
+/// What "Always allow" on a request to use `tool_name` covers: the exact
+/// command for `Bash`, the whole tool otherwise (an MCP tool is one tool of
+/// its server).
+pub(super) fn allow_key(tool_name: &str, input: &Value) -> String {
+    match (tool_name, &input["command"]) {
+        ("Bash", Value::String(command)) => format!("Bash:{command}"),
+        ("Bash", command) => format!("Bash:{command}"),
+        _ => tool_name.to_string(),
+    }
 }

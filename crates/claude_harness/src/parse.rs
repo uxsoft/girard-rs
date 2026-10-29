@@ -69,6 +69,35 @@ pub(crate) enum Parsed {
     Ignore,
 }
 
+/// An allow rule for `tool_name` until the session ends, for a request
+/// Claude Code suggests no rule for: the exact command for `Bash`, the
+/// whole tool otherwise.
+fn session_rule(tool_name: &str, input: &Value) -> Value {
+    let mut rule = serde_json::json!({ "toolName": tool_name });
+    if tool_name == "Bash"
+        && let Some(command) = input["command"].as_str()
+    {
+        rule["ruleContent"] = command.into();
+    }
+    serde_json::json!([{
+        "type": "addRules",
+        "rules": [rule],
+        "behavior": "allow",
+        "destination": "session",
+    }])
+}
+
+/// The key of the MCP server whose tool `tool_name` is: as Claude Code
+/// reports it, or else from the `mcp__<server>__<tool>` name.
+fn mcp_server(reported: &Value, tool_name: &str) -> Option<String> {
+    let reported = reported.as_str().or_else(|| reported["name"].as_str());
+    if let Some(name) = reported.filter(|n| !n.is_empty()) {
+        return Some(name.to_string());
+    }
+    let (server, _) = tool_name.strip_prefix("mcp__")?.split_once("__")?;
+    (!server.is_empty()).then(|| server.to_string())
+}
+
 pub(crate) fn parse_line(line: &str) -> Option<Parsed> {
     let v: Value = serde_json::from_str(line).ok()?;
     let parent = s(&v["parent_tool_use_id"]);
@@ -184,14 +213,20 @@ pub(crate) fn parse_line(line: &str) -> Option<Parsed> {
         "control_request" => {
             let req = &v["request"];
             if req["subtype"] == "can_use_tool" {
+                let tool_name = s(&req["tool_name"]).unwrap_or_default();
+                let suggestions = match &req["permission_suggestions"] {
+                    Value::Array(a) if !a.is_empty() => req["permission_suggestions"].clone(),
+                    _ => session_rule(&tool_name, &req["input"]),
+                };
                 Parsed::Event(Event::PermissionRequest(PermissionRequest {
                     request_id: s(&v["request_id"]).unwrap_or_default(),
-                    tool_name: s(&req["tool_name"]).unwrap_or_default(),
+                    mcp_server: mcp_server(&req["mcp_server"], &tool_name),
+                    tool_name,
                     tool_use_id: s(&req["tool_use_id"]),
                     input: req["input"].clone(),
                     decision_reason: s(&req["decision_reason"]),
                     blocked_path: s(&req["blocked_path"]),
-                    permission_suggestions: req["permission_suggestions"].clone(),
+                    permission_suggestions: suggestions,
                 }))
             } else {
                 tracing::debug!(
@@ -401,6 +436,45 @@ mod tests {
         assert_eq!(p.request_id, "r1");
         assert_eq!(p.tool_name, "Write");
         assert_eq!(p.tool_use_id.as_deref(), Some("t9"));
+        assert_eq!(p.mcp_server, None);
+        // Claude Code suggested nothing: always allow is this tool, for the session.
+        assert_eq!(
+            p.permission_suggestions,
+            serde_json::json!([{"type":"addRules","rules":[{"toolName":"Write"}],"behavior":"allow","destination":"session"}])
+        );
+    }
+
+    #[test]
+    fn permission_request_rules_and_mcp_server() {
+        let e = event(
+            r#"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls -la"},"permission_suggestions":[]}}"#,
+        );
+        let Event::PermissionRequest(p) = e else {
+            panic!()
+        };
+        assert_eq!(
+            p.permission_suggestions[0]["rules"],
+            serde_json::json!([{"toolName":"Bash","ruleContent":"ls -la"}])
+        );
+
+        let suggested = r#"[{"type":"addRules","rules":[{"toolName":"mcp__jira__search"}],"behavior":"allow","destination":"localSettings"}]"#;
+        let e = event(&format!(
+            r#"{{"type":"control_request","request_id":"r2","request":{{"subtype":"can_use_tool","tool_name":"mcp__jira__search","input":{{}},"permission_suggestions":{suggested}}}}}"#
+        ));
+        let Event::PermissionRequest(p) = e else {
+            panic!()
+        };
+        assert_eq!(p.mcp_server.as_deref(), Some("jira"));
+        let suggested: Value = serde_json::from_str(suggested).unwrap();
+        assert_eq!(p.permission_suggestions, suggested);
+
+        let e = event(
+            r#"{"type":"control_request","request_id":"r3","request":{"subtype":"can_use_tool","tool_name":"mcp__a__b__c","mcp_server":"a__b","input":{}}}"#,
+        );
+        let Event::PermissionRequest(p) = e else {
+            panic!()
+        };
+        assert_eq!(p.mcp_server.as_deref(), Some("a__b"));
     }
 
     #[test]
