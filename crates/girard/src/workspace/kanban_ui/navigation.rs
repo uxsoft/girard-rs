@@ -300,6 +300,60 @@ impl Workspace {
         true
     }
 
+    /// Selects `remote` once its URL changed. Another repository merges into
+    /// its own default, and its issues aren't the ones tickets link to: the
+    /// links close and the issue sync turns off.
+    pub(in crate::workspace) fn remote_url_changed(
+        &mut self,
+        project_id: &str,
+        remote: &str,
+        repo_changed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(project) = self.project(project_id).cloned() else {
+            return false;
+        };
+        let target = if repo_changed {
+            ""
+        } else {
+            project.target_branch.as_deref().unwrap_or_default()
+        };
+        if !self.save_repository_settings(
+            project_id,
+            remote,
+            target,
+            project.pull_requests,
+            window,
+            cx,
+        ) {
+            return false;
+        }
+        if repo_changed {
+            if project.sync_issues {
+                self.set_issue_sync(project_id, false, cx);
+                window.push_notification(
+                    "Issue sync turned off: the remote now points at another repository.",
+                    cx,
+                );
+            }
+            for ticket in self.workflow.tickets.iter_mut() {
+                if ticket.project_id != project_id {
+                    continue;
+                }
+                let Some(link) = ticket.issue.as_mut().filter(|l| !l.closed) else {
+                    continue;
+                };
+                link.closed = true;
+                if let Err(error) = ticket.save() {
+                    tracing::warn!("Cannot save ticket's closed issue link: {error:#}");
+                }
+            }
+        }
+        cx.notify();
+        true
+    }
+
     /// What `project_id`'s settings dialog shows; `None` once it's removed.
     pub(in crate::workspace) fn project_settings_model(
         &mut self,
