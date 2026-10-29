@@ -75,6 +75,7 @@ pub fn delete_ticket(project: &ProjectRecord, ticket: &Ticket) -> Result<()> {
                 "Refusing to remove a redirected worktree"
             );
             super::hooks::run_teardown(project, ticket)?;
+            super::hooks::ensure_no_processes(&ticket.worktree)?;
         }
         git(&project.path, &["worktree", "remove", "--force", path])
             .context("Removing ticket worktree")?;

@@ -17,6 +17,7 @@ pub use attachments::{Attachment, files_note, with_files_note};
 pub use effort::{EffortCapabilities, EffortLevel};
 mod mcp;
 pub mod models;
+pub mod process_tree;
 pub mod rpc;
 pub mod sse;
 mod tools;
@@ -231,6 +232,9 @@ pub struct SpawnRequest {
     /// Extra environment for the harness process (e.g. a provider credential
     /// for [`Binding::Native`]).
     pub env: Vec<(String, String)>,
+    /// Environment set on the harness process itself, inherited by
+    /// everything it starts, so Girard can tell its processes apart.
+    pub tags: Vec<(String, String)>,
     /// MCP servers to give the agent, secrets resolved.
     pub mcp_servers: Vec<McpServer>,
     /// Folders outside `cwd` the agent may read without asking: Girard's
@@ -293,6 +297,10 @@ pub trait AgentProcess: Send {
         false
     }
     fn kill(&self);
+    /// The harness's pid on this computer; `None` inside a container.
+    fn pid(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// A coding agent CLI Girard can drive.

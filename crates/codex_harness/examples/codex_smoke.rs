@@ -51,6 +51,7 @@ async fn main() -> anyhow::Result<()> {
         },
         runtime_dir: cwd.join(".run"),
         env: Vec::new(),
+        tags: Vec::new(),
     })?;
     let mut sent = false;
     while let Some(ev) = events.next().await {

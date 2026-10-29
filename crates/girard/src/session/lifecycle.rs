@@ -127,6 +127,10 @@ impl Session {
             binding: spawn.binding.clone(),
             runtime_dir: store::runtime_dir(),
             env: spawn.env.clone(),
+            tags: vec![(
+                crate::processes::SESSION_VAR.to_string(),
+                self.record.id.clone(),
+            )],
             mcp_servers: spawn.mcp_servers.clone(),
             read_dirs: spawn.read_dirs.clone(),
             container,

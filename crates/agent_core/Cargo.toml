@@ -14,3 +14,7 @@ reqwest.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# Ends a harness's process group and tree (process_tree).
+libc = "0.2"
