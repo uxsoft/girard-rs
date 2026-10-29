@@ -692,6 +692,10 @@ fn mount_source(kind: MountKind) -> String {
         MountKind::Git => "The main checkout's .git, for ticket worktrees".into(),
         MountKind::Runtime => display_path(&crate::store::runtime_dir()),
         MountKind::Images => display_path(&crate::store::images_dir()),
+        MountKind::Skills => format!(
+            "The skills the agent may use, each its own folder in {}",
+            display_path(&crate::skills::dir())
+        ),
         MountKind::GitConfig => containers::git_config_paths(&home)
             .iter()
             .map(|p| display_path(p))

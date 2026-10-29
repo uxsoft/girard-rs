@@ -31,7 +31,7 @@ pub(in super::super) const ALL: &[Scenario] = &[
         id: "mcp_stdio_secret",
         area: AREA,
         feature: "A local MCP server gets its secret, kept off command lines",
-        mechanism: "stdio server env (`${GIRARD_MCP_…}` refs, `env_vars`, private file)",
+        mechanism: "stdio server env (`${GIRARD_MCP_…}` refs, renamed `env_vars`, private file)",
         expected: &[(
             HarnessKind::CopilotCli,
             Expect::Partial,
