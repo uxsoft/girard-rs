@@ -58,6 +58,20 @@ pub(super) async fn watch(dir: PathBuf, servers: Vec<String>, tx: mpsc::Unbounde
     }
 }
 
+/// A log folder being watched: the watch stops and the folder goes when
+/// this is dropped.
+pub(super) struct Watched {
+    pub dir: PathBuf,
+    pub watching: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        self.watching.abort();
+        std::fs::remove_dir_all(&self.dir).ok();
+    }
+}
+
 /// How far each log file has been read.
 #[derive(Default)]
 pub(super) struct Logs {

@@ -494,12 +494,19 @@ async fn stop_before_the_turn_id_is_known_interrupts_once_it_is() {
 }
 
 #[tokio::test]
-async fn stop_uses_the_turn_id_from_turn_start() {
+async fn stop_waits_for_turn_started_though_turn_start_names_the_turn() {
+    // Codex ignores an interrupt that comes before `turn/started`.
     let (mut driver, _events, mut incoming) =
         test_driver(&answering(2, r#"{"turn":{"id":"turn-9"}}"#));
     driver.send("Go".into(), Vec::new()).await;
     captured_request(&mut incoming).await;
     driver.on_command(Command::Interrupt).await;
+    let early = tokio::time::timeout(std::time::Duration::from_millis(300), incoming.recv()).await;
+    assert!(early.is_err(), "interrupted too early: {early:?}");
+    driver.notification(
+        "turn/started",
+        &json!({"threadId": "old-thread", "turn": {"id": "turn-9"}}),
+    );
     let req = captured_request(&mut incoming).await;
     assert_eq!(req["method"], "turn/interrupt");
     assert_eq!(req["params"]["turnId"], "turn-9");

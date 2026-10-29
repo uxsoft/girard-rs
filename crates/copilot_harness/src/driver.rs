@@ -23,9 +23,12 @@ impl Driver {
         mut incoming: mpsc::UnboundedReceiver<Incoming>,
         commands: mpsc::UnboundedReceiver<Command>,
     ) {
-        let watching = self.log_dir.clone().map(|dir| {
+        // Deleted however the driver ends, even when the runtime shuts down.
+        let _log_dir = self.log_dir.take().map(|dir| {
             let servers = unique_keys(&req.mcp_servers);
-            tokio::spawn(mcp_log::watch(dir, servers, self.commands.clone()))
+            let watching =
+                tokio::spawn(mcp_log::watch(dir.clone(), servers, self.commands.clone()));
+            mcp_log::Watched { dir, watching }
         });
         // Notifications that arrive while we wait on start-up requests are
         // handled in order by `start` itself.
@@ -37,14 +40,7 @@ impl Driver {
             self.emit(Event::Stderr(format!("{e:#}")));
             self.rpc.kill();
         }
-        let log_dir = self.log_dir.take();
         agent_core::rpc::drive(self, incoming, commands).await;
-        if let Some(watching) = watching {
-            watching.abort();
-        }
-        if let Some(dir) = log_dir {
-            std::fs::remove_dir_all(dir).ok();
-        }
     }
 
     /// Runs `fut` while still dispatching incoming messages.

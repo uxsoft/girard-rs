@@ -211,21 +211,17 @@ impl Driver {
                 "settings": {"model": model, "reasoning_effort": effort, "developer_instructions": null},
             });
         }
-        match self.rpc.request("turn/start", params).await {
-            // Known before `turn/started` is handled, so Stop can interrupt.
-            Ok(resp) => {
-                if let Some(turn) = resp["turn"]["id"].as_str() {
-                    self.turn_id = Some(turn.to_string());
-                }
-            }
-            Err(e) => self.emit(Event::Result(ResultInfo {
+        // The response names the turn too, but Codex (0.165) ignores an
+        // interrupt sent before `turn/started`; Stop waits for it instead.
+        if let Err(e) = self.rpc.request("turn/start", params).await {
+            self.emit(Event::Result(ResultInfo {
                 subtype: "error".into(),
                 is_error: true,
                 result: Some(format!("{e:#}")),
                 duration_ms: 0,
                 num_turns: 0,
                 usage: Usage::default(),
-            })),
+            }));
         }
     }
 }
