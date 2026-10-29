@@ -7,7 +7,7 @@ use agent_core::HarnessKind;
 
 use super::super::{
     Expect, Outcome, Scenario,
-    rig::{LiveRig, ensure, free_mode, live},
+    rig::{LiveRig, child_process_carries, ensure, free_mode, gateway_provider, live, var_name},
 };
 use crate::{
     session::ContextState,
@@ -38,12 +38,7 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "Stop right after sending",
         mechanism: "`AgentProcess::interrupt`, killed after `STOP_GRACE`",
-        expected: &[(
-            HarnessKind::Codex,
-            Expect::Partial,
-            "`turn/interrupt` needs the turn id, so Stop before `turn/started` does nothing and \
-             Girard kills the process (codex_harness/src/driver.rs:103-110)",
-        )],
+        expected: &[],
         run: interrupt_early,
     },
     Scenario {
@@ -89,6 +84,14 @@ pub(in super::super) const ALL: &[Scenario] = &[
         mechanism: "`AgentProcess::set_effort`, else restart and resume",
         expected: &[],
         run: effort_switch,
+    },
+    Scenario {
+        id: "effort_switch_gateway",
+        area: AREA,
+        feature: "Change reasoning effort behind Girard's gateway",
+        mechanism: "explicit-effort header (`x-girard-explicit-effort`), so repairs keep it",
+        expected: &[],
+        run: effort_switch_gateway,
     },
     Scenario {
         id: "slash_clear",
@@ -469,59 +472,98 @@ fn model_switch(h: HarnessKind) -> Outcome {
 }
 
 fn effort_switch(h: HarnessKind) -> Outcome {
+    live("effort_switch", h, |_| {}, switch_effort)
+}
+
+fn effort_switch_gateway(h: HarnessKind) -> Outcome {
+    let Some(provider) = gateway_provider(h) else {
+        return Outcome::Skipped(format!(
+            "{} reaches the gateway only for Bedrock; set GIRARD_LIVE_{}_GATEWAY_PROVIDER",
+            h.label(),
+            var_name(h)
+        ));
+    };
+    let seeded = provider.clone();
     live(
-        "effort_switch",
+        "effort_switch_gateway",
         h,
-        |_| {},
+        |s| s.record.setup.provider = seeded,
         |rig| {
-            let provider = rig.provider.clone();
-            // The rig's model may take no effort (Haiku); use one that does.
-            let current = rig.model.clone();
-            let pick = rig.cx.update(|cx| {
+            let kind = rig.cx.update(|cx| {
                 let w = rig.workspace.read(cx);
                 let hub = w.hub.read(cx);
-                std::iter::once(current.clone())
-                    .chain(
-                        hub.models_for(h)
-                            .iter()
-                            .filter(|c| c.provider_id == provider && !c.model.id.contains("opus"))
-                            .map(|c| c.model.id.clone()),
-                    )
-                    .find_map(|m| {
-                        let levels = hub.effort_capabilities(h, &provider, Some(&m))?;
-                        let level = levels.levels.first()?.id.clone();
-                        Some((m, level))
-                    })
+                hub.providers()
+                    .iter()
+                    .find(|p| p.id() == provider)
+                    .map(|p| p.kind())
             });
-            let Some((model, level)) = pick else {
-                return Ok(Outcome::NotApplicable("no model takes effort".into()));
-            };
-            if model != current {
-                rig.with_session(|s, cx| s.set_model(provider.clone(), model.clone(), cx));
+            let route = kind.and_then(|k| agent_core::route(h, k));
+            if !matches!(route, Some(agent_core::Route::Gateway(_))) {
+                return Ok(Outcome::Skipped(format!(
+                    "{provider} isn't reached through the gateway ({route:?})"
+                )));
             }
-            rig.turn("Remember the code word LYNX-9. Reply only with OK. Don't use any tools.")?;
-            rig.with_session(|s, cx| s.set_effort(Some(level.clone()), cx));
-            rig.turn(
-                "What was the code word? Reply with the code word only. Don't use any tools.",
-            )?;
+            let outcome = switch_effort(rig)?;
+            if outcome != Outcome::Pass {
+                return Ok(outcome);
+            }
             ensure!(
-                rig.error().is_none(),
-                "the turn after the change failed: {:?}",
-                rig.error()
-            );
-            ensure!(
-                rig.last_reply().contains("LYNX-9"),
-                "the conversation didn't survive the change: {}",
-                rig.last_reply()
-            );
-            let effort = rig.read_session(|s| s.record.setup.effort.clone());
-            ensure!(
-                effort.as_deref() == Some(level.as_str()),
-                "effort is {effort:?}, not {level}"
+                child_process_carries(agent_core::gateway_headers::EXPLICIT_EFFORT),
+                "the harness wasn't told to mark the effort explicit"
             );
             Ok(Outcome::Pass)
         },
     )
+}
+
+/// Remembers a code word, switches the effort, and checks the conversation
+/// and the effort survived.
+fn switch_effort(rig: &mut LiveRig) -> Result<Outcome, String> {
+    let h = rig.harness;
+    let provider = rig.provider.clone();
+    // The rig's model may take no effort (Haiku); use one that does.
+    let current = rig.model.clone();
+    let pick = rig.cx.update(|cx| {
+        let w = rig.workspace.read(cx);
+        let hub = w.hub.read(cx);
+        std::iter::once(current.clone())
+            .chain(
+                hub.models_for(h)
+                    .iter()
+                    .filter(|c| c.provider_id == provider && !c.model.id.contains("opus"))
+                    .map(|c| c.model.id.clone()),
+            )
+            .find_map(|m| {
+                let levels = hub.effort_capabilities(h, &provider, Some(&m))?;
+                let level = levels.levels.first()?.id.clone();
+                Some((m, level))
+            })
+    });
+    let Some((model, level)) = pick else {
+        return Ok(Outcome::NotApplicable("no model takes effort".into()));
+    };
+    if model != current {
+        rig.with_session(|s, cx| s.set_model(provider.clone(), model.clone(), cx));
+    }
+    rig.turn("Remember the code word LYNX-9. Reply only with OK. Don't use any tools.")?;
+    rig.with_session(|s, cx| s.set_effort(Some(level.clone()), cx));
+    rig.turn("What was the code word? Reply with the code word only. Don't use any tools.")?;
+    ensure!(
+        rig.error().is_none(),
+        "the turn after the change failed: {:?}",
+        rig.error()
+    );
+    ensure!(
+        rig.last_reply().contains("LYNX-9"),
+        "the conversation didn't survive the change: {}",
+        rig.last_reply()
+    );
+    let effort = rig.read_session(|s| s.record.setup.effort.clone());
+    ensure!(
+        effort.as_deref() == Some(level.as_str()),
+        "effort is {effort:?}, not {level}"
+    );
+    Ok(Outcome::Pass)
 }
 
 fn slash_clear(h: HarnessKind) -> Outcome {

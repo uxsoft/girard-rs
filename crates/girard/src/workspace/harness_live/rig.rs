@@ -23,7 +23,7 @@ use crate::{
 };
 
 /// The harness's name in the suite's environment variables.
-fn var_name(harness: HarnessKind) -> &'static str {
+pub(super) fn var_name(harness: HarnessKind) -> &'static str {
     match harness {
         HarnessKind::ClaudeCode => "CLAUDE",
         HarnessKind::Codex => "CODEX",
@@ -43,6 +43,64 @@ pub(super) fn provider(harness: HarnessKind) -> String {
         }
         .into()
     })
+}
+
+/// A provider the harness reaches through Girard's gateway:
+/// `GIRARD_LIVE_<HARNESS>_GATEWAY_PROVIDER`, or `copilot` for the harnesses
+/// that go through the gateway for it. Copilot CLI's only gateway route is
+/// Bedrock, which has no default id.
+pub(super) fn gateway_provider(harness: HarnessKind) -> Option<String> {
+    std::env::var(format!(
+        "GIRARD_LIVE_{}_GATEWAY_PROVIDER",
+        var_name(harness)
+    ))
+    .ok()
+    .or_else(|| match harness {
+        HarnessKind::ClaudeCode | HarnessKind::Codex => Some(providers::COPILOT_ID.into()),
+        HarnessKind::CopilotCli => None,
+    })
+}
+
+/// Whether a process started by this one carries `text` in its command
+/// line or environment.
+pub(super) fn child_process_carries(text: &str) -> bool {
+    let processes: Vec<(u32, u32, PathBuf)> = std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let pid: u32 = e.file_name().to_str()?.parse().ok()?;
+            let stat = std::fs::read_to_string(e.path().join("stat")).ok()?;
+            let parent = stat
+                .rsplit(')')
+                .next()?
+                .split_whitespace()
+                .nth(1)?
+                .parse()
+                .ok()?;
+            Some((pid, parent, e.path()))
+        })
+        .collect();
+    let mut ours = vec![std::process::id()];
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for (pid, parent, _) in &processes {
+            if ours.contains(parent) && !ours.contains(pid) {
+                ours.push(*pid);
+                grew = true;
+            }
+        }
+    }
+    processes
+        .iter()
+        .filter(|(pid, ..)| *pid != std::process::id() && ours.contains(pid))
+        .any(|(.., path)| {
+            ["cmdline", "environ"].iter().any(|file| {
+                std::fs::read(path.join(file))
+                    .is_ok_and(|bytes| String::from_utf8_lossy(&bytes).contains(text))
+            })
+        })
 }
 
 /// The harness's mode that asks before writing files or running commands.
@@ -164,6 +222,8 @@ impl LiveRig {
         };
         seed(&mut seeded);
         let browser = seeded.browser;
+        // A scenario may put the session on another provider.
+        let provider = record.setup.provider.clone();
         let girard = ["release", "debug"]
             .map(|p| out_dir().join("..").join(p).join("girard"))
             .into_iter()
@@ -237,7 +297,7 @@ impl LiveRig {
             .expect("the seeded session is restored");
         let mut rig = Self {
             harness,
-            provider: provider(harness),
+            provider,
             model: String::new(),
             repo,
             data: data_dir,

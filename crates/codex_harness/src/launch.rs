@@ -125,6 +125,14 @@ fn shell_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// Whether effort can change in place. The gateway is told an effort is
+/// the user's choice by a header set at launch, so a process started behind
+/// it without one restarts to send it.
+pub(super) fn sets_effort_in_place(req: &SpawnRequest) -> bool {
+    let gateway = matches!(req.binding, Binding::Endpoint { gateway: true, .. });
+    !gateway || req.effort.is_some()
+}
+
 pub(super) fn command(
     binary: PathBuf,
     req: &SpawnRequest,
@@ -176,9 +184,9 @@ pub(super) fn command(
 mod launch_tests {
     use super::*;
 
-    fn args(binding: Binding) -> Vec<String> {
-        let req = SpawnRequest {
-            effort: None,
+    fn request(binding: Binding, effort: Option<&str>) -> SpawnRequest {
+        SpawnRequest {
+            effort: effort.map(str::to_string),
             default_effort: None,
             cwd: PathBuf::from("."),
             model: None,
@@ -191,24 +199,50 @@ mod launch_tests {
             mcp_servers: Vec::new(),
             read_dirs: Vec::new(),
             container: None,
-        };
-        let (cmd, _) = command(PathBuf::from("codex"), &req).unwrap();
+        }
+    }
+
+    fn args_with(binding: Binding, effort: Option<&str>) -> Vec<String> {
+        let (cmd, _) = command(PathBuf::from("codex"), &request(binding, effort)).unwrap();
         cmd.as_std()
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect()
     }
 
-    #[test]
-    fn gateway_sessions_turn_off_web_search() {
-        let gateway = args(Binding::Endpoint {
+    fn args(binding: Binding) -> Vec<String> {
+        args_with(binding, None)
+    }
+
+    fn gateway() -> Binding {
+        Binding::Endpoint {
             base_url: "http://127.0.0.1:1/p/copilot/v1".into(),
             api_key: "key".into(),
             wire: WireApi::Responses,
             small_model: None,
             provider_name: "GitHub Copilot".into(),
-        });
-        assert!(gateway.iter().any(|a| a == "web_search=\"disabled\""));
+            gateway: true,
+        }
+    }
+
+    #[test]
+    fn gateway_effort_is_explicit_and_a_new_one_restarts() {
+        let header = |args: &[String]| {
+            args.iter()
+                .any(|a| a.contains(agent_core::gateway_headers::EXPLICIT_EFFORT))
+        };
+        assert!(header(&args_with(gateway(), Some("high"))));
+        // A model's default stays repairable.
+        assert!(!header(&args_with(gateway(), None)));
+        assert!(!sets_effort_in_place(&request(gateway(), None)));
+        assert!(sets_effort_in_place(&request(gateway(), Some("high"))));
+        assert!(sets_effort_in_place(&request(Binding::Native, None)));
+    }
+
+    #[test]
+    fn gateway_sessions_turn_off_web_search() {
+        let behind = args(gateway());
+        assert!(behind.iter().any(|a| a == "web_search=\"disabled\""));
         assert!(
             !args(Binding::Native)
                 .iter()

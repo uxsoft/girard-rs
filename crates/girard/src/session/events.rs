@@ -40,6 +40,10 @@ impl Session {
             } => {
                 return self.initialized(session_id, model, permission_mode, mcp_problems, cx);
             }
+            Event::McpProblems(problems) => {
+                self.report_mcp_problems(problems);
+                self.save();
+            }
             Event::ModeChanged { mode } => {
                 return self.mode_changed(mode, cx);
             }
@@ -191,9 +195,31 @@ impl Session {
             self.changed(cx);
             return;
         }
-        // Harnesses connect to MCP servers once per process; init repeats
-        // every turn, so each failure is reported once.
-        for (name, why) in mcp_problems {
+        self.report_mcp_problems(mcp_problems);
+        // The harness may refuse or override the requested mode
+        // (e.g. auto mode unavailable); show the one actually in use.
+        if known && permission_mode != requested {
+            self.notice(
+                NoticeKind::Info,
+                format!(
+                    "{} started in {} mode instead of {}.",
+                    self.harness_label(),
+                    harnesses::mode_label(self.record.setup.harness, &permission_mode),
+                    harnesses::mode_label(self.record.setup.harness, &requested),
+                ),
+            );
+            self.record.setup.mode = permission_mode;
+            cx.emit(SessionEvent::ModeChanged);
+        }
+        self.save();
+        self.changed(cx);
+    }
+
+    /// Reports MCP servers the harness couldn't use. Harnesses connect to
+    /// them once per process and may repeat a failure (init repeats every
+    /// turn), so each is reported once.
+    fn report_mcp_problems(&mut self, problems: Vec<(String, String)>) {
+        for (name, why) in problems {
             if !self.mcp_reported.insert(name.clone()) {
                 continue;
             }
@@ -213,23 +239,6 @@ in again; the session restarts to load it."
                 ),
             }
         }
-        // The harness may refuse or override the requested mode
-        // (e.g. auto mode unavailable); show the one actually in use.
-        if known && permission_mode != requested {
-            self.notice(
-                NoticeKind::Info,
-                format!(
-                    "{} started in {} mode instead of {}.",
-                    self.harness_label(),
-                    harnesses::mode_label(self.record.setup.harness, &permission_mode),
-                    harnesses::mode_label(self.record.setup.harness, &requested),
-                ),
-            );
-            self.record.setup.mode = permission_mode;
-            cx.emit(SessionEvent::ModeChanged);
-        }
-        self.save();
-        self.changed(cx);
     }
 
     fn mode_changed(&mut self, mode: String, cx: &mut Context<Self>) {

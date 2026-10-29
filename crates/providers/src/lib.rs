@@ -236,6 +236,7 @@ pub fn launch(
             None
         },
         provider_name: provider.name(),
+        gateway: matches!(route, Route::Gateway(_)),
     };
     Ok(match route {
         Route::Native => (Binding::Native, conn.env.clone()),

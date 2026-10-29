@@ -23,6 +23,13 @@ impl Driver {
         mut incoming: mpsc::UnboundedReceiver<Incoming>,
         commands: mpsc::UnboundedReceiver<Command>,
     ) {
+        // Deleted however the driver ends, even when the runtime shuts down.
+        let _log_dir = self.log_dir.take().map(|dir| {
+            let servers = unique_keys(&req.mcp_servers);
+            let watching =
+                tokio::spawn(mcp_log::watch(dir.clone(), servers, self.commands.clone()));
+            mcp_log::Watched { dir, watching }
+        });
         // Notifications that arrive while we wait on start-up requests are
         // handled in order by `start` itself.
         let started = self.start(&req, &mut incoming).await;
@@ -150,6 +157,9 @@ impl Driver {
     pub(super) fn on_command(&mut self, cmd: Command) {
         let cmd = match cmd {
             Command::PromptDone(r) => return self.finish_turn(r),
+            Command::McpProblem(name, why) => {
+                return self.emit(Event::McpProblems(vec![(name, why)]));
+            }
             Command::Process(cmd) => cmd,
         };
         match cmd {

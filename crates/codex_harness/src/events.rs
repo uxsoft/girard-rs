@@ -21,9 +21,22 @@ impl Driver {
         match method {
             "turn/started" => {
                 self.turn_id = params["turn"]["id"].as_str().map(str::to_string);
+                if std::mem::take(&mut self.interrupt_pending) {
+                    self.interrupt();
+                }
+            }
+            // Servers start with the thread, after `Init` went out.
+            "mcpServer/startupStatus/updated" if params["status"] == "failed" => {
+                let name = params["name"].as_str().unwrap_or("mcp").to_string();
+                let why = params["error"]
+                    .as_str()
+                    .filter(|e| !e.trim().is_empty())
+                    .unwrap_or("failed to start");
+                self.emit(Event::McpProblems(vec![(name, why.to_string())]));
             }
             "turn/completed" => {
                 self.turn_id = None;
+                self.interrupt_pending = false;
                 let turn = &params["turn"];
                 let status = turn["status"].as_str().unwrap_or("completed");
                 let error = turn["error"]["message"]

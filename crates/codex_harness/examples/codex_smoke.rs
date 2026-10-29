@@ -48,6 +48,7 @@ async fn main() -> anyhow::Result<()> {
             wire: WireApi::Responses,
             small_model: None,
             provider_name: "GitHub Copilot".into(),
+            gateway: true,
         },
         runtime_dir: cwd.join(".run"),
         env: Vec::new(),

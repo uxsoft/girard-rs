@@ -838,6 +838,17 @@ fn restart_reconnects_mcp_and_reports_each_failure_once_per_process(cx: &mut Tes
         s.handle_event(init(), cx);
         s.handle_event(init(), cx);
         assert_eq!(mcp_notices(s), 1, "init repeats every turn");
+        // Harnesses that learn of failures after init report them later.
+        let late = || Event::McpProblems(vec![("docs".into(), "failed to start".into())]);
+        s.handle_event(late(), cx);
+        assert_eq!(mcp_notices(s), 1, "a late report of the same server");
+        s.handle_event(
+            Event::McpProblems(vec![("search".into(), "failed to start".into())]),
+            cx,
+        );
+        assert!(s.record.items.iter().any(|i| matches!(i,
+            ChatItem::Notice { kind: store::NoticeKind::Error, text, .. }
+            if text.contains("MCP server search is unavailable: failed to start"))));
         s.handle_event(result(false), cx);
 
         s.restart_harness(cx);

@@ -74,7 +74,7 @@ impl Harness for CopilotHarness {
             Some(_) => HarnessKind::CopilotCli.spec().binary.into(),
             None => HarnessKind::CopilotCli.locate()?,
         };
-        let (cmd, mcp_file) = launch_command(binary, &req)?;
+        let (cmd, mcp_file, log_dir) = launch_command(binary, &req)?;
         let spawned = RpcClient::spawn_in(cmd, req.container.as_ref());
         if spawned.is_err()
             && let Some(path) = &mcp_file
@@ -100,6 +100,7 @@ impl Harness for CopilotHarness {
             in_message: false,
             read_dirs: agent_core::read_only::canonical_dirs(&req.read_dirs),
             mcp_file,
+            log_dir,
         };
         // Off its own sign-in, the model is set at launch (`COPILOT_MODEL`).
         let native = matches!(req.binding, Binding::Native);
@@ -118,6 +119,8 @@ enum Command {
     Process(ProcessCommand),
     /// `session/prompt` answered: the turn is over.
     PromptDone(Result<Value>),
+    /// Copilot logged that an MCP server failed: (server, why).
+    McpProblem(String, String),
 }
 
 impl From<ProcessCommand> for Command {
@@ -148,6 +151,9 @@ struct Driver {
     read_dirs: Vec<PathBuf>,
     /// The MCP config Copilot reads at start-up, deleted once it has.
     mcp_file: Option<PathBuf>,
+    /// The folder Copilot logs to, watched by [`mcp_log::watch`] and
+    /// deleted when the process ends.
+    log_dir: Option<PathBuf>,
 }
 
 mod launch;
@@ -155,6 +161,7 @@ use launch::launch_command;
 mod driver;
 mod events;
 mod items;
+mod mcp_log;
 mod permissions;
 mod read_only;
 use items::current_mode;
