@@ -176,7 +176,11 @@ scenario ran under `xvfb-run`. Without those, both are recorded as skipped.
   `sleep`, the scenario waits in Python instead, and Stop ends that command
   cleanly. The leftover may be specific to `sleep` under the snapshot
   wrapper. Girard's Stop only interrupts the turn, and kills nothing unless
-  the turn fails to end within `STOP_GRACE`.
+  the turn fails to end within `STOP_GRACE`. Then it ends the harness with
+  everything it started: on the host the CLI leads its own process group,
+  and `agent_core::process_tree` kills the group and any descendant that
+  left it. Anything that still escapes shows as an orphan in the canvas's
+  Processes tab.
 - **No steering on Claude Code** (⚠️ `steer`, as designed). A message sent
   mid-turn interrupts the turn and is resent (`session/queue.rs:167-186`).
 - **Background subagents.** Claude Code now starts subagents asynchronously, so

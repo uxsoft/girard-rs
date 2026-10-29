@@ -3165,6 +3165,193 @@ fn todos_ui_preview() {
     }
 }
 
+/// The Processes tab of a project: a ticket's running and orphaned
+/// processes, the rest of the folder's, in both appearances; Kill orphans
+/// ends the orphan, and a failed merge's link focuses the ticket.
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/processes-ui-test"]
+fn processes_preview() {
+    use crate::canvas::CanvasTool;
+    use crate::processes::{GroupKey, SESSION_VAR, TICKET_VAR};
+    use crate::{kanban::Ticket, session::Session, store};
+    use std::process::{Command, Stdio};
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/processes-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let folder = temp.path().join("repo");
+    std::fs::create_dir_all(&folder).unwrap();
+    let project = store::ProjectRecord::new("Processes preview".into(), folder.clone());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let mut ticket = Ticket::new(
+        &project,
+        "Add a processes tool".into(),
+        "Prompt".into(),
+        store::AgentSetup::default(),
+    );
+    ticket.stage = crate::kanban::Stage::Merge;
+    std::fs::create_dir_all(ticket.worktree.join("web")).unwrap();
+    ticket.error = Some(format!(
+        "{}: sleep. Stop them in Processes, then retry",
+        crate::kanban::hooks::PROCESSES_RUNNING
+    ));
+
+    // The ticket's dev server, still below "Girard" (this test).
+    let mut server = Command::new("sleep")
+        .arg("300")
+        .current_dir(ticket.worktree.join("web"))
+        .env(SESSION_VAR, &ticket.session_id)
+        .spawn()
+        .unwrap();
+    // A watcher whose shell exited: adopted by init, so an orphan.
+    let spawned = Command::new("sh")
+        .args(["-c", "sleep 300 >/dev/null 2>&1 & echo $!"])
+        .current_dir(&ticket.worktree)
+        .env(TICKET_VAR, &ticket.id)
+        .stderr(Stdio::null())
+        .output()
+        .unwrap();
+    let orphan: u32 = String::from_utf8(spawned.stdout)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // The user's own process in the project folder.
+    let mut editor = Command::new("sleep")
+        .arg("300")
+        .current_dir(&folder)
+        .spawn()
+        .unwrap();
+
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
+        record.id = ticket.session_id.clone();
+        record.title = ticket.title.clone();
+        record.cwd = ticket.worktree.clone();
+        let mut parts = None;
+        let handle = cx
+            .open_window(size(px(1400.), px(820.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                view.update(cx, |w, cx| {
+                    let session = cx.new(|cx| Session::new(record, cx));
+                    w.sessions.push(session);
+                    w.workflow.tickets = vec![ticket.clone()];
+                    w.settings.active_board = Some(project.id.clone());
+                    w.settings.canvas_width = Some(700.);
+                    cx.notify();
+                });
+                parts = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = parts.unwrap();
+        let settle = |cx: &mut HeadlessAppContext| {
+            for _ in 0..6 {
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.advance_clock(Duration::from_millis(100));
+            }
+            cx.run_until_parked();
+        };
+        let shot = |cx: &mut HeadlessAppContext, name: &str| {
+            settle(cx);
+            let shot = cx.capture_screenshot(handle.into()).unwrap();
+            shot.save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+            shot
+        };
+        let view = |cx: &mut HeadlessAppContext| {
+            cx.update(|cx| {
+                let w = workspace.read(cx);
+                w.processes.values().next().cloned()
+            })
+        };
+
+        // The failed merge's link opens the tab on the ticket.
+        cx.update(|cx| workspace.update(cx, |w, cx| w.show_ticket_processes(&ticket.id, cx)));
+        let canvas = shot(&mut cx, "processes");
+        assert_canvas_drawn(&canvas, "Processes");
+        cx.update(|cx| {
+            let w = workspace.read(cx);
+            let tabs = &w.settings.canvas_tabs[&project.id];
+            assert_eq!(tabs.active_tab().unwrap().tool, CanvasTool::Processes);
+        });
+        let list = view(&mut cx).expect("the Processes tab is drawn");
+        let groups = cx.update(|cx| {
+            let list = list.read(cx);
+            assert_eq!(list.focused(), Some(&GroupKey::Ticket(ticket.id.clone())));
+            list.groups().unwrap().to_vec()
+        });
+        let rows = |key: &GroupKey| -> Vec<(u32, bool)> {
+            groups
+                .iter()
+                .find(|g| &g.key == key)
+                .map(|g| g.rows.iter().map(|r| (r.info.pid, r.orphan)).collect())
+                .unwrap_or_default()
+        };
+        let in_ticket = rows(&GroupKey::Ticket(ticket.id.clone()));
+        assert!(in_ticket.contains(&(server.id(), false)), "{groups:#?}");
+        assert!(in_ticket.contains(&(orphan, true)), "{groups:#?}");
+        assert!(rows(&GroupKey::Folder).contains(&(editor.id(), false)));
+
+        if appearance == "dark" {
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.click("processes-kill-orphans", cx)
+            })
+            .unwrap();
+            shot(&mut cx, "processes-confirm");
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.click("confirm-ok", cx)
+            })
+            .unwrap();
+            // The kill runs on a real thread, then the list reloads.
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                settle(&mut cx);
+                let orphans = cx.update(|cx| {
+                    list.read(cx)
+                        .groups()
+                        .unwrap()
+                        .iter()
+                        .flat_map(|g| &g.rows)
+                        .filter(|r| r.orphan)
+                        .count()
+                });
+                if orphans == 0 {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the orphan is still listed"
+                );
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            shot(&mut cx, "processes-killed");
+            // SAFETY: signal 0 only checks the pid.
+            assert_ne!(
+                unsafe { libc::kill(orphan as i32, 0) },
+                0,
+                "orphan still runs"
+            );
+        }
+    }
+    for child in [&mut server, &mut editor] {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+}
+
 /// The command palette: recent targets first, a fuzzy query, Enter to open a
 /// ticket's session or a To Do ticket's form, Esc to close; in both
 /// appearances.

@@ -141,16 +141,8 @@ pub struct TerminalCore {
 }
 
 impl TerminalCore {
-    /// Starts `shell` (the user's login shell when `None`) in `cwd`.
-    pub fn spawn(
-        cwd: &Path,
-        shell: Option<Shell>,
-        size: TerminalSize,
-    ) -> anyhow::Result<(Self, UnboundedReceiver<Event>)> {
-        Self::spawn_with_env(cwd, shell, size, Vec::new())
-    }
-
-    /// [`Self::spawn`], with `env` set on the shell too.
+    /// Starts `shell` (the user's login shell when `None`) in `cwd`, with
+    /// `env` set on it.
     pub fn spawn_with_env(
         cwd: &Path,
         shell: Option<Shell>,
@@ -336,8 +328,9 @@ mod tests {
             "/bin/sh".into(),
             vec!["-c".into(), "pwd; printf 'girard-ok'; sleep 0.2".into()],
         );
-        let (mut core, mut rx) = TerminalCore::spawn(&cwd, Some(shell), TerminalSize::default())
-            .expect("spawn the shell");
+        let (mut core, mut rx) =
+            TerminalCore::spawn_with_env(&cwd, Some(shell), TerminalSize::default(), Vec::new())
+                .expect("spawn the shell");
         let palette = colors::Palette::new(true, Default::default(), Default::default());
         let (tx, events) = std::sync::mpsc::channel();
         std::thread::spawn(move || {

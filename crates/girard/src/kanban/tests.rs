@@ -640,6 +640,56 @@ fn cleanup_discards_remaining_files_and_retries_removal_failure() {
     merge(&r.project, &mut t).unwrap();
     assert_eq!(head(&r.project.path).unwrap(), merged);
 }
+/// A dev server left running in `dir`.
+#[cfg(unix)]
+fn leftover_process(dir: &Path) -> std::process::Child {
+    std::process::Command::new("sleep")
+        .arg("300")
+        .current_dir(dir)
+        .spawn()
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn merge_stops_while_processes_run_in_the_worktree() {
+    let r = Repo::new();
+    let mut t = r.ticket();
+    prepare(&r.project, &mut t).unwrap();
+    t.stage = Stage::Merge;
+    let mut server = leftover_process(&t.worktree);
+    let error = format!("{:#}", merge(&r.project, &mut t).unwrap_err());
+    assert!(error.contains(hooks::PROCESSES_RUNNING), "{error}");
+    assert!(
+        error.contains(&format!("sleep ({})", server.id())),
+        "{error}"
+    );
+    assert_eq!(t.step, MergeStep::Cleanup);
+    assert!(t.worktree.exists());
+    server.kill().unwrap();
+    server.wait().unwrap();
+    merge(&r.project, &mut t).unwrap();
+    assert_eq!(t.stage, Stage::Done);
+    assert!(!t.worktree.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn deletion_stops_while_processes_run_in_the_worktree() {
+    let r = Repo::new();
+    let mut t = r.ticket();
+    prepare(&r.project, &mut t).unwrap();
+    mark_for_deletion(&mut t);
+    let mut server = leftover_process(&t.worktree.join("."));
+    let error = format!("{:#}", delete_ticket(&r.project, &t).unwrap_err());
+    assert!(error.contains(hooks::PROCESSES_RUNNING), "{error}");
+    assert!(t.worktree.exists());
+    server.kill().unwrap();
+    server.wait().unwrap();
+    delete_ticket(&r.project, &t).unwrap();
+    assert!(!t.worktree.exists());
+}
+
 #[test]
 fn cleanup_finishes_when_worktree_was_already_removed() {
     let r = Repo::new();

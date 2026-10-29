@@ -110,7 +110,9 @@ pub(super) fn command(
     cmd_env.extend(mcp_env);
     let mut cmd = account::command(&binary, &config);
     cmd.current_dir(&req.cwd);
-    cmd.envs(req.env.iter().cloned()).envs(cmd_env);
+    cmd.envs(req.env.iter().cloned())
+        .envs(req.tags.iter().cloned())
+        .envs(cmd_env);
     Ok((cmd, model_provider))
 }
 
@@ -129,6 +131,7 @@ mod launch_tests {
             binding,
             runtime_dir: PathBuf::from("."),
             env: Vec::new(),
+            tags: Vec::new(),
             mcp_servers: Vec::new(),
             read_dirs: Vec::new(),
             container: None,
