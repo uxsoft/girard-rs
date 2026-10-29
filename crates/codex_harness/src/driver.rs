@@ -78,6 +78,7 @@ impl Driver {
             self.last_error = None;
             self.proposed_plan = None;
             self.implement_plan = false;
+            self.subagents.clear();
             self.emit(Event::ConversationReset);
         }
         let model = resp["model"].as_str().unwrap_or_default().to_string();

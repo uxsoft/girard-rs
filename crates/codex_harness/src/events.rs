@@ -10,12 +10,15 @@ impl Driver {
     }
 
     pub(super) fn notification(&mut self, method: &str, params: &Value) {
-        // Notifications from the previous thread may still be queued when
-        // /clear creates its replacement.
-        if params["threadId"]
+        if let Some(thread) = params["threadId"]
             .as_str()
-            .is_some_and(|id| id != self.thread_id)
+            .filter(|id| *id != self.thread_id)
         {
+            // A subagent's, or the previous thread's: notifications from it
+            // may still be queued when /clear creates its replacement.
+            if let Some(call) = self.subagents.get(thread).map(|s| s.call.clone()) {
+                self.subagent_notification(thread.to_string(), &call, method, params);
+            }
             return;
         }
         match method {
@@ -139,8 +142,8 @@ impl Driver {
                     });
                 }
             }
-            "item/started" => self.item_started(&params["item"]),
-            "item/completed" => self.item_completed(&params["item"]),
+            "item/started" => self.item_started(None, &params["item"]),
+            "item/completed" => self.item_completed(None, &params["item"]),
             "turn/plan/updated" => {
                 let steps = params["plan"].as_array().into_iter().flatten();
                 let items = steps.filter_map(|s| {
@@ -159,10 +162,127 @@ impl Driver {
         }
     }
 
-    pub(super) fn tool_use(&self, id: &str, name: &str, input: Value) {
+    /// What subagent `thread`, spawned by call `call`, did: its items nest
+    /// under the call, and its first turn's end ends it. The rest of its
+    /// turn (usage, plans, streamed text) stays out of the parent's.
+    pub(super) fn subagent_notification(
+        &mut self,
+        thread: String,
+        call: &str,
+        method: &str,
+        params: &Value,
+    ) {
+        match method {
+            "item/started" => self.item_started(Some(call), &params["item"]),
+            "item/completed" => {
+                let item = &params["item"];
+                if item["type"] == "agentMessage"
+                    && let Some(subagent) = self.subagents.get_mut(&thread)
+                {
+                    subagent.text = item["text"].as_str().map(str::to_string);
+                }
+                self.item_completed(Some(call), item);
+            }
+            "turn/completed" => {
+                let Some(subagent) = self.subagents.get_mut(&thread) else {
+                    return;
+                };
+                if std::mem::replace(&mut subagent.done, true) {
+                    return;
+                }
+                let within = subagent.within.clone();
+                let turn = &params["turn"];
+                let status = turn["status"].as_str().unwrap_or("completed");
+                let (content, is_error) = match status {
+                    "completed" => (subagent.text.clone().unwrap_or_default(), false),
+                    "interrupted" => ("Interrupted".to_string(), true),
+                    _ => (
+                        turn["error"]["message"]
+                            .as_str()
+                            .unwrap_or("The subagent failed")
+                            .to_string(),
+                        true,
+                    ),
+                };
+                self.tool_result(within.as_deref(), call, content, is_error);
+            }
+            _ => {}
+        }
+    }
+
+    /// A collab tool call: spawning a subagent shows as an `Agent` call,
+    /// the others as their own tools.
+    fn collab_started(&mut self, parent: Option<&str>, id: &str, item: &Value) {
+        let tool = item["tool"].as_str().unwrap_or_default();
+        let prompt = item["prompt"].as_str().unwrap_or_default();
+        if tool == "spawnAgent" {
+            let description = prompt.lines().next().unwrap_or_default();
+            let description: String = description.chars().take(80).collect();
+            let model = item["model"].as_str().filter(|m| !m.is_empty());
+            self.tool_use(
+                parent,
+                id,
+                "Agent",
+                json!({"description": description, "prompt": prompt, "model": model}),
+            );
+            return;
+        }
+        let name = match tool {
+            "wait" => "WaitAgent",
+            "sendInput" | "sendMessage" | "followupTask" => "SendToAgent",
+            "resumeAgent" => "ResumeAgent",
+            "closeAgent" => "CloseAgent",
+            "interruptAgent" => "InterruptAgent",
+            "listAgents" => "ListAgents",
+            other => other,
+        };
+        let mut input = json!({"agents": item["receiverThreadIds"]});
+        if !prompt.is_empty() {
+            input["message"] = json!(prompt);
+        }
+        self.tool_use(parent, id, name, input);
+    }
+
+    fn collab_completed(&mut self, parent: Option<&str>, id: &str, item: &Value) {
+        let failed = matches!(item["status"].as_str(), Some("failed" | "interrupted"));
+        let threads: Vec<String> = item["receiverThreadIds"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| Some(t.as_str()?.to_string()))
+            .collect();
+        if item["tool"] == "spawnAgent" && !failed && !threads.is_empty() {
+            // The call ends with the subagent's first turn.
+            for thread in threads {
+                self.subagents.insert(
+                    thread,
+                    Subagent {
+                        call: id.to_string(),
+                        within: parent.map(str::to_string),
+                        ..Default::default()
+                    },
+                );
+            }
+            return;
+        }
+        let states = item["agentsStates"].as_object().into_iter().flatten();
+        let content = states
+            .map(|(thread, state)| {
+                let status = state["status"].as_str().unwrap_or("unknown");
+                match state["message"].as_str() {
+                    Some(message) => format!("{thread}: {status}\n{message}"),
+                    None => format!("{thread}: {status}"),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        self.tool_result(parent, id, content, failed || item["tool"] == "spawnAgent");
+    }
+
+    pub(super) fn tool_use(&self, parent: Option<&str>, id: &str, name: &str, input: Value) {
         self.emit(Event::Assistant {
             message_id: None,
-            parent_tool_use_id: None,
+            parent_tool_use_id: parent.map(str::to_string),
             content: vec![ContentBlock::ToolUse {
                 id: id.to_string(),
                 name: name.to_string(),
@@ -171,9 +291,15 @@ impl Driver {
         });
     }
 
-    pub(super) fn tool_result(&self, id: &str, content: String, is_error: bool) {
+    pub(super) fn tool_result(
+        &self,
+        parent: Option<&str>,
+        id: &str,
+        content: String,
+        is_error: bool,
+    ) {
         self.emit(Event::ToolResults {
-            parent_tool_use_id: None,
+            parent_tool_use_id: parent.map(str::to_string),
             results: vec![ToolResult {
                 tool_use_id: id.to_string(),
                 content,
@@ -183,13 +309,16 @@ impl Driver {
         });
     }
 
-    pub(super) fn item_started(&mut self, item: &Value) {
+    /// Item `item` started, in the call `parent` when it's a subagent's.
+    pub(super) fn item_started(&mut self, parent: Option<&str>, item: &Value) {
         let id = item["id"].as_str().unwrap_or_default();
         match item["type"].as_str().unwrap_or_default() {
             "agentMessage" => self.emit(Event::MessageStart {
-                parent_tool_use_id: None,
+                parent_tool_use_id: parent.map(str::to_string),
             }),
+            "collabAgentToolCall" => self.collab_started(parent, id, item),
             "commandExecution" => self.tool_use(
+                parent,
                 id,
                 "Bash",
                 json!({"command": item["command"], "cwd": item["cwd"]}),
@@ -197,9 +326,10 @@ impl Driver {
             "fileChange" => {
                 let input = file_change_input(item);
                 self.files.insert(id.to_string(), input.clone());
-                self.tool_use(id, "Edit", input);
+                self.tool_use(parent, id, "Edit", input);
             }
             "mcpToolCall" => self.tool_use(
+                parent,
                 id,
                 &format!(
                     "mcp__{}__{}",
@@ -209,26 +339,30 @@ impl Driver {
                 item["arguments"].clone(),
             ),
             "dynamicToolCall" => self.tool_use(
+                parent,
                 id,
                 item["tool"].as_str().unwrap_or("tool"),
                 item["arguments"].clone(),
             ),
-            "webSearch" => self.tool_use(id, "WebSearch", json!({"query": item["query"]})),
+            "webSearch" => self.tool_use(parent, id, "WebSearch", json!({"query": item["query"]})),
             _ => {}
         }
     }
 
-    pub(super) fn item_completed(&mut self, item: &Value) {
+    /// Item `item` completed, in the call `parent` when it's a subagent's.
+    pub(super) fn item_completed(&mut self, parent: Option<&str>, item: &Value) {
         let id = item["id"].as_str().unwrap_or_default();
         let status = item["status"].as_str().unwrap_or_default();
         let failed = matches!(status, "failed" | "declined");
         match item["type"].as_str().unwrap_or_default() {
             "agentMessage" => {
                 let text = item["text"].as_str().unwrap_or_default().to_string();
-                self.last_text = Some(text.clone());
+                if parent.is_none() {
+                    self.last_text = Some(text.clone());
+                }
                 self.emit(Event::Assistant {
                     message_id: Some(id.to_string()),
-                    parent_tool_use_id: None,
+                    parent_tool_use_id: parent.map(str::to_string),
                     content: vec![ContentBlock::Text(text)],
                 });
             }
@@ -237,12 +371,12 @@ impl Driver {
                 if !text.trim().is_empty() {
                     self.emit(Event::Assistant {
                         message_id: Some(id.to_string()),
-                        parent_tool_use_id: None,
+                        parent_tool_use_id: parent.map(str::to_string),
                         content: vec![ContentBlock::Thinking(text)],
                     });
                 }
             }
-            "plan" => {
+            "plan" if parent.is_none() => {
                 if let Some(text) = item["text"].as_str().filter(|t| !t.trim().is_empty()) {
                     self.proposed_plan = Some(text.to_string());
                 }
@@ -255,7 +389,7 @@ impl Driver {
                     (_, Some(c)) if c != 0 => format!("{output}\n[exit code {c}]"),
                     _ => output.to_string(),
                 };
-                self.tool_result(id, content, failed || code.is_some_and(|c| c != 0));
+                self.tool_result(parent, id, content, failed || code.is_some_and(|c| c != 0));
             }
             "fileChange" => {
                 self.files.remove(id);
@@ -266,7 +400,7 @@ impl Driver {
                         .unwrap_or_default()
                         .to_string(),
                 };
-                self.tool_result(id, content, failed);
+                self.tool_result(parent, id, content, failed);
             }
             "mcpToolCall" | "dynamicToolCall" => {
                 let content = item["error"]["message"]
@@ -281,10 +415,11 @@ impl Driver {
                             text
                         }
                     });
-                self.tool_result(id, content, failed || !item["error"].is_null());
+                self.tool_result(parent, id, content, failed || !item["error"].is_null());
             }
-            "webSearch" => self.tool_result(id, String::new(), false),
-            "contextCompaction" => self.emit(Event::System {
+            "webSearch" => self.tool_result(parent, id, String::new(), false),
+            "collabAgentToolCall" => self.collab_completed(parent, id, item),
+            "contextCompaction" if parent.is_none() => self.emit(Event::System {
                 subtype: "compact_boundary".into(),
                 raw: item.clone(),
             }),

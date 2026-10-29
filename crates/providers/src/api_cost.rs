@@ -730,6 +730,7 @@ fn copilot_entry(v: &Value) -> Option<(String, TokenCount)> {
     ))
 }
 
+#[cfg(test)]
 fn copilot_file(path: &Path, tally: &mut Tally) {
     for (model, tokens) in lines(path).filter_map(|v| copilot_entry(&v)) {
         tally.add(&model, tokens);
