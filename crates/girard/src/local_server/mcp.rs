@@ -1,6 +1,6 @@
 //! The MCP endpoint sessions reach Girard's tools through.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::sync::Arc;
 
 use axum::{
     body::Bytes,
@@ -12,10 +12,14 @@ use futures::channel::oneshot;
 use serde_json::{Value, json};
 
 use super::{
-    AppState, BROWSER_GROUP, DisabledTools, PROTOCOL_VERSIONS, SERVER_NAME, ToolCall, ToolRequest,
-    ToolSender, agent_allows, browser_tools_on, enabled_now,
+    AppState, BROWSER_GROUP, DisabledTools, PROTOCOL_VERSIONS, SERVER_NAME, SessionScope, ToolCall,
+    ToolRequest, ToolSender, agent_allows, browser_tools_on, enabled_now, needs_project,
+    session_allows,
     tools::{Tool, instructions, tool},
 };
+
+/// What a session without a project hears when calling a project's tool.
+const NEEDS_PROJECT: &str = "This tool needs a project, and your session doesn't belong to one.";
 
 pub(super) async fn not_allowed() -> StatusCode {
     StatusCode::METHOD_NOT_ALLOWED
@@ -45,21 +49,15 @@ pub(super) async fn project_mcp(
                 .into_response();
         }
     };
-    let allowed = state
+    let scope = state
         .session_tools
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .get(&session_id)
-        .cloned();
-    let handle = |message| {
-        handle_session_rpc(
-            message,
-            &session_id,
-            &state.tx,
-            &state.disabled,
-            allowed.as_ref(),
-        )
-    };
+        .cloned()
+        .unwrap_or_default();
+    let handle =
+        |message| handle_session_rpc(message, &session_id, &state.tx, &state.disabled, &scope);
     let reply = match message {
         Value::Array(batch) => {
             let mut replies = Vec::new();
@@ -76,7 +74,7 @@ pub(super) async fn project_mcp(
     }
 }
 
-/// [`handle_session_rpc`] for a session without an agent.
+/// [`handle_session_rpc`] for a project session without an agent.
 #[cfg(test)]
 pub async fn handle_rpc(
     message: Value,
@@ -84,22 +82,23 @@ pub async fn handle_rpc(
     tx: &ToolSender,
     disabled: &DisabledTools,
 ) -> Option<Value> {
-    handle_session_rpc(message, caller, tx, disabled, None).await
+    handle_session_rpc(message, caller, tx, disabled, &SessionScope::default()).await
 }
 
 /// Answers one JSON-RPC message from session `caller` through the tools
-/// that settings turn on and its agent's `allowed` list lets through; `None` for notifications and responses, which get no reply.
+/// that settings turn on and its `scope` lets through; `None` for
+/// notifications and responses, which get no reply.
 pub async fn handle_session_rpc(
     message: Value,
     caller: &str,
     tx: &ToolSender,
     disabled: &DisabledTools,
-    allowed: Option<&BTreeSet<String>>,
+    scope: &SessionScope,
 ) -> Option<Value> {
     let enabled = || -> Vec<&'static str> {
         enabled_now(disabled)
             .into_iter()
-            .filter(|tool| agent_allows(allowed, tool))
+            .filter(|tool| session_allows(scope, tool))
             .collect()
     };
     let id = message.get("id").cloned()?;
@@ -120,7 +119,7 @@ pub async fn handle_session_rpc(
                     "instructions": instructions(
                         &enabled(),
                         browser_tools_on(&disabled.read().unwrap_or_else(|e| e.into_inner()))
-                            && agent_allows(allowed, BROWSER_GROUP),
+                            && session_allows(scope, BROWSER_GROUP),
                     ),
                 }),
             )
@@ -141,8 +140,10 @@ pub async fn handle_session_rpc(
                 Some(tool) => {
                     if !enabled_now(disabled).contains(&name) {
                         Err("This tool is turned off in Girard settings.".into())
-                    } else if !agent_allows(allowed, name) {
+                    } else if !agent_allows(scope.allowed.as_ref(), name) {
                         Err("This session's agent doesn't allow this tool.".into())
+                    } else if scope.no_project && needs_project(name) {
+                        Err(NEEDS_PROJECT.into())
                     } else {
                         match (tool.parse)(&args) {
                             Ok(call) => request(caller, call, tx).await,

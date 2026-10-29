@@ -257,20 +257,22 @@ impl Workspace {
             (ctx.mcp_servers, ctx.mcp_skipped) = self.mcp.read(cx).resolved();
         }
         let agent_tools = agent.as_ref().and_then(|a| a.girard_tools.as_ref());
+        let has_project = r.project_id.is_some();
         if let Some(peers) = &self.peers {
-            peers.set_session_tools(&r.id, agent_tools.cloned());
+            peers.set_session_tools(&r.id, agent_tools.cloned(), has_project);
         }
-        // Project sessions get Girard's tools. A reviewer only reads the
+        // Every session but a reviewer gets Girard's tools; one without a
+        // project only those that don't need one. A reviewer only reads the
         // ticket's worktree, so it gets none.
-        let girard_tools = r.review_of.is_none() && r.project_id.is_some();
-        if girard_tools
-            && crate::girard_tools::any_enabled_for(agent_tools, cx)
+        if r.review_of.is_none()
+            && crate::girard_tools::any_enabled_for(agent_tools, has_project, cx)
             && let Some(peers) = &self.peers
         {
             ctx.mcp_servers.push(peers.mcp_server(&r.id));
         }
         // Chrome DevTools in the canvas browser of the session's project.
-        if girard_tools
+        if r.review_of.is_none()
+            && has_project
             && crate::girard_tools::enabled(crate::local_server::BROWSER_GROUP, cx)
             && crate::local_server::agent_allows(agent_tools, crate::local_server::BROWSER_GROUP)
             && let Some(peers) = &self.peers

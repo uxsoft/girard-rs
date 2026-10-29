@@ -184,7 +184,6 @@ impl Workspace {
         }
     }
 
-    /// Agent Intercom: the other sessions of the caller's project.
     /// Lets the session that created skill `name` use it: its agent's
     /// narrowed list of skills gains it, until the user turns it off.
     fn allow_created_skill(
@@ -200,6 +199,7 @@ impl Workspace {
         }
     }
 
+    /// Agent Intercom: the other sessions of the caller's project.
     fn intercom_call(
         &mut self,
         caller_session: &Entity<Session>,
@@ -381,7 +381,6 @@ fn rebase_targets<'a>(
     })
 }
 
-/// `body` as delivered from `from`: headed for the agent, labelled in the chat.
 /// The project of a session calling the project tools.
 fn project_of(session: &Entity<Session>, cx: &App) -> Result<String, String> {
     session
@@ -392,6 +391,7 @@ fn project_of(session: &Entity<Session>, cx: &App) -> Result<String, String> {
         .ok_or_else(|| "Your session does not belong to a project.".into())
 }
 
+/// `body` as delivered from `from`: headed for the agent, labelled in the chat.
 pub(super) fn peer_message(from: Sender, body: &str) -> QueuedMessage {
     QueuedMessage {
         text: format!("{}\n{body}", local_server::message_header(from)),
