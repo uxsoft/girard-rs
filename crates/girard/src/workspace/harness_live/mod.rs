@@ -11,6 +11,11 @@
 //!
 //! `GIRARD_LIVE_<CLAUDE|CODEX|COPILOT>_MODEL` picks a harness's model (the
 //! newest Haiku for Claude Code and the account's default otherwise).
+//! `GIRARD_LIVE_ONLY=id,id` runs only those scenarios and
+//! `GIRARD_LIVE_SKIP=id,id` leaves them out.
+//!
+//! `scripts/harness-sim.sh` runs it all without subscriptions, on a
+//! scripted model (`fixtures/fake_model.py`).
 
 mod report;
 mod rig;
@@ -86,12 +91,14 @@ fn selected() -> Vec<HarnessKind> {
 /// fails at the end if any failed.
 fn run_group(scenarios: &[Scenario]) {
     let only = std::env::var("GIRARD_LIVE_ONLY").ok();
+    let skip = std::env::var("GIRARD_LIVE_SKIP").unwrap_or_default();
     let mut failures = Vec::new();
     for harness in selected() {
         for scenario in scenarios {
             if only
                 .as_deref()
                 .is_some_and(|o| !o.split(',').any(|id| id == scenario.id))
+                || skip.split(',').any(|id| id == scenario.id)
             {
                 continue;
             }
@@ -101,6 +108,8 @@ fn run_group(scenarios: &[Scenario]) {
                 eprintln!("[{}/{harness:?}] retrying after: {first}", scenario.id);
                 outcome = match attempt(scenario, harness) {
                     Outcome::Pass => Outcome::Partial(format!("flaky: first attempt: {first}")),
+                    // A retry that couldn't run says nothing about the failure.
+                    Outcome::Skipped(_) => outcome,
                     other => other,
                 };
             }

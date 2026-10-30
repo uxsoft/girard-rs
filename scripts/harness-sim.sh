@@ -62,14 +62,31 @@ cargo build -p girard --release
 suite=(cargo test -p girard --release harness_live -- --ignored --test-threads=1 --skip harness_live_report)
 # The MCP secrets need a keychain and the browser a display; without them
 # those scenarios are recorded as skipped.
+run() {
+    if command -v dbus-run-session >/dev/null && command -v gnome-keyring-daemon >/dev/null; then
+        xvfb=""
+        command -v xvfb-run >/dev/null && xvfb="xvfb-run -a"
+        # A keyring of its own: unlocking one made with another password
+        # would wait for a GUI prompt.
+        mkdir -p "$home/data"
+        XDG_DATA_HOME=$home/data dbus-run-session -- \
+            sh -c 'echo sim | gnome-keyring-daemon --unlock --components=secrets >/dev/null; exec "$@"' \
+            sh $xvfb "$@"
+    else
+        "$@"
+    fi
+}
 status=0
-if command -v dbus-run-session >/dev/null && command -v gnome-keyring-daemon >/dev/null; then
-    xvfb=""
-    command -v xvfb-run >/dev/null && xvfb="xvfb-run -a"
-    dbus-run-session -- sh -c 'echo sim | gnome-keyring-daemon --unlock --components=secrets >/dev/null; exec "$@"' \
-        sh $xvfb "${suite[@]}" || status=$?
-else
-    "${suite[@]}" || status=$?
+only=${GIRARD_LIVE_ONLY:-}
+if [ -z "$only" ] || [ "$only" != browser ]; then
+    GIRARD_LIVE_SKIP=browser run "${suite[@]}" || status=$?
+fi
+# The embedded browser starts once per process: one process per harness.
+if [ -z "$only" ] || [[ ",$only," == *,browser,* ]]; then
+    for h in ${GIRARD_LIVE_HARNESSES//,/ }; do
+        GIRARD_LIVE_HARNESSES=$h GIRARD_LIVE_ONLY=browser run \
+            cargo test -p girard --release harness_live_girard_tools -- --ignored || status=$?
+    done
 fi
 
 cargo test -p girard --release harness_live_report -- --ignored

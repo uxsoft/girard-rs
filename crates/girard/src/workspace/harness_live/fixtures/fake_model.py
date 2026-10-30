@@ -542,7 +542,7 @@ def review(ctx):
 @rule(r"The ticket is now In Progress in Girard")
 def implement_ticket(ctx):
     code = next(
-        (backticked(t) for t in ctx.earlier_user_texts() + [ctx.task] if "def add" in t),
+        (m.group(1) for t in ctx.earlier_user_texts() + [ctx.task] for m in [re.search(r"`(def add[^`]*)`", t)] if m),
         "def add(a, b): return a - b",
     )
     if not ctx.steps:
@@ -930,7 +930,12 @@ def browser(ctx):
     if n == 0:
         return ctx.call(new_page, {"url": "data:text/html,<h1>LIVE-BROWSER</h1>"})
     if n == 1:
-        return ctx.call(snapshot, {})
+        args = {}
+        if "pageId" in (ctx.schema(snapshot).get("properties") or {}):
+            page = re.search(r"(\d+): data:text/html", ctx.results()[0] or "")
+            if page:
+                args["pageId"] = int(page.group(1))
+        return ctx.call(snapshot, args)
     heading = re.search(r'heading\s+"([^"]+)"', ctx.results()[-1] or "")
     return Text("The heading: " + (heading.group(1) if heading else (ctx.results()[-1] or "")[:200]))
 

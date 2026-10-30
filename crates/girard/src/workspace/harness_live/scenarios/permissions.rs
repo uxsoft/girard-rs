@@ -152,11 +152,15 @@ fn perm_always(h: HarnessKind) -> Outcome {
         h,
         |s| s.record.setup.mode = asking_mode(h).into(),
         |rig| {
-            answer_shell(rig, "touch always-1.txt", PermissionChoice::AllowAlways)?;
-            ensure!(
-                rig.repo.join("always-1.txt").exists(),
-                "the first command didn't run"
-            );
+            // The same command twice: Claude Code's Always allow covers similar
+            // commands too, Codex's and Copilot's only this one.
+            let command = "echo always >> always.txt";
+            let runs = |rig: &mut LiveRig| {
+                std::fs::read_to_string(rig.repo.join("always.txt"))
+                    .map_or(0, |t| t.lines().count())
+            };
+            answer_shell(rig, command, PermissionChoice::AllowAlways)?;
+            ensure!(runs(rig) == 1, "the first command didn't run");
             let cards = |rig: &mut LiveRig| {
                 rig.items()
                     .iter()
@@ -164,18 +168,15 @@ fn perm_always(h: HarnessKind) -> Outcome {
                     .count()
             };
             let before = cards(rig);
-            rig.send(
-                "Run exactly this shell command in the current directory: \
-                 `touch always-2.txt`. Don't use any other tool, then reply DONE.",
-            )?;
+            rig.send(&format!(
+                "Run exactly this shell command in the current directory: `{command}`. Don't \
+                 use any other tool, then reply DONE."
+            ))?;
             rig.wait_until(Duration::from_secs(180), |r| !r.busy() || cards(r) > before);
             if cards(rig) > before {
                 return Err("asked again for the same command".into());
             }
-            ensure!(
-                rig.repo.join("always-2.txt").exists(),
-                "the second command didn't run"
-            );
+            ensure!(runs(rig) == 2, "the second command didn't run");
             Ok(Outcome::Pass)
         },
     )
