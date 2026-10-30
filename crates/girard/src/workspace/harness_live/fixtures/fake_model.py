@@ -80,6 +80,15 @@ def from_messages(body):
     for m in body.get("messages") or []:
         entry = {"role": m.get("role"), "text": "", "images": [], "calls": [], "results": []}
         content = m.get("content")
+        if m.get("role") == "system":
+            # Claude Code's mid-turn context, a message the user sent while
+            # the turn ran among it.
+            text, _ = flatten_anthropic(content)
+            steered = re.search(r"The user sent a new message while you were working:\n(.*?)(?:\n\n|$)", text, re.S)
+            if steered:
+                entries.append({**entry, "role": "user", "text": steered.group(1)})
+            entries.append({**entry, "text": text})
+            continue
         if isinstance(content, str):
             entry["text"] = content
         else:
@@ -187,6 +196,7 @@ KINDS = {
     "agent": ["Agent", "Task", "spawn_agent", "task"],
     "plan": ["ExitPlanMode"],
     "sql": ["sql"],
+    "complete": ["task_complete"],
 }
 
 # Tools that load deferred tools.
@@ -716,8 +726,12 @@ def todos(ctx):
     elif name and calls.count(name) == 0:
         return listed("in_progress" if name == "update_plan" else "pending")
     elif not name and sql and calls.count(sql) == 0:
-        values = ", ".join(f"('{s[-5:]}', '{s}', 'pending')" for s in steps)
-        return ctx.call(sql, {"description": "Track the steps", "query": f"INSERT INTO todos (id, title, status) VALUES {values};"})
+        values = ", ".join(
+            f"('{s[-5:].replace('.', '-')}', '{s.replace('Create', 'Creating')}', '{s} in the current directory')" for s in steps
+        )
+        return ctx.call(
+            sql, {"description": "Insert the steps", "query": f"INSERT INTO todos (id, title, description) VALUES {values};"}
+        )
     if shell not in calls or (shell and ctx.run("touch a.txt b.txt c.txt")):
         return ctx.run("touch a.txt b.txt c.txt")
     if name in ("TodoWrite", "update_plan") and calls.count(name) == 1:
@@ -955,6 +969,16 @@ def echo_secret(ctx):
         return Text("DONE")
     digest = re.search(r"digest: (\S+)", ctx.results()[-1] or "")
     return Text(digest.group(1) if digest else (ctx.results()[-1] or "no result"))
+
+
+@rule(r"You have not yet marked the task as complete using the task_complete tool")
+def task_complete(ctx):
+    """Copilot's autopilot asks until the task is marked complete."""
+    said = next((e["text"] for e in reversed(ctx.conv.entries[: ctx.index]) if e["role"] == "assistant" and e["text"]), "")
+    name = ctx.tool("complete")
+    if name and not ctx.steps:
+        return ctx.call(name, {"summary": said or "Done."})
+    return Text(said or "Done.")
 
 
 @rule(r"Reply only with OK")
