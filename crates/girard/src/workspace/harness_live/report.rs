@@ -141,7 +141,9 @@ fn cell(text: &str) -> String {
 /// The generated section: run details, then the table.
 pub(super) fn render(scenarios: &[&Scenario], records: Vec<Record>) -> String {
     let latest = latest(records);
-    let records_simulated = latest.values().any(|r| r.simulated && r.status != "skipped");
+    let records_simulated = latest
+        .values()
+        .any(|r| r.simulated && r.status != "skipped");
     let mut out = String::new();
 
     out.push_str("| Harness | CLI | Model | Last run | ✅ | ⚠️ | ❌ | ➖ | ⏸ |\n");
@@ -226,14 +228,20 @@ pub(super) fn render(scenarios: &[&Scenario], records: Vec<Record>) -> String {
                             _ => "➖",
                         };
                         cells.push(icon.to_string());
-                        if !r.note.is_empty() {
-                            notes.push(format!("**{}:** {}", harness_name(h), r.note));
-                        }
                         let matches = match expect {
                             Expect::Pass => r.status == "pass",
                             Expect::Partial => r.status == "partial",
                             Expect::Fail => r.status == "fail",
                         };
+                        // A known cause explains what the run saw.
+                        let cause = if matches && !why.is_empty() {
+                            format!(" — why: {why}")
+                        } else {
+                            String::new()
+                        };
+                        if !r.note.is_empty() || !cause.is_empty() {
+                            notes.push(format!("**{}:** {}{cause}", harness_name(h), r.note));
+                        }
                         if !matches && !why.is_empty() {
                             notes.push(format!(
                                 "**{}:** differs from the code analysis ({} {why})",
@@ -354,6 +362,25 @@ mod tests {
             "{out}"
         );
         assert!(!out.contains("Simulated"));
+    }
+
+    #[test]
+    fn an_expected_outcome_names_its_cause() {
+        let out = render(
+            &[&A],
+            vec![record(
+                "a",
+                HarnessKind::CopilotCli,
+                "fail",
+                "nothing came",
+                2,
+            )],
+        );
+        assert!(
+            out.contains("**Copilot:** nothing came — why: never emits it"),
+            "{out}"
+        );
+        assert!(!out.contains("differs from the code analysis"), "{out}");
     }
 
     #[test]

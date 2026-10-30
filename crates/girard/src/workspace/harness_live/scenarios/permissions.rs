@@ -48,12 +48,7 @@ pub(in super::super) const ALL: &[Scenario] = &[
         feature: "Every mode can be switched to and runs a turn",
         mechanism: "`Harness::modes` less the model's `unsupported_modes` → \
                     `AgentProcess::set_mode`",
-        expected: &[(
-            HarnessKind::CopilotCli,
-            Expect::Partial,
-            "`session/set_mode` is sent detached and failures are only logged \
-             (copilot_harness/src/driver.rs:258-264)",
-        )],
+        expected: &[],
         run: modes,
     },
     Scenario {
@@ -87,7 +82,14 @@ pub(in super::super) const ALL: &[Scenario] = &[
         feature: "Girard's tools run without asking",
         mechanism: "trusted MCP server (`permissions.allow`, `default_tools_approval_mode`, \
                     `--allow-tool`)",
-        expected: &[],
+        expected: &[
+            (HarnessKind::Codex, Expect::Fail, super::CODEX_NO_MCP),
+            (
+                HarnessKind::CopilotCli,
+                Expect::Fail,
+                super::COPILOT_READ_KIND,
+            ),
+        ],
         run: girard_tools_trusted,
     },
 ];
