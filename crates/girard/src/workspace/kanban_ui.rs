@@ -405,6 +405,11 @@ impl Workspace {
         let Some(project) = self.project(project_id).cloned() else {
             return div().into_any_element();
         };
+        // The timer reads the shown board's statuses; a board shown first
+        // shouldn't wait for it.
+        if self.workflow.git_status_read.insert(project_id.to_owned()) {
+            self.refresh_git_status(project_id, cx);
+        }
         // Cards change only with what the workspace notifies for; redraws for
         // streaming and spinners reuse the board as it is.
         if self.workflow.board_revisions.get(project_id) == Some(&self.revision)
@@ -516,6 +521,7 @@ impl Workspace {
                         usage: None,
                         pull_request: None,
                         agent: None,
+                        git: None,
                     }),
                 );
                 continue;
@@ -653,6 +659,9 @@ impl Workspace {
                         .as_ref()
                         .map(|pr| (pr.number, pr.url.clone())),
                     agent: Some(self.card_agent(ticket, working, cx)),
+                    git: git_status::git_status_due(ticket)
+                        .then(|| self.workflow.git_status.get(&ticket.id).cloned())
+                        .flatten(),
                 }),
             );
         }
@@ -692,6 +701,7 @@ impl Workspace {
 #[cfg(test)]
 mod activity_tests;
 mod deletion;
+mod git_status;
 mod navigation;
 mod operations;
 mod ordering;
@@ -725,4 +735,11 @@ pub(super) struct WorkflowState {
     pub(super) repositories: HashMap<String, Option<crate::kanban::Destination>>,
     /// Worktree setups running, by ticket.
     pub(super) setup_runs: HashMap<String, worktree_setup::SetupRun>,
+    /// Each started ticket's git status next to its target, by ticket.
+    pub(super) git_status: HashMap<String, kanban::GitStatus>,
+    /// Projects whose statuses are being read, and whether to read them
+    /// again after.
+    pub(super) git_status_runs: HashMap<String, bool>,
+    /// Projects whose statuses were read since Girard started.
+    pub(super) git_status_read: std::collections::HashSet<String>,
 }

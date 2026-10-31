@@ -34,6 +34,8 @@ pub struct WorktreeSetupDialog {
     repo_scripts: bool,
     /// Which of the repository's scripts the main checkout has.
     repo_files: Vec<String>,
+    /// The patterns the main checkout's `.worktreeinclude` adds.
+    include: Vec<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -116,6 +118,7 @@ impl WorktreeSetupDialog {
             setup,
             teardown,
             repo_files,
+            include: hooks::include_patterns(main_checkout),
             _subscriptions: subscriptions,
         }
     }
@@ -201,12 +204,13 @@ impl WorktreeSetupDialog {
 }
 
 /// What each variable a hook gets holds, for the Insert variable menu.
-const VARIABLES: [(&str, &str); 10] = [
+const VARIABLES: [(&str, &str); 11] = [
     ("GIRARD_MAIN_PATH", "the main checkout"),
     ("GIRARD_WORKTREE_PATH", "this worktree"),
     ("GIRARD_BRANCH", "the ticket's branch"),
     ("GIRARD_BASE_COMMIT", "the commit it branched from"),
     ("GIRARD_TARGET_BRANCH", "the branch it merges into"),
+    ("GIRARD_PORT", "a port for this ticket, 10000–19999"),
     ("GIRARD_TICKET_ID", "the ticket's id"),
     ("GIRARD_TICKET_TITLE", "the ticket's title"),
     ("GIRARD_PROJECT_ID", "the project's id"),
@@ -314,13 +318,26 @@ impl Render for WorktreeSetupDialog {
             .child(step(
                 "1",
                 "Copy files from the main checkout",
-                "Its ignored files and folders, one pattern per line like .gitignore.",
+                "Its ignored files and folders, one pattern per line like .gitignore. A \
+                 .worktreeinclude in the repository adds its own.",
                 None,
                 v_flex()
                     .gap_1()
                     .child(self.copy.clone())
                     .when_some(invalid.clone(), |d, invalid| {
                         d.child(div().text_xs().text_color(theme.danger).child(invalid))
+                    })
+                    .when(!self.include.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .truncate()
+                                .child(format!(
+                                    "From .worktreeinclude: {}",
+                                    self.include.join(", ")
+                                )),
+                        )
                     }),
                 false,
                 &theme,

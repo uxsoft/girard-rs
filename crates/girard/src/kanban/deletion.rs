@@ -43,15 +43,7 @@ pub fn delete_ticket(project: &ProjectRecord, ticket: &Ticket) -> Result<()> {
         project.target_branch.as_deref() != Some(&ticket.branch),
         "Cannot delete the merge target branch"
     );
-    let path = ticket.worktree.to_str().context("Non-UTF8 worktree path")?;
-    let listing = text(&project.path, &["worktree", "list", "--porcelain", "-z"])?;
-    let entry = listing.split("\0\0").find(|entry| {
-        entry
-            .split('\0')
-            .next()
-            .and_then(|line| line.strip_prefix("worktree "))
-            .is_some_and(|registered| same_path(Path::new(registered), &ticket.worktree))
-    });
+    let entry = super::trash::registered(&project.path, &ticket.worktree)?;
     if let Some(entry) = entry {
         ensure!(
             entry
@@ -77,7 +69,7 @@ pub fn delete_ticket(project: &ProjectRecord, ticket: &Ticket) -> Result<()> {
             super::hooks::run_teardown(project, ticket)?;
             super::hooks::ensure_no_processes(&ticket.worktree)?;
         }
-        git(&project.path, &["worktree", "remove", "--force", path])
+        super::trash::remove_worktree(&project.path, &ticket.worktree)
             .context("Removing ticket worktree")?;
     } else {
         ensure!(
@@ -95,6 +87,7 @@ pub fn delete_ticket(project: &ProjectRecord, ticket: &Ticket) -> Result<()> {
         git(&project.path, &["branch", "-D", "--", &ticket.branch])
             .context("Deleting ticket branch")?;
     }
+    super::git_workflow::delete_merge_anchor(&project.path, &ticket.id)?;
     store::delete_session(&ticket.session_id).context("Deleting ticket session")?;
     if let Some(review) = &ticket.review {
         uuid::Uuid::parse_str(&review.session_id).context("Invalid reviewer session ID")?;
@@ -115,14 +108,4 @@ pub fn issue_to_close<'a>(project: &ProjectRecord, ticket: &'a Ticket) -> Option
         .as_ref()
         .filter(|link| project.sync_issues && !ticket.remote && !link.closed)
         .filter(|_| ticket.stage != Stage::Done)
-}
-
-/// Git reports worktrees by their resolved path (e.g. `/private/var` on macOS),
-/// so symlinked prefixes must not hide a registered worktree.
-fn same_path(a: &Path, b: &Path) -> bool {
-    a == b
-        || match (a.canonicalize(), b.canonicalize()) {
-            (Ok(a), Ok(b)) => a == b,
-            _ => false,
-        }
 }

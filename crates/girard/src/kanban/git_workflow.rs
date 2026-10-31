@@ -54,7 +54,7 @@ pub fn target(project: &ProjectRecord) -> Result<String> {
 }
 
 /// [`target`], knowing whether the project is [`local`].
-fn target_for(project: &ProjectRecord, local: bool) -> Result<String> {
+pub(super) fn target_for(project: &ProjectRecord, local: bool) -> Result<String> {
     let branch = if let Some(b) = &project.target_branch {
         b.clone()
     } else if local {
@@ -615,18 +615,10 @@ fn cleanup(project: &ProjectRecord, ticket: &mut Ticket, path: &Path) -> Result<
     if path.exists() {
         hooks::run_teardown(project, ticket)?;
         hooks::ensure_no_processes(path)?;
-        // Integration is already published and present in the Orchestrator checkout. Discard all
-        // remaining ticket files, including ignored build artifacts.
-        git(
-            &project.path,
-            &[
-                "worktree",
-                "remove",
-                "--force",
-                path.to_str().context("Non-UTF8 worktree path")?,
-            ],
-        )?;
     }
+    // Integration is already published and present in the Orchestrator checkout. Discard all
+    // remaining ticket files, including ignored build artifacts.
+    trash::remove_worktree(&project.path, path)?;
     // The ticket branch is merged and pushed; Done keeps only the card.
     let reference = format!("refs/heads/{}", ticket.branch);
     if ticket.pull_request.is_some() && ticket.owns_branch() {
@@ -652,11 +644,22 @@ fn cleanup(project: &ProjectRecord, ticket: &mut Ticket, path: &Path) -> Result<
         git(&project.path, &["branch", "-D", "--", &ticket.branch])
             .context("Deleting ticket branch")?;
     }
+    delete_merge_anchor(&project.path, &ticket.id)?;
     ticket.set_stage(Stage::Done);
     ticket.error = None;
     checkpoint(ticket, MergeStep::Complete)?;
     Ok(())
 }
+/// Deletes the ref that kept ticket `ticket_id`'s integration commit, once
+/// the commit is on its target or no longer wanted.
+pub(super) fn delete_merge_anchor(repo: &Path, ticket_id: &str) -> Result<()> {
+    let reference = format!("refs/girard/merges/{ticket_id}");
+    if !text(repo, &["for-each-ref", "--format=%(refname)", &reference])?.is_empty() {
+        git(repo, &["update-ref", "-d", &reference]).context("Deleting the merge reference")?;
+    }
+    Ok(())
+}
+
 /// Where the ticket's changes fork from its target branch, fetched first when
 /// possible (or local), otherwise the commit the ticket started from.
 pub fn merge_base(project: &ProjectRecord, ticket: &Ticket) -> Result<String> {
