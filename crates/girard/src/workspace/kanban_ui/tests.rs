@@ -161,6 +161,26 @@ fn kanban_ui_preview() {
                     verify(w, cx);
                     w.workflow.tickets[0].session_id = original_session;
                     verify(w, cx);
+                    // Started cards show their worktree's git line.
+                    for ticket in &w.workflow.tickets {
+                        let mut git = kanban::GitStatus::default();
+                        git.target = "origin/main".into();
+                        git.fetched = true;
+                        git.conflicts = Some(Vec::new());
+                        match ticket.stage {
+                            Stage::InProgress => {
+                                (git.ahead, git.behind, git.added, git.removed) = (3, 5, 120, 40);
+                                git.uncommitted = 2;
+                            }
+                            Stage::Merge => {
+                                (git.ahead, git.behind, git.added) = (2, 1, 18);
+                                git.conflicts = Some(vec!["src/main.rs".into()]);
+                            }
+                            _ => continue,
+                        }
+                        w.workflow.git_status.insert(ticket.id.clone(), git);
+                    }
+                    cx.notify();
                 });
                 window.render_frame(cx);
             })

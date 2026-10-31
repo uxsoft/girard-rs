@@ -342,7 +342,12 @@ impl ProcessesView {
         };
         let uptime =
             crate::text::format_elapsed(Duration::from_secs(now.saturating_sub(info.started)));
-        let detail = format!("{} · {} · {}", info.pid, memory(info.memory), uptime);
+        let detail = format!(
+            "{} · {} · {}",
+            info.pid,
+            crate::text::human_bytes(info.memory),
+            uptime
+        );
         let badge = |text: &'static str, color: Hsla| {
             div()
                 .flex_shrink_0()
@@ -420,17 +425,6 @@ impl ProcessesView {
 /// How a process is named in a confirmation.
 fn label(row: &Row) -> String {
     format!("{} ({})", row.info.name, row.info.pid)
-}
-
-/// `12 MB`, `1.4 GB`.
-fn memory(bytes: u64) -> String {
-    const MB: f64 = 1024. * 1024.;
-    let mb = bytes as f64 / MB;
-    if mb >= 1024. {
-        format!("{:.1} GB", mb / 1024.)
-    } else {
-        format!("{mb:.0} MB")
-    }
 }
 
 impl Render for ProcessesView {

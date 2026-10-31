@@ -481,6 +481,11 @@ fn full_workflow_is_isolated_and_retryable() {
             .unwrap()
             .is_empty()
     );
+    assert!(
+        text(&r.project.path, &["for-each-ref", "refs/girard"])
+            .unwrap()
+            .is_empty()
+    );
     assert!(r.project.path.join("feature.txt").exists());
     let merged = head(&r.project.path).unwrap();
     assert_eq!(text(&r.remote, &["rev-parse", "main"]).unwrap(), merged);
@@ -928,13 +933,11 @@ fn pull_request_merge_waits_for_checks_then_squashes() {
     );
     assert!(r.project.path.join("feature.txt").exists());
     assert!(github.head(&t.branch).is_empty());
-    assert_eq!(
-        text(
-            &r.project.path,
-            &["rev-parse", &format!("refs/girard/merges/{}", t.id)]
-        )
-        .unwrap(),
-        merged
+    // The merge is on main, so its anchor is gone with the branch.
+    assert!(
+        text(&r.project.path, &["for-each-ref", "refs/girard"])
+            .unwrap()
+            .is_empty()
     );
 }
 
@@ -1132,7 +1135,7 @@ mod worktree_hooks {
         ignored_files(&r);
         r.project.worktree.copy = vec!["# secrets".into(), ".env*".into(), "node_modules/".into()];
         r.project.worktree.setup =
-            "echo \"main=$GIRARD_MAIN_PATH\" > setup.out\necho \"branch=$GIRARD_BRANCH\" >> setup.out\necho done".into();
+            "echo \"main=$GIRARD_MAIN_PATH\" > setup.out\necho \"branch=$GIRARD_BRANCH\" >> setup.out\necho \"port=$GIRARD_PORT\" >> setup.out\necho done".into();
         let mut t = r.ticket();
         prepare(&r.project, &mut t).unwrap();
         let mut output = String::new();
@@ -1159,7 +1162,156 @@ mod worktree_hooks {
         let written = std::fs::read_to_string(t.worktree.join("setup.out")).unwrap();
         assert!(written.contains(&format!("main={}", r.project.path.display())));
         assert!(written.contains(&format!("branch={}", t.branch)));
+        assert!(written.contains(&format!("port={}", hooks::port(&t.id))));
         assert!(output.contains("Copied .env.local") && output.contains("done"));
+        assert!(output.contains("Copied 2 files ("), "{output}");
+    }
+
+    #[test]
+    fn ticket_ports_are_stable_and_in_range() {
+        let id = "7934b513-04d7-4e61-96dd-1cd3c0a96a6d";
+        assert_eq!(hooks::port(id), hooks::port(id));
+        assert!((10_000..20_000).contains(&hooks::port(id)));
+        // FNV-1a of "a", so the port never changes between Rust releases.
+        assert_eq!(
+            hooks::port("a"),
+            10_000 + (0xaf63_dc4c_8601_ec8c_u64 % 10_000) as u16
+        );
+        assert_ne!(hooks::port(id), hooks::port("another ticket"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worktreeinclude_adds_copy_patterns() {
+        let r = Repo::new();
+        ignored_files(&r);
+        let checkout = &r.project.path;
+        std::fs::write(
+            hooks::include_file(checkout),
+            "# dependencies\nnode_modules/\n!node_modules/pkg\n\n",
+        )
+        .unwrap();
+        assert_eq!(hooks::copy_patterns(&r.project), ["node_modules/"]);
+        assert!(hooks::setup_configured(&r.project, checkout));
+        let mut t = r.ticket();
+        prepare(&r.project, &mut t).unwrap();
+        assert!(setup_due(&t));
+        let mut output = String::new();
+        let end = hooks::run_setup(
+            &r.project,
+            &t,
+            &mut |c| output.push_str(c),
+            &AtomicBool::new(false),
+            None,
+        );
+        assert_eq!(end.error, None, "{output}");
+        assert!(t.worktree.join("node_modules/pkg/index.js").is_file());
+        assert!(!t.worktree.join(".env.local").exists());
+    }
+
+    #[test]
+    fn copies_leave_out_other_worktrees() {
+        let mut r = Repo::new();
+        let checkout = r.project.path.clone();
+        let exclude = text(&checkout, &["rev-parse", "--git-path", "info/exclude"]).unwrap();
+        std::fs::write(checkout.join(exclude), ".worktrees/\n").unwrap();
+        let nested = checkout.join(".worktrees/other");
+        git(
+            &checkout,
+            &["worktree", "add", "-b", "other", nested.to_str().unwrap()],
+        )
+        .unwrap();
+        r.project.worktree.copy = vec![".worktrees/".into()];
+        let mut t = r.ticket();
+        prepare(&r.project, &mut t).unwrap();
+        let mut output = String::new();
+        hooks::copy_ignored(&r.project, &t.worktree, &mut |c| output.push_str(c)).unwrap();
+        assert!(output.contains("Skipped .worktrees/"), "{output}");
+        assert!(!t.worktree.join(".worktrees").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copies_keep_links_modes_and_times() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mut r = Repo::new();
+        let checkout = r.project.path.clone();
+        let exclude = text(&checkout, &["rev-parse", "--git-path", "info/exclude"]).unwrap();
+        std::fs::write(checkout.join(exclude), "target/\n").unwrap();
+        let target = checkout.join("target");
+        // Enough files that they copy in parallel.
+        for i in 0..100 {
+            let dir = target.join(format!("deps/{}", i % 7));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(format!("{i}.rlib")), i.to_string()).unwrap();
+        }
+        let tool = target.join("tool");
+        std::fs::write(&tool, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let old = filetime::FileTime::from_unix_time(1_600_000_000, 0);
+        filetime::set_file_mtime(&tool, old).unwrap();
+        std::os::unix::fs::symlink("deps/0/0.rlib", target.join("latest")).unwrap();
+        let fifo = std::ffi::CString::new(target.join("pipe").to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
+        let sealed = target.join("sealed");
+        std::fs::create_dir_all(&sealed).unwrap();
+        std::fs::write(sealed.join("file"), "x").unwrap();
+        std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o555)).unwrap();
+        r.project.worktree.copy = vec!["target/".into()];
+        let mut t = r.ticket();
+        prepare(&r.project, &mut t).unwrap();
+        for _ in 0..2 {
+            let mut output = String::new();
+            hooks::copy_ignored(&r.project, &t.worktree, &mut |c| output.push_str(c)).unwrap();
+            assert!(output.contains("Copied 103 files ("), "{output}");
+        }
+        let copy = t.worktree.join("target");
+        for i in 0..100 {
+            let file = copy.join(format!("deps/{}/{i}.rlib", i % 7));
+            assert_eq!(std::fs::read_to_string(file).unwrap(), i.to_string());
+        }
+        let copied_tool = std::fs::metadata(copy.join("tool")).unwrap();
+        assert_eq!(copied_tool.permissions().mode() & 0o777, 0o755);
+        assert_eq!(
+            filetime::FileTime::from_last_modification_time(&copied_tool),
+            old
+        );
+        assert_eq!(
+            std::fs::read_link(copy.join("latest")).unwrap(),
+            Path::new("deps/0/0.rlib")
+        );
+        assert!(!copy.join("pipe").exists());
+        assert_eq!(
+            std::fs::read_to_string(copy.join("sealed/file")).unwrap(),
+            "x"
+        );
+        let sealed_copy = std::fs::metadata(copy.join("sealed")).unwrap();
+        assert_eq!(sealed_copy.permissions().mode() & 0o777, 0o555);
+        // Read-only folders would strand the temporary directories.
+        trash::remove_tree(&sealed).unwrap();
+        trash::remove_tree(&copy).unwrap();
+    }
+
+    #[test]
+    fn copy_summaries_say_how_files_were_copied() {
+        let stats = |files, reflinked, bytes| hooks::CopyStats {
+            files,
+            reflinked,
+            bytes,
+        };
+        assert_eq!(
+            stats(3, 3, 0).summary(),
+            "Copied 3 files (reflinked, no extra disk)"
+        );
+        assert_eq!(
+            stats(1, 0, 3 << 20).summary(),
+            "Copied 1 file (full copy, 3 MB)"
+        );
+        assert_eq!(
+            stats(4, 2, 2048).summary(),
+            "Copied 4 files (2 KB copied, the rest reflinked)"
+        );
+        assert_eq!(stats(2, 0, 0).summary(), "Copied 2 files");
     }
 
     #[cfg(unix)]
@@ -1397,4 +1549,164 @@ fn instructions_ask_for_the_markers_girard_reads() {
     assert!(PLAN_INSTRUCTIONS.contains("inside <girard_plan> and </girard_plan> tags,"));
     let plan = crate::plan_text::parse("<girard_plan>\nDo it\n</girard_plan>", false);
     assert_eq!(plan.plan.as_deref().map(str::trim), Some("Do it"));
+}
+
+mod worktree_trash {
+    use super::*;
+
+    /// Waits up to 10 s for trash folder `dir` to empty.
+    fn wait_until_empty(dir: &Path) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if std::fs::read_dir(dir).map_or(true, |mut e| e.next().is_none()) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        false
+    }
+
+    #[test]
+    fn removal_moves_the_worktree_to_the_trash_and_git_forgets_it() {
+        let r = Repo::new();
+        let mut t = r.ticket();
+        prepare(&r.project, &mut t).unwrap();
+        let outside = r.project.path.parent().unwrap().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("keep"), "x").unwrap();
+        let store = t.worktree.join("node_modules/.pnpm");
+        std::fs::create_dir_all(store.join("pkg")).unwrap();
+        std::fs::write(store.join("pkg/index.js"), "x").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::os::unix::fs::symlink(&outside, t.worktree.join("link")).unwrap();
+            std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        mark_for_deletion(&mut t);
+        delete_ticket(&r.project, &t).unwrap();
+        assert!(!t.worktree.exists());
+        let listing = text(&r.project.path, &["worktree", "list", "--porcelain"]).unwrap();
+        assert!(!listing.contains(&t.id), "{listing}");
+        assert!(wait_until_empty(&trash::dir()), "the trash wasn't emptied");
+        assert!(outside.join("keep").exists());
+    }
+
+    #[test]
+    fn locked_worktrees_are_not_moved() {
+        let r = Repo::new();
+        let mut t = r.ticket();
+        prepare(&r.project, &mut t).unwrap();
+        let path = t.worktree.to_str().unwrap();
+        git(&r.project.path, &["worktree", "lock", path]).unwrap();
+        mark_for_deletion(&mut t);
+        assert!(delete_ticket(&r.project, &t).is_err());
+        assert!(t.worktree.exists());
+        assert!(!trash::dir().exists());
+    }
+
+    #[test]
+    fn trash_left_over_is_emptied() {
+        let r = Repo::new();
+        let dir = trash::dir();
+        let stuck = dir.join("ticket-1/target/debug");
+        std::fs::create_dir_all(&stuck).unwrap();
+        std::fs::write(stuck.join("bin"), "x").unwrap();
+        std::fs::write(dir.join("stray"), "x").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        trash::empty(&dir);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        drop(r);
+    }
+
+    #[test]
+    fn deletion_removes_the_merge_anchor() {
+        let r = Repo::new();
+        let mut t = r.ticket();
+        prepare(&r.project, &mut t).unwrap();
+        let anchor = format!("refs/girard/merges/{}", t.id);
+        git(&r.project.path, &["update-ref", &anchor, "HEAD"]).unwrap();
+        mark_for_deletion(&mut t);
+        delete_ticket(&r.project, &t).unwrap();
+        let refs = text(&r.project.path, &["for-each-ref", "refs/girard"]).unwrap();
+        assert!(refs.is_empty(), "{refs}");
+    }
+}
+
+mod git_status {
+    use super::*;
+
+    fn commit(path: &Path, file: &str, contents: &str) {
+        std::fs::write(path.join(file), contents).unwrap();
+        git(path, &["add", file]).unwrap();
+        git(path, &["commit", "-m", file]).unwrap();
+    }
+
+    #[test]
+    fn status_counts_commits_changes_and_conflicts() {
+        let r = Repo::new();
+        let mut t = r.ticket();
+        prepare(&r.project, &mut t).unwrap();
+        commit(&t.worktree, "file.txt", "ticket\n");
+        commit(&t.worktree, "a.txt", "a\n");
+        std::fs::write(t.worktree.join("a.txt"), "a\nb\n").unwrap();
+        std::fs::write(t.worktree.join("untracked.txt"), "u\n").unwrap();
+        commit(&r.project.path, "file.txt", "main\n");
+        git(&r.project.path, &["push", "origin", "main"]).unwrap();
+        let status = git_status(&r.project, false, &t, None).unwrap();
+        assert_eq!(status.target, "origin/main");
+        assert_eq!((status.ahead, status.behind), (2, 1));
+        assert_eq!(status.uncommitted, 2);
+        assert_eq!((status.added, status.removed), (3, 1));
+        assert_eq!(status.conflicts, Some(vec!["file.txt".to_string()]));
+        // Neither side moved, so the conflict check is kept.
+        assert_eq!(
+            git_status(&r.project, false, &t, Some(&status)).unwrap(),
+            status
+        );
+    }
+
+    #[test]
+    fn local_status_compares_with_the_local_branch() {
+        let r = local_repo();
+        let mut t = r.ticket();
+        prepare(&r.project, &mut t).unwrap();
+        let fresh = git_status(&r.project, true, &t, None).unwrap();
+        assert_eq!(fresh.target, "main");
+        assert_eq!((fresh.ahead, fresh.behind, fresh.uncommitted), (0, 0, 0));
+        assert_eq!(fresh.conflicts, Some(Vec::new()));
+        commit(&r.project.path, "other.txt", "other\n");
+        commit(&t.worktree, "mine.txt", "mine\n");
+        let status = git_status(&r.project, true, &t, Some(&fresh)).unwrap();
+        assert_eq!((status.ahead, status.behind), (1, 1));
+        assert_eq!((status.added, status.removed), (1, 0));
+        assert_eq!(status.conflicts, Some(Vec::new()));
+    }
+
+    #[test]
+    fn parses_rev_list_shortstat_and_merge_tree() {
+        assert_eq!(status::parse_left_right("1\t2\n"), Some((1, 2)));
+        assert_eq!(status::parse_left_right("1\n"), None);
+        assert_eq!(
+            status::parse_shortstat(" 2 files changed, 3 insertions(+), 1 deletion(-)\n"),
+            (3, 1)
+        );
+        assert_eq!(
+            status::parse_shortstat(" 1 file changed, 1 insertion(+)"),
+            (1, 0)
+        );
+        assert_eq!(
+            status::parse_shortstat(" 1 file changed, 2 deletions(-)"),
+            (0, 2)
+        );
+        assert_eq!(status::parse_shortstat(""), (0, 0));
+        assert_eq!(
+            status::parse_conflicts("4b825dc\nfile.txt\nfile.txt\nsrc/b.rs\n\nCONFLICT"),
+            ["file.txt", "src/b.rs"]
+        );
+    }
 }

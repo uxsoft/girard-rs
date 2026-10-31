@@ -332,6 +332,8 @@ impl Workspace {
         if ticket.deletion_pending {
             return;
         }
+        // The agent's turn may have committed or changed files.
+        self.refresh_git_status(&ticket.project_id, cx);
         if ticket.stage == Stage::CodeReview {
             // Findings that arrived mid-turn join the chat once it ends.
             let id = ticket.id;

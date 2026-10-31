@@ -4265,6 +4265,7 @@ fn worktree_setup_ui_preview() {
     let main = temp.path().join("main");
     std::fs::create_dir_all(main.join(".girard")).unwrap();
     std::fs::write(main.join(".girard/setup.sh"), "npm ci\n").unwrap();
+    std::fs::write(main.join(".worktreeinclude"), "node_modules/\n.venv/\n").unwrap();
     let output =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/worktree-setup-ui-test");
     std::fs::create_dir_all(&output).unwrap();
