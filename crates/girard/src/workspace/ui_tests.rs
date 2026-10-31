@@ -3278,6 +3278,14 @@ fn processes_preview() {
         .current_dir(&folder)
         .spawn()
         .unwrap();
+    // A watcher script with two children, so the ticket shows a tree.
+    let mut watcher = Command::new("sh")
+        .args(["-c", "sleep 300 & sleep 300 & wait"])
+        .current_dir(ticket.worktree.join("web"))
+        .env(TICKET_VAR, &ticket.id)
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
 
     for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
         let mut cx = HeadlessAppContext::with_platform(
@@ -3360,6 +3368,28 @@ fn processes_preview() {
         assert!(in_ticket.contains(&(server.id(), false)), "{groups:#?}");
         assert!(in_ticket.contains(&(orphan, true)), "{groups:#?}");
         assert!(rows(&GroupKey::Folder).contains(&(editor.id(), false)));
+        let watched: Vec<usize> = groups
+            .iter()
+            .flat_map(|g| &g.rows)
+            .filter(|r| r.info.parent == Some(watcher.id()))
+            .map(|r| r.depth)
+            .collect();
+        assert_eq!(watched, [1, 1], "{groups:#?}");
+
+        // Folding the watcher hides its children; unfolding brings them back.
+        let fold = gpui_kit::SharedString::from(format!("processes-fold-{}", watcher.id()));
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.click(fold.clone(), cx)
+        })
+        .unwrap();
+        shot(&mut cx, "processes-folded");
+        assert!(cx.update(|cx| list.read(cx).is_folded(watcher.id())));
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.click(fold.clone(), cx)
+        })
+        .unwrap();
+        settle(&mut cx);
+        assert!(!cx.update(|cx| list.read(cx).is_folded(watcher.id())));
 
         if appearance == "dark" {
             cx.update_window(handle.into(), |_, window, cx| {
@@ -3406,6 +3436,14 @@ fn processes_preview() {
         child.kill().unwrap();
         child.wait().unwrap();
     }
+    let tree: Vec<crate::processes::Target> =
+        crate::processes::in_dir(&ticket.worktree.join("web"))
+            .iter()
+            .filter(|p| p.pid == watcher.id() || p.parent == Some(watcher.id()))
+            .map(crate::processes::Target::from)
+            .collect();
+    crate::processes::kill(&tree);
+    watcher.wait().unwrap();
 }
 
 /// The command palette: recent targets first, a fuzzy query, Enter to open a
