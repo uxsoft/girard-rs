@@ -141,7 +141,7 @@ says so in the notes.
 | Feature | Scenario | Mechanism | Claude Code | Codex | Copilot CLI | Notes |
 |---|---|---|:-:|:-:|:-:|---|
 | Ticket: plan, approve, implement | `ticket_flow` | `PLAN_INSTRUCTIONS` + `<girard_plan>` capture → In Progress | ✅ | ⏸ ✅ | ⏸ ✅ |  |
-| Code review by an agent of the same harness | `code_review` | reviewer session in `plan_mode()` → `<girard_review>` findings | ⚠️ | ⏸ ✅ | ⏸ ✅ | **Claude:** the review ran but missed the planted bug (`a - b` in add) |
+| Code review by an agent of the same harness | `code_review` | native review in `plan_mode()` (`/code-review`, `review/start`, `/review`) → findings | ⚠️ | ⏸ ✅ | ⏸ ✅ | Results are from Girard's own review prompt, before the switch to each harness's native review. **Claude:** the review ran but missed the planted bug (`a - b` in add) |
 | Run a project automation now | `automation` | `AUTOMATION_INSTRUCTIONS` → `Sender::Automation`, Girard tools | ✅ | ⏸ ✅ | ⏸ ✅ |  |
 | An automation without a project has Girard's tools | `automation_no_project` | `girard` MCP server for every non-review session; project-only tools hidden (`LocalServer` session scope) | ✅ | ⏸ ✅ | ⏸ ✅ |  |
 

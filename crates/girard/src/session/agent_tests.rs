@@ -2219,3 +2219,65 @@ fn always_allow_and_trusted_servers_answer_without_a_card(cx: &mut TestAppContex
         s.stop(cx);
     });
 }
+
+#[gpui_kit::test]
+fn reviewers_run_native_reviews_without_plan_cards(cx: &mut TestAppContext) {
+    use agent_core::PermissionRequest;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    for kind in HarnessKind::ALL {
+        let observed = Arc::new(Mutex::new(Observed::default()));
+        let spawn = SpawnContext {
+            effort: None,
+            harness: Arc::new(FakeHarness(kind, observed.clone())),
+            binding: Binding::Native,
+            env: vec![],
+            mcp_servers: vec![],
+            mcp_skipped: vec![],
+            container: None,
+            agent_context: None,
+            read_dirs: Vec::new(),
+            unsupported_modes: Vec::new(),
+        };
+        let mut record = SessionRecord::new(
+            &project,
+            AgentSetup {
+                harness: kind,
+                ..Default::default()
+            },
+        );
+        record.review_of = Some("ticket".into());
+        let session = cx.new(|cx| Session::new(record, cx));
+        session.update(cx, |s, cx| {
+            s.send("/review now", &spawn, cx);
+            s.handle_event(
+                Event::PermissionRequest(PermissionRequest {
+                    request_id: "plan".into(),
+                    tool_name: "ExitPlanMode".into(),
+                    tool_use_id: None,
+                    input: serde_json::json!({"plan": "Fix it"}),
+                    decision_reason: None,
+                    blocked_path: None,
+                    permission_suggestions: serde_json::Value::Null,
+                    mcp_server: None,
+                }),
+                cx,
+            );
+            assert!(
+                !s.record
+                    .items
+                    .iter()
+                    .any(|i| matches!(i, ChatItem::Plan { .. }))
+            );
+            s.stop(cx);
+        });
+        let observed = observed.lock().unwrap();
+        assert_eq!(observed.messages, ["/review now"]);
+        assert_eq!(observed.controls, ["deny:plan"]);
+        let review_env = observed.requests[0]
+            .env
+            .contains(&("CLAUDE_CODE_REPORT_FINDINGS".into(), "1".into()));
+        assert_eq!(review_env, kind == HarnessKind::ClaudeCode, "{kind:?}");
+    }
+}

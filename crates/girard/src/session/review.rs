@@ -1,7 +1,8 @@
 //! The checklist of code review findings a ticket session shows, which the
 //! user edits before the chosen findings go to the ticket's agent.
 use super::*;
-use crate::store::ReviewItem;
+use crate::{kanban::review, store::ReviewItem};
+use agent_core::HarnessKind;
 
 impl Session {
     /// Adds a reviewer's findings for the user to choose from. With none,
@@ -107,11 +108,35 @@ impl Session {
         }
     }
 
-    /// The reviewer's last reply, where its findings are.
+    /// The session's last reply.
     pub fn last_reply(&self) -> Option<&str> {
         self.record.items.iter().rev().find_map(|item| match item {
             ChatItem::Assistant { text, .. } => Some(text.as_str()),
             _ => None,
         })
+    }
+
+    /// The findings of the reviewer's review: Claude Code reports them with
+    /// a tool call; Codex and Copilot write them in their last reply.
+    pub fn review_findings(&self) -> Option<Vec<review::Finding>> {
+        let items = self.record.items.iter().rev();
+        match self.record.setup.harness {
+            HarnessKind::ClaudeCode => items
+                .filter_map(|item| match item {
+                    ChatItem::Tool { name, input, .. } if name == review::REPORT_FINDINGS_TOOL => {
+                        Some(input)
+                    }
+                    _ => None,
+                })
+                .next()
+                .and_then(review::from_report_findings),
+            harness => {
+                let reply = self.last_reply()?;
+                match harness {
+                    HarnessKind::Codex => review::parse_codex(reply, &self.record.cwd),
+                    _ => review::parse_copilot(reply),
+                }
+            }
+        }
     }
 }

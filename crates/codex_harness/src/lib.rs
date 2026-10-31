@@ -149,6 +149,7 @@ impl Harness for CodexHarness {
             last_text: None,
             last_error: None,
             proposed_plan: None,
+            review: None,
             implement_plan: false,
             read_dirs: agent_core::read_only::canonical_dirs(&req.read_dirs),
             subagents: HashMap::new(),
@@ -201,6 +202,8 @@ struct Driver {
     last_error: Option<String>,
     /// The plan proposed in this turn, offered for approval when it ends.
     proposed_plan: Option<String>,
+    /// The rendered findings of this turn's `/review`.
+    review: Option<String>,
     /// A plan was approved: implement it once the mode leaves plan mode.
     implement_plan: bool,
     /// The folders the agent may read without asking (its skills),

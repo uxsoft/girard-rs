@@ -1,27 +1,36 @@
-//! The Code Review stage's protocol: the reviewer's prompt, its findings
-//! block and the message that hands chosen findings to the ticket's agent.
+//! The Code Review stage's protocol: the harness's own review command the
+//! reviewer runs, the findings read back from each harness's review, and the
+//! message that hands chosen findings to the ticket's agent.
 use super::Ticket;
 use crate::git::git_stdout;
+use agent_core::HarnessKind;
 use anyhow::Result;
-use serde::Deserialize;
+use serde_json::Value;
+use std::path::Path;
 
-pub const REVIEW_INSTRUCTIONS: &str = "This is a Girard code review session. Another agent implemented a Kanban ticket; review its changes for correctness bugs and real problems: logic errors, unhandled cases, regressions, data loss, security issues, broken builds or tests, and departures from the ticket's intent. Ignore style and taste. Do not edit, create or delete files, and do not commit; read the code and run read-only commands only. You run in plan mode only to keep the worktree unchanged: do not propose a plan or call ExitPlanMode. Report each problem once, with the evidence for it. End your final response with the findings as a JSON array inside <girard_review> and </girard_review> tags, each finding an object with \"severity\" (\"high\", \"medium\" or \"low\"), \"file\", \"line\" (optional), \"title\" (one sentence) and \"details\" (why it is wrong and how it fails). Use <girard_review>[]</girard_review> when you find nothing worth fixing.";
+/// The depth of Claude Code's `/code-review`.
+const CLAUDE_LEVEL: &str = "high";
 
-/// The diff embedded in the prompt is capped; the reviewer runs the command
-/// itself for the rest.
-const DIFF_LIMIT: usize = 120_000;
+/// The tool Claude Code's `/code-review` reports its findings with, when
+/// `CLAUDE_CODE_REPORT_FINDINGS` is set.
+pub const REPORT_FINDINGS_TOOL: &str = "ReportFindings";
+
+/// The environment that makes Claude Code's `/code-review` report its
+/// findings through [`REPORT_FINDINGS_TOOL`].
+pub const CLAUDE_REVIEW_ENV: (&str, &str) = ("CLAUDE_CODE_REPORT_FINDINGS", "1");
+
+/// What Copilot's code-review agent writes when it finds nothing.
+const COPILOT_CLEAN: &str = "No significant issues found";
 
 /// One problem the reviewer reported.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Finding {
-    #[serde(default)]
-    pub severity: Option<String>,
-    #[serde(default)]
+    /// `high`, `medium` or `low`.
+    pub severity: Option<&'static str>,
     pub file: Option<String>,
-    #[serde(default)]
-    pub line: Option<serde_json::Value>,
+    /// A line or a `start-end` range.
+    pub line: Option<String>,
     pub title: String,
-    #[serde(default)]
     pub details: Option<String>,
 }
 
@@ -30,11 +39,8 @@ impl Finding {
     pub fn text(&self) -> String {
         let mut text = self.title.trim().to_string();
         if let Some(file) = self.file.as_deref().filter(|f| !f.trim().is_empty()) {
-            let line = match &self.line {
-                Some(serde_json::Value::Number(n)) => format!(":{n}"),
-                Some(serde_json::Value::String(s)) if !s.trim().is_empty() => {
-                    format!(":{}", s.trim())
-                }
+            let line = match self.line.as_deref().map(str::trim) {
+                Some(line) if !line.is_empty() => format!(":{line}"),
                 _ => String::new(),
             };
             text.push_str(&format!(" ({}{line})", file.trim()));
@@ -46,38 +52,47 @@ impl Finding {
         text
     }
 
-    /// `high`, `medium` or `low`, when the reviewer gave one of them.
     pub fn severity(&self) -> Option<String> {
-        let severity = self.severity.as_deref()?.trim().to_ascii_lowercase();
-        matches!(severity.as_str(), "high" | "medium" | "low").then_some(severity)
+        self.severity.map(str::to_string)
     }
 }
 
-/// The ticket's changes since `base`: committed and uncommitted edits, and
-/// the untracked files.
-pub fn changes(ticket: &Ticket, base: &str) -> Result<(String, Vec<String>)> {
-    let diff =
-        String::from_utf8_lossy(&git_stdout(&ticket.worktree, &["diff", base])?).into_owned();
-    let untracked = String::from_utf8_lossy(&git_stdout(
+/// The ticket's untracked files, which no `git diff` shows.
+pub fn untracked(ticket: &Ticket) -> Result<Vec<String>> {
+    Ok(String::from_utf8_lossy(&git_stdout(
         &ticket.worktree,
         &["ls-files", "--others", "--exclude-standard"],
     )?)
     .lines()
     .map(str::to_string)
-    .collect();
-    Ok((diff, untracked))
+    .collect())
 }
 
-/// The message that starts a review.
-pub fn prompt(
+/// The message that starts a review: the harness's own review command, aimed
+/// at the ticket's changes since `base`.
+pub fn command(
+    harness: HarnessKind,
     ticket: &Ticket,
     base: &str,
-    diff: &str,
     untracked: &[String],
     plan: Option<&str>,
 ) -> String {
+    match harness {
+        // Its argument is the review target, so it can't carry the ticket.
+        HarnessKind::ClaudeCode => format!("/code-review {CLAUDE_LEVEL} {base}...HEAD"),
+        HarnessKind::Codex => format!("/review {}", instructions(ticket, base, untracked, plan)),
+        HarnessKind::CopilotCli => format!(
+            "/review {}\nReport each issue as `## Issue: <title>` followed by `**File:** <path>:<line>`, `**Severity:** Critical, High, Medium or Low` and `**Problem:** <why it is wrong and how it fails>`. When there are none, say \"{COPILOT_CLEAN} in the reviewed changes.\"",
+            instructions(ticket, base, untracked, plan)
+        ),
+    }
+}
+
+/// The review's scope and the ticket it implements, for reviewers that take
+/// instructions.
+fn instructions(ticket: &Ticket, base: &str, untracked: &[String], plan: Option<&str>) -> String {
     let mut out = format!(
-        "Review the changes of the Kanban ticket {:?} in {}. The ticket's changes are `git diff {base}` (committed and uncommitted edits against where it branched from its target) plus any untracked files.\n\nTicket request:\n{}\n",
+        "Review the changes of the Kanban ticket {:?} in {}: `git diff {base}` (committed and uncommitted edits since it branched from its target) plus its untracked files. Besides bugs, report where the changes depart from the ticket's request or approved plan.\n\nTicket request:\n{}\n",
         ticket.title,
         ticket.worktree.display(),
         ticket.prompt.trim()
@@ -91,68 +106,236 @@ pub fn prompt(
             out.push_str(&format!("- {file}\n"));
         }
     }
-    if diff.trim().is_empty() {
-        out.push_str("\nThe diff is empty.\n");
-    } else if diff.len() > DIFF_LIMIT {
-        out.push_str(&format!(
-            "\nThe diff is long; it is cut off below. Run `git diff {base}` to read the rest.\n\n```diff\n{}\n```\n",
-            crate::text::prefix_bytes(diff, DIFF_LIMIT)
-        ));
-    } else {
-        out.push_str(&format!("\n```diff\n{}\n```\n", diff.trim_end()));
-    }
     out
 }
 
-/// The findings of the last complete `<girard_review>` block outside code
-/// fences; `None` when there is none or it is not a JSON array of findings.
-pub fn parse(text: &str) -> Option<Vec<Finding>> {
-    const OPEN: &str = "<girard_review>";
-    const CLOSE: &str = "</girard_review>";
-    let mut fence: Option<(u8, usize)> = None;
-    let mut block: Option<String> = None;
-    let mut last = None;
+/// The findings of Claude Code's [`REPORT_FINDINGS_TOOL`] call, whose
+/// `input` is `{findings: [{file, line, summary, failure_scenario, category,
+/// verdict}]}`.
+pub fn from_report_findings(input: &Value) -> Option<Vec<Finding>> {
+    let text = |f: &Value, key: &str| {
+        f.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let findings = input.get("findings")?.as_array()?;
+    Some(
+        findings
+            .iter()
+            .filter_map(|f| {
+                let title = text(f, "summary").or_else(|| text(f, "short_summary"))?;
+                let line = match f.get("line") {
+                    Some(Value::Number(n)) => Some(n.to_string()),
+                    Some(Value::String(s)) => Some(s.trim().to_string()),
+                    _ => None,
+                };
+                Some(Finding {
+                    severity: Some(claude_severity(
+                        text(f, "category").as_deref(),
+                        text(f, "verdict").as_deref(),
+                    )),
+                    file: text(f, "file"),
+                    line,
+                    title,
+                    details: text(f, "failure_scenario"),
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Claude Code ranks findings without a severity: bugs are high unless only
+/// plausible (medium), and cleanups (simplification, efficiency, reuse…) are
+/// low.
+fn claude_severity(category: Option<&str>, verdict: Option<&str>) -> &'static str {
+    let bug = category.is_none_or(|c| {
+        c.eq_ignore_ascii_case("correctness") || c.eq_ignore_ascii_case("security")
+    });
+    // Reviews without a verification pass leave the verdict out.
+    let plausible = verdict.is_some_and(|v| v.eq_ignore_ascii_case("plausible"));
+    match (bug, plausible) {
+        (true, false) => "high",
+        (true, true) => "medium",
+        _ => "low",
+    }
+}
+
+/// The findings of a Codex review, from the text it renders them as:
+/// an explanation, then `Review comment:` or `Full review comments:` and a
+/// `- [P1] Title — /abs/path:3-5` line per finding, its body indented by two
+/// spaces. `None` when the review failed or was interrupted.
+pub fn parse_codex(text: &str, worktree: &Path) -> Option<Vec<Finding>> {
+    let text = text.trim();
+    if text.is_empty()
+        || text == "Reviewer failed to output a response."
+        || text.starts_with("Review was interrupted.")
+    {
+        return None;
+    }
+    let mut findings: Vec<Finding> = Vec::new();
+    let mut comments = false;
     for line in text.lines() {
-        if let Some(body) = &mut block {
-            if let Some(end) = line.find(CLOSE) {
-                body.push_str(&line[..end]);
-                last = block.take();
-            } else {
-                body.push_str(line);
-                body.push('\n');
-            }
+        if matches!(line, "Review comment:" | "Full review comments:") {
+            comments = true;
             continue;
         }
-        let trimmed = line.trim_start();
-        let marker = trimmed.as_bytes().first().copied().unwrap_or_default();
-        let run = trimmed.bytes().take_while(|c| *c == marker).count();
-        if let Some((kind, length)) = fence {
-            if marker == kind && run >= length && trimmed[run..].trim().is_empty() {
-                fence = None;
-            }
+        if !comments {
             continue;
         }
-        if matches!(marker, b'`' | b'~') && run >= 3 {
-            fence = Some((marker, run));
-            continue;
-        }
-        if let Some(start) = line.find(OPEN) {
-            let rest = &line[start + OPEN.len()..];
-            if let Some(end) = rest.find(CLOSE) {
-                last = Some(rest[..end].to_string());
-            } else {
-                block = Some(format!("{rest}\n"));
-            }
+        if let Some(item) = line.strip_prefix("- ") {
+            findings.push(codex_finding(item, worktree));
+        } else if let Some(body) = line.strip_prefix("  ")
+            && let Some(finding) = findings.last_mut()
+        {
+            let details = finding.details.get_or_insert_default();
+            details.push_str(body);
+            details.push('\n');
         }
     }
-    let body = last?;
-    let mut json = body.trim();
-    // Tolerate a fenced JSON block inside the tags.
-    if let Some(rest) = json.strip_prefix("```") {
-        json = rest.trim_start_matches(|c: char| c.is_ascii_alphanumeric());
-        json = json.trim().strip_suffix("```").unwrap_or(json).trim();
+    for finding in &mut findings {
+        finding.details = finding
+            .details
+            .take()
+            .map(|d| d.trim().to_string())
+            .filter(|d| !d.is_empty());
     }
-    serde_json::from_str(json).ok()
+    Some(findings)
+}
+
+/// `[P1] Title — /abs/path:3-5`.
+fn codex_finding(item: &str, worktree: &Path) -> Finding {
+    let (title, location) = item.rsplit_once(" — ").unwrap_or((item, ""));
+    let mut finding = Finding {
+        title: title.trim().to_string(),
+        ..Default::default()
+    };
+    if let Some(rest) = finding.title.strip_prefix("[P")
+        && let Some((priority, title)) = rest.split_once(']')
+        && let Ok(priority) = priority.parse::<u8>()
+    {
+        finding.severity = Some(match priority {
+            0 | 1 => "high",
+            2 => "medium",
+            _ => "low",
+        });
+        finding.title = title.trim().to_string();
+    }
+    let (path, range) = location.rsplit_once(':').unwrap_or((location, ""));
+    if !path.trim().is_empty() {
+        let path = Path::new(path.trim());
+        finding.file = Some(
+            path.strip_prefix(worktree)
+                .unwrap_or(path)
+                .display()
+                .to_string(),
+        );
+        finding.line = match range.split_once('-') {
+            Some((start, end)) if start == end => Some(start.to_string()),
+            _ if !range.is_empty() => Some(range.to_string()),
+            _ => None,
+        };
+    }
+    finding
+}
+
+/// The findings of Copilot's code-review agent, from its Markdown: an
+/// `## Issue: Title` heading per finding with `**File:** path:line`,
+/// `**Severity:** High` and the explanation under it. `None` when the reply
+/// holds neither issues nor the agent's all-clear.
+pub fn parse_copilot(text: &str) -> Option<Vec<Finding>> {
+    let mut findings: Vec<Finding> = Vec::new();
+    let mut current: Option<Finding> = None;
+    let finish = |finding: Option<Finding>, findings: &mut Vec<Finding>| {
+        if let Some(mut finding) = finding {
+            finding.details = finding
+                .details
+                .map(|d| d.trim().to_string())
+                .filter(|d| !d.is_empty());
+            findings.push(finding);
+        }
+    };
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(title) = issue_heading(trimmed) {
+            finish(current.take(), &mut findings);
+            current = Some(Finding {
+                title,
+                ..Default::default()
+            });
+            continue;
+        }
+        if trimmed.starts_with('#') || trimmed == "---" {
+            finish(current.take(), &mut findings);
+            continue;
+        }
+        let Some(finding) = current.as_mut() else {
+            continue;
+        };
+        if let Some(value) = field(trimmed, "File") {
+            let value = value.trim_matches('`');
+            let (path, line) = match value.rsplit_once(':') {
+                Some((path, line))
+                    if !line.is_empty() && line.chars().all(|c| c.is_ascii_digit() || c == '-') =>
+                {
+                    (path, Some(line.to_string()))
+                }
+                _ => (value, None),
+            };
+            finding.file = Some(path.trim_matches('`').to_string());
+            finding.line = line;
+        } else if let Some(value) = field(trimmed, "Severity") {
+            let word = value.split_whitespace().next().unwrap_or_default();
+            finding.severity = match word.to_ascii_lowercase().as_str() {
+                "critical" | "high" => Some("high"),
+                "medium" => Some("medium"),
+                "low" => Some("low"),
+                _ => None,
+            };
+        } else {
+            let details = finding.details.get_or_insert_default();
+            details.push_str(line);
+            details.push('\n');
+        }
+    }
+    finish(current, &mut findings);
+    if findings.is_empty()
+        && !text
+            .to_ascii_lowercase()
+            .contains(&COPILOT_CLEAN.to_ascii_lowercase())
+    {
+        return None;
+    }
+    Some(findings)
+}
+
+/// The title of an `## Issue: Title` or `### Issue 2: Title` heading.
+fn issue_heading(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("##")?.trim_start_matches('#').trim();
+    let rest = rest.strip_prefix("Issue")?;
+    let (number, title) = rest.split_once(':')?;
+    if !number
+        .trim()
+        .trim_start_matches('#')
+        .chars()
+        .all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    Some(title.trim().to_string()).filter(|t| !t.is_empty())
+}
+
+/// The value of a `**Name:** value` (or `- **Name**: value`) line.
+fn field<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+    let line = line
+        .strip_prefix("- ")
+        .or_else(|| line.strip_prefix("* "))
+        .unwrap_or(line);
+    let value = line
+        .strip_prefix(&format!("**{name}:**"))
+        .or_else(|| line.strip_prefix(&format!("**{name}**:")))?;
+    Some(value.trim())
 }
 
 /// The message that asks the ticket's agent to address `items`.
@@ -174,33 +357,130 @@ pub fn message(reviewer: &str, items: &[String], push: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    fn ticket() -> Ticket {
+        let project = crate::store::ProjectRecord::new("Project".into(), "/project".into());
+        let mut ticket = Ticket::new(
+            &project,
+            "Add sums".into(),
+            " Add an add function. ".into(),
+            Default::default(),
+        );
+        ticket.worktree = "/work/t".into();
+        ticket
+    }
 
     #[test]
-    fn parses_the_last_block_outside_fences() {
-        let text = "Example:\n```\n<girard_review>[{\"title\":\"fake\"}]</girard_review>\n```\nFindings:\n<girard_review>\n[{\"severity\":\"High\",\"file\":\"src/a.rs\",\"line\":4,\"title\":\"Off by one\",\"details\":\"Skips the last item.\"}]\n</girard_review>";
-        let findings = parse(text).unwrap();
-        assert_eq!(findings.len(), 1);
-        assert_eq!(findings[0].severity().as_deref(), Some("high"));
+    fn commands_per_harness() {
+        let ticket = ticket();
+        let untracked = ["new.rs".to_string()];
+        assert_eq!(
+            command(HarnessKind::ClaudeCode, &ticket, "abc123", &untracked, None),
+            "/code-review high abc123...HEAD"
+        );
+        let codex = command(
+            HarnessKind::Codex,
+            &ticket,
+            "abc123",
+            &untracked,
+            Some("1. Write it."),
+        );
+        assert!(codex.starts_with(
+            "/review Review the changes of the Kanban ticket \"Add sums\" in /work/t: `git diff abc123`"
+        ));
+        assert!(codex.contains("\n\nTicket request:\nAdd an add function.\n"));
+        assert!(codex.contains("\nApproved plan:\n1. Write it.\n"));
+        assert!(codex.contains("\nUntracked files:\n- new.rs\n"));
+        let copilot = command(HarnessKind::CopilotCli, &ticket, "abc123", &[], None);
+        assert!(copilot.starts_with("/review Review the changes"));
+        assert!(!copilot.contains("Approved plan"));
+        assert!(copilot.contains("`## Issue: <title>`"));
+    }
+
+    #[test]
+    fn claude_report_findings() {
+        let input = json!({"level": "high", "findings": [
+            {"file": "src/a.rs", "line": 4, "summary": "Off by one", "failure_scenario": "Skips the last item.", "category": "correctness", "verdict": "CONFIRMED"},
+            {"file": "src/b.rs", "summary": "Maybe racy", "failure_scenario": "Two writers.", "verdict": "PLAUSIBLE"},
+            {"file": "src/c.rs", "line": 9, "summary": "Reuse the helper", "failure_scenario": "Duplicate code.", "category": "reuse", "verdict": "CONFIRMED"},
+            {"file": "src/d.rs", "failure_scenario": "No summary"},
+            {"file": "src/e.rs", "summary": "Unverified bug", "failure_scenario": "x", "category": "correctness"},
+        ]});
+        let findings = from_report_findings(&input).unwrap();
+        assert_eq!(findings.len(), 4);
+        assert_eq!(findings[0].severity(), Some("high".into()));
         assert_eq!(
             findings[0].text(),
             "Off by one (src/a.rs:4)\nSkips the last item."
         );
+        assert_eq!(findings[1].severity, Some("medium"));
+        assert_eq!(findings[1].text(), "Maybe racy (src/b.rs)\nTwo writers.");
+        assert_eq!(findings[2].severity, Some("low"));
+        assert_eq!(findings[3].severity, Some("high"));
+        assert_eq!(from_report_findings(&json!({"findings": []})), Some(vec![]));
+        assert_eq!(from_report_findings(&json!({"level": "high"})), None);
     }
 
     #[test]
-    fn empty_fenced_and_malformed_blocks() {
+    fn codex_rendered_reviews() {
+        let worktree = Path::new("/work/t");
+        let one = "The patch has a bug.\n\nReview comment:\n\n- [P1] Off by one — /work/t/src/a.rs:4-4\n  Skips the last item.\n  \n  Use `..=`.";
+        let findings = parse_codex(one, worktree).unwrap();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].severity, Some("high"));
         assert_eq!(
-            parse("Nothing.\n<girard_review>[]</girard_review>"),
+            findings[0].text(),
+            "Off by one (src/a.rs:4)\nSkips the last item.\n\nUse `..=`."
+        );
+        let several = "Two problems.\n\nFull review comments:\n\n- [P2] Slow loop — /work/t/b.rs:3-9\n  Quadratic.\n\n- [P3] Typo in a — b — /elsewhere/c.rs:1-1\n  Says teh.";
+        let findings = parse_codex(several, worktree).unwrap();
+        assert_eq!(findings[0].severity, Some("medium"));
+        assert_eq!(findings[0].text(), "Slow loop (b.rs:3-9)\nQuadratic.");
+        assert_eq!(findings[1].severity, Some("low"));
+        assert_eq!(
+            findings[1].text(),
+            "Typo in a — b (/elsewhere/c.rs:1)\nSays teh."
+        );
+        assert_eq!(
+            parse_codex("The patch looks correct.", worktree),
             Some(vec![])
         );
-        let fenced = "<girard_review>\n```json\n[{\"title\":\"A\"}]\n```\n</girard_review>";
-        assert_eq!(parse(fenced).unwrap()[0].title, "A");
-        assert_eq!(parse("<girard_review>not json</girard_review>"), None);
-        assert_eq!(parse("<girard_review>[{\"title\":\"open\"}]"), None);
-        assert_eq!(parse("No block"), None);
-        let finding = &parse("<girard_review>[{\"title\":\"B\",\"severity\":\"odd\",\"line\":\"7-9\",\"file\":\"x\"}]</girard_review>").unwrap()[0];
-        assert_eq!(finding.severity(), None);
-        assert_eq!(finding.text(), "B (x:7-9)");
+        assert_eq!(
+            parse_codex("Reviewer failed to output a response.", worktree),
+            None
+        );
+        assert_eq!(
+            parse_codex(
+                "Review was interrupted. Please re-run /review and wait for it to complete.",
+                worktree
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn copilot_markdown_reviews() {
+        let text = "I reviewed the diff.\n\n## Issue: Off by one\n**File:** `src/a.rs:4`\n**Severity:** High\n**Problem:** Skips the last item.\n**Evidence:** The range is exclusive.\n\n### Issue 2: Leaks a handle\n- **File**: src/b.rs\n- **Severity**: Critical\nNever closed.\n\n## Issue: Naming\n**File:** src/c.rs:3-5\n**Severity:** Low\nUnclear.\n\n## Summary\nThree issues.";
+        let findings = parse_copilot(text).unwrap();
+        assert_eq!(findings.len(), 3);
+        assert_eq!(findings[0].severity, Some("high"));
+        assert_eq!(
+            findings[0].text(),
+            "Off by one (src/a.rs:4)\n**Problem:** Skips the last item.\n**Evidence:** The range is exclusive."
+        );
+        assert_eq!(findings[1].severity, Some("high"));
+        assert_eq!(
+            findings[1].text(),
+            "Leaks a handle (src/b.rs)\nNever closed."
+        );
+        assert_eq!(findings[2].severity, Some("low"));
+        assert_eq!(findings[2].text(), "Naming (src/c.rs:3-5)\nUnclear.");
+        assert_eq!(
+            parse_copilot("No significant issues found in the reviewed changes."),
+            Some(vec![])
+        );
+        assert_eq!(parse_copilot("The code looks fine to me."), None);
     }
 
     #[test]

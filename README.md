@@ -74,7 +74,13 @@ When a check fails, the card shows which ones and **Retry merge** reopens the me
 
 ### Code review
 
-Moving an In Progress ticket to **Code Review** (drag it, or click **Move to Code Review**) starts a review by a separate agent. Choose the agent that reviews in **Settings → Agents → Code review**. It can use any harness and model, including the ticket's own. The reviewer runs as that agent, with its MCP servers, skills and sandbox, in the ticket's worktree in read-only plan mode, with no Girard tools. A reviewer chosen before reviewers were agents becomes a **Code Reviewer** agent. It reads the changes since the ticket branched from its merge target (committed, uncommitted and untracked), together with the ticket's request and approved plan, and looks for correctness bugs and real problems rather than style.
+Moving an In Progress ticket to **Code Review** (drag it, or click **Move to Code Review**) starts a review by a separate agent. Choose the agent that reviews in **Settings → Agents → Code review**. It can use any harness and model, including the ticket's own. The reviewer runs as that agent, with its MCP servers, skills and sandbox, in the ticket's worktree in read-only plan mode, with no Girard tools. A reviewer chosen before reviewers were agents becomes a **Code Reviewer** agent. It runs its harness's own code review on the changes since the ticket branched from its merge target (committed and uncommitted):
+
+- **Claude Code** runs `/code-review high <base>...HEAD` and reports its findings through its `ReportFindings` tool. It reviews the code only; the ticket's request and plan aren't passed to it. Correctness and security bugs are high severity, unless the review's verification pass rates them only plausible (medium); cleanups (simplification, efficiency, reuse…) are low.
+- **Codex** runs its reviewer (`review/start`, also available as `/review` in any Codex chat) with the ticket's request, approved plan and untracked files as its instructions. Its P0 and P1 findings are high, P2 medium and P3 low.
+- **Copilot CLI** runs `/review` with the same instructions, and Girard reads the issues from its code-review agent's report, with their severity (Critical and High are high).
+
+A review whose findings Girard can't read counts as failed.
 
 While it works, the card shows the review's progress and **Open review** opens the reviewer's conversation, where you answer any permission request. When it finishes, its findings appear as a checklist in the ticket's chat, each with its severity. Uncheck the findings you don't want fixed, edit their text, or add your own with **Add finding**. **Send N to agent** sends the checked ones to the ticket's agent as one message, and it fixes them in the same chat. **Dismiss** sends nothing. Findings that arrive while the agent is mid-turn join the chat when the turn ends.
 
