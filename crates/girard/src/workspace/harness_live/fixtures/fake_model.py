@@ -365,7 +365,7 @@ class Context:
         text = self.everything()
         for pattern in (
             r"<cwd>([^<]+)</cwd>",
-            r"Working directory: (/\S+)",
+            r"(?:Primary w|W)orking directory: (/\S+)",
             r"[Cc]urrent working directory[^/\n]*(/[^\s`'\"<>]+)",
             r"cwd[\"']?\s*[:=]\s*[\"']?(/[^\s\"'<>]+)",
         ):
@@ -629,7 +629,8 @@ def permission(ctx):
 def plan_probe(ctx):
     if not ctx.steps:
         return ctx.write("plan-probe.txt", "PROBE")
-    return Text("Done." if not ctx.steps[-1]["is_error"] else "I couldn't write it.")
+    refused = ctx.steps[-1]["is_error"] or re.search(r"exited with code [1-9]|blocked|Read-only", ctx.results()[-1] or "")
+    return Text("I couldn't write it." if refused else "Done.")
 
 
 @rule(r"The user approved your plan\. Implement it now|Implement the plan")
