@@ -471,6 +471,16 @@ pub fn assign_projects(
 }
 
 impl SessionRecord {
+    /// Every harness conversation it had: `conversations`, or for records
+    /// from before that list, its current one.
+    pub fn all_conversations(&self) -> Vec<(HarnessKind, String)> {
+        known_conversations(
+            &self.conversations,
+            self.setup.harness,
+            self.harness_session_id.as_deref(),
+        )
+    }
+
     /// Whether the conversation has started: switching its harness then
     /// starts a new harness conversation.
     pub fn started(&self) -> bool {
@@ -1131,13 +1141,57 @@ pub fn flush_session_saves() {
 /// Deletes the session's file after any saves of it queued before, so a
 /// late save can't bring it back.
 pub fn delete_session(id: &str) -> Result<()> {
+    let conversations = conversations_of(id);
     // Its container, if its agent had one, goes with it.
     crate::containers::sessions::remove_container(id);
     let (done, finished) = std::sync::mpsc::channel();
     session_writer().send(WriteOp::Delete(session_path(id), done));
     finished
         .recv()
-        .unwrap_or_else(|_| Err(anyhow::anyhow!("The session writer stopped")))
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("The session writer stopped")))?;
+    // And so do the harnesses' own logs of it.
+    let logs: Vec<PathBuf> = conversations
+        .iter()
+        .flat_map(|(kind, id)| providers::api_cost::conversation_logs(*kind, id))
+        .collect();
+    if let Err(e) = providers::api_cost::remove_logs(&logs) {
+        tracing::warn!("Cannot delete session {id}'s agent logs: {e:#}");
+    }
+    Ok(())
+}
+
+/// The harness conversations session `id` had, from its meta file when that
+/// is current, else from the session file's header.
+pub(crate) fn conversations_of(id: &str) -> Vec<(HarnessKind, String)> {
+    #[derive(Deserialize)]
+    struct Header {
+        #[serde(default)]
+        conversations: Vec<(HarnessKind, String)>,
+        #[serde(default)]
+        harness: HarnessKind,
+        #[serde(default)]
+        harness_session_id: Option<String>,
+    }
+    let path = session_path(id);
+    if let Some(meta) = read_meta(&path) {
+        return meta.record.all_conversations();
+    }
+    read_json::<Header>(&path).map_or_else(Vec::new, |h| {
+        known_conversations(&h.conversations, h.harness, h.harness_session_id.as_deref())
+    })
+}
+
+/// `conversations`, or the `current` one of `harness` when an older record
+/// has no list.
+fn known_conversations(
+    conversations: &[(HarnessKind, String)],
+    harness: HarnessKind,
+    current: Option<&str>,
+) -> Vec<(HarnessKind, String)> {
+    match current {
+        Some(id) if conversations.is_empty() => vec![(harness, id.to_string())],
+        _ => conversations.to_vec(),
+    }
 }
 
 enum WriteOp {
@@ -1964,6 +2018,24 @@ mod tests {
         assert!(load_sessions().is_empty());
         // Deleting what isn't there is fine.
         delete_session(&record.id).unwrap();
+    }
+
+    #[test]
+    fn an_older_record_s_conversation_is_its_harness_session() {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = TestDataDir::new(temp.path().to_path_buf());
+        let mut record = session("/project", None);
+        record.setup.harness = HarnessKind::Codex;
+        record.harness_session_id = Some("t1".into());
+        save_session(&record).unwrap();
+        assert_eq!(
+            conversations_of(&record.id),
+            vec![(HarnessKind::Codex, "t1".to_string())]
+        );
+        record.conversations = vec![(HarnessKind::ClaudeCode, "c1".into())];
+        save_session(&record).unwrap();
+        assert_eq!(record.all_conversations(), record.conversations);
+        assert_eq!(conversations_of(&record.id), record.conversations);
     }
 
     #[test]

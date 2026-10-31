@@ -80,6 +80,12 @@ pub struct SettingsDialog {
     browser_status: SharedString,
     terminal: terminal_rows::TerminalFontForm,
     search: search_rows::SearchKeyForm,
+    /// Analytics and Disk usage read the workspace; without one they say
+    /// so.
+    workspace: Option<WeakEntity<crate::workspace::Workspace>>,
+    /// Made the first time their sections show.
+    analytics: Option<Entity<crate::workspace::analytics_tab::AnalyticsTab>>,
+    disk: Option<Entity<crate::workspace::disk_tab::DiskTab>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -99,6 +105,22 @@ impl SettingsDialog {
         let query = query.to_owned();
         self.nav_search
             .update(cx, |input, cx| input.set_value(query, window, cx));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preview_section(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.tab = ix;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preview_tabs(
+        &self,
+    ) -> (
+        Option<Entity<crate::workspace::analytics_tab::AnalyticsTab>>,
+        Option<Entity<crate::workspace::disk_tab::DiskTab>>,
+    ) {
+        (self.analytics.clone(), self.disk.clone())
     }
 
     #[cfg(test)]
@@ -235,7 +257,44 @@ impl SettingsDialog {
             browser_status: tool_rows::browser_status(),
             terminal: terminal_rows::TerminalFontForm::new(window, cx),
             search: search_rows::SearchKeyForm::new(window, cx),
+            workspace: None,
+            analytics: None,
+            disk: None,
             _subscriptions: vec![observe, search, added, nav_change],
+        }
+    }
+
+    /// Lets Analytics and Disk usage read `workspace`.
+    pub fn with_workspace(mut self, workspace: WeakEntity<crate::workspace::Workspace>) -> Self {
+        self.workspace = Some(workspace);
+        self
+    }
+
+    /// Analytics' or Disk usage's view, made when first shown.
+    fn workspace_tab(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let workspace = self.workspace.as_ref()?.upgrade()?;
+        match self.tab {
+            10 => {
+                if self.analytics.is_none() {
+                    let tab = cx.new(|cx| {
+                        crate::workspace::analytics_tab::AnalyticsTab::new(&workspace, cx)
+                    });
+                    self._subscriptions
+                        .push(cx.observe(&tab, |_, _, cx| cx.notify()));
+                    self.analytics = Some(tab);
+                }
+                self.analytics.clone().map(|t| t.into_any_element())
+            }
+            11 => {
+                if self.disk.is_none() {
+                    let tab = cx.new(|cx| crate::workspace::disk_tab::DiskTab::new(&workspace, cx));
+                    self._subscriptions
+                        .push(cx.observe(&tab, |_, _, cx| cx.notify()));
+                    self.disk = Some(tab);
+                }
+                self.disk.clone().map(|t| t.into_any_element())
+            }
+            _ => None,
         }
     }
 
@@ -408,6 +467,13 @@ impl Render for SettingsDialog {
             6 => self.agents.clone().into_any_element(),
             7 => self.sandboxes.clone().into_any_element(),
             8 => self.render_general(&theme, cx),
+            10 | 11 => self.workspace_tab(cx).unwrap_or_else(|| {
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("Open a window to see this.")
+                    .into_any_element()
+            }),
             _ => self.render_shortcuts(&theme, cx),
         };
         // The sidebar spans the column beside the content without adding to
