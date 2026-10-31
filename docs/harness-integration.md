@@ -141,7 +141,7 @@ says so in the notes.
 | Feature | Scenario | Mechanism | Claude Code | Codex | Copilot CLI | Notes |
 |---|---|---|:-:|:-:|:-:|---|
 | Ticket: plan, approve, implement | `ticket_flow` | `PLAN_INSTRUCTIONS` + `<girard_plan>` capture → In Progress | ✅ | ⏸ ✅ | ⏸ ✅ |  |
-| Code review by an agent of the same harness | `code_review` | native review in `plan_mode()` (`/code-review`, `review/start`, `/review`) → findings | ⚠️ | ⏸ ✅ | ⏸ ✅ | Results are from Girard's own review prompt, before the switch to each harness's native review. **Claude:** the review ran but missed the planted bug (`a - b` in add) |
+| Code review by an agent of the same harness | `code_review` | native review in `plan_mode()` (`/code-review`, `review/start`, `/review`) → findings | ⚠️ | ⏸ ✅ | ⏸ ✅ | The marks are from Girard's own review prompt, before the switch to each harness's native review; the scenario hasn't been re-run since. Checked instead (2026-10-31): real Claude Code 2.1.312 `/code-review high` on Haiku found an uncommitted and an untracked planted bug through `ReportFindings`; real Codex 0.165 (`review/start`) and Copilot CLI 1.0.105 (`/review` over ACP) ran through their harness crates against a scripted endpoint, returning their review text as the reply. |
 | Run a project automation now | `automation` | `AUTOMATION_INSTRUCTIONS` → `Sender::Automation`, Girard tools | ✅ | ⏸ ✅ | ⏸ ✅ |  |
 | An automation without a project has Girard's tools | `automation_no_project` | `girard` MCP server for every non-review session; project-only tools hidden (`LocalServer` session scope) | ✅ | ⏸ ✅ | ⏸ ✅ |  |
 
