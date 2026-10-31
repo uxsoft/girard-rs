@@ -259,7 +259,10 @@ impl Workspace {
             .when_some(ticket, |header, ticket| {
                 header.child(self.ticket_activity_badge(ticket, cx))
             })
-            .child(self.canvas_toggle(cx));
+            // An open canvas has its own button to hide it.
+            .when(!self.settings.canvas_open, |header| {
+                header.child(self.canvas_toggle(cx))
+            });
 
         let verbatim = {
             let session = session.clone();
