@@ -117,21 +117,30 @@ impl Session {
     }
 
     /// The findings of the reviewer's review: Claude Code reports them with
-    /// a tool call; Codex and Copilot write them in their last reply.
+    /// a tool call; Codex and Copilot write them in their last reply. Only
+    /// the turn since the last review request counts, so a retry never
+    /// returns an earlier attempt's findings.
     pub fn review_findings(&self) -> Option<Vec<review::Finding>> {
-        let items = self.record.items.iter().rev();
+        let mut items = self
+            .record
+            .items
+            .iter()
+            .rev()
+            .take_while(|item| !matches!(item, ChatItem::User { .. }));
         match self.record.setup.harness {
             HarnessKind::ClaudeCode => items
-                .filter_map(|item| match item {
+                .find_map(|item| match item {
                     ChatItem::Tool { name, input, .. } if name == review::REPORT_FINDINGS_TOOL => {
                         Some(input)
                     }
                     _ => None,
                 })
-                .next()
                 .and_then(review::from_report_findings),
             harness => {
-                let reply = self.last_reply()?;
+                let reply = items.find_map(|item| match item {
+                    ChatItem::Assistant { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })?;
                 match harness {
                     HarnessKind::Codex => review::parse_codex(reply, &self.record.cwd),
                     _ => review::parse_copilot(reply),

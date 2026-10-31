@@ -381,15 +381,17 @@ in again; the session restarts to load it."
 
     fn permission_requested(&mut self, req: agent_core::PermissionRequest, cx: &mut Context<Self>) {
         // A reviewer runs in plan mode only to stay read-only; a plan it
-        // proposes would hold the review on a card nobody waits for.
-        if self.record.review_of.is_some() && req.tool_name == "ExitPlanMode" {
+        // proposes, or a question it asks after reporting, would hold the
+        // review on a card nobody waits for.
+        if self.record.review_of.is_some()
+            && matches!(req.tool_name.as_str(), "ExitPlanMode" | "AskUserQuestion")
+        {
             if let Some(p) = &self.process {
                 p.respond_permission(
                     &req.request_id,
                     PermissionDecision::Deny {
-                        message:
-                            "This is a code review: report your findings, don't propose a plan."
-                                .into(),
+                        message: "This is a code review: report your findings and stop. Don't propose a plan or ask questions; nobody answers them."
+                            .into(),
                         interrupt: false,
                     },
                 );

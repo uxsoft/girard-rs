@@ -2264,20 +2264,85 @@ fn reviewers_run_native_reviews_without_plan_cards(cx: &mut TestAppContext) {
                 }),
                 cx,
             );
+            s.handle_event(
+                Event::PermissionRequest(PermissionRequest {
+                    request_id: "ask".into(),
+                    tool_name: "AskUserQuestion".into(),
+                    tool_use_id: None,
+                    input: serde_json::json!({"questions": [{"question": "Next?"}]}),
+                    decision_reason: None,
+                    blocked_path: None,
+                    permission_suggestions: serde_json::Value::Null,
+                    mcp_server: None,
+                }),
+                cx,
+            );
             assert!(
                 !s.record
                     .items
                     .iter()
-                    .any(|i| matches!(i, ChatItem::Plan { .. }))
+                    .any(|i| matches!(i, ChatItem::Plan { .. } | ChatItem::Question { .. }))
             );
             s.stop(cx);
         });
         let observed = observed.lock().unwrap();
         assert_eq!(observed.messages, ["/review now"]);
-        assert_eq!(observed.controls, ["deny:plan"]);
+        assert_eq!(observed.controls, ["deny:plan", "deny:ask"]);
         let review_env = observed.requests[0]
             .env
             .contains(&("CLAUDE_CODE_REPORT_FINDINGS".into(), "1".into()));
         assert_eq!(review_env, kind == HarnessKind::ClaudeCode, "{kind:?}");
     }
+}
+
+#[gpui_kit::test]
+fn review_findings_come_from_the_latest_attempt(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let user = || ChatItem::User {
+        text: "/code-review high the changes since abc".into(),
+        presentation: None,
+        attachments: Vec::new(),
+    };
+    let report = ChatItem::Tool {
+        id: "t1".into(),
+        name: "ReportFindings".into(),
+        input: serde_json::json!({"findings": [{"file": "a.rs", "line": 3, "summary": "Off by one", "failure_scenario": "Skips the last row.", "category": "correctness"}]}),
+        result: Some("1 finding reported.".into()),
+        images: Vec::new(),
+        is_error: false,
+        nested: false,
+    };
+    let mut record = SessionRecord::new(&project, AgentSetup::default());
+    record.review_of = Some("ticket".into());
+    record.items = vec![user(), report.clone()].into();
+    let session = cx.new(|cx| Session::new(record, cx));
+    session.update(cx, |s, _| {
+        let findings = s.review_findings().unwrap();
+        assert_eq!(
+            findings[0].text(),
+            "Off by one (a.rs:3)\nSkips the last row."
+        );
+        // A retry that never reported doesn't return the first attempt's findings.
+        s.record.items.push(user());
+        s.record.items.push(ChatItem::Assistant {
+            text: "Done.".into(),
+            presentation: None,
+        });
+        assert_eq!(s.review_findings(), None);
+        s.record.items.push(report);
+        assert_eq!(s.review_findings().map(|f| f.len()), Some(1));
+        // Codex and Copilot read the reply of the latest attempt only.
+        s.record.setup.harness = HarnessKind::CopilotCli;
+        s.record.items = vec![
+            ChatItem::Assistant {
+                text: "No significant issues found in the reviewed changes.".into(),
+                presentation: None,
+            },
+            user(),
+        ]
+        .into();
+        assert_eq!(s.review_findings(), None);
+    });
 }

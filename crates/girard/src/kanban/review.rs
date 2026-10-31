@@ -78,14 +78,35 @@ pub fn command(
     plan: Option<&str>,
 ) -> String {
     match harness {
-        // Its argument is the review target, so it can't carry the ticket.
-        HarnessKind::ClaudeCode => format!("/code-review {CLAUDE_LEVEL} {base}...HEAD"),
+        HarnessKind::ClaudeCode => claude_command(base, untracked),
         HarnessKind::Codex => format!("/review {}", instructions(ticket, base, untracked, plan)),
         HarnessKind::CopilotCli => format!(
             "/review {}\nReport each issue as `## Issue: <title>` followed by `**File:** <path>:<line>`, `**Severity:** Critical, High, Medium or Low` and `**Problem:** <why it is wrong and how it fails>`. When there are none, say \"{COPILOT_CLEAN} in the reviewed changes.\"",
             instructions(ticket, base, untracked, plan)
         ),
     }
+}
+
+/// Claude Code's `/code-review`, whose argument is the review target: it
+/// replaces the default scope, so it names the working tree's changes and the
+/// untracked files, which no diff shows. It can't carry the ticket.
+fn claude_command(base: &str, untracked: &[String]) -> String {
+    /// The untracked files named in the target; it says how to list the rest.
+    const NAMED: usize = 40;
+    let mut out = format!(
+        "/code-review {CLAUDE_LEVEL} the changes since {base}: git diff {base} (committed and uncommitted edits)"
+    );
+    if !untracked.is_empty() {
+        out.push_str(" plus the untracked files ");
+        out.push_str(&untracked[..untracked.len().min(NAMED)].join(", "));
+        if untracked.len() > NAMED {
+            out.push_str(&format!(
+                " and {} more (git ls-files --others --exclude-standard)",
+                untracked.len() - NAMED
+            ));
+        }
+    }
+    out
 }
 
 /// The review's scope and the ticket it implements, for reviewers that take
@@ -377,7 +398,16 @@ mod tests {
         let untracked = ["new.rs".to_string()];
         assert_eq!(
             command(HarnessKind::ClaudeCode, &ticket, "abc123", &untracked, None),
-            "/code-review high abc123...HEAD"
+            "/code-review high the changes since abc123: git diff abc123 (committed and uncommitted edits) plus the untracked files new.rs"
+        );
+        assert_eq!(
+            command(HarnessKind::ClaudeCode, &ticket, "abc123", &[], None),
+            "/code-review high the changes since abc123: git diff abc123 (committed and uncommitted edits)"
+        );
+        let many: Vec<String> = (0..42).map(|i| format!("f{i}")).collect();
+        assert!(
+            command(HarnessKind::ClaudeCode, &ticket, "abc123", &many, None)
+                .ends_with(", f39 and 2 more (git ls-files --others --exclude-standard)")
         );
         let codex = command(
             HarnessKind::Codex,
