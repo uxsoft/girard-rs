@@ -236,7 +236,8 @@ impl DiskTab {
                 .item(
                     Lucide::MessageSquare,
                     format!(
-                        "Chats last active more than {} days ago, with their CLI logs",
+                        "Chats and automation runs last active more than {} days ago, with \
+                         their CLI logs",
                         self.chat_days
                     ),
                 )
@@ -297,9 +298,29 @@ impl DiskTab {
             }
             Cleanup::OrphanWorktrees | Cleanup::OrphanLogs => {
                 let input = workspace.read(cx).disk_input(cx);
+                if input.board_unreadable {
+                    window.push_notification(
+                        "The board didn't load, so orphaned files can't be told apart. Fix it first.",
+                        cx,
+                    );
+                    return;
+                }
                 self.cleaning = true;
                 cx.notify();
                 let task = cx.background_spawn(async move {
+                    // Only what is still orphaned now goes.
+                    let fresh = disk_usage::measure(&input);
+                    let orphaned: HashSet<&std::path::PathBuf> = fresh
+                        .projects
+                        .iter()
+                        .flat_map(|p| match cleanup {
+                            Cleanup::OrphanWorktrees => &p.orphan_worktrees,
+                            _ => &p.orphan_logs,
+                        })
+                        .map(|(path, _)| path)
+                        .collect();
+                    let paths: Vec<std::path::PathBuf> =
+                        paths.into_iter().filter(|p| orphaned.contains(p)).collect();
                     if cleanup == Cleanup::OrphanLogs {
                         let result = disk_usage::remove_orphan_logs(&paths, &input.harness_dirs);
                         return result.map(|_| ()).err();
@@ -693,7 +714,7 @@ impl Workspace {
                     id: r.id.clone(),
                     project_id,
                     ticket_id: ticket.map(|t| t.id.clone()),
-                    conversations: r.conversations.clone(),
+                    conversations: r.all_conversations(),
                     chat: self.old_chat_candidate(s, cx),
                     updated_at: r.updated_at,
                 }
@@ -716,17 +737,17 @@ impl Workspace {
                 .into_iter()
                 .filter_map(|k| Some((k, k.spec().config_dir()?)))
                 .collect(),
+            board_unreadable: self.workflow.workflow_error.is_some(),
         }
     }
 
-    /// Whether the old-chats cleanup may delete `session`: a chat of its
-    /// own, not the Orchestrator, an automation's, a reviewer or a ticket's,
+    /// Whether the old-chats cleanup may delete `session`: a chat or an
+    /// automation's runs, not the Orchestrator, a reviewer or a ticket's,
     /// not flagged and not busy.
     fn old_chat_candidate(&self, session: &Entity<Session>, cx: &App) -> bool {
         let s = session.read(cx);
         let r = &s.record;
-        r.automation_id.is_none()
-            && r.review_of.is_none()
+        r.review_of.is_none()
             && !r.skills_sync
             && !r.flagged
             && !self.session_is_orchestrator(s)

@@ -48,6 +48,9 @@ pub struct TicketInput {
     pub stages: Vec<StageEntry>,
     /// When it reached Done, or was last worked on.
     pub active_at: DateTime<Utc>,
+    /// When it stopped: an archived ticket deleted before Done spent no
+    /// time in its last stage after that. `None` while it is on the board.
+    pub ended_at: Option<DateTime<Utc>>,
 }
 
 /// What the analytics read of a session.
@@ -280,7 +283,9 @@ fn stage_times(tickets: &[TicketInput], now: DateTime<Utc>) -> (Vec<StageTime>, 
             if entry.stage == Stage::Done {
                 continue;
             }
-            let end = log.get(ix + 1).map_or(now, |next| next.at);
+            let end = log
+                .get(ix + 1)
+                .map_or(ticket.ended_at.unwrap_or(now), |next| next.at);
             let ms = (end - entry.at).num_milliseconds().max(0) as u64;
             if let Some(s) = stages.iter_mut().find(|s| s.stage == entry.stage) {
                 s.total_ms += ms;
@@ -394,6 +399,7 @@ mod tests {
                 })
                 .collect(),
             active_at: at(26, 12),
+            ended_at: None,
         }
     }
 
@@ -505,6 +511,24 @@ mod tests {
         let counted: u32 = a.days.iter().map(|d| d.turns).sum();
         assert_eq!(counted, 3);
         assert!(a.total.is_empty());
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_deleted_ticket_s_last_stage_ends_when_it_was_deleted() {
+        let mut t = ticket(
+            "Gone",
+            Stage::InProgress,
+            &[(Stage::InProgress, at(20, 12))],
+        );
+        t.ended_at = Some(at(21, 12));
+        let a = compute(&input(vec![t], Vec::new()));
+        let in_progress = a
+            .stages
+            .iter()
+            .find(|s| s.stage == Stage::InProgress)
+            .unwrap();
+        // A day, not the six to `now`.
+        assert_eq!(in_progress.total_ms, 24 * 3_600_000);
     }
 
     #[::core::prelude::v1::test]

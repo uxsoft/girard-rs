@@ -334,6 +334,7 @@ mod tests {
             usage: map,
             stages: Vec::new(),
             active_at: at(day),
+            ended_at: None,
         }
     }
 

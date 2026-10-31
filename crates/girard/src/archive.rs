@@ -182,14 +182,14 @@ impl ArchiveEntry {
             .map(|e| e.at)
             .or(own.map(|s| s.created_at))
             .unwrap_or_else(Utc::now);
+        // A ticket is archived when it is Done, or as it is deleted.
         let finished_at = ticket
             .stages
             .iter()
             .rev()
             .find(|e| e.stage == Stage::Done)
-            .map(|e| e.at)
-            .or(own.map(|s| s.updated_at))
-            .unwrap_or_else(Utc::now);
+            .filter(|_| ticket.stage == Stage::Done)
+            .map_or_else(Utc::now, |e| e.at);
         Self {
             id: ticket.id.clone(),
             kind: Kind::Ticket,
@@ -280,6 +280,7 @@ impl ArchiveEntry {
                     usage,
                     stages: self.stages.clone(),
                     active_at: self.finished_at,
+                    ended_at: Some(self.finished_at),
                 };
                 let session = SessionInput {
                     source: None,

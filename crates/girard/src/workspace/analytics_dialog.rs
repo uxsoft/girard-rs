@@ -815,6 +815,7 @@ impl Workspace {
                 usage: t.usage.clone(),
                 stages: t.stages.clone(),
                 active_at: self.ticket_active_at(t, cx),
+                ended_at: None,
             })
             .collect();
         let live = self

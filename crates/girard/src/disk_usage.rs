@@ -86,6 +86,9 @@ pub struct DiskInput {
     pub sessions: Vec<SessionDisk>,
     /// Each harness's own folder, for the logs nothing here owns.
     pub harness_dirs: Vec<(HarnessKind, PathBuf)>,
+    /// The board didn't load, so which tickets exist isn't known: nothing
+    /// counts as orphaned.
+    pub board_unreadable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -231,6 +234,19 @@ fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// The ids of the tickets saved under `data`, readable or not.
+fn saved_tickets(data: &Path) -> HashSet<String> {
+    std::fs::read_dir(data.join("tickets"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            name.strip_suffix(".json").map(str::to_string)
+        })
+        .collect()
+}
+
 /// Measures `input`. Blocking: it walks every worktree.
 pub fn measure(input: &DiskInput) -> DiskReport {
     let data = &input.data_dir;
@@ -247,7 +263,15 @@ pub fn measure(input: &DiskInput) -> DiskReport {
         .enumerate()
         .map(|(ix, p)| (p.id.as_str(), ix))
         .collect();
-    let live_tickets: HashSet<&str> = input.tickets.iter().map(|t| t.id.as_str()).collect();
+    // A ticket whose file Girard couldn't read still owns its worktree.
+    let saved = saved_tickets(data);
+    let live_tickets: HashSet<&str> = input
+        .tickets
+        .iter()
+        .map(|t| t.id.as_str())
+        .chain(saved.iter().map(String::as_str))
+        .collect();
+    let orphans_known = !input.board_unreadable;
     let live_conversations: HashSet<&str> = input
         .sessions
         .iter()
@@ -290,7 +314,7 @@ pub fn measure(input: &DiskInput) -> DiskReport {
             .flatten()
         {
             let name = ticket_dir.file_name().to_string_lossy().to_string();
-            if !is_uuid(&name) || live_tickets.contains(name.as_str()) {
+            if !orphans_known || !is_uuid(&name) || live_tickets.contains(name.as_str()) {
                 continue;
             }
             let size = disk_size(&ticket_dir.path());
@@ -357,7 +381,12 @@ pub fn measure(input: &DiskInput) -> DiskReport {
         r.orphan_logs.push((path, size));
     };
     let prefix = claude_dir_name(&worktrees);
-    for (kind, dir) in &input.harness_dirs {
+    let harness_dirs = if orphans_known {
+        input.harness_dirs.as_slice()
+    } else {
+        &[]
+    };
+    for (kind, dir) in harness_dirs {
         match kind {
             HarnessKind::ClaudeCode => {
                 let projects = std::fs::read_dir(dir.join("projects"));
@@ -464,7 +493,7 @@ pub fn remove_orphan_worktrees(
             if path.parent().and_then(Path::parent) != Some(worktrees.as_path()) {
                 bail!("{} isn't a Girard worktree", path.display());
             }
-            if live.contains(&ticket) {
+            if live.contains(&ticket) || saved_tickets(data_dir).contains(&ticket) {
                 bail!("A ticket still uses {}", path.display());
             }
             crate::kanban::hooks::ensure_no_processes(path)?;
@@ -606,6 +635,7 @@ mod tests {
                 },
             ],
             harness_dirs: vec![(HarnessKind::ClaudeCode, claude)],
+            board_unreadable: false,
         }
     }
 
@@ -632,6 +662,41 @@ mod tests {
         // logs aren't orphans.
         assert_eq!(report.shared, 8);
         assert_eq!(report.size(Category::Other), 48);
+    }
+
+    #[test]
+    fn an_unreadable_ticket_or_board_leaves_nothing_orphaned() {
+        let root = tempfile::tempdir().unwrap();
+        let mut input = input(root.path());
+        // The board couldn't parse this ticket, but its file is there.
+        write(
+            &input.data_dir.join("tickets").join(format!("{GONE}.json")),
+            3,
+        );
+        let report = measure(&input);
+        assert!(report.projects[0].orphan_worktrees.is_empty());
+        assert!(report.projects[0].orphan_logs.is_empty());
+        let gone = input.data_dir.join("worktrees").join(P).join(GONE);
+        let (_, error) = remove_orphan_worktrees(
+            &input.data_dir,
+            std::slice::from_ref(&gone),
+            &HashSet::new(),
+            &HashMap::new(),
+        );
+        assert!(error.is_some());
+        assert!(gone.exists());
+
+        std::fs::remove_file(input.data_dir.join("tickets").join(format!("{GONE}.json"))).unwrap();
+        input.board_unreadable = true;
+        input.tickets.clear();
+        let report = measure(&input);
+        assert!(
+            report
+                .projects
+                .iter()
+                .all(|p| p.orphan_worktrees.is_empty())
+        );
+        assert!(report.projects.iter().all(|p| p.orphan_logs.is_empty()));
     }
 
     #[test]
