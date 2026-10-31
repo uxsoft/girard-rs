@@ -32,7 +32,7 @@ pub(in super::super) const ALL: &[Scenario] = &[
         id: "code_review",
         area: AREA,
         feature: "Code review by an agent of the same harness",
-        mechanism: "reviewer session in `plan_mode()` → `<girard_review>` findings",
+        mechanism: "native review in `plan_mode()` (`/code-review`, `review/start`, `/review`) → findings",
         expected: &[],
         run: code_review,
     },

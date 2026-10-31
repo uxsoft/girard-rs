@@ -61,6 +61,7 @@ fn test_driver(script: &str) -> (Driver, EventStream, mpsc::UnboundedReceiver<In
         last_text: None,
         last_error: None,
         proposed_plan: None,
+        review: None,
         implement_plan: false,
         read_dirs: Vec::new(),
         subagents: HashMap::new(),
@@ -901,4 +902,74 @@ async fn subagent_calls_nest_under_their_spawn() {
 
 fn driver_notification(method: &str, params: Value) -> (String, Value) {
     (method.to_string(), params)
+}
+
+#[tokio::test]
+async fn review_command_starts_codex_review() {
+    let (mut driver, _events, mut incoming) = test_driver(&answering(2, "{}"));
+    driver
+        .send(
+            "/review Check the ticket.\nIt adds sums.".into(),
+            Vec::new(),
+        )
+        .await;
+    let req = captured_request(&mut incoming).await;
+    assert_eq!(req["method"], "review/start");
+    assert_eq!(req["params"]["threadId"], "old-thread");
+    assert_eq!(
+        req["params"]["target"],
+        json!({"type": "custom", "instructions": "Check the ticket.\nIt adds sums."})
+    );
+    driver.send("/review".into(), Vec::new()).await;
+    let req = captured_request(&mut incoming).await;
+    assert_eq!(
+        req["params"]["target"],
+        json!({"type": "uncommittedChanges"})
+    );
+    assert_eq!(driver::review_target("/reviewer"), None);
+    assert_eq!(driver::review_target("Please /review"), None);
+    driver.rpc.kill();
+}
+
+#[tokio::test]
+async fn review_findings_become_the_reply() {
+    let review = "Bug.\n\nReview comment:\n\n- [P1] Off by one — /w/a.rs:3-3\n  Skips one.";
+    let completed = json!({"threadId": "old-thread", "turn": {"id": "t", "status": "completed"}});
+    // Codex repeats the review as a message: it is the reply once.
+    let (mut driver, mut events, _incoming) = test_driver("read -r line");
+    for item in [
+        json!({"type": "exitedReviewMode", "id": "r", "review": review}),
+        json!({"type": "agentMessage", "id": "m", "text": review}),
+    ] {
+        driver.notification(
+            "item/completed",
+            &json!({"threadId": "old-thread", "item": item}),
+        );
+    }
+    driver.notification("turn/completed", &completed);
+    let Some(Event::Assistant { content, .. }) = events.next().await else {
+        panic!("missing reply");
+    };
+    assert_eq!(content, [ContentBlock::Text(review.into())]);
+    let Some(Event::Result(result)) = events.next().await else {
+        panic!("missing result");
+    };
+    assert_eq!(result.result.as_deref(), Some(review));
+    driver.rpc.kill();
+    // Without the message, the review item is the reply.
+    let (mut driver, mut events, _incoming) = test_driver("read -r line");
+    driver.notification(
+        "item/completed",
+        &json!({"threadId": "old-thread", "item": {"type": "exitedReviewMode", "id": "r", "review": review}}),
+    );
+    driver.notification("turn/completed", &completed);
+    let Some(Event::Assistant { content, .. }) = events.next().await else {
+        panic!("missing reply");
+    };
+    assert_eq!(content, [ContentBlock::Text(review.into())]);
+    let Some(Event::Result(result)) = events.next().await else {
+        panic!("missing result");
+    };
+    assert_eq!(result.result.as_deref(), Some(review));
+    driver.rpc.kill();
 }
