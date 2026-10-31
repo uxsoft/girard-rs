@@ -317,7 +317,8 @@ impl Workspace {
 
         cx.spawn_in(window, async move |this, cx| {
             this.update_in(cx, |this, window, cx| {
-                this.prepare_pending_tickets(window, cx)
+                this.prepare_pending_tickets(window, cx);
+                this.backfill_archive(cx);
             })
             .ok();
         })
@@ -694,7 +695,11 @@ impl Workspace {
     }
 
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let view = cx.new(|cx| SettingsDialog::new(self.hub.clone(), self.mcp.clone(), window, cx));
+        let workspace = cx.entity().downgrade();
+        let view = cx.new(|cx| {
+            SettingsDialog::new(self.hub.clone(), self.mcp.clone(), window, cx)
+                .with_workspace(workspace)
+        });
         window.open_movable_dialog(cx, "Settings", move |dialog, _, _| {
             dialog
                 .w(crate::design::layout_px(crate::settings_dialog::WIDTH))
@@ -840,10 +845,13 @@ impl Workspace {
 }
 
 mod analytics_dialog;
+pub(crate) mod analytics_tab;
+mod archiving;
 mod attachments;
 mod automations;
 mod canvas_panel;
 mod chat_search;
+pub(crate) mod disk_tab;
 pub(crate) use chat_search::register_find_actions;
 mod command_palette;
 mod composer;

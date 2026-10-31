@@ -248,6 +248,14 @@ impl Workspace {
             trashed.push(store::data_dir().join("worktrees").join(project_id));
             trashed.push(path);
         }
+        // Its analytics stay, under its name.
+        if let Err(error) = crate::archive::upsert(&self.project_archive_entries(project_id, cx)) {
+            window.push_notification(
+                format!("Cannot keep the project's usage, so it wasn't removed: {error:#}"),
+                cx,
+            );
+            return;
+        }
         for automation in self.project_automations(project_id, cx) {
             self.delete_automation_now(&automation, window, cx);
         }
@@ -688,6 +696,7 @@ impl Workspace {
                 gpui_kit::assets::IconName::MessageSquare,
                 "The session and its chat history",
             )
+            .item(gpui_kit::assets::IconName::FileText, "Its agent CLI logs")
             .irreversible()
             .open(window, cx, move |window, cx| {
                 this.update(cx, |this, cx| {
@@ -726,6 +735,12 @@ impl Workspace {
             let r = &session.read(cx).record;
             (r.id.clone(), r.project_id.clone())
         };
+        let entry = self.session_archive_entry(&session, cx);
+        if let Err(error) = crate::archive::upsert(&[entry]) {
+            session.update(cx, |s, cx| s.restore_after_delete_failure(cx));
+            window.push_notification(format!("Cannot keep the session's usage: {error:#}"), cx);
+            return;
+        }
         if let Err(error) = store::delete_session(&id) {
             session.update(cx, |s, cx| s.restore_after_delete_failure(cx));
             window.push_notification(format!("Could not delete session: {error:#}"), cx);
@@ -828,6 +843,15 @@ impl Workspace {
         };
         session.update(cx, |s, cx| s.detach_for_deletion(cx));
         let id = session.read(cx).id().to_string();
+        let entry = self.session_archive_entry(&session, cx);
+        if let Err(error) = crate::archive::upsert(&[entry]) {
+            session.update(cx, |s, cx| s.restore_after_delete_failure(cx));
+            window.push_notification(
+                format!("Cannot keep the Orchestrator's usage: {error:#}"),
+                cx,
+            );
+            return;
+        }
         // The old one goes first, so a restart never finds two.
         if let Err(error) = store::delete_session(&id) {
             session.update(cx, |s, cx| s.restore_after_delete_failure(cx));

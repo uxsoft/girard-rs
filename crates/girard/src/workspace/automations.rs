@@ -401,7 +401,12 @@ impl Workspace {
         if let Some(session) = &session {
             session.update(cx, |s, cx| s.detach_for_deletion(cx));
             let session_id = session.read(cx).id().to_string();
-            if let Err(error) = store::delete_session(&session_id) {
+            // Its runs' usage stays in the analytics.
+            let entry = self.session_archive_entry(session, cx);
+            let deleted = crate::archive::upsert(&[entry])
+                .map_err(|e| e.context("Cannot keep its usage"))
+                .and_then(|()| store::delete_session(&session_id));
+            if let Err(error) = deleted {
                 session.update(cx, |s, cx| s.restore_after_delete_failure(cx));
                 if let Some(automation) = automation
                     && let Err(error) = self.automations.update(cx, |a, cx| a.add(automation, cx))
