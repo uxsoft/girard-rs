@@ -66,7 +66,8 @@ fn dragged_canvas_width(width: f32, max: f32) -> Option<f32> {
     (width >= design::CANVAS_MIN_WIDTH / 2.).then(|| width.clamp(design::CANVAS_MIN_WIDTH, max))
 }
 
-/// The header button that shows or hides the canvas.
+/// The button that shows the canvas from the main header, or hides it from
+/// its own.
 pub(super) fn canvas_toggle_button(open: bool) -> Button {
     let label = if open { "Hide canvas" } else { "Show canvas" };
     crate::design::compact_button("canvas-toggle")
@@ -888,7 +889,7 @@ impl Workspace {
         let ids: Vec<String> = tabs.tabs.iter().map(|t| t.id.clone()).collect();
 
         // The bar is the header: its hairline lines up with the main header's,
-        // and the tabs sit on it.
+        // and the tabs sit on it. The button hiding the canvas ends it.
         let header = TabBar::new("canvas-tabs")
             .underline()
             .h(px(design::HEADER_HEIGHT))
@@ -981,7 +982,13 @@ impl Workspace {
                             })),
                     )
             }))
-            .suffix(div().pb_1().child(self.add_tab_button(cx)))
+            .suffix(
+                h_flex()
+                    .gap_1()
+                    .pb_1()
+                    .child(self.add_tab_button(cx))
+                    .child(self.canvas_toggle(cx)),
+            )
             .on_click(cx.listener(move |this, ix: &usize, _, cx| {
                 if let Some(id) = ids.get(*ix) {
                     this.update_canvas_tabs(cx, |tabs| tabs.select(id));
