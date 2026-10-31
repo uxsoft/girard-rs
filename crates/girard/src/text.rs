@@ -150,6 +150,19 @@ pub(crate) fn count(n: usize, one: &str, many: &str) -> String {
     }
 }
 
+/// `12 KB`, `12 MB`, `1.4 GB`.
+pub(crate) fn human_bytes(bytes: u64) -> String {
+    const MB: f64 = 1024. * 1024.;
+    let mb = bytes as f64 / MB;
+    if mb >= 1024. {
+        format!("{:.1} GB", mb / 1024.)
+    } else if mb >= 1. {
+        format!("{mb:.0} MB")
+    } else {
+        format!("{} KB", bytes.div_ceil(1024))
+    }
+}
+
 /// Whether `url` starts with `http://` or `https://`.
 pub(crate) fn is_http_url(url: &str) -> bool {
     url.starts_with("http://") || url.starts_with("https://")

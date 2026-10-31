@@ -320,6 +320,13 @@ impl Workspace {
                 .zip(r.project_id.as_deref().and_then(|p| self.project(p)))
                 .is_some_and(|(t, p)| crate::kanban::via_pull_request(p, t));
         ctx.agent_context = instructions(r, phase, via_pr).map(str::to_string);
+        // The port its worktree scripts get, for the dev servers it starts.
+        if r.review_of.is_none()
+            && let Some(ticket) = self.workflow.tickets.iter().find(|t| t.session_id == r.id)
+        {
+            let port = crate::kanban::hooks::port(&ticket.id);
+            ctx.env.push(("GIRARD_PORT".into(), port.to_string()));
+        }
         // A container mounts the skills its agent may use, each its own
         // folder, as they were when it started.
         let readable: Option<Vec<String>> = ctx.container.as_ref().map(|spec| {

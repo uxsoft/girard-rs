@@ -78,6 +78,8 @@ pub(super) struct CardPresentation {
     pub pull_request: Option<(u64, String)>,
     /// Who runs it; `None` for tickets run elsewhere.
     pub agent: Option<CardAgent>,
+    /// Its worktree's git status next to its target, while it is started.
+    pub git: Option<crate::kanban::GitStatus>,
 }
 
 /// What the card's agent picker shows.
@@ -243,6 +245,10 @@ fn card_surface(
                     .child(card.metadata.clone()),
             )
         })
+        .when_some(
+            card.git.as_ref().and_then(|git| git_row(&card.id, git, cx)),
+            |d, row| d.child(row),
+        )
         .when_some(card.usage.as_ref(), |d, usage| {
             d.child(usage.label(SharedString::from(format!("ticket-usage-{}", card.id)), cx))
         })
@@ -1305,9 +1311,176 @@ impl Render for Board {
     }
 }
 
+/// How a part of a card's git line is coloured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tone {
+    Muted,
+    Added,
+    Removed,
+    Warning,
+}
+
+/// The card's git line, `↑3 ↓5 · +120 −40 · 2 uncommitted · Conflicts with
+/// main`, as parts with their tones; what is zero is left out.
+fn git_parts(git: &crate::kanban::GitStatus) -> Vec<(String, Tone)> {
+    let mut groups: Vec<Vec<(String, Tone)>> = Vec::new();
+    let mut group = |parts: Vec<Option<(String, Tone)>>| {
+        let parts: Vec<_> = parts.into_iter().flatten().collect();
+        if !parts.is_empty() {
+            groups.push(parts);
+        }
+    };
+    group(vec![
+        (git.ahead > 0).then(|| (format!("↑{}", git.ahead), Tone::Muted)),
+        (git.behind > 0).then(|| (format!("↓{}", git.behind), Tone::Muted)),
+    ]);
+    group(vec![
+        (git.added > 0).then(|| (format!("+{}", git.added), Tone::Added)),
+        (git.removed > 0).then(|| (format!("\u{2212}{}", git.removed), Tone::Removed)),
+    ]);
+    group(vec![(git.uncommitted > 0).then(|| {
+        (format!("{} uncommitted", git.uncommitted), Tone::Muted)
+    })]);
+    group(vec![git.conflicts.as_ref().filter(|c| !c.is_empty()).map(
+        |_| (format!("Conflicts with {}", git.target), Tone::Warning),
+    )]);
+    let mut parts = Vec::new();
+    for (index, group) in groups.into_iter().enumerate() {
+        if index > 0 {
+            parts.push(("·".to_string(), Tone::Muted));
+        }
+        parts.extend(group);
+    }
+    parts
+}
+
+/// What the card's git line counts, in words.
+fn git_tooltip(git: &crate::kanban::GitStatus) -> String {
+    let fetched = if git.fetched { ", as last fetched" } else { "" };
+    let mut lines = vec![format!("Compared with {}{fetched}", git.target)];
+    if git.ahead > 0 {
+        let commits = crate::text::count(git.ahead, "commit", "commits");
+        lines.push(format!("↑ {commits} to merge"));
+    }
+    if git.behind > 0 {
+        let commits = crate::text::count(git.behind, "commit", "commits");
+        lines.push(format!("↓ {commits} on {} not merged in yet", git.target));
+    }
+    if git.added > 0 || git.removed > 0 {
+        lines.push(format!(
+            "+{} \u{2212}{} lines since the branch started, uncommitted edits included",
+            git.added, git.removed
+        ));
+    }
+    if git.uncommitted > 0 {
+        let files = crate::text::count(git.uncommitted, "file", "files");
+        lines.push(format!("{files} not committed"));
+    }
+    match &git.conflicts {
+        Some(files) if !files.is_empty() => lines.push(format!(
+            "Merging {} in would conflict in {}",
+            git.target,
+            files.join(", ")
+        )),
+        Some(_) => {}
+        None => lines.push("Whether merging would conflict is unknown".into()),
+    }
+    lines.join("\n")
+}
+
+/// The card's git line with its tooltip; `None` when there is nothing to
+/// say.
+fn git_row(card_id: &str, git: &crate::kanban::GitStatus, cx: &App) -> Option<Stateful<Div>> {
+    let parts = git_parts(git);
+    if parts.is_empty() {
+        return None;
+    }
+    let theme = cx.theme();
+    let tooltip = git_tooltip(git);
+    Some(
+        h_flex()
+            .id(SharedString::from(format!("ticket-git-{card_id}")))
+            .flex_wrap()
+            .gap_x_1()
+            .min_w_0()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .children(parts.into_iter().map(|(text, tone)| {
+                let color = match tone {
+                    Tone::Muted => theme.muted_foreground,
+                    Tone::Added => theme.success,
+                    Tone::Removed => theme.danger,
+                    Tone::Warning => theme.warning,
+                };
+                h_flex()
+                    .flex_none()
+                    .gap_0p5()
+                    .whitespace_nowrap()
+                    .text_color(color)
+                    .when(tone == Tone::Warning, |d| {
+                        d.child(
+                            Icon::new(gpui_kit::assets::IconName::TriangleAlert)
+                                .xsmall()
+                                .text_color(color),
+                        )
+                    })
+                    .child(text)
+            }))
+            .tooltip(move |window, cx| {
+                let lines: Vec<SharedString> =
+                    tooltip.lines().map(|l| l.to_string().into()).collect();
+                gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
+                    v_flex()
+                        .max_w(px(360.))
+                        .children(lines.iter().map(|line| div().child(line.clone())))
+                })
+                .build(window, cx)
+            }),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn git_parts_leave_out_zeros_and_name_conflicts() {
+        let text = |git: &crate::kanban::GitStatus| {
+            git_parts(git)
+                .into_iter()
+                .map(|(text, _)| text)
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let mut git = crate::kanban::GitStatus::default();
+        git.target = "origin/main".into();
+        git.fetched = true;
+        git.conflicts = Some(Vec::new());
+        assert!(git_parts(&git).is_empty());
+        git.behind = 5;
+        git.removed = 40;
+        assert_eq!(text(&git), "↓5 · \u{2212}40");
+        git.ahead = 3;
+        git.added = 120;
+        git.uncommitted = 2;
+        git.conflicts = Some(vec!["file.txt".into()]);
+        assert_eq!(
+            text(&git),
+            "↑3 ↓5 · +120 \u{2212}40 · 2 uncommitted · Conflicts with origin/main"
+        );
+        let tones: Vec<_> = git_parts(&git).into_iter().map(|(_, tone)| tone).collect();
+        assert_eq!(tones[3], Tone::Added);
+        assert_eq!(tones[4], Tone::Removed);
+        assert_eq!(tones.last(), Some(&Tone::Warning));
+        let tooltip = git_tooltip(&git);
+        assert!(tooltip.starts_with("Compared with origin/main, as last fetched\n"));
+        assert!(tooltip.contains("↓ 5 commits on origin/main not merged in yet"));
+        assert!(tooltip.ends_with("Merging origin/main in would conflict in file.txt"));
+        git.conflicts = None;
+        git.fetched = false;
+        assert!(git_tooltip(&git).starts_with("Compared with origin/main\n"));
+        assert!(git_tooltip(&git).ends_with("is unknown"));
+    }
 
     fn card(id: &str, stage: Stage) -> Arc<CardPresentation> {
         Arc::new(CardPresentation {
@@ -1333,6 +1506,7 @@ mod tests {
             usage: None,
             pull_request: None,
             agent: None,
+            git: None,
         })
     }
 
