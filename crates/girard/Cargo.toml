@@ -22,6 +22,10 @@ axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 # The ignored files a project copies into new ticket worktrees.
 globset = "0.4"
+# Copies them as copy-on-write clones where the file system can.
+reflink-copy = "0.1"
+# Keeps their modification times, so builds don't redo copied artifacts.
+filetime = "0.2"
 imagesize = "0.13"
 # The Markdown parser gpui-kit uses, to find a conversation's images.
 markdown = "1.0.0"

@@ -8,7 +8,6 @@ use serde_json::{Value, json};
 use super::peer_mcp::PeerReply;
 use super::*;
 use crate::{
-    kanban::{self, Stage},
     local_server::{self, LocalServer, Sender, ToolCall, ToolRequest},
     session::{Delivery, QueuedMessage},
     store::{ChatItem, ChatPresentation},
@@ -331,54 +330,6 @@ impl Workspace {
         }
         target.update(cx, |s, cx| s.deliver(message, spawn.as_ref().ok(), cx))
     }
-
-    /// Tells the project's Planning and In Progress tickets that `merged`
-    /// landed on its target, so they rebase.
-    pub(super) fn announce_merge(
-        &self,
-        merged: &kanban::Ticket,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let target = merged.target.as_deref().unwrap_or("the target branch");
-        let body = format!(
-            "Ticket \"{}\" was just merged into {target}. Rebase your branch onto {target} now \
-(it is already updated locally), resolve any conflicts, re-run relevant checks, then continue \
-your current task.",
-            merged.title
-        );
-        let sessions: Vec<_> = rebase_targets(&self.workflow.tickets, merged)
-            .filter_map(|t| self.ticket_session(t, cx))
-            .collect();
-        for session in sessions {
-            if session.read(cx).read_only() {
-                continue;
-            }
-            if let Err(error) = self.deliver_peer_message(&session, Sender::Girard, &body, cx) {
-                let title = session.read(cx).record.title.clone();
-                window
-                    .push_notification(format!("Could not ask \"{title}\" to rebase: {error}"), cx);
-            }
-        }
-    }
-}
-
-/// The tickets to tell that `merged` landed: the rest of its project's
-/// Planning, In Progress and Code Review tickets.
-fn rebase_targets<'a>(
-    tickets: &'a [kanban::Ticket],
-    merged: &'a kanban::Ticket,
-) -> impl Iterator<Item = &'a kanban::Ticket> {
-    tickets.iter().filter(|t| {
-        t.id != merged.id
-            && t.project_id == merged.project_id
-            && !t.deletion_pending
-            && !t.remote
-            && matches!(
-                t.stage,
-                Stage::Planning | Stage::InProgress | Stage::CodeReview
-            )
-    })
 }
 
 /// The project of a session calling the project tools.
@@ -468,35 +419,6 @@ fn markdown_file(path: &str, cwd: &std::path::Path) -> Result<PathBuf, String> {
 mod tests {
     use super::*;
     use crate::store::{AgentSetup, ProjectRecord};
-
-    #[::core::prelude::v1::test]
-    fn merge_notice_goes_to_active_tickets_of_the_same_project() {
-        let project = ProjectRecord::new("P".into(), "/tmp/p".into());
-        let other = ProjectRecord::new("Q".into(), "/tmp/q".into());
-        let ticket = |project: &ProjectRecord, title: &str, stage| {
-            let mut t =
-                kanban::Ticket::new(project, title.into(), String::new(), AgentSetup::default());
-            t.stage = stage;
-            t
-        };
-        let merged = ticket(&project, "merged", Stage::Done);
-        let mut deleting = ticket(&project, "deleting", Stage::InProgress);
-        deleting.deletion_pending = true;
-        let tickets = vec![
-            merged.clone(),
-            ticket(&project, "todo", Stage::Todo),
-            ticket(&project, "planning", Stage::Planning),
-            ticket(&project, "progress", Stage::InProgress),
-            ticket(&project, "merging", Stage::Merge),
-            ticket(&project, "done", Stage::Done),
-            ticket(&other, "elsewhere", Stage::InProgress),
-            deleting,
-        ];
-        let titles: Vec<_> = rebase_targets(&tickets, &merged)
-            .map(|t| t.title.as_str())
-            .collect();
-        assert_eq!(titles, ["planning", "progress"]);
-    }
 
     #[::core::prelude::v1::test]
     fn plan_prefers_the_proposal_then_the_approved_item() {

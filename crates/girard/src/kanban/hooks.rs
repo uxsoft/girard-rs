@@ -9,7 +9,7 @@ use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use std::ffi::OsString;
 use std::io::Read as _;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -87,14 +87,40 @@ pub fn repo_script(checkout: &Path, hook: Hook) -> PathBuf {
     checkout.join(".girard").join(format!("{}.sh", hook.name()))
 }
 
-/// The project's copy patterns, without blank lines and comments.
-pub fn copy_patterns(project: &ProjectRecord) -> Vec<&str> {
-    project
+/// The project's copy patterns, without blank lines and comments, then its
+/// main checkout's `.worktreeinclude` ones.
+pub fn copy_patterns(project: &ProjectRecord) -> Vec<String> {
+    let mut patterns: Vec<String> = project
         .worktree
         .copy
         .iter()
         .map(|line| line.trim())
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(str::to_string)
+        .collect();
+    for pattern in include_patterns(&project.path) {
+        if !patterns.contains(&pattern) {
+            patterns.push(pattern);
+        }
+    }
+    patterns
+}
+
+/// Where `checkout` lists the ignored files new worktrees get, as Claude
+/// Code and worktrunk read it.
+pub fn include_file(checkout: &Path) -> PathBuf {
+    checkout.join(".worktreeinclude")
+}
+
+/// The patterns in `checkout`'s `.worktreeinclude`, without blank lines,
+/// comments and `!` exceptions, which copying doesn't support.
+pub fn include_patterns(checkout: &Path) -> Vec<String> {
+    std::fs::read_to_string(include_file(checkout))
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with('!'))
+        .map(str::to_string)
         .collect()
 }
 
@@ -159,7 +185,7 @@ pub fn copy_ignored(
     if patterns.is_empty() {
         return Ok(());
     }
-    let matcher = CopyMatcher::new(&patterns)?;
+    let matcher = CopyMatcher::new(&patterns.iter().map(String::as_str).collect::<Vec<_>>())?;
     let listing = git_stdout(
         &project.path,
         &[
@@ -172,6 +198,13 @@ pub fn copy_ignored(
         ],
     )
     .context("Listing the main checkout's ignored files")?;
+    // Git names worktrees by their resolved paths.
+    let root = project
+        .path
+        .canonicalize()
+        .unwrap_or_else(|_| project.path.clone());
+    let others = other_worktrees(&project.path, &root);
+    let mut stats = CopyStats::default();
     let mut copied = 0;
     for entry in listing.split(|b| *b == 0).filter(|e| !e.is_empty()) {
         let Ok(entry) = std::str::from_utf8(entry) else {
@@ -181,42 +214,323 @@ pub fn copy_ignored(
             continue;
         }
         let relative = entry.trim_end_matches('/');
-        copy_path(&project.path.join(relative), &worktree.join(relative))
-            .with_context(|| format!("Copying {relative}"))?;
+        let from = root.join(relative);
+        if others.iter().any(|other| other.starts_with(&from)) {
+            output(&format!("Skipped {entry}, which holds another worktree\n"));
+            continue;
+        }
+        stats.add(
+            copy_tree(&from, &worktree.join(relative), &others)
+                .with_context(|| format!("Copying {relative}"))?,
+        );
         output(&format!("Copied {entry}\n"));
         copied += 1;
     }
     if copied == 0 {
         output("No ignored files in the main checkout match the copy patterns\n");
+    } else {
+        output(&format!("{}\n", stats.summary()));
     }
     Ok(())
 }
 
+/// The resolved paths of `repo`'s worktrees other than its checkout at
+/// `root`, which copies leave out.
+fn other_worktrees(repo: &Path, root: &Path) -> Vec<PathBuf> {
+    let listing = match text(repo, &["worktree", "list", "--porcelain", "-z"]) {
+        Ok(listing) => listing,
+        Err(error) => {
+            tracing::debug!("Listing worktrees to leave out of copies: {error:#}");
+            return Vec::new();
+        }
+    };
+    listing
+        .split('\0')
+        .filter_map(|line| line.strip_prefix("worktree "))
+        .map(|path| {
+            Path::new(path)
+                .canonicalize()
+                .unwrap_or_else(|_| path.into())
+        })
+        .filter(|path| path != root)
+        .collect()
+}
+
+/// What a copy took: how many files, how many of them were cloned without
+/// using more disk, and the bytes the rest copied.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CopyStats {
+    pub files: usize,
+    pub reflinked: usize,
+    pub bytes: u64,
+}
+
+impl CopyStats {
+    fn add(&mut self, other: CopyStats) {
+        self.files += other.files;
+        self.reflinked += other.reflinked;
+        self.bytes += other.bytes;
+    }
+
+    fn count(&mut self, copied: Copied) {
+        match copied {
+            Copied::Reflinked => {
+                self.files += 1;
+                self.reflinked += 1;
+            }
+            Copied::Bytes(bytes) => {
+                self.files += 1;
+                self.bytes += bytes;
+            }
+            Copied::Link => self.files += 1,
+            Copied::Vanished => {}
+        }
+    }
+
+    /// `Copied 3 files (reflinked, no extra disk)`.
+    pub fn summary(&self) -> String {
+        let files = crate::text::count(self.files, "file", "files");
+        let size = crate::text::human_bytes(self.bytes);
+        match (self.reflinked, self.bytes) {
+            (0, 0) => format!("Copied {files}"),
+            (_, 0) => format!("Copied {files} (reflinked, no extra disk)"),
+            (0, _) => format!("Copied {files} (full copy, {size})"),
+            _ => format!("Copied {files} ({size} copied, the rest reflinked)"),
+        }
+    }
+}
+
+/// How one file was copied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Copied {
+    Reflinked,
+    Bytes(u64),
+    Link,
+    /// It was deleted while the copy ran, as a build may.
+    Vanished,
+}
+
+/// A file or link to copy, once its folder exists.
+enum Leaf {
+    File {
+        from: PathBuf,
+        to: PathBuf,
+        meta: std::fs::Metadata,
+    },
+    Link {
+        from: PathBuf,
+        to: PathBuf,
+    },
+}
+
+impl Leaf {
+    fn from(&self) -> &Path {
+        match self {
+            Self::File { from, .. } | Self::Link { from, .. } => from,
+        }
+    }
+}
+
+/// Files and links copied in parallel past this many.
+const PARALLEL_FROM: usize = 32;
+/// The threads copying them, few enough to leave the agent and the UI room.
+const COPY_THREADS: usize = 4;
+
 /// Copies a file, a link or a folder with everything in it, replacing what
-/// is at `to`.
-fn copy_path(from: &Path, to: &Path) -> Result<()> {
-    let meta = std::fs::symlink_metadata(from)?;
+/// is at `to`. Leaves out folders in `skip` (other worktrees), sockets and
+/// FIFOs, and anything deleted while it runs.
+fn copy_tree(from: &Path, to: &Path, skip: &[PathBuf]) -> Result<CopyStats> {
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    if meta.is_dir() {
-        std::fs::create_dir_all(to)?;
-        for entry in std::fs::read_dir(from)? {
-            let entry = entry?;
-            copy_path(&entry.path(), &to.join(entry.file_name()))?;
+    let mut leaves = Vec::new();
+    // Folders get their permissions last, so read-only ones still fill.
+    let mut dirs = Vec::new();
+    let mut stack = vec![(from.to_path_buf(), to.to_path_buf())];
+    while let Some((from, to)) = stack.pop() {
+        let meta = match std::fs::symlink_metadata(&from) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            meta => meta?,
+        };
+        let kind = meta.file_type();
+        if kind.is_dir() {
+            if skip.contains(&from) {
+                continue;
+            }
+            match std::fs::symlink_metadata(&to) {
+                Ok(existing) if existing.is_dir() => writable(&to, existing),
+                Ok(_) => std::fs::remove_file(&to)?,
+                Err(_) => {}
+            }
+            std::fs::create_dir_all(&to)?;
+            let entries = match std::fs::read_dir(&from) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                entries => entries?,
+            };
+            dirs.push((to.clone(), meta.permissions()));
+            for entry in entries {
+                let entry = entry?;
+                stack.push((entry.path(), to.join(entry.file_name())));
+            }
+        } else if kind.is_file() {
+            leaves.push(Leaf::File { from, to, meta });
+        } else if kind.is_symlink() {
+            leaves.push(Leaf::Link { from, to });
         }
-        return Ok(());
     }
-    if std::fs::symlink_metadata(to).is_ok_and(|m| !m.is_dir()) {
-        std::fs::remove_file(to)?;
+    let stats = copy_leaves(&leaves)?;
+    // Each folder comes after the folders in it.
+    for (dir, permissions) in dirs.into_iter().rev() {
+        if let Err(error) = std::fs::set_permissions(&dir, permissions) {
+            tracing::debug!("Keeping {}'s permissions: {error}", dir.display());
+        }
     }
+    Ok(stats)
+}
+
+/// Gives the owner write access to folder `dir`, left read-only by an
+/// earlier copy.
+fn writable(dir: &Path, meta: std::fs::Metadata) {
     #[cfg(unix)]
-    if meta.file_type().is_symlink() {
-        std::os::unix::fs::symlink(std::fs::read_link(from)?, to)?;
-        return Ok(());
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mut permissions = meta.permissions();
+        permissions.set_mode(permissions.mode() | 0o700);
+        let _ = std::fs::set_permissions(dir, permissions);
     }
-    std::fs::copy(from, to)?;
-    Ok(())
+    #[cfg(not(unix))]
+    let _ = (dir, meta);
+}
+
+/// Copies `leaves`, on a few threads when there are many.
+fn copy_leaves(leaves: &[Leaf]) -> Result<CopyStats> {
+    // Once a clone fails, the rest are on the same file systems.
+    let reflinks = AtomicBool::new(true);
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(COPY_THREADS);
+    let copy = |leaf: &Leaf| {
+        copy_leaf(leaf, &reflinks).with_context(|| format!("Copying {}", leaf.from().display()))
+    };
+    let mut stats = CopyStats::default();
+    if leaves.len() < PARALLEL_FROM || threads < 2 {
+        for leaf in leaves {
+            stats.count(copy(leaf)?);
+        }
+        return Ok(stats);
+    }
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let results: Vec<Result<CopyStats>> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut stats = CopyStats::default();
+                    while !failed.load(Ordering::Relaxed) {
+                        let Some(leaf) = leaves.get(next.fetch_add(1, Ordering::Relaxed)) else {
+                            break;
+                        };
+                        match copy(leaf) {
+                            Ok(copied) => stats.count(copied),
+                            Err(error) => {
+                                failed.store(true, Ordering::Relaxed);
+                                return Err(error);
+                            }
+                        }
+                    }
+                    Ok(stats)
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("A copying thread panicked")))
+            })
+            .collect()
+    });
+    for result in results {
+        stats.add(result?);
+    }
+    Ok(stats)
+}
+
+/// Copies one file or link, replacing what is at its destination: a file as
+/// a clone where the file system can, keeping its modification time.
+fn copy_leaf(leaf: &Leaf, reflinks: &AtomicBool) -> std::io::Result<Copied> {
+    let to = match leaf {
+        Leaf::File { to, .. } | Leaf::Link { to, .. } => to,
+    };
+    match std::fs::remove_file(to) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let (from, meta) = match leaf {
+        Leaf::File { from, meta, .. } => (from, meta),
+        Leaf::Link { from, .. } => {
+            return match copy_link(from, to) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Copied::Vanished),
+                copied => copied,
+            };
+        }
+    };
+    let copied = match copy_file(from, to, reflinks) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Copied::Vanished),
+        copied => copied?,
+    };
+    // Builds compare times: a copied artifact must not look newer than it is.
+    let modified = filetime::FileTime::from_last_modification_time(meta);
+    if let Err(error) = filetime::set_file_mtime(to, modified) {
+        tracing::debug!("Keeping {}'s modification time: {error}", to.display());
+    }
+    Ok(copied)
+}
+
+/// Copies file `from` to the free path `to`, cloning it while `reflinks`
+/// says the file system can.
+fn copy_file(from: &Path, to: &Path, reflinks: &AtomicBool) -> std::io::Result<Copied> {
+    if !reflinks.load(Ordering::Relaxed) {
+        return Ok(Copied::Bytes(std::fs::copy(from, to)?));
+    }
+    match reflink_copy::reflink_or_copy(from, to) {
+        Ok(None) => Ok(Copied::Reflinked),
+        Ok(Some(bytes)) => {
+            reflinks.store(false, Ordering::Relaxed);
+            Ok(Copied::Bytes(bytes))
+        }
+        // Some file systems refuse clones as not permitted.
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            reflinks.store(false, Ordering::Relaxed);
+            Ok(Copied::Bytes(std::fs::copy(from, to)?))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Makes `to` a link like `from`; on Windows, a copy of what it points to.
+fn copy_link(from: &Path, to: &Path) -> std::io::Result<Copied> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(std::fs::read_link(from)?, to)?;
+        Ok(Copied::Link)
+    }
+    #[cfg(not(unix))]
+    Ok(Copied::Bytes(std::fs::copy(from, to)?))
+}
+
+/// A port for ticket `ticket_id`'s dev servers, from 10000 to 19999: the
+/// same every run, and seldom another ticket's.
+pub fn port(ticket_id: &str) -> u16 {
+    10_000 + (fnv1a(ticket_id.as_bytes()) % 10_000) as u16
+}
+
+/// 64-bit FNV-1a, which unlike std's hasher never changes between releases.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 /// The variables a hook's script gets.
@@ -233,6 +547,7 @@ pub fn env(project: &ProjectRecord, ticket: &Ticket, hook: Hook) -> Vec<(&'stati
         ("GIRARD_TICKET_ID", ticket.id.clone().into()),
         ("GIRARD_TICKET_TITLE", ticket.title.clone().into()),
         ("GIRARD_BRANCH", ticket.branch.clone().into()),
+        ("GIRARD_PORT", port(&ticket.id).to_string().into()),
     ];
     if let Some(base) = &ticket.base {
         vars.push(("GIRARD_BASE_COMMIT", base.clone().into()));

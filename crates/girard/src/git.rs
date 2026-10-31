@@ -9,13 +9,20 @@ use std::{
 /// Commands never prompt invisibly. Capture output to a temporary file to avoid
 /// pipe-buffer deadlocks, and kill stalled credential helpers or remote operations.
 pub(crate) fn git(path: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    run(path, args, true)
+    run(path, args, true, false).map(|(_, out)| out)
 }
 
 /// Like [`git`], but returns stdout alone, for output that is parsed; stderr
 /// only goes into the error.
 pub(crate) fn git_stdout(path: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    run(path, args, false)
+    run(path, args, false, false).map(|(_, out)| out)
+}
+
+/// Like [`git_stdout`], for commands that answer no by exiting with 1
+/// (`merge-tree` finding conflicts): whether it said yes, and its stdout.
+/// Other failures stay errors.
+pub(crate) fn git_answer(path: &Path, args: &[&str]) -> Result<(bool, Vec<u8>)> {
+    run(path, args, false, true)
 }
 
 /// A repository's branches: its remotes', and its own.
@@ -137,7 +144,20 @@ pub(crate) fn executable() -> Option<PathBuf> {
         .clone()
 }
 
-fn run(path: &Path, args: &[&str], merge_stderr: bool) -> Result<Vec<u8>> {
+/// The git command `args` run, past options such as `--no-optional-locks`.
+fn command<'a>(args: &[&'a str]) -> &'a str {
+    args.iter()
+        .copied()
+        .find(|arg| !arg.starts_with('-'))
+        .unwrap_or_default()
+}
+
+fn run(
+    path: &Path,
+    args: &[&str],
+    merge_stderr: bool,
+    exit_one_answers: bool,
+) -> Result<(bool, Vec<u8>)> {
     let executable = executable().context("git not found")?;
     let (output_path, output) = temp_output()?;
     let error = if merge_stderr {
@@ -172,7 +192,9 @@ fn run(path: &Path, args: &[&str], merge_stderr: bool) -> Result<Vec<u8>> {
             if let Some(status) = child.try_wait()? {
                 let bytes = std::fs::read(&output_path)?;
                 break if status.success() {
-                    Ok(bytes)
+                    Ok((true, bytes))
+                } else if exit_one_answers && status.code() == Some(1) {
+                    Ok((false, bytes))
                 } else {
                     let message = match &error {
                         Some((path, _)) => std::fs::read(path).unwrap_or_default(),
@@ -180,7 +202,7 @@ fn run(path: &Path, args: &[&str], merge_stderr: bool) -> Result<Vec<u8>> {
                     };
                     Err(anyhow::anyhow!(
                         "git {}: {}",
-                        args[0],
+                        command(args),
                         String::from_utf8_lossy(&message).trim()
                     ))
                 };
@@ -188,7 +210,7 @@ fn run(path: &Path, args: &[&str], merge_stderr: bool) -> Result<Vec<u8>> {
             if Instant::now() >= deadline {
                 let _ = child.kill();
                 let _ = child.wait();
-                break Err(anyhow::anyhow!("git {} timed out", args[0]));
+                break Err(anyhow::anyhow!("git {} timed out", command(args)));
             }
             std::thread::sleep(wait);
             wait = (wait * 2).min(Duration::from_millis(20));
