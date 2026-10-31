@@ -108,7 +108,8 @@ impl Session {
         }
     }
 
-    /// The session's last reply.
+    /// The session's last reply, which only the live harness suite reads.
+    #[cfg(all(test, target_os = "linux"))]
     pub fn last_reply(&self) -> Option<&str> {
         self.record.items.iter().rev().find_map(|item| match item {
             ChatItem::Assistant { text, .. } => Some(text.as_str()),
