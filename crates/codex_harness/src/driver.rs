@@ -33,11 +33,18 @@ impl Driver {
     pub(super) async fn start(&mut self, req: &SpawnRequest) -> Result<()> {
         account::initialize(&self.rpc).await?;
         self.start_thread(req.resume.as_deref(), false).await?;
-        self.emit(Event::Commands(vec![SlashCommand {
-            name: "clear".into(),
-            description: "Clear the conversation and start a fresh Codex thread".into(),
-            argument_hint: String::new(),
-        }]));
+        self.emit(Event::Commands(vec![
+            SlashCommand {
+                name: "clear".into(),
+                description: "Clear the conversation and start a fresh Codex thread".into(),
+                argument_hint: String::new(),
+            },
+            SlashCommand {
+                name: "review".into(),
+                description: "Review the current changes with Codex's code reviewer".into(),
+                argument_hint: "[instructions]".into(),
+            },
+        ]));
         Ok(())
     }
 
@@ -156,6 +163,12 @@ impl Driver {
             });
             return;
         }
+        if review_target(&text).is_some() && self.turn_id.is_some() {
+            self.emit(Event::ControlError {
+                error: "Wait for the current turn to finish before starting a review".into(),
+            });
+            return;
+        }
         let Some(turn) = self.turn_id.clone() else {
             return self.send(text, attachments).await;
         };
@@ -191,8 +204,13 @@ impl Driver {
         self.last_text = None;
         self.last_error = None;
         self.proposed_plan = None;
+        self.review = None;
         self.usage = Usage::default();
         self.usage_total = None;
+        if let Some(target) = review_target(&text) {
+            let params = json!({"threadId": self.thread_id, "target": target});
+            return self.start_turn("review/start", params).await;
+        }
         let m = mode(&self.mode);
         let effort = self.effort.as_ref().or(self.default_effort.as_ref());
         let mut params = json!({
@@ -212,9 +230,14 @@ impl Driver {
                 "settings": {"model": model, "reasoning_effort": effort, "developer_instructions": null},
             });
         }
+        self.start_turn("turn/start", params).await;
+    }
+
+    /// Asks for a turn with `method`, reporting a refusal as the turn's result.
+    async fn start_turn(&mut self, method: &str, params: Value) {
         // The response names the turn too, but Codex (0.165) ignores an
         // interrupt sent before `turn/started`; Stop waits for it instead.
-        if let Err(e) = self.rpc.request("turn/start", params).await {
+        if let Err(e) = self.rpc.request(method, params).await {
             self.emit(Event::Result(ResultInfo {
                 subtype: "error".into(),
                 is_error: true,
@@ -225,4 +248,19 @@ impl Driver {
             }));
         }
     }
+}
+
+/// The target of `/review [instructions]`, Codex's own code review: the
+/// working tree's changes, or what the instructions describe.
+pub(super) fn review_target(text: &str) -> Option<Value> {
+    let rest = text.trim_start().strip_prefix("/review")?;
+    if rest.chars().next().is_some_and(|c| !c.is_whitespace()) {
+        return None;
+    }
+    let instructions = rest.trim();
+    Some(if instructions.is_empty() {
+        json!({"type": "uncommittedChanges"})
+    } else {
+        json!({"type": "custom", "instructions": instructions})
+    })
 }

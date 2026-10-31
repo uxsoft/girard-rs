@@ -124,13 +124,14 @@ impl Workspace {
             .ticket_session(&ticket, cx)
             .and_then(|s| s.read(cx).record.final_plan.clone());
         self.workflow.ticket_operations.insert(id.to_string());
+        let harness = reviewer.harness();
         let task = cx.background_executor().spawn(async move {
             let base = kanban::merge_base(&project, &ticket)?;
-            let (diff, untracked) = review::changes(&ticket, &base)?;
-            anyhow::Ok(review::prompt(
+            let untracked = review::untracked(&ticket)?;
+            anyhow::Ok(review::command(
+                harness,
                 &ticket,
                 &base,
-                &diff,
                 &untracked,
                 plan.as_deref(),
             ))
@@ -229,7 +230,7 @@ impl Workspace {
         if s.is_busy() || s.status() == Status::NeedsInput || !s.queue.is_empty() {
             return;
         }
-        let Some(findings) = s.last_reply().and_then(review::parse) else {
+        let Some(findings) = s.review_findings() else {
             self.fail_review(
                 &ticket.id,
                 "The reviewer did not return its findings. Open the review to see its reply, or retry it.".into(),
