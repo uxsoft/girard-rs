@@ -1420,6 +1420,16 @@ fn canvas_ui_preview() {
         .unwrap();
         cx.run_until_parked();
         assert!(cx.update(|cx| workspace.read(cx).settings.canvas_open));
+        // The only toggle now ends the canvas's tab bar, after its add button.
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let toggle = window.find("canvas-toggle").bounds();
+            let add = window.find("canvas-add-tab").bounds();
+            assert!(toggle.left() > add.right());
+            assert!(toggle.right() > px(1240. - 24.));
+            assert_eq!(toggle.top(), add.top());
+        })
+        .unwrap();
         shot(&mut cx, "empty");
 
         cx.update_window(handle.into(), |_, window, cx| {
@@ -1435,7 +1445,11 @@ fn canvas_ui_preview() {
         .unwrap();
         shot(&mut cx, "menu");
         cx.update_window(handle.into(), |_, window, cx| {
-            window.within("popup-menu").click(3usize, cx);
+            let browser = CanvasTool::ALL
+                .iter()
+                .position(|tool| *tool == CanvasTool::Browser)
+                .unwrap();
+            window.within("popup-menu").click(browser, cx);
         })
         .unwrap();
         cx.run_until_parked();
@@ -1475,6 +1489,13 @@ fn canvas_ui_preview() {
         .unwrap();
         cx.run_until_parked();
         assert!(!cx.update(|cx| workspace.read(cx).settings.canvas_open));
+        // Back in the board header to show it again.
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("canvas-add-tab").is_none());
+            assert!(window.try_find("canvas-toggle").is_some());
+        })
+        .unwrap();
         shot(&mut cx, "hidden");
     }
 }

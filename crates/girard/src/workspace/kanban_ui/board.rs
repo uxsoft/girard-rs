@@ -1081,11 +1081,12 @@ impl Render for Board {
                     })
             })
             .child(self.render_sync(cx))
-            .child({
+            // An open canvas has its own button to hide it.
+            .when(!self.model.canvas_open, |header| {
                 let workspace = self.workspace.clone();
-                canvas_toggle_button(self.model.canvas_open).on_click(move |_, _, cx| {
+                header.child(canvas_toggle_button(false).on_click(move |_, _, cx| {
                     workspace.update(cx, |w, cx| w.toggle_canvas(cx)).ok();
-                })
+                }))
             });
         // Sized to its columns so the horizontal scroll container measures their width.
         let mut columns = h_flex()
