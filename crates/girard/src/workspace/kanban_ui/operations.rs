@@ -265,6 +265,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.final_ticket_usage(&ticket.session_id, cx);
+        self.archive_done_ticket(&ticket.id, cx);
         if let Some(session) = self.ticket_session(ticket, cx) {
             let usage = self
                 .workflow

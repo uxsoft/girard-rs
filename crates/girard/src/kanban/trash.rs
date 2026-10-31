@@ -92,6 +92,23 @@ pub(super) fn remove_worktree(repo: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Removes worktree folder `path`, which no ticket owns any more: through
+/// `repo` when it still lists it, else as a plain folder; `repo` then
+/// forgets worktrees whose folders are gone.
+pub fn remove_orphan(repo: Option<&Path>, path: &Path) -> Result<()> {
+    if let Some(repo) = repo
+        && registered(repo, path).ok().flatten().is_some()
+    {
+        return remove_worktree(repo, path);
+    }
+    remove_tree(path).with_context(|| format!("Cannot delete {}", path.display()))?;
+    if let Some(repo) = repo.filter(|r| r.exists()) {
+        // Best effort: a repository git can't read keeps a stale entry.
+        let _ = prune(repo);
+    }
+    Ok(())
+}
+
 /// Has git forget worktrees whose folders are gone.
 fn prune(repo: &Path) -> Result<()> {
     git(repo, &["worktree", "prune"]).context("Forgetting the removed worktree")?;

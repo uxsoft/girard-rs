@@ -84,12 +84,15 @@ impl Workspace {
             if let Err(e) = ticket.save() {
                 tracing::warn!("Cannot save ticket token use: {e:#}");
             }
-            // A finished ticket's summary shows its final count.
-            if ticket.stage == Stage::Done
-                && let Some(session) = self.ticket_session(ticket, cx)
-            {
-                let usage = ticket.usage.clone();
-                session.update(cx, |s, cx| s.update_ticket_summary(&usage, cx));
+            // A finished ticket's summary and archive entry show its final
+            // count.
+            if ticket.stage == Stage::Done {
+                let id = ticket.id.clone();
+                if let Some(session) = self.ticket_session(ticket, cx) {
+                    let usage = ticket.usage.clone();
+                    session.update(cx, |s, cx| s.update_ticket_summary(&usage, cx));
+                }
+                self.archive_done_ticket(&id, cx);
             }
             cx.notify();
         }

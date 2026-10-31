@@ -1131,13 +1131,38 @@ pub fn flush_session_saves() {
 /// Deletes the session's file after any saves of it queued before, so a
 /// late save can't bring it back.
 pub fn delete_session(id: &str) -> Result<()> {
+    let conversations = conversations_of(id);
     // Its container, if its agent had one, goes with it.
     crate::containers::sessions::remove_container(id);
     let (done, finished) = std::sync::mpsc::channel();
     session_writer().send(WriteOp::Delete(session_path(id), done));
     finished
         .recv()
-        .unwrap_or_else(|_| Err(anyhow::anyhow!("The session writer stopped")))
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("The session writer stopped")))?;
+    // And so do the harnesses' own logs of it.
+    let logs: Vec<PathBuf> = conversations
+        .iter()
+        .flat_map(|(kind, id)| providers::api_cost::conversation_logs(*kind, id))
+        .collect();
+    if let Err(e) = providers::api_cost::remove_logs(&logs) {
+        tracing::warn!("Cannot delete session {id}'s agent logs: {e:#}");
+    }
+    Ok(())
+}
+
+/// The harness conversations session `id` had, from its meta file when that
+/// is current, else from the session file's header.
+pub(crate) fn conversations_of(id: &str) -> Vec<(HarnessKind, String)> {
+    #[derive(Deserialize)]
+    struct Header {
+        #[serde(default)]
+        conversations: Vec<(HarnessKind, String)>,
+    }
+    let path = session_path(id);
+    if let Some(meta) = read_meta(&path) {
+        return meta.record.conversations;
+    }
+    read_json::<Header>(&path).map_or_else(Vec::new, |h| h.conversations)
 }
 
 enum WriteOp {
