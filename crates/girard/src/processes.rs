@@ -171,7 +171,7 @@ pub fn in_dir(dir: &Path) -> Vec<ProcessInfo> {
 }
 
 /// A process to end, with its start time so a reused pid is left alone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Target {
     pub pid: u32,
     pub started: u64,
