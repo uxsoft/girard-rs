@@ -572,6 +572,103 @@ fn codex_threads_tally_in(codex_home: &Path, ids: &[&str]) -> Option<Tally> {
     Some(tally)
 }
 
+/// The files and folders harness `kind` keeps for its conversation `id`
+/// on this computer: Claude Code's transcript and subagents, Codex's
+/// rollouts, Copilot CLI's session state.
+pub fn conversation_logs(kind: HarnessKind, id: &str) -> Vec<PathBuf> {
+    match kind.spec().config_dir() {
+        Some(dir) => conversation_logs_in(kind, &dir, id),
+        None => Vec::new(),
+    }
+}
+
+fn conversation_logs_in(kind: HarnessKind, config_dir: &Path, id: &str) -> Vec<PathBuf> {
+    // An id that isn't one name could reach outside the harness's folder.
+    if id.is_empty() || id.contains(['/', '\\']) || id.contains("..") {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    match kind {
+        HarnessKind::ClaudeCode => {
+            let projects = std::fs::read_dir(config_dir.join("projects"));
+            for dir in projects.into_iter().flatten().flatten().map(|e| e.path()) {
+                let main = dir.join(format!("{id}.jsonl"));
+                if main.is_file() {
+                    out.push(main);
+                }
+                let extra = dir.join(id);
+                if extra.is_dir() {
+                    out.push(extra);
+                }
+            }
+        }
+        HarnessKind::Codex => {
+            for dir in ["sessions", "archived_sessions"] {
+                logs_named(&config_dir.join(dir), &format!("-{id}.jsonl"), &mut out);
+            }
+        }
+        HarnessKind::CopilotCli => {
+            let dir = config_dir.join("session-state").join(id);
+            if dir.is_dir() {
+                out.push(dir);
+            }
+        }
+    }
+    out
+}
+
+/// Deletes `paths` (files or folders), then the folders that held them if
+/// that left them empty. Returns the bytes freed; the first failure is
+/// reported after trying the rest.
+pub fn remove_logs(paths: &[PathBuf]) -> Result<u64> {
+    let mut freed = 0;
+    let mut first_error = None;
+    for path in paths {
+        let size = disk_size(path);
+        let removed = if path.is_dir() {
+            std::fs::remove_dir_all(path)
+        } else {
+            std::fs::remove_file(path)
+        };
+        match removed {
+            Ok(()) => {
+                freed += size;
+                // Claude Code's per-folder project, or Codex's day folder.
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::remove_dir(parent);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                first_error.get_or_insert_with(|| {
+                    anyhow::Error::new(e).context(format!("Cannot delete {}", path.display()))
+                });
+            }
+        }
+    }
+    match first_error {
+        Some(e) => Err(e),
+        None => Ok(freed),
+    }
+}
+
+/// The bytes `path` takes, its folder's files included; links aren't
+/// followed.
+pub fn disk_size(path: &Path) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if !meta.is_dir() {
+        return meta.len();
+    }
+    std::fs::read_dir(path)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| disk_size(&e.path()))
+        .sum()
+}
+
 /// Files under `dir` whose names end in `suffix`.
 fn logs_named(dir: &Path, suffix: &str, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -969,6 +1066,35 @@ mod tests {
         );
         // A session logged elsewhere (in a container) leaves it to Girard.
         assert_eq!(copilot_sessions_tally_in(home.path(), &["s1", "s2"]), None);
+    }
+
+    #[test]
+    fn conversation_logs_are_found_and_removed() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let project = h.join("projects").join("-work-tree");
+        std::fs::create_dir_all(project.join("c1").join("subagents")).unwrap();
+        std::fs::write(project.join("c1.jsonl"), "x").unwrap();
+        std::fs::write(project.join("c1").join("subagents").join("a.jsonl"), "yy").unwrap();
+        std::fs::write(project.join("c2.jsonl"), "z").unwrap();
+        let day = h.join("sessions").join("2026").join("10").join("31");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(day.join("rollout-2026-10-31-t1.jsonl"), "abc").unwrap();
+        std::fs::create_dir_all(h.join("session-state").join("s1")).unwrap();
+
+        let claude = conversation_logs_in(HarnessKind::ClaudeCode, h, "c1");
+        assert_eq!(claude.len(), 2);
+        assert_eq!(remove_logs(&claude).unwrap(), 3);
+        // The other conversation, and so its folder, stay.
+        assert!(project.join("c2.jsonl").exists());
+        let codex = conversation_logs_in(HarnessKind::Codex, h, "t1");
+        assert_eq!(codex, vec![day.join("rollout-2026-10-31-t1.jsonl")]);
+        remove_logs(&codex).unwrap();
+        assert!(!day.exists());
+        let copilot = conversation_logs_in(HarnessKind::CopilotCli, h, "s1");
+        assert_eq!(copilot.len(), 1);
+        assert!(conversation_logs_in(HarnessKind::CopilotCli, h, "../s1").is_empty());
+        assert!(conversation_logs_in(HarnessKind::ClaudeCode, h, "missing").is_empty());
     }
 
     fn codex_whole(path: &Path) -> Tally {

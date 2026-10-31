@@ -46,6 +46,11 @@ pub struct TicketInput {
     pub stage: Stage,
     pub usage: BTreeMap<String, TicketSessionUsage>,
     pub stages: Vec<StageEntry>,
+    /// When it reached Done, or was last worked on.
+    pub active_at: DateTime<Utc>,
+    /// When it stopped: an archived ticket deleted before Done spent no
+    /// time in its last stage after that. `None` while it is on the board.
+    pub ended_at: Option<DateTime<Utc>>,
 }
 
 /// What the analytics read of a session.
@@ -56,15 +61,19 @@ pub struct SessionInput {
     pub source: Option<Source>,
     pub usage: Option<UsageTotal>,
     pub turns: Vec<DayTurn>,
+    /// When it was last active.
+    pub active_at: DateTime<Utc>,
 }
 
-/// One turn footer, on the local day it ended.
+/// Turn footers on the local day they ended: one turn of a live session,
+/// or an archived day's turns of one model.
 #[derive(Clone, Debug)]
 pub struct DayTurn {
     pub day: NaiveDate,
-    /// The model and its tokens; `None` when the turn reported none.
+    /// The model and its tokens; `None` when the turns reported none.
     pub tokens: Option<(String, TokenCount)>,
     pub time: TimeTotal,
+    pub turns: u32,
 }
 
 /// The turns of `record` that ended on `since` or later.
@@ -91,7 +100,12 @@ pub fn turns_of(record: &SessionRecord, since: NaiveDate) -> Vec<DayTurn> {
             let tokens = token_usage::footer_turn(item, record)
                 .flatten()
                 .map(|t| (t.model, t.tokens));
-            Some(DayTurn { day, tokens, time })
+            Some(DayTurn {
+                day,
+                tokens,
+                time,
+                turns: 1,
+            })
         })
         .collect()
 }
@@ -104,6 +118,27 @@ pub struct AnalyticsInput {
     pub now: DateTime<Utc>,
     /// The last day of the daily chart.
     pub today: NaiveDate,
+    /// The ids of the tickets and sessions still here, which their archived
+    /// copies mustn't count again.
+    pub live: std::collections::HashSet<String>,
+}
+
+impl AnalyticsInput {
+    /// Adds the archived tickets, chats and runs that aren't live any more,
+    /// so deleted ones still count.
+    pub fn add_archived<'a>(
+        &mut self,
+        archived: impl IntoIterator<Item = &'a crate::archive::ArchiveEntry>,
+    ) {
+        for entry in archived {
+            if self.live.contains(&entry.id) {
+                continue;
+            }
+            let (ticket, session) = entry.analytics_input();
+            self.tickets.extend(ticket);
+            self.sessions.push(session);
+        }
+    }
 }
 
 /// One day's turns.
@@ -204,7 +239,7 @@ pub fn compute(input: &AnalyticsInput) -> ProjectAnalytics {
         let Some(day) = days.get_mut(ix) else {
             continue;
         };
-        day.turns += 1;
+        day.turns += turn.turns;
         day.time.add(&turn.time);
         if let Some((model, tokens)) = &turn.tokens {
             day.tokens.add(model, *tokens);
@@ -248,7 +283,9 @@ fn stage_times(tickets: &[TicketInput], now: DateTime<Utc>) -> (Vec<StageTime>, 
             if entry.stage == Stage::Done {
                 continue;
             }
-            let end = log.get(ix + 1).map_or(now, |next| next.at);
+            let end = log
+                .get(ix + 1)
+                .map_or(ticket.ended_at.unwrap_or(now), |next| next.at);
             let ms = (end - entry.at).num_milliseconds().max(0) as u64;
             if let Some(s) = stages.iter_mut().find(|s| s.stage == entry.stage) {
                 s.total_ms += ms;
@@ -361,6 +398,8 @@ mod tests {
                     at: *at,
                 })
                 .collect(),
+            active_at: at(26, 12),
+            ended_at: None,
         }
     }
 
@@ -370,6 +409,7 @@ mod tests {
             sessions,
             now: at(26, 12),
             today: date(26),
+            live: Default::default(),
         }
     }
 
@@ -389,21 +429,25 @@ mod tests {
                 source: None,
                 usage: Some(usage("m", 100, 10)),
                 turns: Vec::new(),
+                active_at: at(26, 12),
             },
             SessionInput {
                 source: Some(Source::Chats),
                 usage: Some(usage("m", 5, 1)),
                 turns: Vec::new(),
+                active_at: at(26, 12),
             },
             SessionInput {
                 source: Some(Source::Automations),
                 usage: Some(usage("other", 7, 3)),
                 turns: Vec::new(),
+                active_at: at(26, 12),
             },
             SessionInput {
                 source: Some(Source::Chats),
                 usage: None,
                 turns: Vec::new(),
+                active_at: at(26, 12),
             },
         ];
         let a = compute(&input(vec![t, ticket("Empty", Stage::Todo, &[])], sessions));
@@ -437,6 +481,7 @@ mod tests {
                 tool_ms: 5,
                 ..Default::default()
             },
+            turns: 1,
         };
         let sessions = vec![SessionInput {
             source: None,
@@ -448,6 +493,7 @@ mod tests {
                 // Before the window.
                 turn(date(26) - chrono::Days::new(DAYS as u64), Some(1)),
             ],
+            active_at: at(26, 12),
         }];
         let a = compute(&input(Vec::new(), sessions));
         assert_eq!(a.days.len(), DAYS);
@@ -465,6 +511,24 @@ mod tests {
         let counted: u32 = a.days.iter().map(|d| d.turns).sum();
         assert_eq!(counted, 3);
         assert!(a.total.is_empty());
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_deleted_ticket_s_last_stage_ends_when_it_was_deleted() {
+        let mut t = ticket(
+            "Gone",
+            Stage::InProgress,
+            &[(Stage::InProgress, at(20, 12))],
+        );
+        t.ended_at = Some(at(21, 12));
+        let a = compute(&input(vec![t], Vec::new()));
+        let in_progress = a
+            .stages
+            .iter()
+            .find(|s| s.stage == Stage::InProgress)
+            .unwrap();
+        // A day, not the six to `now`.
+        assert_eq!(in_progress.total_ms, 24 * 3_600_000);
     }
 
     #[::core::prelude::v1::test]

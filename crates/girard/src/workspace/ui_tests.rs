@@ -5092,3 +5092,352 @@ fn project_analytics_preview() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/settings-analytics-ui-test"]
+fn settings_analytics_preview() {
+    use crate::archive::{ArchiveEntry, Day, Kind, Role};
+    use crate::kanban::{Stage, StageEntry, Ticket};
+    use crate::movable_dialog::MovableDialogExt as _;
+    use crate::settings_dialog::{self, SettingsDialog};
+    use crate::store::{AgentSetup, ChatItem, ProjectRecord, SessionRecord, TurnTiming};
+    use crate::token_usage::{TicketSessionUsage, TimeTotal, UsageRole, UsageTotal};
+    use chrono::{Duration as Span, Utc};
+    use providers::api_cost::{Tally, TokenCount};
+
+    let output =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/settings-analytics-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let prices = tempfile::tempdir().unwrap();
+    std::fs::write(
+        prices.path().join("api-prices.json"),
+        r#"{
+            "claude-opus-5-5": {"input_cost_per_token": 5e-06, "output_cost_per_token": 2.5e-05, "cache_read_input_token_cost": 5e-07},
+            "gpt-5.5-codex": {"input_cost_per_token": 1.25e-06, "output_cost_per_token": 1e-05, "cache_read_input_token_cost": 1.25e-07}
+        }"#,
+    )
+    .unwrap();
+    providers::api_cost::set_cache_dir(prices.path().to_path_buf());
+    let usage = |model: &str, input: u64, output: u64| {
+        let mut models = Tally::default();
+        models.add(
+            model,
+            TokenCount {
+                input,
+                output,
+                cache_read: input * 4,
+                ..Default::default()
+            },
+        );
+        UsageTotal {
+            models,
+            turns: 9,
+            time: TimeTotal {
+                llm_ms: input / 2,
+                tool_ms: input / 3,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    };
+    let footer = |days_ago: i64, model: &str, input: u64| ChatItem::Result {
+        is_error: false,
+        duration_ms: 120_000,
+        num_turns: 1,
+        input_tokens: input,
+        output_tokens: input / 20,
+        cached_tokens: input / 2,
+        at: Some(Utc::now() - Span::days(days_ago)),
+        model: Some(model.into()),
+        harness: None,
+        timing: Some(TurnTiming {
+            llm_ms: 60_000,
+            tool_ms: 40_000,
+            waiting_ms: 0,
+        }),
+    };
+    let write = |path: &std::path::Path, bytes: usize| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, vec![b'x'; bytes]).unwrap();
+    };
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let _data = crate::store::TestDataDir::new(data.clone());
+        let mut projects = Vec::new();
+        for name in ["girard", "gpui-web"] {
+            let checkout = temp.path().join(name);
+            std::fs::create_dir_all(&checkout).unwrap();
+            let init = std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&checkout)
+                .status()
+                .unwrap();
+            assert!(init.success());
+            projects.push(ProjectRecord::new(name.into(), checkout));
+        }
+        crate::store::save_projects(&projects).unwrap();
+
+        let now = Utc::now();
+        let tickets = [
+            (
+                0,
+                "Copilot Harness",
+                "claude-opus-5-5",
+                2_400_000,
+                Stage::Done,
+            ),
+            (
+                0,
+                "Agent Isolation",
+                "claude-opus-5-5",
+                1_900_000,
+                Stage::Done,
+            ),
+            (
+                0,
+                "Reset Orchestrator",
+                "gpt-5.5-codex",
+                3_100_000,
+                Stage::Done,
+            ),
+            (
+                1,
+                "CEF browser canvas",
+                "gpt-5.5-codex",
+                2_000_000,
+                Stage::Done,
+            ),
+            (
+                0,
+                "SQLite analytics",
+                "claude-opus-5-5",
+                900_000,
+                Stage::InProgress,
+            ),
+        ];
+        for (project, title, model, input, stage) in tickets {
+            let mut ticket = Ticket::new(
+                &projects[project],
+                title.into(),
+                String::new(),
+                AgentSetup::default(),
+            );
+            ticket.stage = stage;
+            ticket.stages = vec![
+                StageEntry {
+                    stage: Stage::Todo,
+                    at: now - Span::days(3),
+                },
+                StageEntry {
+                    stage,
+                    at: now - Span::days(1),
+                },
+            ];
+            ticket.usage.insert(
+                ticket.session_id.clone(),
+                TicketSessionUsage {
+                    role: UsageRole::Implementation,
+                    usage: usage(model, input, input / 15),
+                },
+            );
+            if stage != Stage::Done {
+                write(&ticket.worktree.join("target").join("debug.bin"), 3_000_000);
+            }
+            ticket.save().unwrap();
+        }
+        // A worktree no ticket owns any more.
+        write(
+            &data
+                .join("worktrees")
+                .join(&projects[0].id)
+                .join(uuid::Uuid::new_v4().to_string())
+                .join("node_modules")
+                .join("big"),
+            1_800_000,
+        );
+        for (ix, project) in projects.iter().enumerate() {
+            let mut chat = SessionRecord::new(project, AgentSetup::default());
+            chat.title = "Planning chat".into();
+            chat.items = crate::transcript::Transcript::from(
+                (0..30i64)
+                    .filter(|d| (d + ix as i64) % 7 != 5)
+                    .map(|d| {
+                        let model = if (d + ix as i64) % 3 == 0 {
+                            "gpt-5.5-codex"
+                        } else {
+                            "claude-opus-5-5"
+                        };
+                        footer(
+                            d,
+                            model,
+                            (300_000 + (d as u64 * 37 % 11) * 60_000) / (ix as u64 + 1),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            );
+            chat.usage = Some(usage(
+                "claude-opus-5-5",
+                1_200_000 / (ix as u64 + 1),
+                60_000,
+            ));
+            crate::store::save_session(&chat).unwrap();
+            // An old chat for the cleanup.
+            let mut old = SessionRecord::new(project, AgentSetup::default());
+            old.title = "Old question".into();
+            old.updated_at = now - Span::days(60);
+            old.usage = Some(usage("gpt-5.5-codex", 200_000, 10_000));
+            crate::store::save_session(&old).unwrap();
+        }
+        // A project removed earlier, which only the archive still has.
+        let mut gone = std::collections::BTreeMap::new();
+        gone.insert(
+            Role::Implementation,
+            usage("claude-opus-5-5", 700_000, 40_000),
+        );
+        crate::archive::upsert(&[ArchiveEntry {
+            id: uuid::Uuid::new_v4().to_string(),
+            kind: Kind::Ticket,
+            project_id: Some(uuid::Uuid::new_v4().to_string()),
+            project_name: "dotfiles".into(),
+            title: "Zsh prompt".into(),
+            created_at: now - Span::days(25),
+            finished_at: now - Span::days(20),
+            usage: gone,
+            days: (20..26)
+                .map(|d| Day {
+                    day: (chrono::Local::now() - Span::days(d)).date_naive(),
+                    model: Some("claude-opus-5-5".into()),
+                    tokens: TokenCount {
+                        input: 120_000,
+                        output: 6_000,
+                        ..Default::default()
+                    },
+                    turns: 3,
+                    time: TimeTotal::default(),
+                })
+                .collect(),
+            stage: Some(Stage::Done),
+            stages: Vec::new(),
+        }])
+        .unwrap();
+
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        for (width, height) in [(1240., 820.), (760., 600.)] {
+            let mut workspace = None;
+            let handle = cx
+                .open_window(size(px(width), px(height)), |window, cx| {
+                    let view = cx.new(|cx| Workspace::new(window, cx));
+                    workspace = Some(view.clone());
+                    cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+                })
+                .unwrap();
+            let workspace = workspace.unwrap();
+            let handle: gpui_kit::AnyWindowHandle = handle.into();
+            cx.run_until_parked();
+            let settings = cx
+                .update_window(handle, |_, window, cx| {
+                    workspace.update(cx, |w, cx| {
+                        let weak = cx.entity().downgrade();
+                        let view = cx.new(|cx| {
+                            SettingsDialog::new(w.hub.clone(), w.mcp.clone(), window, cx)
+                                .with_workspace(weak)
+                        });
+                        let dialog = view.clone();
+                        window.open_movable_dialog(cx, "Settings", move |d, _, _| {
+                            d.w(design::layout_px(settings_dialog::WIDTH))
+                                .child(dialog.clone())
+                        });
+                        view
+                    })
+                })
+                .unwrap();
+            let shoot = |cx: &mut HeadlessAppContext, name: &str| {
+                for _ in 0..4 {
+                    cx.run_until_parked();
+                    cx.advance_clock(Duration::from_millis(1_500));
+                    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                        .unwrap();
+                }
+                cx.capture_screenshot(handle)
+                    .unwrap()
+                    .save(output.join(format!("{name}-{appearance}-{width}.png")))
+                    .unwrap();
+            };
+            settings.update(&mut cx, |s, cx| s.preview_section(10, cx));
+            shoot(&mut cx, "analytics");
+            let (analytics, _) = settings.read_with(&cx, |s, _| s.preview_tabs());
+            let names: Vec<(String, bool)> = analytics.unwrap().read_with(&cx, |a, _| {
+                a.counted()
+                    .unwrap()
+                    .projects
+                    .iter()
+                    .map(|p| (p.key.name.clone(), p.key.removed))
+                    .collect()
+            });
+            assert!(names.contains(&("dotfiles".to_string(), true)), "{names:?}");
+            assert!(names.contains(&("girard".to_string(), false)), "{names:?}");
+
+            settings.update(&mut cx, |s, cx| s.preview_section(11, cx));
+            shoot(&mut cx, "disk");
+            let (_, disk) = settings.read_with(&cx, |s, _| s.preview_tabs());
+            let (done, orphans) = disk.unwrap().read_with(&cx, |d, _| {
+                let r = d.report().unwrap();
+                (
+                    r.projects
+                        .iter()
+                        .map(|p| p.done_tickets.len())
+                        .sum::<usize>(),
+                    r.projects
+                        .iter()
+                        .map(|p| p.orphan_worktrees.len())
+                        .sum::<usize>(),
+                )
+            });
+            assert_eq!((done, orphans), (4, 1));
+
+            // A Done ticket goes in one click: no confirmation, its usage
+            // archived first.
+            if width > 1000. {
+                let id = cx
+                    .update_window(handle, |_, window, cx| {
+                        window.close_dialog(cx);
+                        workspace.update(cx, |w, cx| {
+                            let id = w
+                                .workflow
+                                .tickets
+                                .iter()
+                                .find(|t| t.title == "Agent Isolation")
+                                .unwrap()
+                                .id
+                                .clone();
+                            w.delete_ticket(&id, window, cx);
+                            id
+                        })
+                    })
+                    .unwrap();
+                cx.run_until_parked();
+                cx.update_window(handle, |_, window, cx| {
+                    assert!(!window.has_active_dialog(cx));
+                    let w = workspace.read(cx);
+                    let left = w.workflow.tickets.iter().find(|t| t.id == id);
+                    assert!(left.is_none(), "{:?}", left.and_then(|t| t.error.clone()));
+                })
+                .unwrap();
+                assert!(crate::archive::contains(&id).unwrap());
+                assert!(!data.join("tickets").join(format!("{id}.json")).exists());
+            }
+            cx.update_window(handle, |_, window, _| window.remove_window())
+                .unwrap();
+        }
+    }
+}

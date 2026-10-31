@@ -141,6 +141,12 @@ impl Workspace {
             window.push_notification(reason, cx);
             return;
         }
+        // A finished ticket has no worktree or branch left, and its usage
+        // stays in the archive: it goes in one click.
+        if ticket.stage == Stage::Done {
+            self.delete_ticket_now(&ticket.id, window, cx);
+            return;
+        }
         let closes = self
             .project(&ticket.project_id)
             .and_then(|project| kanban::issue_to_close(project, &ticket))
@@ -156,6 +162,7 @@ impl Workspace {
             },
         )
         .item(Lucide::MessageSquare, "Its session and chat history")
+        .item(Lucide::FileText, "Its agent CLI logs")
         .item(Lucide::FolderGit2, WORKTREE)
         .item(Lucide::GitBranch, format!("Local branch {}", ticket.branch))
         .irreversible();
@@ -178,7 +185,7 @@ impl Workspace {
                 .spawn(async move { kanban::uncommitted_files(&worktree) })
                 .await;
             let Some(changed) = changed else { return };
-            if let Some(item) = items.borrow_mut().get_mut(1) {
+            if let Some(item) = items.borrow_mut().get_mut(2) {
                 item.1 = match changed {
                     0 => "The worktree, with nothing uncommitted".into(),
                     1 => "The worktree, with 1 uncommitted file".into(),
@@ -196,75 +203,54 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(mut ticket) = self.workflow.tickets.iter().find(|t| t.id == id).cloned() else {
-            return;
-        };
-        if let Some(reason) = self.ticket_delete_reason(&ticket, cx) {
-            window.push_notification(reason, cx);
+        self.delete_tickets_now(&[id.to_string()], window, cx);
+    }
+
+    /// Deletes tickets `ids` one after another in the background, each
+    /// archived first; those that can't be deleted now say why.
+    pub(in crate::workspace) fn delete_tickets_now(
+        &mut self,
+        ids: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // All are checked before any is marked busy, which would block the
+        // rest of its project.
+        let mut ready = Vec::new();
+        for id in ids {
+            let Some(ticket) = self.workflow.tickets.iter().find(|t| &t.id == id).cloned() else {
+                continue;
+            };
+            if let Some(reason) = self.ticket_delete_reason(&ticket, cx) {
+                window.push_notification(format!("“{}”: {reason}", ticket.title), cx);
+                continue;
+            }
+            if let Some(job) = self.begin_ticket_deletion(ticket, window, cx) {
+                ready.push(job);
+            }
+        }
+        if ready.is_empty() {
             return;
         }
-        let Some(project) = self.project(&ticket.project_id).cloned() else {
-            return;
-        };
-        ticket.deletion_pending = true;
-        ticket.error = None;
-        if let Err(error) = ticket.save() {
-            window.push_notification(format!("Cannot start deletion: {error:#}"), cx);
-            return;
+        for (ticket, _, _) in &ready {
+            self.workflow.ticket_operations.insert(ticket.id.clone());
         }
-        if let Some(session) = self.ticket_session(&ticket, cx) {
-            session.update(cx, |s, cx| s.detach_for_deletion(cx));
-        }
-        if let Some(reviewer) = self.reviewer_session(&ticket, cx) {
-            reviewer.update(cx, |s, cx| s.detach_for_deletion(cx));
-        }
-        self.replace_ticket(ticket.clone());
-        self.workflow.ticket_operations.insert(id.to_string());
         let task = cx.background_executor().spawn(async move {
-            let result = kanban::delete_ticket(&project, &ticket);
-            (ticket, result)
+            ready
+                .into_iter()
+                .map(|(ticket, project, entry)| {
+                    let result = crate::archive::upsert(&[entry])
+                        .map_err(|e| e.context("Cannot keep its usage in the archive"))
+                        .and_then(|()| kanban::delete_ticket(&project, &ticket));
+                    (ticket, result)
+                })
+                .collect::<Vec<_>>()
         });
         cx.spawn_in(window, async move |this, cx| {
-            let (mut ticket, result) = task.await;
+            let results = task.await;
             this.update_in(cx, |this, window, cx| {
-                this.workflow.ticket_operations.remove(&ticket.id);
-                match result {
-                    Ok(()) => {
-                        let reviewer = ticket.review.as_ref().map(|r| r.session_id.as_str());
-                        let gone = |id: &str| id == ticket.session_id || Some(id) == reviewer;
-                        let active = this.active.as_ref().is_some_and(|s| gone(s.read(cx).id()));
-                        this.sessions.retain(|s| !gone(s.read(cx).id()));
-                        this.workflow.tickets.retain(|t| t.id != ticket.id);
-                        this.workflow.pending_board_moves.remove(&ticket.id);
-                        this.workflow.background_tickets.remove(&ticket.id);
-                        this.save_board_order(&ticket.project_id, None, window, cx);
-                        this.workflow.merge_assisting.remove(&ticket.id);
-                        if this.settings.active_session.as_deref().is_some_and(gone) {
-                            this.settings.active_session = None;
-                        }
-                        if active {
-                            this.open_board(&ticket.project_id, cx);
-                        }
-                        this.save_settings();
-                    }
-                    Err(error) => {
-                        let message = format!(
-                            "Deletion failed: {error:#}. Retry deletion to finish cleanup."
-                        );
-                        ticket.error = Some(message.clone());
-                        this.notify_ticket_error(&ticket, message, window, cx);
-                        if let Err(save_error) = ticket.save() {
-                            window.push_notification(
-                                format!("Cannot save deletion error: {save_error:#}"),
-                                cx,
-                            );
-                        }
-                        if let Some(saved) =
-                            this.workflow.tickets.iter_mut().find(|t| t.id == ticket.id)
-                        {
-                            *saved = ticket;
-                        }
-                    }
+                for (ticket, result) in results {
+                    this.finish_ticket_deletion(ticket, result, window, cx);
                 }
                 cx.notify();
             })
@@ -272,5 +258,77 @@ impl Workspace {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Marks `ticket` as being deleted and takes what the archive keeps of
+    /// it, while its sessions are still here.
+    fn begin_ticket_deletion(
+        &mut self,
+        mut ticket: Ticket,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(Ticket, ProjectRecord, crate::archive::ArchiveEntry)> {
+        let project = self.project(&ticket.project_id).cloned()?;
+        ticket.deletion_pending = true;
+        ticket.error = None;
+        if let Err(error) = ticket.save() {
+            window.push_notification(format!("Cannot start deletion: {error:#}"), cx);
+            return None;
+        }
+        if let Some(session) = self.ticket_session(&ticket, cx) {
+            session.update(cx, |s, cx| s.detach_for_deletion(cx));
+        }
+        if let Some(reviewer) = self.reviewer_session(&ticket, cx) {
+            reviewer.update(cx, |s, cx| s.detach_for_deletion(cx));
+        }
+        // Its analytics are kept before anything is deleted.
+        let entry = self.ticket_archive_entry(&ticket, cx);
+        self.replace_ticket(ticket.clone());
+        Some((ticket, project, entry))
+    }
+
+    fn finish_ticket_deletion(
+        &mut self,
+        mut ticket: Ticket,
+        result: anyhow::Result<()>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.workflow.ticket_operations.remove(&ticket.id);
+        match result {
+            Ok(()) => {
+                let reviewer = ticket.review.as_ref().map(|r| r.session_id.as_str());
+                let gone = |id: &str| id == ticket.session_id || Some(id) == reviewer;
+                let active = self.active.as_ref().is_some_and(|s| gone(s.read(cx).id()));
+                self.sessions.retain(|s| !gone(s.read(cx).id()));
+                self.workflow.tickets.retain(|t| t.id != ticket.id);
+                self.workflow.pending_board_moves.remove(&ticket.id);
+                self.workflow.background_tickets.remove(&ticket.id);
+                self.save_board_order(&ticket.project_id, None, window, cx);
+                self.workflow.merge_assisting.remove(&ticket.id);
+                if self.settings.active_session.as_deref().is_some_and(gone) {
+                    self.settings.active_session = None;
+                }
+                if active {
+                    self.open_board(&ticket.project_id, cx);
+                }
+                self.save_settings();
+            }
+            Err(error) => {
+                let message =
+                    format!("Deletion failed: {error:#}. Retry deletion to finish cleanup.");
+                ticket.error = Some(message.clone());
+                self.notify_ticket_error(&ticket, message, window, cx);
+                if let Err(save_error) = ticket.save() {
+                    window.push_notification(
+                        format!("Cannot save deletion error: {save_error:#}"),
+                        cx,
+                    );
+                }
+                if let Some(saved) = self.workflow.tickets.iter_mut().find(|t| t.id == ticket.id) {
+                    *saved = ticket;
+                }
+            }
+        }
     }
 }

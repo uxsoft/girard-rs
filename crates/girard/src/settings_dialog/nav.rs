@@ -11,7 +11,7 @@ pub(super) struct Section {
     keywords: &'static str,
 }
 
-pub(super) const SECTIONS: [Section; 10] = [
+pub(super) const SECTIONS: [Section; 12] = [
     Section {
         label: "Providers",
         icon: Lucide::Cloud,
@@ -62,10 +62,21 @@ pub(super) const SECTIONS: [Section; 10] = [
         icon: Lucide::Keyboard,
         keywords: "shortcuts keys keyboard bindings",
     },
+    Section {
+        label: "Analytics",
+        icon: Lucide::ChartColumn,
+        keywords: "usage tokens cost spend price analytics",
+    },
+    Section {
+        label: "Disk usage",
+        icon: Lucide::HardDrive,
+        keywords: "disk storage space size clean up delete worktrees logs",
+    },
 ];
 
-/// Sections by group, separated by hairlines in the sidebar.
-const GROUPS: [&[usize]; 4] = [&[0, 1], &[2, 3, 4, 5], &[6, 7], &[8, 9]];
+/// Sections by group, separated by hairlines in the sidebar. Analytics and
+/// Disk usage came last but sit above General.
+const GROUPS: [&[usize]; 5] = [&[0, 1], &[2, 3, 4, 5], &[6, 7], &[10, 11], &[8, 9]];
 
 pub(super) const NAV_WIDTH: f32 = 220.;
 
@@ -155,6 +166,11 @@ impl SettingsDialog {
                     (Some(status), (all > 0).then_some(Badge::Count(all)))
                 }
             }
+            10 => (
+                self.analytics.as_ref().and_then(|a| a.read(cx).status()),
+                None,
+            ),
+            11 => (self.disk.as_ref().and_then(|d| d.read(cx).status()), None),
             _ => (None, None),
         }
     }
@@ -308,7 +324,9 @@ mod tests {
 
     #[test]
     fn search_finds_sections_by_label_and_contents() {
-        assert_eq!(matching("").len(), 10);
+        assert_eq!(matching("").len(), 12);
+        assert_eq!(matching("cost"), vec![10]);
+        assert_eq!(matching("worktrees"), vec![11]);
         assert_eq!(matching("  agents "), vec![6]);
         // "key" is in Providers (API keys), MCP servers (secrets), Girard
         // tools (search key) and Shortcuts (keys).

@@ -28,7 +28,7 @@ const TOP_TICKETS: usize = 8;
 
 /// What the daily chart shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Metric {
+pub(super) enum Metric {
     Cost,
     Time,
     Tokens,
@@ -85,20 +85,33 @@ impl ProjectAnalyticsView {
             if !delay.is_zero() {
                 cx.background_executor().timer(delay).await;
             }
-            let Ok(Some(input)) = this.update(cx, |this, cx| {
+            let Ok(Some((project, mut input))) = this.update(cx, |this, cx| {
                 this.stale = false;
                 let project = this.project.clone();
-                this.workspace
+                let input = this
+                    .workspace
                     .upgrade()?
                     .read(cx)
-                    .project_analytics_input(&project, cx)
+                    .project_analytics_input(&project, cx)?;
+                Some((project, input))
             }) else {
                 this.update(cx, |this, _| this.counting = None).ok();
                 return;
             };
             let counted = cx
                 .background_executor()
-                .spawn(async move { analytics::compute(&input) })
+                .spawn(async move {
+                    // Deleted tickets and chats count from the archive.
+                    match crate::archive::load() {
+                        Ok(archived) => input.add_archived(
+                            archived
+                                .iter()
+                                .filter(|e| e.project_id.as_deref() == Some(project.as_str())),
+                        ),
+                        Err(e) => tracing::warn!("Cannot read the usage archive: {e:#}"),
+                    }
+                    analytics::compute(&input)
+                })
                 .await;
             this.update(cx, |this, cx| {
                 this.analytics = Some(counted);
@@ -608,7 +621,7 @@ fn top_tickets(
 
 /// A labelled row: `label`, a bar filled to `share`, then `detail` and
 /// `value`.
-fn bar_row(
+pub(super) fn bar_row(
     id: SharedString,
     label: String,
     share: f32,
@@ -658,7 +671,7 @@ fn bar_row(
 
 /// A bar's fill: `usd` of `of_usd`, or `tokens` of `of_tokens` when
 /// nothing has a price.
-fn share(usd: Option<f64>, of_usd: f64, tokens: u64, of_tokens: u64) -> f32 {
+pub(super) fn share(usd: Option<f64>, of_usd: f64, tokens: u64, of_tokens: u64) -> f32 {
     if of_usd > 0. {
         (usd.unwrap_or(0.) / of_usd) as f32
     } else if of_tokens > 0 {
@@ -668,14 +681,14 @@ fn share(usd: Option<f64>, of_usd: f64, tokens: u64, of_tokens: u64) -> f32 {
     }
 }
 
-fn muted(text: &str, theme: &Theme) -> Div {
+pub(super) fn muted(text: &str, theme: &Theme) -> Div {
     div()
         .text_sm()
         .text_color(theme.muted_foreground)
         .child(text.to_string())
 }
 
-fn caption(text: &str, theme: &Theme) -> Div {
+pub(super) fn caption(text: &str, theme: &Theme) -> Div {
     div()
         .text_xs()
         .text_color(theme.muted_foreground)
@@ -683,7 +696,7 @@ fn caption(text: &str, theme: &Theme) -> Div {
 }
 
 /// `$3.18`, or `<$0.01` for a cost that rounds to nothing.
-fn money(usd: f64) -> String {
+pub(super) fn money(usd: f64) -> String {
     if usd > 0. && usd < 0.01 {
         "<$0.01".into()
     } else {
@@ -692,7 +705,7 @@ fn money(usd: f64) -> String {
 }
 
 /// A value axis label of the daily chart.
-fn tick(metric: Metric, v: f64) -> String {
+pub(super) fn tick(metric: Metric, v: f64) -> String {
     match metric {
         // Small steps such as $0.50 keep their fraction.
         Metric::Cost if v.fract() == 0. => format!("${v:.0}"),
@@ -707,7 +720,7 @@ fn tick(metric: Metric, v: f64) -> String {
 }
 
 /// A day's exact value, for its tooltip.
-fn value_text(metric: Metric, v: f64) -> String {
+pub(super) fn value_text(metric: Metric, v: f64) -> String {
     match metric {
         Metric::Cost => money(v),
         Metric::Time => duration_ms((v * 60_000.) as u64),
@@ -745,6 +758,18 @@ impl Workspace {
         self.project(project_id)?;
         let today = chrono::Local::now().date_naive();
         let since = today - chrono::Days::new(DAYS as u64 - 1);
+        Some(self.analytics_input_since(project_id, since, cx))
+    }
+
+    /// What the analytics count of `project_id`, with the turns that ended
+    /// on `since` or later; the archive isn't read here.
+    pub(super) fn analytics_input_since(
+        &self,
+        project_id: &str,
+        since: chrono::NaiveDate,
+        cx: &App,
+    ) -> AnalyticsInput {
+        let today = chrono::Local::now().date_naive();
         let project_tickets: Vec<&crate::kanban::Ticket> = self
             .workflow
             .tickets
@@ -776,6 +801,7 @@ impl Workspace {
                     source,
                     usage: r.usage.clone(),
                     turns: analytics::turns_of(r, since),
+                    active_at: r.updated_at,
                 })
             })
             .collect();
@@ -788,13 +814,44 @@ impl Workspace {
                 stage: t.stage,
                 usage: t.usage.clone(),
                 stages: t.stages.clone(),
+                active_at: self.ticket_active_at(t, cx),
+                ended_at: None,
             })
             .collect();
-        Some(AnalyticsInput {
+        let live = self
+            .workflow
+            .tickets
+            .iter()
+            .map(|t| t.id.clone())
+            .chain(self.sessions.iter().map(|s| s.read(cx).id().to_string()))
+            .collect();
+        AnalyticsInput {
             tickets,
             sessions,
             now: chrono::Utc::now(),
             today,
-        })
+            live,
+        }
+    }
+
+    /// When `ticket` reached Done, or its session was last active.
+    pub(super) fn ticket_active_at(
+        &self,
+        ticket: &crate::kanban::Ticket,
+        cx: &App,
+    ) -> chrono::DateTime<chrono::Utc> {
+        let done = ticket
+            .stages
+            .iter()
+            .rev()
+            .find(|e| e.stage == crate::kanban::Stage::Done)
+            .filter(|_| ticket.stage == crate::kanban::Stage::Done);
+        done.map(|e| e.at)
+            .or_else(|| {
+                self.ticket_session(ticket, cx)
+                    .map(|s| s.read(cx).record.updated_at)
+            })
+            .or_else(|| ticket.stages.last().map(|e| e.at))
+            .unwrap_or_else(chrono::Utc::now)
     }
 }
