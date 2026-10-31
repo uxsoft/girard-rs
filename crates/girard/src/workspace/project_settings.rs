@@ -41,6 +41,8 @@ pub(super) struct ProjectSettings {
     /// The remote [`Self::url`] was read from, and its URL; empty without one.
     loaded: (String, String),
     url_status: Option<UrlStatus>,
+    /// How many patterns the repository's `.worktreeinclude` has, read once.
+    include_patterns: usize,
     _url_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -54,6 +56,7 @@ impl ProjectSettings {
         cx: &mut Context<Self>,
     ) -> Self {
         let branches = Rc::default();
+        let include_patterns = crate::kanban::hooks::include_patterns(&path).len();
         load_repository_branches(path.clone(), Rc::clone(&branches), cx.weak_entity(), cx);
         let url = cx.new(|cx| InputState::new(window, cx).placeholder("owner/repo or clone URL"));
         let subscriptions = vec![
@@ -73,6 +76,7 @@ impl ProjectSettings {
             url,
             loaded: Default::default(),
             url_status: None,
+            include_patterns,
             _url_task: None,
             _subscriptions: subscriptions,
         };
@@ -344,6 +348,13 @@ impl ProjectSettings {
         if !worktree.copy.is_empty() {
             let copy = worktree.copy.len();
             parts.push(crate::text::count(copy, "copy pattern", "copy patterns"));
+        }
+        if self.include_patterns > 0 {
+            parts.push(crate::text::count(
+                self.include_patterns,
+                ".worktreeinclude pattern",
+                ".worktreeinclude patterns",
+            ));
         }
         if !worktree.setup.is_empty() {
             parts.push("setup script".into());

@@ -129,6 +129,8 @@ impl Workspace {
         }
         let ticket = live.clone();
         self.request_issue_sync(&ticket.project_id, cx);
+        // A merge moves the target the project's other tickets compare with.
+        self.refresh_git_status(&ticket.project_id, cx);
         self.finish_board_move(&ticket.id, window, cx);
         if merging {
             self.wait_for_checks(&ticket, window, cx);
@@ -155,9 +157,6 @@ impl Workspace {
             }
         }
         if ticket.stage == Stage::Done {
-            if merging && ticket.error.is_none() {
-                self.announce_merge(&ticket, window, cx);
-            }
             self.finish_done_session(&ticket, cx);
             cx.notify();
             return;

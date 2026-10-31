@@ -387,7 +387,10 @@ Keep it minimal: hover and active fills change instantly, the busy ring on Send 
   cannot override its 20px size. Every icon-only control keeps its tooltip.
 - Kanban columns are 272px wide, with equal-height headers and reserved action rows so
   the first cards align. Cards keep their natural content height: the title (up to two
-  lines) with the flag (when flagged) and activity badge beside it, then metadata, then one action row: the first
+  lines) with the flag (when flagged) and activity badge beside it, then metadata, then the git
+  line of a started ticket (`↑ahead ↓behind · +added −removed · N uncommitted · Conflicts with
+  <target>`, `text_xs`, muted with diff colours and the conflict in warning, zero parts left
+  out, details in its tooltip), then one action row: the first
   workflow action primary, any others secondary, and delete as a trailing icon.
 - Settings content heights are bounded by the viewport and scroll. Native window sizes,
   OS display scaling, palette, font family, and animation timing remain unchanged.

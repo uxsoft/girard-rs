@@ -265,6 +265,12 @@ impl Workspace {
         Self::start_usage_checks(cx);
         Self::start_price_loading(cx);
         Self::start_issue_sync(cx);
+        Self::start_git_status(cx);
+        // Worktrees whose deletion an earlier run didn't finish.
+        let trash = crate::kanban::trash::dir();
+        cx.background_executor()
+            .spawn(async move { crate::kanban::trash::empty(&trash) })
+            .detach();
         // Whatever the workspace notifies for may change the board's cards
         // and the deletion checks.
         subs.push(cx.observe_self(|this, _| {
