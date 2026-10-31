@@ -1688,6 +1688,30 @@ mod git_status {
     }
 
     #[test]
+    fn status_never_writes_the_index() {
+        let r = Repo::new();
+        let mut t = r.ticket();
+        prepare(&r.project, &mut t).unwrap();
+        commit(&t.worktree, "a.txt", "a\n");
+        // Changed to git's eye but not in content, here or since the base:
+        // `git diff` would refresh the index and write it.
+        let past = filetime::FileTime::from_unix_time(1_000_000_000, 0);
+        filetime::set_file_mtime(t.worktree.join("file.txt"), past).unwrap();
+        let index = text(&t.worktree, &["rev-parse", "--git-path", "index"]).unwrap();
+        let index = t.worktree.join(index);
+        let written = std::fs::metadata(&index).unwrap().modified().unwrap();
+        let status = git_status(&r.project, false, &t, None).unwrap();
+        assert_eq!(
+            (status.added, status.removed, status.uncommitted),
+            (1, 0, 0)
+        );
+        assert_eq!(
+            std::fs::metadata(&index).unwrap().modified().unwrap(),
+            written
+        );
+    }
+
+    #[test]
     fn parses_rev_list_shortstat_and_merge_tree() {
         assert_eq!(status::parse_left_right("1\t2\n"), Some((1, 2)));
         assert_eq!(status::parse_left_right("1\n"), None);

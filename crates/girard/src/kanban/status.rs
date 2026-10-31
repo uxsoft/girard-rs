@@ -52,13 +52,13 @@ pub fn git_status(
             format!("{remote}/{branch}"),
         )
     };
-    let target_commit = text(
+    let target_commit = read(
         path,
         &["rev-parse", "--verify", &format!("{reference}^{{commit}}")],
     )
     .with_context(|| format!("{target} doesn't exist"))?;
-    let head = git_workflow::head(path)?;
-    let counts = text(
+    let head = read(path, &["rev-parse", "HEAD"])?;
+    let counts = read(
         path,
         &[
             "rev-list",
@@ -68,14 +68,14 @@ pub fn git_status(
         ],
     )?;
     let (behind, ahead) = parse_left_right(&counts).context("Unexpected rev-list output")?;
-    // Never takes the index lock from under the agent.
-    let status = git_stdout(path, &["--no-optional-locks", "status", "--porcelain"])?;
-    let uncommitted = String::from_utf8_lossy(&status).lines().count();
-    let base = text(path, &["merge-base", &target_commit, &head])
+    let uncommitted = read(path, &["status", "--porcelain"])?.lines().count();
+    let base = read(path, &["merge-base", &target_commit, &head])
         .ok()
         .or_else(|| ticket.base.clone());
     let (added, removed) = match &base {
-        Some(base) => parse_shortstat(&text(path, &["diff", "--shortstat", base])?),
+        // Plumbing: porcelain `diff` refreshes the index even without
+        // optional locks.
+        Some(base) => parse_shortstat(&read(path, &["diff-index", "--shortstat", base])?),
         None => (0, 0),
     };
     let conflicts = match previous {
@@ -98,10 +98,22 @@ pub fn git_status(
     })
 }
 
+/// What git command `args` prints in worktree `path`, trimmed, without the
+/// optional index refresh `status` makes when files only look changed: that
+/// would take `index.lock` from a git command the agent or a merge runs at
+/// the same moment.
+fn read(path: &Path, args: &[&str]) -> Result<String> {
+    let args: Vec<&str> = std::iter::once("--no-optional-locks")
+        .chain(args.iter().copied())
+        .collect();
+    text(path, &args)
+}
+
 /// The files merging `target` into `head` would conflict in, without
 /// touching the worktree; `None` when this git can't tell.
 fn conflicts(path: &Path, target: &str, head: &str) -> Option<Vec<String>> {
     let args = [
+        "--no-optional-locks",
         "merge-tree",
         "--write-tree",
         "--name-only",

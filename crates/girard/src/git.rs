@@ -144,6 +144,14 @@ pub(crate) fn executable() -> Option<PathBuf> {
         .clone()
 }
 
+/// The git command `args` run, past options such as `--no-optional-locks`.
+fn command<'a>(args: &[&'a str]) -> &'a str {
+    args.iter()
+        .copied()
+        .find(|arg| !arg.starts_with('-'))
+        .unwrap_or_default()
+}
+
 fn run(
     path: &Path,
     args: &[&str],
@@ -194,7 +202,7 @@ fn run(
                     };
                     Err(anyhow::anyhow!(
                         "git {}: {}",
-                        args[0],
+                        command(args),
                         String::from_utf8_lossy(&message).trim()
                     ))
                 };
@@ -202,7 +210,7 @@ fn run(
             if Instant::now() >= deadline {
                 let _ = child.kill();
                 let _ = child.wait();
-                break Err(anyhow::anyhow!("git {} timed out", args[0]));
+                break Err(anyhow::anyhow!("git {} timed out", command(args)));
             }
             std::thread::sleep(wait);
             wait = (wait * 2).min(Duration::from_millis(20));
