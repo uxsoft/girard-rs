@@ -288,6 +288,9 @@ fn card_surface(
                 .tooltip(match (&card.delete_blocked, &action) {
                     (Some(reason), _) => reason.clone(),
                     (None, CardAction::RetryDeletion) => "Retry deleting the ticket".into(),
+                    (None, _) if card.stage == Stage::Done => {
+                        "Delete ticket (its usage stays in Analytics)".into()
+                    }
                     (None, _) => "Delete ticket and session".into(),
                 });
         } else {
@@ -860,6 +863,8 @@ impl Board {
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
         let workspace = self.workspace.clone();
         let (id, flagged) = (card.id.clone(), card.flagged);
+        // A finished ticket goes at once, without asking.
+        let done = card.stage == Stage::Done;
         let delete = card.actions.iter().find_map(|(action, disabled)| {
             matches!(action, CardAction::Delete | CardAction::RetryDeletion)
                 .then(|| (action.clone(), *disabled))
@@ -883,6 +888,7 @@ impl Board {
             menu.separator().item(
                 PopupMenuItem::new(match action {
                     CardAction::RetryDeletion => "Retry deletion…",
+                    _ if done => "Delete ticket",
                     _ => "Delete ticket and session…",
                 })
                 .icon(Icon::new(gpui_kit::assets::IconName::Trash))

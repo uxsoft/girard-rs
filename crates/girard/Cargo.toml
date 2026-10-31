@@ -108,6 +108,8 @@ tokio-tungstenite = "0.29"
 croner = "4"
 # Unique temporary files for atomic saves.
 tempfile = "3"
+# The usage archive, which keeps deleted tickets' and chats' analytics.
+rusqlite = { version = "0.41", features = ["bundled"] }
 # The canvas's Processes tool: the process table, with working directories
 # and environments, on every platform.
 sysinfo = { version = "0.31", default-features = false, features = ["system"] }

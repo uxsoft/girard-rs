@@ -228,9 +228,10 @@ tint, is too faint to tell on from off.
   stays put. Settings stretches its content to the new height. The
   size lasts until the dialog closes. Confirmations (below) stay put.
 - **Settings.** A 960px dialog with a 220px sidebar left of the content.
-  - The sidebar has a search box, then the sections in four groups separated by hairlines:
+  - The sidebar has a search box, then the sections in five groups separated by hairlines:
     Providers and Harnesses; MCP servers, Marketplace, Skills and Girard tools; Agents and
-    Sandboxes; General and Shortcuts. Its footer says "Changes save automatically."
+    Sandboxes; Analytics and Disk usage; General and Shortcuts. Its footer says "Changes save
+    automatically."
   - Rows follow the main sidebar's: 32px, a 16px Lucide icon, `sidebar.accent.background` when
     selected. A trailing badge is a warning dot when no provider is connected, a danger dot
     when an MCP server needs attention, and otherwise a muted count.
@@ -289,6 +290,19 @@ tint, is too faint to tell on from off.
     sandbox's form opens at the top with the Dockerfile open.
   - Shortcuts is a cheat sheet under the search: a bordered card per group (600 title, rows of
     `text_xs` muted action and outlined keycaps), in two columns balanced by row count.
+  - Analytics leads with its chart. Its status line gives cost, tokens and tickets done for the
+    range. Ghost toggles pick Cost, Tokens or Agent time, and 7d, 30d, 90d or All (weekly
+    bars). The bars are 160px tall and stacked by project in `category_color` order, the
+    most expensive project at the bottom, with a tooltip per bar and a legend below. Under
+    it, two columns: Projects (ranked bar rows; a live one opens its project analytics, a
+    removed one has a muted "removed" chip) and Most expensive tickets. Deleted tickets
+    and chats count from the usage archive (`girard.db`).
+  - Disk usage has a 16px bar of the whole by category (Worktrees, Orphaned worktrees,
+    Tickets & chats, CLI logs, Orphaned logs, and Other in gray) with a sized legend. Then a
+    Suggested cleanups card on `accent_soft`, its rows on `background`, biggest first: the
+    action, the projects it touches, the size, and one secondary button. Old chats pick 7d,
+    30d or 90d. Last comes a bar row per project, its `⋯` holding that project's cleanups.
+    Each cleanup asks once with an irreversible confirmation that lists what goes.
 - **Ticket dialog.** The title and prompt are one borderless Markdown code editor (no line
   numbers): a required `# ` line is the title (bold peach), the rest is the prompt, and what's
   missing shows in `danger` under it. A new ticket starts as `# ` with the cursor after it. Under a hairline, the agent, effort and "Then <mode>" pickers are ghost
@@ -391,6 +405,8 @@ Keep it minimal: hover and active fills change instantly, the busy ring on Send 
   line of a started ticket (`↑ahead ↓behind · +added −removed · N uncommitted · Conflicts with
   <target>`, `text_xs`, muted with diff colours and the conflict in warning, zero parts left
   out, details in its tooltip), then one action row: the first
-  workflow action primary, any others secondary, and delete as a trailing icon.
+  workflow action primary, any others secondary, and delete as a trailing icon. A Done
+  ticket's delete doesn't ask: its worktree and branch went at merge, and its usage stays in
+  the archive.
 - Settings content heights are bounded by the viewport and scroll. Native window sizes,
   OS display scaling, palette, font family, and animation timing remain unchanged.

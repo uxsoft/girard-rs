@@ -189,12 +189,7 @@ pub struct UsageInput {
 
 impl UsageInput {
     pub fn of(record: &SessionRecord) -> Self {
-        let mut conversations = record.conversations.clone();
-        if conversations.is_empty()
-            && let Some(id) = &record.harness_session_id
-        {
-            conversations.push((record.setup.harness, id.clone()));
-        }
+        let conversations = record.all_conversations();
         let mut time = TimeTotal::default();
         // Turn footers, which a transcript not loaded keeps in its digest.
         for item in record.items.results() {
