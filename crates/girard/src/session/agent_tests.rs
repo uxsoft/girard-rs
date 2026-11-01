@@ -110,6 +110,10 @@ struct Observed {
     accepts_steering: bool,
     /// Mode switches and permission answers, in the order they were sent.
     controls: Vec<String>,
+    /// The input each allowed permission request went ahead with.
+    allowed_inputs: Vec<serde_json::Value>,
+    /// The content each answered elicitation carried.
+    elicitation_content: Vec<Option<serde_json::Value>>,
 }
 struct FakeHarness(HarnessKind, Arc<Mutex<Observed>>);
 struct FakeProcess(
@@ -131,15 +135,28 @@ impl AgentProcess for FakeProcess {
         true
     }
     fn respond_permission(&self, request_id: &str, decision: PermissionDecision) {
+        let mut observed = self.0.lock().unwrap();
         let kind = match decision {
             PermissionDecision::Deny { .. } => "deny",
-            _ => "allow",
+            PermissionDecision::Allow { updated_input }
+            | PermissionDecision::AllowAlways { updated_input, .. } => {
+                observed.allowed_inputs.push(updated_input);
+                "allow"
+            }
         };
-        self.0
-            .lock()
-            .unwrap()
+        observed.controls.push(format!("{kind}:{request_id}"));
+    }
+    fn respond_elicitation(
+        &self,
+        request_id: &str,
+        action: agent_core::ElicitationAction,
+        content: Option<serde_json::Value>,
+    ) {
+        let mut observed = self.0.lock().unwrap();
+        observed
             .controls
-            .push(format!("{kind}:{request_id}"));
+            .push(format!("elicit-{}:{request_id}", action.as_str()));
+        observed.elicitation_content.push(content);
     }
     fn interrupt(&self) {}
     fn set_mode(&self, mode: &str) {
@@ -2345,4 +2362,223 @@ fn review_findings_come_from_the_latest_attempt(cx: &mut TestAppContext) {
         .into();
         assert_eq!(s.review_findings(), None);
     });
+}
+
+/// What a session asks of the workspace, as text.
+fn record_events(
+    session: &gpui_kit::Entity<Session>,
+    cx: &mut TestAppContext,
+) -> (Arc<Mutex<Vec<String>>>, gpui_kit::Subscription) {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let received = events.clone();
+    let sub = cx.update(|cx| {
+        cx.subscribe(session, move |_, event, _| {
+            let text = match event {
+                SessionEvent::ArtifactPublished { url, first } => format!("artifact {url} {first}"),
+                SessionEvent::FindingsReported => "findings".into(),
+                SessionEvent::PushNotification { message } => format!("push {message}"),
+                _ => return,
+            };
+            received.lock().unwrap().push(text);
+        })
+    });
+    (events, sub)
+}
+
+#[gpui_kit::test]
+fn claude_signals_reach_the_workspace(cx: &mut TestAppContext) {
+    use agent_core::ContentBlock;
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Project".into(), temp.path().into());
+    let record = SessionRecord::new(&project, AgentSetup::default());
+    let session = cx.new(|cx| Session::new(record, cx));
+    let (events, _sub) = record_events(&session, cx);
+    let tool = |id: &str, name: &str, input: serde_json::Value, nested: bool| Event::Assistant {
+        message_id: None,
+        parent_tool_use_id: nested.then(|| "task".into()),
+        content: vec![ContentBlock::ToolUse {
+            id: id.into(),
+            name: name.into(),
+            input,
+        }],
+    };
+    let done = |id: &str, content: &str, is_error: bool| Event::ToolResults {
+        parent_tool_use_id: None,
+        results: vec![agent_core::ToolResult {
+            tool_use_id: id.into(),
+            content: content.into(),
+            images: Vec::new(),
+            is_error,
+        }],
+    };
+    let system = |subtype: &str, raw: serde_json::Value| Event::System {
+        subtype: subtype.into(),
+        raw,
+    };
+    session.update(cx, |s, cx| {
+        let page = json!({"file_path": "/tmp/v/index.html"});
+        s.handle_event(tool("a1", "Artifact", page.clone(), false), cx);
+        s.handle_event(
+            done("a1", "Published /tmp/v/index.html at https://claude.ai/artifact/V1 (Version 1, version id 1)", false),
+            cx,
+        );
+        s.handle_event(tool("a2", "Artifact", page.clone(), false), cx);
+        s.handle_event(
+            done("a2", "Published /tmp/v/index.html at https://claude.ai/artifact/V1 (Version 2, version id 2)", false),
+            cx,
+        );
+        // Reading an artifact, or a failed publish, shows nothing new.
+        s.handle_event(
+            tool("a3", "Artifact", json!({"action": "read", "url": "https://claude.ai/artifact/V1"}), false),
+            cx,
+        );
+        s.handle_event(done("a3", "https://claude.ai/artifact/V1 …", false), cx);
+        s.handle_event(tool("a4", "Artifact", page, false), cx);
+        s.handle_event(done("a4", "Refused at https://claude.ai/artifact/V2", true), cx);
+
+        let findings = json!({"findings": [
+            {"file": "a.rs", "line": 3, "summary": "Off by one", "category": "correctness"},
+            {"file": "b.rs", "summary": "Reuse it", "category": "reuse"}
+        ]});
+        s.handle_event(tool("f1", "ReportFindings", findings.clone(), false), cx);
+        // A subagent's report isn't the session's.
+        s.handle_event(tool("f2", "ReportFindings", findings, true), cx);
+        let (ix, found) = s.reported_findings(None).unwrap();
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].category.as_deref(), Some("correctness"));
+        assert!(matches!(&s.record.items[ix], ChatItem::Tool { id, .. } if id == "f2"));
+        assert_eq!(s.reported_findings(Some(0)), None);
+
+        s.handle_event(
+            tool("p1", "PushNotification", json!({"message": " build failed ", "status": "proactive"}), false),
+            cx,
+        );
+
+        // Harness notices: a repeated key shows once, retries update one row.
+        let notification = json!({"key": "k", "text": "Fast mode is off", "priority": "high"});
+        s.handle_event(system("notification", notification.clone()), cx);
+        s.handle_event(system("notification", notification), cx);
+        s.handle_event(system("api_retry", json!({"attempt": 1, "max_retries": 3, "retry_delay_ms": 1000})), cx);
+        s.handle_event(system("api_retry", json!({"attempt": 2, "max_retries": 3, "retry_delay_ms": 2000})), cx);
+        s.handle_event(system("informational", json!({"content": "hidden", "level": "info"})), cx);
+        s.handle_event(system("status", json!({"status": "compacting"})), cx);
+        let notices: Vec<(store::NoticeKind, String)> = s
+            .record
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                ChatItem::Notice { kind, text, .. } => Some((*kind, text.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            notices,
+            [
+                (store::NoticeKind::Warning, "Fast mode is off".to_string()),
+                (
+                    store::NoticeKind::Warning,
+                    "Retrying the API request (attempt 2 of 3) in 2s".to_string()
+                ),
+            ]
+        );
+    });
+    assert_eq!(
+        *events.lock().unwrap(),
+        [
+            "artifact https://claude.ai/artifact/V1 true",
+            "artifact https://claude.ai/artifact/V1 false",
+            "findings",
+            "push build failed",
+        ]
+    );
+}
+
+#[gpui_kit::test]
+fn elicitations_and_question_previews_answer_the_harness(cx: &mut TestAppContext) {
+    use crate::store::Decision;
+    use agent_core::{ElicitationAction, ElicitationRequest};
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Project".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let spawn = fake_spawn(HarnessKind::ClaudeCode, &observed);
+    let mut record = SessionRecord::new(&project, AgentSetup::default());
+    record.setup.harness = HarnessKind::ClaudeCode;
+    let session = cx.new(|cx| Session::new(record, cx));
+    let request = |id: &str| ElicitationRequest {
+        request_id: id.into(),
+        server: "jira".into(),
+        message: "Pick a project".into(),
+        url: None,
+        schema: crate::elicitation_card::sample_schema(),
+        property_order: Vec::new(),
+        title: None,
+    };
+    session.update(cx, |s, cx| {
+        s.send("Go", &spawn, cx);
+        s.handle_event(Event::Elicitation(request("e1")), cx);
+        assert!(s.record.items.flags().pending_mcp);
+        let ix = s.record.items.len() - 1;
+        s.respond_elicitation(ix, ElicitationAction::Accept, Some(json!({"project": "GIR"})), cx);
+        // Answered once only.
+        s.respond_elicitation(ix, ElicitationAction::Decline, None, cx);
+        assert!(matches!(
+            &s.record.items[ix],
+            ChatItem::Elicitation { decision: Decision::Allowed, content: Some(c), .. } if c["project"] == "GIR"
+        ));
+        s.handle_event(Event::Elicitation(request("e2")), cx);
+        s.handle_event(
+            Event::PermissionCancelled {
+                request_id: "e2".into(),
+            },
+            cx,
+        );
+        assert!(matches!(
+            s.record.items.last(),
+            Some(ChatItem::Elicitation { decision: Decision::Cancelled, .. })
+        ));
+        assert!(!s.record.items.flags().pending_mcp);
+
+        // The picked option's preview goes back with the answer.
+        let q = s.push(ChatItem::Question {
+            request_id: "ask".into(),
+            input: json!({"questions": [
+                {"question": "Which layout?", "options": [
+                    {"label": "A", "description": "", "preview": "[A]\n"},
+                    {"label": "B", "description": ""}
+                ]},
+                {"question": "Which colour?", "options": [{"label": "B", "preview": "  "}]}
+            ]}),
+            answers: vec![None, None],
+            decision: Decision::Pending,
+        });
+        s.submit_answers(q, vec!["A".into(), "B".into()], cx);
+
+        // Nobody watches a review: its requests are turned down at once.
+        s.record.review_of = Some("ticket".into());
+        s.handle_event(Event::Elicitation(request("e3")), cx);
+        assert!(matches!(
+            s.record.items.last(),
+            Some(ChatItem::Elicitation { decision: Decision::Denied, .. })
+        ));
+        s.stop(cx);
+    });
+    let observed = observed.lock().unwrap();
+    assert_eq!(
+        observed.controls,
+        ["elicit-accept:e1", "allow:ask", "elicit-decline:e3"]
+    );
+    assert_eq!(
+        observed.elicitation_content,
+        [Some(json!({"project": "GIR"})), None]
+    );
+    let answered = &observed.allowed_inputs[0];
+    assert_eq!(answered["answers"]["Which layout?"], "A");
+    assert_eq!(
+        answered["annotations"],
+        json!({"Which layout?": {"preview": "[A]"}})
+    );
 }

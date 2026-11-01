@@ -19,8 +19,8 @@ use tokio::{
 };
 
 use agent_core::{
-    Attachment, Event, McpServer, McpTransport, PermissionDecision, container::ContainerExec,
-    secret_var, unique_keys, with_files_note, write_private_file,
+    Attachment, ElicitationAction, Event, McpServer, McpTransport, PermissionDecision,
+    container::ContainerExec, secret_var, unique_keys, with_files_note, write_private_file,
 };
 
 use crate::parse::{Parsed, context_usage, parse_line};
@@ -497,6 +497,23 @@ impl ClaudeProcess {
                 json!({ "behavior": "deny", "message": message, "interrupt": interrupt })
             }
         };
+        self.send(json!({
+            "type": "control_response",
+            "response": { "subtype": "success", "request_id": request_id, "response": response },
+        }));
+    }
+
+    /// Answers an MCP server's elicitation request.
+    pub fn respond_elicitation(
+        &self,
+        request_id: &str,
+        action: ElicitationAction,
+        content: Option<Value>,
+    ) {
+        let mut response = json!({ "action": action.as_str() });
+        if let Some(content) = content.filter(|_| action == ElicitationAction::Accept) {
+            response["content"] = content;
+        }
         self.send(json!({
             "type": "control_response",
             "response": { "subtype": "success", "request_id": request_id, "response": response },

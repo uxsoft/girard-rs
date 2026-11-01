@@ -169,28 +169,29 @@ impl ReviewCard {
         self.session
             .update(cx, |s, cx| s.decide_review(ix, send, cx));
     }
+}
 
-    fn severity_tag(severity: &str, cx: &App) -> Div {
-        let theme = cx.theme();
-        let color = match severity {
-            "high" => theme.danger,
-            "medium" => theme.warning,
-            _ => theme.muted_foreground,
-        };
-        div()
-            .flex_shrink_0()
-            .px_1p5()
-            .rounded(px(4.))
-            .text_xs()
-            .font_semibold()
-            .text_color(color)
-            .bg(color.opacity(0.1))
-            .child(match severity {
-                "high" => "High",
-                "medium" => "Medium",
-                _ => "Low",
-            })
-    }
+/// A finding's severity, `high`, `medium` or `low`, as a colored tag.
+pub(crate) fn severity_tag(severity: &str, cx: &App) -> Div {
+    let theme = cx.theme();
+    let color = match severity {
+        "high" => theme.danger,
+        "medium" => theme.warning,
+        _ => theme.muted_foreground,
+    };
+    div()
+        .flex_shrink_0()
+        .px_1p5()
+        .rounded(px(4.))
+        .text_xs()
+        .font_semibold()
+        .text_color(color)
+        .bg(color.opacity(0.1))
+        .child(match severity {
+            "high" => "High",
+            "medium" => "Medium",
+            _ => "Low",
+        })
 }
 
 impl Render for ReviewCard {
@@ -274,7 +275,7 @@ impl Render for ReviewCard {
                             .mt_0p5(),
                         )
                         .when_some(item.severity.clone(), |d, severity| {
-                            d.child(Self::severity_tag(&severity, cx))
+                            d.child(severity_tag(&severity, cx))
                         })
                         .child(
                             div()
@@ -329,7 +330,7 @@ impl Render for ReviewCard {
                             .min_w_0()
                             .gap_1()
                             .when_some(item.severity.clone(), |d, severity| {
-                                d.child(h_flex().child(Self::severity_tag(&severity, cx)))
+                                d.child(h_flex().child(severity_tag(&severity, cx)))
                             })
                             .child(Textarea::new(&editor).w_full().small()),
                     )

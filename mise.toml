@@ -28,6 +28,9 @@ run = "scripts/perf-compare.sh"
 [tasks.fake-upstream]
 description = "Offline fake Anthropic API on :8765 for UI development"
 run = "python3 scripts/fake_anthropic.py 8765"
+[tasks.harness-sim]
+description = "Live harness suite on every CLI against a scripted model, then the report (see docs/harness-integration.md)"
+run = "scripts/harness-sim.sh"
 [tasks.dev]
 description = "Run against the fake upstream (start `mise run fake-upstream` first)"
 env = { GIRARD_DEV_UPSTREAM = "http://127.0.0.1:8765", GIRARD_DATA_DIR = "{{config_root}}/target/dev-data" }

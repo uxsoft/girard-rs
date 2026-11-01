@@ -32,6 +32,9 @@ pub struct Finding {
     pub line: Option<String>,
     pub title: String,
     pub details: Option<String>,
+    /// What kind of problem it is, as Claude Code names it: `correctness`,
+    /// `security`, `simplification`…
+    pub category: Option<String>,
 }
 
 impl Finding {
@@ -161,6 +164,7 @@ pub fn from_report_findings(input: &Value) -> Option<Vec<Finding>> {
                     line,
                     title,
                     details: text(f, "failure_scenario"),
+                    category: text(f, "category"),
                 })
             })
             .collect(),

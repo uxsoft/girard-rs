@@ -233,6 +233,16 @@ impl LiveRig {
                 "the browser needs npx and a built girard binary (cargo build -p girard)".into(),
             ));
         }
+        // CEF starts once per process; a later rig's browser never would.
+        static BROWSER_STARTED: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        if browser && BROWSER_STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return Err(Outcome::Skipped(
+                "the embedded browser starts once per test process; run the browser scenario \
+                 on its own (GIRARD_LIVE_ONLY=browser) for each harness"
+                    .into(),
+            ));
+        }
         project.orchestrator_session_id = Some(record.id.clone());
         store::save_projects(std::slice::from_ref(&project)).unwrap();
         store::save_session(&record).unwrap();

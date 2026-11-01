@@ -5522,3 +5522,184 @@ fn header_bands_line_up() {
     cx.update(|cx| workspace.update(cx, |w, cx| w.toggle_sidebar(cx)));
     on_the_line(&mut cx, &["sidebar-toggle", "board-sync", "canvas-toggle"]);
 }
+
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/claude-signals-ui-test"]
+fn claude_signals_ui_preview() {
+    use crate::{
+        session::Session,
+        store::{self, ChatItem, Decision, NoticeKind},
+    };
+    use serde_json::json;
+    let output =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/claude-signals-ui-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let tool = |id: &str, name: &str, input: serde_json::Value, result: &str| ChatItem::Tool {
+        id: id.into(),
+        name: name.into(),
+        input,
+        result: Some(result.into()),
+        images: Vec::new(),
+        is_error: false,
+        nested: false,
+    };
+    let items = vec![
+        ChatItem::User {
+            text: "/code-review high, then mock up the settings dialog".into(),
+            presentation: None,
+            attachments: Vec::new(),
+        },
+        tool(
+            "f1",
+            "ReportFindings",
+            json!({"findings": [
+                {"file": "src/parse.rs", "line": 4, "summary": "The last token is dropped when the input ends without a newline", "failure_scenario": "Parsing `a b` returns only `a`: the loop breaks before pushing the final token.", "category": "correctness", "verdict": "CONFIRMED"},
+                {"file": "src/parse.rs", "line": "2-3", "summary": "Tokens are cloned on every iteration", "failure_scenario": "Large inputs allocate twice.", "category": "efficiency"},
+                {"file": "src/lexer.rs", "line": 88, "summary": "Unicode identifiers are rejected", "failure_scenario": "`café` fails to lex.", "category": "correctness", "verdict": "PLAUSIBLE"},
+                {"file": "src/main.rs", "line": 12, "summary": "Reuse the existing read_config helper", "category": "reuse"}
+            ]}),
+            "4 findings reported.",
+        ),
+        tool(
+            "a1",
+            "Artifact",
+            json!({"url": "https://claude.ai/artifact/AjHRmxvm3kLLqDjMGmWAWC", "title": "Settings dialog variants", "file_path": "/tmp/design/project/canvas.json"}),
+            "Updated the Artifact at https://claude.ai/artifact/AjHRmxvm3kLLqDjMGmWAWC (Version 4, version id 1793481562-bd33)",
+        ),
+        ChatItem::Notice {
+            kind: NoticeKind::Warning,
+            text: "Retrying the API request (attempt 2 of 10, HTTP 529) in 4s".into(),
+            action: None,
+        },
+        ChatItem::Elicitation {
+            request: agent_core::ElicitationRequest {
+                request_id: "e1".into(),
+                server: "jira".into(),
+                message: "Which project should the issue go to?".into(),
+                url: None,
+                schema: crate::elicitation_card::sample_schema(),
+                property_order: vec![
+                    "project".into(),
+                    "priority".into(),
+                    "points".into(),
+                    "notify".into(),
+                    "labels".into(),
+                ],
+                title: None,
+            },
+            content: None,
+            decision: Decision::Pending,
+        },
+        ChatItem::Question {
+            request_id: "q1".into(),
+            input: json!({"questions": [{
+                "question": "Which settings layout should I build?",
+                "header": "Layout",
+                "multiSelect": false,
+                "options": [
+                    {"label": "A: Grouped sidebar", "description": "Four labelled groups, the section name as a heading.",
+                     "preview": "┌──────────┬────────────────────┐\n│ GENERAL  │ General            │\n│ › Theme  │ Theme   [Dark   ▾] │\n│   Fonts  │ Font    [Inter  ▾] │\n│ AGENTS   │                    │\n│   Models │                    │\n└──────────┴────────────────────┘"},
+                    {"label": "B: Tabs", "description": "One row of tabs across the top.",
+                     "preview": "[ General | Agents | MCP | Git ]\n─────────────────────────────────\n Theme   [Dark   ▾]\n Font    [Inter  ▾]"},
+                    {"label": "C: Single page", "description": "Everything on one scrolling page."}
+                ]
+            }]}),
+            answers: vec![None],
+            decision: Decision::Pending,
+        },
+    ];
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        // Each appearance starts from fresh data, as the first one saves tabs.
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().join("data"));
+        std::fs::create_dir_all(temp.path().join("src")).unwrap();
+        std::fs::write(
+            temp.path().join("src/parse.rs"),
+            "fn parse() {\n    let mut out = Vec::new();\n    for t in tokens {\n        if t.is_end() { break; }\n        out.push(t);\n    }\n}\n",
+        )
+        .unwrap();
+        let project = store::ProjectRecord::new("Signals preview".into(), temp.path().into());
+        store::save_projects(std::slice::from_ref(&project)).unwrap();
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
+        record.title = "Review and mock-ups".into();
+        record.items = crate::transcript::Transcript::from(items.clone());
+        let mut parts = None;
+        let handle = cx
+            .open_window(size(px(1400.), px(1300.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                let session = view.update(cx, |w, cx| {
+                    let session = cx.new(|cx| Session::new(record, cx));
+                    w._subscriptions
+                        .extend(Workspace::watch_session(&session, window, cx));
+                    w.sessions.push(session.clone());
+                    w.active = Some(session.clone());
+                    w.settings.active_board = None;
+                    w.settings.canvas_open = false;
+                    cx.notify();
+                    session
+                });
+                parts = Some((view.clone(), session));
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let (workspace, session) = parts.unwrap();
+        let shot = |cx: &mut HeadlessAppContext, name: &str| {
+            for _ in 0..6 {
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.advance_clock(Duration::from_millis(100));
+            }
+            cx.run_until_parked();
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        };
+        shot(&mut cx, "chat");
+
+        // The findings open in the canvas, and a finding opens its file.
+        cx.update_window(handle.into(), |_, _, cx| {
+            workspace.update(cx, |w, cx| w.show_findings(&session, None, cx))
+        })
+        .unwrap();
+        shot(&mut cx, "findings");
+        let tab = cx.update(|cx| {
+            let w = workspace.read(cx);
+            let scope = w.canvas_scope(cx).unwrap();
+            w.settings.canvas_tabs[&scope]
+                .active_tab()
+                .cloned()
+                .unwrap()
+        });
+        assert_eq!(tab.tool, crate::canvas::CanvasTool::Findings);
+        assert!(cx.update(|cx| workspace.read(cx).findings_panels.contains_key(&tab.id)));
+        cx.update_window(handle.into(), |_, window, cx| {
+            workspace.update(cx, |w, cx| {
+                w.open_finding("src/parse.rs", Some(4), window, cx)
+            })
+        })
+        .unwrap();
+        shot(&mut cx, "finding-file");
+        let opened = cx.update(|cx| {
+            let w = workspace.read(cx);
+            let scope = w.canvas_scope(cx).unwrap();
+            w.settings.canvas_tabs[&scope]
+                .active_tab()
+                .cloned()
+                .unwrap()
+        });
+        assert_eq!(opened.tool, crate::canvas::CanvasTool::Editor);
+        assert_eq!(opened.path, Some(temp.path().join("src/parse.rs")));
+    }
+}

@@ -13,6 +13,7 @@ pub mod diff_viewer;
 pub mod file_editor;
 pub mod file_explorer;
 pub mod files;
+pub mod findings_panel;
 pub mod markdown_viewer;
 pub mod processes;
 pub mod terminal;
@@ -36,6 +37,9 @@ pub enum CanvasTool {
     /// A text file being edited. Not offered as a new tab: it opens from
     /// Files.
     Editor,
+    /// The open session's code review findings. Not offered as a new tab:
+    /// it opens when an agent reports findings.
+    Findings,
 }
 
 impl CanvasTool {
@@ -59,6 +63,7 @@ impl CanvasTool {
             Self::Terminal => "Terminal",
             Self::Processes => "Processes",
             Self::Editor => "Editor",
+            Self::Findings => "Findings",
         }
     }
 
@@ -72,6 +77,7 @@ impl CanvasTool {
             Self::Terminal => Lucide::SquareTerminal,
             Self::Processes => Lucide::Activity,
             Self::Editor => Lucide::FileCode,
+            Self::Findings => Lucide::Search,
         })
     }
 }
@@ -94,12 +100,16 @@ pub struct CanvasTab {
 
 impl CanvasTab {
     /// The file's name, a page's host, else the tool's; a diff is always
-    /// called "Diff", a file explorer "Files", a task list "To-dos" and a
-    /// process list "Processes".
+    /// called "Diff", a file explorer "Files", a task list "To-dos", a
+    /// process list "Processes" and code review findings "Findings".
     pub fn label(&self) -> SharedString {
         if matches!(
             self.tool,
-            CanvasTool::Diff | CanvasTool::Files | CanvasTool::Todos | CanvasTool::Processes
+            CanvasTool::Diff
+                | CanvasTool::Files
+                | CanvasTool::Todos
+                | CanvasTool::Processes
+                | CanvasTool::Findings
         ) {
             return self.tool.label().into();
         }
@@ -262,6 +272,7 @@ pub fn placeholder(tool: CanvasTool, cx: &App) -> AnyElement {
         CanvasTool::Terminal => "Open a session or board to start a shell",
         CanvasTool::Processes => "Open a session or board to see its processes",
         CanvasTool::Editor => "Open a file from Files to edit it",
+        CanvasTool::Findings => "Open a session to see its code review findings",
     };
     v_flex()
         .flex_1()

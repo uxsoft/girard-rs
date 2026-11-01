@@ -38,7 +38,11 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "Stop right after sending",
         mechanism: "`AgentProcess::interrupt`, killed after `STOP_GRACE`",
-        expected: &[],
+        expected: &[(
+            HarnessKind::CopilotCli,
+            Expect::Partial,
+            "Copilot CLI 1.0.105 doesn't end the turn on `session/cancel` while the model's first reply is pending; Girard kills it after `STOP_GRACE`",
+        )],
         run: interrupt_early,
     },
     Scenario {
@@ -46,7 +50,11 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "Stop a running shell command",
         mechanism: "`AgentProcess::interrupt`",
-        expected: &[],
+        expected: &[(
+            HarnessKind::Codex,
+            Expect::Partial,
+            "the command outlives Stop as a child of `codex app-server` (CLI 0.165)",
+        )],
         run: interrupt_mid,
     },
     Scenario {
@@ -75,7 +83,11 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "Change reasoning effort",
         mechanism: "`AgentProcess::set_effort`, else restart and resume",
-        expected: &[],
+        expected: &[(
+            HarnessKind::CopilotCli,
+            Expect::Fail,
+            "on a custom endpoint (BYOK) Copilot CLI checks the effort against its own catalog and refuses the session for a model it lists without one (CLI 1.0.105); Girard offers the endpoint's levels",
+        )],
         run: effort_switch,
     },
     Scenario {
@@ -400,11 +412,15 @@ fn steer(h: HarnessKind) -> Outcome {
                 "the steered message never reached the agent: {}",
                 rig.assistant_text()
             );
-            let interrupted = rig.read_session(|s| s.queue.is_empty())
-                && rig
-                    .items()
-                    .iter()
-                    .any(|i| matches!(i, ChatItem::Result { is_error: true, .. }));
+            // Steered into the running turn, the message ends one turn;
+            // interrupted and resent, it ends two (a cancelled turn isn't
+            // always an error).
+            let turns = rig
+                .items()
+                .iter()
+                .filter(|i| matches!(i, ChatItem::Result { .. }))
+                .count();
+            let interrupted = rig.read_session(|s| s.queue.is_empty()) && turns > 1;
             Ok(if interrupted {
                 Outcome::Partial("delivered by interrupting the turn and resending".into())
             } else {

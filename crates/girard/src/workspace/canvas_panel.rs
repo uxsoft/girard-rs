@@ -15,6 +15,7 @@ use crate::canvas::{
     diff_viewer::DiffViewer,
     file_editor::{FileEditor, FileEditorEvent},
     file_explorer::{FileExplorer, FileExplorerEvent},
+    findings_panel::{FindingsPanel, FindingsPanelEvent},
     markdown_viewer::MarkdownViewer,
     terminal::view::{TerminalEvent, TerminalView},
 };
@@ -24,6 +25,12 @@ use crate::store::SessionRecord;
 /// A terminal tab's shell, alive while the tab is open in any scope.
 pub(super) struct TerminalTab {
     pub(super) view: Entity<TerminalView>,
+    _events: Subscription,
+}
+
+/// A Findings tab's panel, alive while the tab is open in any scope.
+pub(super) struct FindingsTab {
+    pub(super) panel: Entity<FindingsPanel>,
     _events: Subscription,
 }
 
@@ -703,6 +710,178 @@ impl Workspace {
         }
     }
 
+    /// Shows the claude.ai page an agent published (an `Artifact` call) in
+    /// the session's canvas. A tab already showing that artifact is reused:
+    /// `reload` fetches its new version, `focus` activates it. Otherwise a
+    /// new tab opens and is activated.
+    pub(super) fn show_artifact(
+        &mut self,
+        session: &Entity<Session>,
+        url: &str,
+        reload: bool,
+        focus: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = crate::chat::artifact::artifact_id(url) else {
+            return;
+        };
+        let (scope, owner) = {
+            let record = &session.read(cx).record;
+            (session_canvas_scope(record), record.id.clone())
+        };
+        let existing = self.settings.canvas_tabs.get(&scope).and_then(|tabs| {
+            tabs.tabs
+                .iter()
+                .find(|t| {
+                    t.tool == CanvasTool::Browser
+                        && t.url
+                            .as_deref()
+                            .and_then(crate::chat::artifact::artifact_id)
+                            == Some(id)
+                })
+                .map(|t| t.id.clone())
+        });
+        let Some(tab) = existing else {
+            let page = self.open_page(&scope, url, Owner::Session(owner.clone()), cx);
+            self.add_browser_tab(scope, page, url.to_string(), Some(owner), cx);
+            return;
+        };
+        if reload {
+            if let Some(browser) = self.browsers.get(&tab) {
+                browser.view.update(cx, |view, cx| view.reload(cx));
+            } else if let Some((_, page)) = self.browser_targets.get(&tab) {
+                page.read(cx).reload();
+            }
+        }
+        if focus {
+            if let Some(tabs) = self.settings.canvas_tabs.get_mut(&scope) {
+                tabs.select(&tab);
+            }
+            if self.canvas_scope(cx).as_deref() == Some(scope.as_str()) {
+                self.settings.canvas_open = true;
+            }
+            self.save_settings();
+        }
+        cx.notify();
+    }
+
+    /// The editor of Editor tab `id`, showing `path`, made on first use.
+    fn file_editor(
+        &mut self,
+        id: &str,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<FileEditor> {
+        if let Some(editor) = self.file_editors.get(id) {
+            return editor.clone();
+        }
+        let editor = cx.new(|cx| FileEditor::new(path.to_path_buf(), window, cx));
+        self.watch_close_requests(id, &editor, cx);
+        self.file_editors.insert(id.to_string(), editor.clone());
+        editor
+    }
+
+    /// Findings tab `id`'s panel, showing `session`'s findings.
+    fn findings_panel(
+        &mut self,
+        id: &str,
+        session: &Entity<Session>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let panel = match self.findings_panels.get(id) {
+            Some(tab) => tab.panel.clone(),
+            None => {
+                let panel = cx.new(|_| FindingsPanel::new());
+                let events = cx.subscribe_in(
+                    &panel,
+                    window,
+                    |this, _, event: &FindingsPanelEvent, window, cx| match event {
+                        FindingsPanelEvent::Open { path, line } => {
+                            this.open_finding(path, *line, window, cx)
+                        }
+                    },
+                );
+                self.findings_panels.insert(
+                    id.to_string(),
+                    FindingsTab {
+                        panel: panel.clone(),
+                        _events: events,
+                    },
+                );
+                panel
+            }
+        };
+        let item = self.findings_items.get(session.read(cx).id()).copied();
+        panel.update(cx, |panel, cx| panel.show(session, item, cx));
+        panel.into_any_element()
+    }
+
+    /// Shows `session`'s code review findings in a Findings tab of its
+    /// scope: those of item `item`, else its latest.
+    pub(super) fn show_findings(
+        &mut self,
+        session: &Entity<Session>,
+        item: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let (scope, id) = {
+            let record = &session.read(cx).record;
+            (session_canvas_scope(record), record.id.clone())
+        };
+        match item {
+            Some(item) => self.findings_items.insert(id, item),
+            None => self.findings_items.remove(&id),
+        };
+        let tabs = self.settings.canvas_tabs.entry(scope.clone()).or_default();
+        match tabs.tabs.iter().find(|t| t.tool == CanvasTool::Findings) {
+            Some(tab) => {
+                let tab = tab.id.clone();
+                tabs.select(&tab);
+            }
+            None => {
+                tabs.add(CanvasTool::Findings);
+            }
+        }
+        if self.canvas_scope(cx).as_deref() == Some(scope.as_str()) {
+            self.settings.canvas_open = true;
+        }
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// Opens a finding's file, relative to the open session's folder, in
+    /// the canvas, at 1-based `line` when it opens in the editor.
+    pub(super) fn open_finding(
+        &mut self,
+        path: &str,
+        line: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(scope), Some(cwd)) = (self.canvas_scope(cx), self.canvas_cwd(cx)) else {
+            return;
+        };
+        let path = cwd.join(path);
+        let tool = canvas::tool_for_file(&path);
+        let id = self
+            .settings
+            .canvas_tabs
+            .entry(scope)
+            .or_default()
+            .open_file(tool, path.clone());
+        self.settings.canvas_open = true;
+        self.save_settings();
+        if tool == CanvasTool::Editor
+            && let Some(line) = line
+        {
+            let editor = self.file_editor(&id, &path, window, cx);
+            editor.update(cx, |editor, cx| editor.go_to_line(line, window, cx));
+        }
+        cx.notify();
+    }
+
     /// Drops the viewers and shells of tabs no longer open in any scope.
     fn drop_closed_viewers(&mut self, cx: &mut App) {
         let tabs = &self.settings.canvas_tabs;
@@ -717,6 +896,7 @@ impl Workspace {
         self.file_explorers.retain(|id, _| open(id));
         self.terminals.retain(|id, _| open(id));
         self.processes.retain(|id, _| open(id));
+        self.findings_panels.retain(|id, _| open(id));
         // Closing a tab closes its page.
         let mut closing = Vec::new();
         self.browsers.retain(|id, tab| {
@@ -759,18 +939,10 @@ impl Workspace {
                 };
                 viewer.cached(tool_style()).into_any_element()
             }
-            (CanvasTool::Editor, Some(path)) => {
-                let editor = match self.file_editors.get(&tab.id) {
-                    Some(editor) => editor.clone(),
-                    None => {
-                        let editor = cx.new(|cx| FileEditor::new(path.clone(), window, cx));
-                        self.watch_close_requests(&tab.id, &editor, cx);
-                        self.file_editors.insert(tab.id.clone(), editor.clone());
-                        editor
-                    }
-                };
-                editor.cached(tool_style()).into_any_element()
-            }
+            (CanvasTool::Editor, Some(path)) => self
+                .file_editor(&tab.id, path, window, cx)
+                .cached(tool_style())
+                .into_any_element(),
             // Diff tabs saved before they had a checkout show the current one.
             (CanvasTool::Diff, path) => match path.clone().or_else(|| self.canvas_cwd(cx)) {
                 Some(dir) => self
@@ -795,6 +967,12 @@ impl Workspace {
                     canvas::todo_panel::render(s.todos.as_deref(), s.is_busy(), &s.record.title, cx)
                 }
                 _ => canvas::placeholder(CanvasTool::Todos, cx),
+            },
+            (CanvasTool::Findings, _) => match self.active.clone() {
+                Some(session) if self.canvas_board().is_none() => {
+                    self.findings_panel(&tab.id, &session, window, cx)
+                }
+                _ => canvas::placeholder(CanvasTool::Findings, cx),
             },
             (CanvasTool::Terminal, cwd) => self
                 .terminal_view(&tab.id, cwd.as_deref(), cx)
