@@ -1,4 +1,5 @@
 use super::*;
+use agent_core::ElicitationAction;
 
 impl Session {
     pub fn respond_permission(
@@ -265,15 +266,31 @@ impl Session {
         {
             let questions = input["questions"].as_array().cloned().unwrap_or_default();
             let mut map = serde_json::Map::new();
+            let mut annotations = serde_json::Map::new();
             for (question, answer) in questions.iter().zip(answers.iter()) {
                 let key = question["question"]
                     .as_str()
                     .unwrap_or_default()
                     .to_string();
-                map.insert(key, Value::String(answer.clone().unwrap_or_default()));
+                let answer = answer.clone().unwrap_or_default();
+                // The preview of the option picked, so the agent knows which
+                // drawing was chosen.
+                if let Some(preview) = question["options"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|o| o["label"].as_str() == Some(answer.as_str()))
+                    .and_then(crate::question_card::preview)
+                {
+                    annotations.insert(key.clone(), serde_json::json!({ "preview": preview }));
+                }
+                map.insert(key, Value::String(answer));
             }
             let mut updated = input.clone();
             updated["answers"] = Value::Object(map);
+            if !annotations.is_empty() {
+                updated["annotations"] = Value::Object(annotations);
+            }
             *decision = Decision::Allowed;
             if let Some(p) = &self.process {
                 p.respond_permission(
@@ -283,6 +300,66 @@ impl Session {
                     },
                 );
             }
+        }
+        self.after_decision(ix, cx);
+    }
+
+    /// Shows an MCP server's request for input. Sessions nobody watches
+    /// (reviews, automations, skills syncs) turn it down so the tool
+    /// doesn't wait.
+    pub(super) fn elicitation_requested(
+        &mut self,
+        request: agent_core::ElicitationRequest,
+        cx: &mut Context<Self>,
+    ) {
+        let unattended = self.record.review_of.is_some()
+            || self.record.automation_id.is_some()
+            || self.record.skills_sync;
+        if unattended && let Some(p) = &self.process {
+            p.respond_elicitation(&request.request_id, ElicitationAction::Decline, None);
+        }
+        let ix = self.push(ChatItem::Elicitation {
+            request,
+            content: None,
+            decision: if unattended {
+                Decision::Denied
+            } else {
+                Decision::Pending
+            },
+        });
+        self.after_decision(ix, cx);
+    }
+
+    /// Answers elicitation card `ix`: `content` holds the form's values
+    /// when accepting.
+    pub fn respond_elicitation(
+        &mut self,
+        ix: usize,
+        action: ElicitationAction,
+        content: Option<Value>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ChatItem::Elicitation {
+            request,
+            content: stored,
+            decision,
+        }) = self.record.items.get_mut(ix)
+        else {
+            return;
+        };
+        if *decision != Decision::Pending {
+            return;
+        }
+        *decision = match action {
+            ElicitationAction::Accept => Decision::Allowed,
+            ElicitationAction::Decline => Decision::Denied,
+            ElicitationAction::Cancel => Decision::Cancelled,
+        };
+        *stored = content
+            .clone()
+            .filter(|_| action == ElicitationAction::Accept);
+        if let Some(p) = &self.process {
+            p.respond_elicitation(&request.request_id, action, content);
         }
         self.after_decision(ix, cx);
     }

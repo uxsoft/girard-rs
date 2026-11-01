@@ -44,3 +44,64 @@ fn other_tools_summarize_a_prefix_of_their_input() {
     assert!(summary.len() < 400, "{}", summary.len());
     assert!(summary.starts_with(r#"{"text":"xxx"#) && summary.ends_with('…'));
 }
+
+#[test]
+fn newer_tool_summaries() {
+    assert_eq!(
+        tool_summary("Skill", &json!({"skill": "code-review", "args": "high"})),
+        "code-review high"
+    );
+    assert_eq!(
+        tool_summary("Skill", &json!({"skill": "simplify"})),
+        "simplify"
+    );
+    assert_eq!(
+        tool_summary("ToolSearch", &json!({"query": "select:Monitor"})),
+        "select:Monitor"
+    );
+    assert_eq!(
+        tool_summary("SendMessage", &json!({"to": "reviewer", "message": "hi"})),
+        "to reviewer"
+    );
+    assert_eq!(
+        tool_summary("PushNotification", &json!({"message": "build failed"})),
+        "build failed"
+    );
+    assert_eq!(
+        tool_summary(
+            "Artifact",
+            &json!({"action": "quickstart", "intent": "design"})
+        ),
+        "quickstart"
+    );
+    assert_eq!(
+        tool_summary(
+            "Artifact",
+            &json!({"url": "https://claude.ai/artifact/x", "file_path": "/tmp/a/canvas.json"})
+        ),
+        "publish · https://claude.ai/artifact/x"
+    );
+    assert_eq!(
+        tool_summary("Artifact", &json!({"file_path": "/tmp/a/index.html"})),
+        "publish · index.html"
+    );
+    assert_eq!(
+        tool_summary("ArtifactComments", &json!({"action": "read", "url": "u"})),
+        "read · u"
+    );
+    assert_eq!(
+        tool_summary("DesignSync", &json!({"method": "list_projects"})),
+        "list_projects"
+    );
+    assert_eq!(
+        tool_summary("ReportFindings", &json!({"findings": [{}, {}]})),
+        "2 findings"
+    );
+    assert_eq!(
+        tool_summary(
+            "CronCreate",
+            &json!({"cron": "*/5 * * * *", "prompt": "check"})
+        ),
+        "*/5 * * * * check"
+    );
+}

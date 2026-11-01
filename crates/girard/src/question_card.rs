@@ -1,6 +1,7 @@
 //! The card for an agent's `AskUserQuestion`: one question at a time, each
 //! option on its own line plus a free-text answer, Back / Next, and nothing
-//! sent until Submit.
+//! sent until Submit. Options with a `preview` (a mockup the agent drew for
+//! them) show it in a pane beside the list.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::SelectableText;
@@ -26,9 +27,15 @@ use crate::{
 struct Question {
     header: String,
     text: String,
-    /// `(label, description)`.
-    options: Vec<(String, String)>,
+    options: Vec<QuestionOption>,
     multi: bool,
+}
+
+struct QuestionOption {
+    label: String,
+    description: String,
+    /// What the option would look like, drawn by the agent.
+    preview: Option<String>,
 }
 
 impl Question {
@@ -41,11 +48,27 @@ impl Question {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|o| (s(&o["label"]), s(&o["description"])))
+                .map(|o| QuestionOption {
+                    label: s(&o["label"]),
+                    description: s(&o["description"]),
+                    preview: preview(o),
+                })
                 .collect(),
             multi: v["multiSelect"].as_bool().unwrap_or(false),
         }
     }
+
+    fn has_previews(&self) -> bool {
+        self.options.iter().any(|o| o.preview.is_some())
+    }
+}
+
+/// An option's preview, if it has a non-blank one.
+pub(crate) fn preview(option: &Value) -> Option<String> {
+    option["preview"]
+        .as_str()
+        .filter(|p| !p.trim().is_empty())
+        .map(|p| p.trim_end().to_string())
 }
 
 pub struct QuestionCard {
@@ -57,6 +80,8 @@ pub struct QuestionCard {
     picked: Vec<Vec<usize>>,
     /// The free-text answer for each question.
     other: Vec<Entity<InputState>>,
+    /// The option under the pointer, whose preview shows.
+    hovered: Option<(usize, usize)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -105,6 +130,7 @@ impl QuestionCard {
             questions,
             step: 0,
             other,
+            hovered: None,
             _subscriptions: subscriptions,
         }
     }
@@ -117,7 +143,7 @@ impl QuestionCard {
     fn answer(&self, q: usize, cx: &App) -> Option<String> {
         let mut parts: Vec<String> = self.picked[q]
             .iter()
-            .map(|&o| self.questions[q].options[o].0.clone())
+            .map(|&o| self.questions[q].options[o].label.clone())
             .collect();
         let other = self.other_text(q, cx);
         if !other.is_empty() {
@@ -174,7 +200,12 @@ impl QuestionCard {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let question = &self.questions[q];
-        let (label, description) = &question.options[o];
+        let QuestionOption {
+            label,
+            description,
+            preview,
+        } = &question.options[o];
+        let has_preview = preview.is_some();
         let selected = self.picked[q].contains(&o);
         let brand = design::brand(cx);
         let indicator = match (question.multi, selected) {
@@ -220,7 +251,69 @@ impl QuestionCard {
                         )
                     }),
             )
+            .when(has_preview, |d| {
+                d.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if *hovered {
+                        this.hovered = Some((q, o));
+                    } else if this.hovered == Some((q, o)) {
+                        this.hovered = None;
+                    }
+                    cx.notify();
+                }))
+            })
             .on_click(cx.listener(move |this, _, window, cx| this.pick(q, o, window, cx)))
+    }
+
+    /// The option of question `q` whose preview shows: the one under the
+    /// pointer, else the last one picked, else the first with a preview.
+    fn previewed(&self, q: usize) -> Option<usize> {
+        let options = &self.questions[q].options;
+        let has = |o: &usize| options.get(*o).is_some_and(|o| o.preview.is_some());
+        self.hovered
+            .filter(|(hq, _)| *hq == q)
+            .map(|(_, o)| o)
+            .filter(has)
+            .or_else(|| self.picked[q].iter().rev().copied().find(has))
+            .or_else(|| (0..options.len()).find(has))
+    }
+
+    /// The pane showing option `o`'s preview, monospaced so drawings line up.
+    fn render_preview(&self, key: &str, q: usize, o: usize, cx: &App) -> impl IntoElement {
+        let theme = cx.theme();
+        let option = &self.questions[q].options[o];
+        v_flex()
+            .id(SharedString::from(format!("question-preview-{key}-{q}")))
+            .flex_grow(1.)
+            .flex_shrink(1.)
+            .flex_basis(px(320.))
+            .min_w(px(260.))
+            .max_h(px(360.))
+            .overflow_scroll()
+            .gap_1()
+            .px_3()
+            .py_2()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.muted)
+            .child(
+                div()
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(theme.muted_foreground)
+                    .child(option.label.clone()),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_color(theme.foreground)
+                    .whitespace_nowrap()
+                    .child(SelectableText::new(
+                        SharedString::from(format!("question-preview-text-{key}-{q}-{o}")),
+                        option.preview.clone().unwrap_or_default(),
+                    )),
+            )
     }
 
     /// What was answered, once the card is no longer pending.
@@ -289,6 +382,29 @@ impl Render for QuestionCard {
         for o in 0..question.options.len() {
             options.push(self.render_option(q, o, &theme, cx).into_any_element());
         }
+        let options = v_flex().gap_1().children(options).child(
+            Input::new(&self.other[q])
+                .small()
+                .h(px(crate::design::CONTROL)),
+        );
+        // Side by side when there's room; the pane wraps below otherwise.
+        let choices = match self.previewed(q).filter(|_| question.has_previews()) {
+            Some(o) => h_flex()
+                .w_full()
+                .flex_wrap()
+                .items_start()
+                .gap_3()
+                .child(
+                    options
+                        .flex_grow(1.)
+                        .flex_shrink(1.)
+                        .flex_basis(px(260.))
+                        .min_w(px(240.)),
+                )
+                .child(self.render_preview(&key, q, o, cx))
+                .into_any_element(),
+            None => options.into_any_element(),
+        };
         card(&theme, true)
             .child(header.when(total > 1, |h| {
                 h.child(
@@ -319,13 +435,7 @@ impl Render for QuestionCard {
                         .child("Pick any that apply."),
                 )
             })
-            .child(
-                v_flex().gap_1().children(options).child(
-                    Input::new(&self.other[q])
-                        .small()
-                        .h(px(crate::design::CONTROL)),
-                ),
-            )
+            .child(choices)
             .child(
                 h_flex()
                     .gap_2()
