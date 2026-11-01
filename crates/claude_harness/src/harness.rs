@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use agent_core::{
-    AgentProcess, Attachment, Binding, EventStream, Harness, HarnessKind, ModeInfo,
-    PermissionDecision, SpawnRequest, WireApi,
+    AgentProcess, Attachment, Binding, ElicitationAction, EventStream, Harness, HarnessKind,
+    ModeInfo, PermissionDecision, SpawnRequest, WireApi,
     gateway_headers::{EXPLICIT_EFFORT, SMALL_MODEL},
 };
 use anyhow::{Result, bail};
@@ -182,6 +182,15 @@ impl AgentProcess for ClaudeProcess {
 
     fn respond_permission(&self, request_id: &str, decision: PermissionDecision) {
         ClaudeProcess::respond_permission(self, request_id, decision);
+    }
+
+    fn respond_elicitation(
+        &self,
+        request_id: &str,
+        action: ElicitationAction,
+        content: Option<serde_json::Value>,
+    ) {
+        ClaudeProcess::respond_elicitation(self, request_id, action, content);
     }
 
     fn interrupt(&self) {

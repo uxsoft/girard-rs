@@ -160,6 +160,11 @@ pub struct Workspace {
     terminals: HashMap<String, canvas_panel::TerminalTab>,
     /// Lists of open Processes tabs, by tab id.
     processes: HashMap<String, Entity<crate::canvas::processes::ProcessesView>>,
+    /// Panels of open Findings tabs, by tab id.
+    findings_panels: HashMap<String, canvas_panel::FindingsTab>,
+    /// The `ReportFindings` item Findings tabs show for each session, by
+    /// session id, when the user picked one; else its latest.
+    findings_items: HashMap<String, usize>,
     /// The terminal tab each session's Launch button opened, by session id.
     launch_terminals: HashMap<String, String>,
     /// The port each session's launch runs its app on, by session id.
@@ -437,6 +442,8 @@ impl Workspace {
             file_explorers: HashMap::new(),
             terminals: HashMap::new(),
             processes: HashMap::new(),
+            findings_panels: HashMap::new(),
+            findings_items: HashMap::new(),
             launch_terminals: HashMap::new(),
             launch_ports: HashMap::new(),
             launch_probes: HashSet::new(),
@@ -597,6 +604,27 @@ impl Workspace {
                         this.review_decided(session, *item, *send, window, cx)
                     }
                     SessionEvent::OpenReview => this.open_review(session, window, cx),
+                    // A republished page reloads; only the first publish of an
+                    // artifact brings it to the front.
+                    SessionEvent::ArtifactPublished { url, first } => {
+                        this.show_artifact(session, url, !*first, *first, cx)
+                    }
+                    SessionEvent::OpenArtifact { url } => {
+                        this.show_artifact(session, url, false, true, cx)
+                    }
+                    // The Kanban flow hands a reviewer's findings to its
+                    // ticket as a checklist instead.
+                    SessionEvent::FindingsReported => {
+                        if session.read(cx).record.review_of.is_none() {
+                            this.show_findings(session, None, cx)
+                        }
+                    }
+                    SessionEvent::OpenFindings { item } => {
+                        this.show_findings(session, Some(*item), cx)
+                    }
+                    SessionEvent::PushNotification { message } => {
+                        this.push_notification(session, message, window, cx)
+                    }
                     SessionEvent::UsageChanged => this.session_usage_changed(session, cx),
                     SessionEvent::WorktreeSetup(action) => {
                         this.setup_action(session, *action, window, cx)
@@ -657,6 +685,29 @@ impl Workspace {
         let (title, body) =
             crate::notifications::message(alert, &s.record.title, &s.record.items, s.error());
         crate::notifications::show(title, body);
+    }
+
+    /// The desktop notification an agent asked for, unless notifications are
+    /// off or the session is in view in the focused window.
+    fn push_notification(
+        &self,
+        session: &Entity<Session>,
+        message: &str,
+        window: &Window,
+        cx: &App,
+    ) {
+        if !crate::notifications::preference(cx).enabled {
+            return;
+        }
+        let in_view = self.active.as_ref() == Some(session) && self.settings.active_board.is_none();
+        if in_view && window.is_window_active() {
+            return;
+        }
+        let s = session.read(cx);
+        if s.read_only() {
+            return;
+        }
+        crate::notifications::show(s.record.title.clone(), message.to_string());
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {

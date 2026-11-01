@@ -283,6 +283,15 @@ impl CodeEditor {
         });
     }
 
+    /// Puts the cursor at the start of 1-based `line` and focuses the
+    /// editor.
+    pub fn go_to_line(&mut self, line: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            let position = gpui_kit::base::input::Position::new(line.saturating_sub(1), 0);
+            state.set_cursor_position(position, window, cx);
+        });
+    }
+
     /// The text as last loaded or saved.
     pub fn original(&self) -> &str {
         &self.original

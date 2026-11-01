@@ -124,6 +124,27 @@ pub enum SessionEvent {
     },
     /// The user asked to see the reviewer's conversation.
     OpenReview,
+    /// The agent published a claude.ai page (an `Artifact` call); `first`
+    /// when this session hadn't published that artifact before.
+    ArtifactPublished {
+        url: String,
+        first: bool,
+    },
+    /// The user asked to see a published page in the canvas.
+    OpenArtifact {
+        url: String,
+    },
+    /// The agent reported code review findings (a `ReportFindings` call).
+    FindingsReported,
+    /// The agent asked to get the user's attention (Claude Code's
+    /// `PushNotification`).
+    PushNotification {
+        message: String,
+    },
+    /// The user asked to see the findings of item `item` in the canvas.
+    OpenFindings {
+        item: usize,
+    },
     /// The session's token total changed.
     UsageChanged,
     /// The user asked for something from a worktree setup card.
@@ -264,6 +285,12 @@ pub struct Session {
     recovery: recovery::Recovery,
     /// The harness compacted the conversation in the running turn.
     compacted: bool,
+    /// Keys of the harness notices the running turn already showed.
+    cli_notices: HashSet<String>,
+    /// The running turn's API retry notice, updated by later retries.
+    retry_notice: Option<usize>,
+    /// The artifacts this session published since it was opened, by id.
+    artifacts: HashSet<String>,
     /// First item of the dispatched turn, excluding previously saved history.
     turn_start: Option<usize>,
     streaming_text: Option<usize>,
@@ -384,6 +411,9 @@ impl Session {
             last_error: None,
             recovery: recovery::Recovery::Idle,
             compacted: false,
+            cli_notices: HashSet::new(),
+            retry_notice: None,
+            artifacts: HashSet::new(),
             turn_start: None,
             streaming_text: None,
             streaming_thinking: None,
@@ -928,6 +958,44 @@ pub fn tool_summary(name: &str, input: &Value) -> String {
         }),
         "TaskGet" => task_id(input).map(|id| format!("#{id}")),
         "TaskList" => Some("list todos".into()),
+        "Skill" => field("skill").map(|skill| match field("args") {
+            Some(args) if !args.trim().is_empty() => format!("{skill} {args}"),
+            _ => skill,
+        }),
+        "ToolSearch" => field("query"),
+        "Monitor" => field("description").or(field("command")),
+        "SendMessage" => field("to").map(|to| format!("to {to}")),
+        "ScheduleWakeup" => field("reason"),
+        "CronCreate" => match (field("cron"), field("prompt")) {
+            (Some(cron), Some(prompt)) => Some(format!("{cron} {prompt}")),
+            (cron, prompt) => cron.or(prompt),
+        },
+        "PushNotification" => field("message"),
+        "Artifact" => {
+            let action = field("action").unwrap_or_else(|| "publish".into());
+            let what = field("title").or(field("url")).or_else(|| {
+                field("file_path").map(|path| {
+                    std::path::Path::new(&path)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or(path)
+                })
+            });
+            Some(match what {
+                Some(what) => format!("{action} · {what}"),
+                None => action,
+            })
+        }
+        "ArtifactComments" | "ArtifactData" => field("action").map(|action| match field("url") {
+            Some(url) => format!("{action} · {url}"),
+            None => action,
+        }),
+        "DesignSync" => field("method"),
+        "ReportFindings" => input["findings"]
+            .as_array()
+            .map(|f| crate::text::count(f.len(), "finding", "findings")),
+        "EnterWorktree" => field("name"),
+        "Workflow" => field("name").or(Some("workflow script".into())),
         _ => None,
     };
     summary.unwrap_or_else(|| {
@@ -988,6 +1056,7 @@ pub fn pretty_json(v: &Value) -> String {
 mod agent_tests;
 mod container;
 pub use container::ContainerAction;
+mod cli_notices;
 mod decisions;
 mod events;
 mod lifecycle;

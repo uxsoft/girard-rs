@@ -1,6 +1,6 @@
 use agent_core::{
-    ContentBlock, ContextCategory, ContextKind, ContextSection, ContextUsage, Event, ImageData,
-    PermissionRequest, ResultInfo, SlashCommand, ToolResult, Usage,
+    ContentBlock, ContextCategory, ContextKind, ContextSection, ContextUsage, ElicitationRequest,
+    Event, ImageData, PermissionRequest, ResultInfo, SlashCommand, ToolResult, Usage,
 };
 use serde_json::Value;
 
@@ -234,6 +234,21 @@ pub(crate) fn parse_line(line: &str) -> Option<Parsed> {
                     blocked_path: s(&req["blocked_path"]),
                     permission_suggestions: suggestions,
                 }))
+            } else if req["subtype"] == "elicitation" {
+                Parsed::Event(Event::Elicitation(ElicitationRequest {
+                    request_id: s(&v["request_id"]).unwrap_or_default(),
+                    server: s(&req["mcp_server_name"]).unwrap_or_default(),
+                    message: s(&req["message"]).unwrap_or_default(),
+                    url: (req["mode"] == "url").then(|| s(&req["url"])).flatten(),
+                    schema: req["requested_schema"].clone(),
+                    property_order: req["property_order"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|k| k.as_str().map(str::to_string))
+                        .collect(),
+                    title: s(&req["title"]),
+                }))
             } else {
                 tracing::debug!(
                     subtype = req["subtype"].as_str(),
@@ -393,6 +408,37 @@ mod tests {
         assert!(matches!(
             parse_line(r#"{"type":"stream_event","event":{"type":"message_delta","delta":{}}}"#),
             Some(Parsed::Ignore)
+        ));
+    }
+
+    #[test]
+    fn parses_mcp_elicitations() {
+        let e = event(
+            r#"{"type":"control_request","request_id":"r1","request":{"subtype":"elicitation","mcp_server_name":"jira","message":"Pick a project","mode":"form","requested_schema":{"type":"object","properties":{"key":{"type":"string"}}},"property_order":["key"],"title":"Jira"}}"#,
+        );
+        assert_eq!(
+            e,
+            Event::Elicitation(ElicitationRequest {
+                request_id: "r1".into(),
+                server: "jira".into(),
+                message: "Pick a project".into(),
+                url: None,
+                schema: serde_json::json!({"type":"object","properties":{"key":{"type":"string"}}}),
+                property_order: vec!["key".into()],
+                title: Some("Jira".into()),
+            })
+        );
+        let Event::Elicitation(url) = event(
+            r#"{"type":"control_request","request_id":"r2","request":{"subtype":"elicitation","mcp_server_name":"gh","message":"Sign in","mode":"url","url":"https://example.com/auth"}}"#,
+        ) else {
+            panic!("expected an elicitation");
+        };
+        assert_eq!(url.url.as_deref(), Some("https://example.com/auth"));
+        assert!(url.property_order.is_empty());
+        // Status messages keep reaching the session as they are.
+        assert!(matches!(
+            event(r#"{"type":"system","subtype":"api_retry","attempt":1}"#),
+            Event::System { subtype, .. } if subtype == "api_retry"
         ));
     }
 
