@@ -7,7 +7,7 @@ use agent_core::HarnessKind;
 use gpui_kit::Entity;
 
 use super::super::{
-    Outcome, Scenario,
+    Expect, Outcome, Scenario,
     rig::{LiveRig, ensure, free_mode, live},
 };
 use crate::{
@@ -41,7 +41,14 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "Run a project automation now",
         mechanism: "`AUTOMATION_INSTRUCTIONS` → `Sender::Automation`, Girard tools",
-        expected: &[],
+        expected: &[
+            (HarnessKind::Codex, Expect::Fail, super::CODEX_NO_MCP),
+            (
+                HarnessKind::CopilotCli,
+                Expect::Fail,
+                super::COPILOT_READ_KIND,
+            ),
+        ],
         run: automation,
     },
     Scenario {
@@ -50,7 +57,7 @@ pub(in super::super) const ALL: &[Scenario] = &[
         feature: "An automation without a project has Girard's tools",
         mechanism: "`girard` MCP server for every non-review session; project-only tools \
                     hidden (`LocalServer` session scope)",
-        expected: &[],
+        expected: &[(HarnessKind::Codex, Expect::Fail, super::CODEX_NO_MCP)],
         run: automation_no_project,
     },
 ];

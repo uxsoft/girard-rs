@@ -257,8 +257,12 @@ fn host(url: &str) -> String {
     rest.split('/').next().unwrap_or(rest).to_string()
 }
 
-/// `GIRARD_DEV_UPSTREAM=<anthropic-compatible base url>`: an offline fake
-/// Messages API (see `scripts/fake_anthropic.py`) for UI development.
+/// `GIRARD_DEV_UPSTREAM=<base url>`: an offline fake model API for UI
+/// development (`scripts/fake_anthropic.py`, Messages only) and the simulated
+/// live harness suite (`scripts/harness-sim.sh`, Messages and Chat
+/// Completions). Claude Code and Codex reach it through the gateway on
+/// Messages, Copilot CLI directly on Chat Completions. Only Sonnet takes an
+/// effort, as on Copilot's catalog.
 pub struct DevProvider {
     base_url: String,
 }
@@ -294,9 +298,18 @@ impl Provider for DevProvider {
                         id: id.to_string(),
                         name: id.to_string(),
                         vendor: "Anthropic".into(),
-                        endpoints: vec![MESSAGES_PATH.into()],
+                        endpoints: vec![MESSAGES_PATH.into(), CHAT_PATH.into()],
                         enabled: true,
                         listed: true,
+                        effort: if id.contains("sonnet") {
+                            crate::catalog_effort(
+                                Some(&["low".into(), "medium".into(), "high".into()]),
+                                Some("medium"),
+                                false,
+                            )
+                        } else {
+                            crate::catalog_effort(None, None, true)
+                        },
                         ..Default::default()
                     })
                     .collect();
@@ -311,7 +324,7 @@ impl Provider for DevProvider {
                     "dev",
                     models.iter().map(ListedModel::upstream_model).collect(),
                 ))),
-                direct: None,
+                direct: Some((self.base_url.clone(), "dev".into())),
                 env: Vec::new(),
             }))
         })
