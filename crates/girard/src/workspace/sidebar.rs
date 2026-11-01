@@ -493,13 +493,12 @@ impl Workspace {
             .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
             .child(
-                h_flex()
-                    .px_3()
-                    .py_2p5()
+                design::header_bar(cx)
+                    .pl_3()
+                    .pr_2()
                     .gap_2()
-                    .items_center()
                     .child(app_logo(px(design::HEADER_LOGO)))
-                    .child(div().flex_1().text_lg().font_semibold().child("Girard"))
+                    .child(div().flex_1().font_semibold().child("Girard"))
                     .child(self.sidebar_toggle(cx)),
             )
             .child(
@@ -666,12 +665,11 @@ impl Workspace {
             .text_color(theme.sidebar_foreground)
             .border_r_1()
             .border_color(theme.sidebar_border)
+            // Only the toggle fits the band; the logo shows again expanded.
             .child(
-                v_flex()
-                    .items_center()
-                    .gap_2()
-                    .py_2p5()
-                    .child(app_logo(px(design::HEADER_LOGO)))
+                design::header_bar(cx)
+                    .w_full()
+                    .justify_center()
                     .child(self.sidebar_toggle(cx)),
             )
             .child(

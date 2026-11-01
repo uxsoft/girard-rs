@@ -25,7 +25,7 @@ impl Workspace {
                 }
             })
             .trigger(
-                crate::design::button("context")
+                crate::design::compact_button("context")
                     .icon(Lucide::ChartPie)
                     .small()
                     .ghost()
@@ -69,7 +69,7 @@ impl Workspace {
         let theme = cx.theme().clone();
         let Some(session) = self.active.clone() else {
             let unconnected = self.hub.read(cx).connected_count() == 0;
-            return v_flex()
+            let empty = v_flex()
                 .flex_1()
                 .items_center()
                 .justify_center()
@@ -125,7 +125,14 @@ impl Workspace {
                                     })),
                             ),
                     )
-                })
+                });
+            // An empty stretch of the header band keeps it unbroken.
+            return v_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(design::header_bar(cx))
+                .child(empty)
                 .into_any_element();
         };
 
@@ -142,16 +149,12 @@ impl Workspace {
         let automation_id = s.record.automation_id.clone();
         let title = s.record.title.clone();
         let cwd = s.record.cwd.clone();
-        let path = super::display_path(&cwd);
-        let location = match s
+        let project = s
             .record
             .project_id
             .as_deref()
             .and_then(|id| self.project(id))
-        {
-            Some(p) => format!("{} · {path}", p.name),
-            None => path,
-        };
+            .map(|p| (p.id.clone(), p.name.clone(), self.project_icon(&p.id)));
         let full_path = cwd.display().to_string();
         let usage = self
             .session_usage_line(s)
@@ -175,6 +178,7 @@ impl Workspace {
         }
         .map(|(label, dot)| {
             h_flex()
+                .flex_shrink_0()
                 .gap_1p5()
                 .text_xs()
                 .text_color(theme.muted_foreground)
@@ -182,46 +186,75 @@ impl Workspace {
                 .child(label)
         });
 
-        let header = h_flex()
-            .flex_wrap()
-            .min_h(px(crate::design::HEADER_HEIGHT))
-            .px_4()
-            .py_2()
-            .gap_3()
-            .border_b_1()
-            .border_color(theme.border)
+        // The project crumb opens its board; the title's tooltip has the
+        // folder the session works in.
+        let crumbs = h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .text_sm()
+            .when_some(project, |d, (id, name, icon)| {
+                d.child(
+                    crate::design::compact_button("session-project")
+                        .ghost()
+                        .small()
+                        .flex_shrink_0()
+                        .px_1p5()
+                        .child(
+                            h_flex()
+                                .gap_1p5()
+                                .font_medium()
+                                .text_color(theme.muted_foreground)
+                                .when_some(icon, |d, icon| {
+                                    d.child(
+                                        img(icon)
+                                            .size(px(crate::design::ROW_ICON))
+                                            .flex_shrink_0()
+                                            .rounded(px(3.)),
+                                    )
+                                })
+                                .child(name),
+                        )
+                        .tooltip("Open Kanban")
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_board(&id, cx))),
+                )
+                .child(
+                    Icon::new(Lucide::ChevronRight)
+                        .xsmall()
+                        .text_color(theme.muted_foreground),
+                )
+            })
             .child(
-                v_flex()
-                    .flex_1()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .font_semibold()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .overflow_hidden()
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .id("session-location")
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .overflow_hidden()
-                            .child(location)
-                            .tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(full_path.clone())
-                                    .build(window, cx)
-                            }),
-                    ),
+                div()
+                    .id("session-location")
+                    .min_w_0()
+                    .px_1p5()
+                    .font_semibold()
+                    .truncate()
+                    .child(title)
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(full_path.clone())
+                            .build(window, cx)
+                    }),
             )
-            .when(ticket.is_none(), |header| header.children(status_badge))
+            .when(ticket.is_none(), |d| d.children(status_badge))
+            .when_some(ticket, |d, ticket| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .child(self.ticket_activity_badge(ticket, cx)),
+                )
+            });
+
+        let header = design::header_bar(cx)
+            .pl_2()
+            .pr_2()
+            .child(crumbs)
+            .children(usage.map(|usage| div().flex_shrink_0().px_1().child(usage)))
             .when_some(automation_id, |d, id| {
                 let run_id = id.clone();
                 d.child(
-                    crate::design::button("automation-run")
+                    crate::design::compact_button("automation-run")
                         .icon(Lucide::Play)
                         .small()
                         .ghost()
@@ -232,7 +265,7 @@ impl Workspace {
                         })),
                 )
                 .child(
-                    crate::design::button("automation-config")
+                    crate::design::compact_button("automation-config")
                         .icon(IconName::Settings)
                         .small()
                         .ghost()
@@ -242,12 +275,11 @@ impl Workspace {
                         })),
                 )
             })
-            .children(usage)
             .child(search_button)
             .children(context_button)
             .children(launch_button)
             .child(
-                crate::design::button("reveal")
+                crate::design::compact_button("reveal")
                     .icon(IconName::FolderOpen)
                     .small()
                     .ghost()
@@ -256,9 +288,6 @@ impl Workspace {
                         crate::launch::open_url(&cwd);
                     }),
             )
-            .when_some(ticket, |header, ticket| {
-                header.child(self.ticket_activity_badge(ticket, cx))
-            })
             // An open canvas has its own button to hide it.
             .when(!self.settings.canvas_open, |header| {
                 header.child(self.canvas_toggle(cx))

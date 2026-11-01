@@ -121,6 +121,11 @@ nav > a { flex-shrink: 0; }
 .section-label button, .agent-row button { width: 28px; height: 28px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--muted); }
 .agent-row { height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; text-decoration: none; color: var(--text); }
 .row-icon { width: 24px; flex-shrink: 0; }.row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.row-status { width: 44px; }
+.band { height: 44px; flex-shrink: 0; box-sizing: border-box; display: flex; align-items: center; gap: 6px; background: var(--side); border-bottom: 1px solid var(--line); }
+.band-icon { width: 28px; height: 28px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; cursor: pointer; }
+.band-icon:hover, .crumb:hover { background: var(--b-g-hover); }
+.band-icon svg { width: 16px; height: 16px; }
+.crumb { height: 28px; padding: 0 6px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font: inherit; font-size: 13.48px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; flex-shrink: 0; }
 #composer-action { position: relative; background: var(--accent); color: var(--on-accent); }
 #composer-action svg { width: 16px; height: 16px; }
 #composer-action.busy::before { content: ''; position: absolute; inset: 0; border: 2px solid var(--accent); border-radius: 7px; pointer-events: none; animation: busy 1.4s ease-out infinite; }
@@ -132,14 +137,11 @@ nav > a { flex-shrink: 0; }
 <div style="width: 100%; height: 800px; display: flex; background: var(--bg); color: var(--text); font-family: 'Figtree', system-ui, sans-serif; font-size: 15.4px; line-height: 1.5; overflow: hidden">
 
   <nav aria-label="Sessions" style="flex: 0 0 280px; width: 280px; height: 100%; box-sizing: border-box; background: var(--side); display: flex; flex-direction: column; padding: 8px; gap: 1px">
-    <div style="display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 6px; margin-bottom: 6px">
+    <div class="band" style="margin: -8px -8px 6px; padding: 0 8px 0 12px">
       <img src="../../crates/girard/assets/app/icon.svg" alt="" style="width: 20px; height: 20px; border-radius: 5px">
       <span style="font-weight: 600; flex: 1">Girard</span>
-      <button type="button" aria-label="Search" style="width: 26px; height: 28px; border: 0; border-radius: var(--b-ir); background: transparent; color: var(--muted); display: flex; align-items: center; justify-content: center; cursor: pointer">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
-      </button>
-      <button type="button" aria-label="New session" style="width: 26px; height: 28px; border: 0; border-radius: var(--b-ir); background: var(--b-s-bg); box-shadow: var(--b-s-ring); color: var(--text); display: flex; align-items: center; justify-content: center; cursor: pointer">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>
+      <button type="button" class="band-icon" aria-label="Collapse sidebar" title="Collapse sidebar">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M9 3v18M16 15l-3-3 3-3"></path></svg>
       </button>
     </div>
 
@@ -186,17 +188,17 @@ nav > a { flex-shrink: 0; }
   </nav>
 
   <main style="flex: 1 1 0; min-width: 0; height: 100%; display: flex; flex-direction: column">
-    <header style="height: 44px; flex-shrink: 0; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 16px">
-      <span style="font-weight: 600">Add message queueing</span>
-      <span style="font-size: 12px; color: var(--faint)">~/Repos/girard</span>
-      <span style="flex: 1"></span>
-      <span style="display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: 7px; font-size: 12px; color: var(--muted)">
-        <span style="width: 6px; height: 6px; border-radius: 50%; background: var(--accent)"></span>Working · 1:12
+    <header class="band" style="padding: 0 8px">
+      <button type="button" class="crumb" title="Open Kanban"><img src="../../crates/girard/assets/app/icon.svg" alt="" style="width: 16px; height: 16px; border-radius: 4px">girard</button>
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--muted)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg>
+      <span title="~/Repos/girard" style="padding: 0 6px; font-size: 13.48px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Add message queueing</span>
+      <span style="display: inline-flex; align-items: center; gap: 6px; font-size: 11.55px; color: var(--muted); white-space: nowrap">
+        <span style="width: 7px; height: 7px; border-radius: 50%; background: var(--accent)"></span>Working
       </span>
-      <button type="button" style="height: 32px; padding: 0 10px; border: 0; border-radius: var(--b-r); background: var(--b-s-bg); box-shadow: var(--b-s-ring); color: var(--text); font: inherit; font-size: 13.48px; font-weight: 500; display: flex; align-items: center; gap: 6px; cursor: pointer">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v7a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7"></path><path d="m16 6-4-4-4 4"></path><path d="M12 2v13"></path></svg>
-        Open folder
-      </button>
+      <span style="flex: 1"></span>
+      <button type="button" class="band-icon" aria-label="Find in conversation" title="Find in conversation"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg></button>
+      <button type="button" class="band-icon" aria-label="Open folder" title="Open folder"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"></path></svg></button>
+      <button type="button" class="band-icon" aria-label="Show canvas" title="Show canvas"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M15 3v18M10 15l-3-3 3-3"></path></svg></button>
     </header>
 
     <div style="flex: 1; min-height: 0; overflow: hidden; display: flex; justify-content: center; padding: 4px 16px 0">

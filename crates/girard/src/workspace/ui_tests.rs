@@ -5441,3 +5441,84 @@ fn settings_analytics_preview() {
         }
     }
 }
+
+/// The sidebar, main and canvas headers form one band: their controls sit
+/// on its middle line, in a session, on the board and beside the rail.
+#[test]
+#[ignore = "requires Vulkan"]
+fn header_bands_line_up() {
+    use crate::{session::Session, store};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Header band".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+    });
+    let mut workspace = None;
+    let handle = cx
+        .open_window(size(px(1240.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            view.update(cx, |w, cx| {
+                let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
+                record.title = "Header band".into();
+                let session = cx.new(|cx| Session::new(record, cx));
+                w.sessions.push(session.clone());
+                w.active = Some(session);
+                w.settings.active_board = None;
+                w.settings.sidebar_collapsed = false;
+                w.settings.canvas_tabs.clear();
+                w.settings.canvas_open = true;
+                cx.notify();
+            });
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    let workspace = workspace.unwrap();
+    let on_the_line = |cx: &mut HeadlessAppContext, ids: &[&'static str]| {
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let middle = px(design::HEADER_HEIGHT / 2.);
+            for &id in ids {
+                let bounds = window.find(id).bounds();
+                assert_eq!(bounds.size.height, px(design::COMPACT_CONTROL), "{id}");
+                assert!(
+                    (bounds.center().y - middle).abs() <= px(0.5),
+                    "{id} at {bounds:?}"
+                );
+            }
+        })
+        .unwrap();
+    };
+    on_the_line(
+        &mut cx,
+        &[
+            "sidebar-toggle",
+            "session-project",
+            "find-in-conversation",
+            "reveal",
+            "canvas-add-tab",
+            "canvas-toggle",
+        ],
+    );
+    cx.update(|cx| workspace.update(cx, |w, cx| w.open_board(&project.id, cx)));
+    on_the_line(
+        &mut cx,
+        &[
+            "sidebar-toggle",
+            "board-settings",
+            "board-sync",
+            "canvas-toggle",
+        ],
+    );
+    cx.update(|cx| workspace.update(cx, |w, cx| w.toggle_sidebar(cx)));
+    on_the_line(&mut cx, &["sidebar-toggle", "board-sync", "canvas-toggle"]);
+}

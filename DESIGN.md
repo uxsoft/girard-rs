@@ -9,7 +9,8 @@ Mockups:
 - [`docs/design/girard-buttons.html`](docs/design/girard-buttons.html): every button variant and state.
 
 They're standalone HTML, with tokens as CSS variables matching this document, so edit them directly
-to iterate. Earlier rounds and the rejected directions are on the design canvas:
+to iterate. Earlier rounds and the rejected directions are on the design canvas, the header band
+on its "Round 4 · Unified headers" page (variant B):
 https://claude.ai/artifact/9EVxJpXJ9sbyz1Nct5vBx3
 
 ## Principles
@@ -154,6 +155,7 @@ tint, is too faint to tell on from off.
 
 - **Sidebar.**
   - 280px wide, sentence-case section labels, and a 64px footer.
+  - Its header is the band's first stretch: the 20px logo, "Girard" (600), then the collapse toggle. The rail's header holds only the expand toggle.
   - Drag the right edge to resize it between 220px and 480px. Dragging below the minimum snaps it to the icon rail, and double-clicking the edge restores 280px. The width persists.
   - Active model provider quota sits above the footer; full usage stays available from provider buttons.
   - Provider, theme, and Settings buttons are 32px squares with centered 20px artwork. Provider shortcuts scroll horizontally; theme and Settings remain fixed.
@@ -190,17 +192,25 @@ tint, is too faint to tell on from off.
     A narrower window narrows a wide canvas to keep that room, down to the canvas's own 320px.
     Dragging below half the minimum hides it completely, and double-clicking the edge restores
     420px. Open state and width persist.
-  - Tabs belong to the project (or to the agent outside one) and persist. Underlined tabs show the
-    tool icon, label and an × to close; **+** at the right opens a menu of tools, and the same tool
-    can be open more than once. With no tabs, the body offers a button per tool.
+  - Tabs belong to the project (or to the agent outside one) and persist. Pill tabs (28px, 7px
+    corners) show the tool icon and label; the shown one is filled `background` and keeps its ×,
+    the rest are muted and show their × on hover. **+** follows the tabs and opens a menu of tools,
+    and the same tool can be open more than once. With no tabs, the body offers a button per tool.
   - Files is a tree of 24px rows indented 12px per level: chevron, Lucide folder or file icon,
     the name in `text_sm`, and a trailing git status letter in the diff colours (success for
     new, warning for modified, danger for conflicts). Folders with changes inside get a warning
     dot with a tooltip; ignored entries are muted. Selection and hover follow the sidebar rows.
-- **Header.** Session title (600) and path (muted, with the home folder as `~`; the full path
-  is in its tooltip), with hairline separation only. Outside tickets, a non-idle status shows
-  its word with the sidebar's mark. Session, board and canvas headers are at least 60px tall
-  so their hairlines line up.
+- **Header band.** The sidebar, session or board, and canvas headers form one 44px band on
+  `sidebar.background` with one hairline under it; every column starts from
+  `design::header_bar`, so their lines always meet. One line each, no wrapping: titles truncate.
+  - Board and session titles are breadcrumbs: the project (muted, 500, its icon when set), a
+    chevron, then the board's or session's name (600). The session's project crumb opens the
+    board, and its title's tooltip gives the full working folder.
+  - A ticket's activity badge, or outside tickets a non-idle status word with the sidebar's
+    mark, follows the title.
+  - Actions are 28px ghost buttons (`design::compact_button`) at the right; the canvas toggle
+    ends the main header while the canvas is closed and the canvas's own header while open.
+  - With no session, an empty stretch of the band keeps it unbroken.
 - **User message.** Right-aligned `muted.background` bubble with 11px corners and no border.
 - **Assistant message.** Plain prose with no container.
 - **Tool rows.** Borderless 7px-radius rows: status icon, tool name (600), and a mono
@@ -399,6 +409,9 @@ Keep it minimal: hover and active fills change instantly, the busy ring on Send 
   Use the app button constructors, which set explicit heights and minimum widths.
 - Footer artwork is a centered child with zero button padding so component icon presets
   cannot override its 20px size. Every icon-only control keeps its tooltip.
+- The board header's issue sync button shows its state in the cloud's shape, with no dot over
+  it: `cloud-check` in `success` when synced, `cloud-alert` in `danger` when the last sync
+  failed, a muted `cloud-sync` while one runs, and a muted `cloud-off` when the sync is off.
 - Kanban columns are 272px wide, with equal-height headers and reserved action rows so
   the first cards align. Cards keep their natural content height: the title (up to two
   lines) with the flag (when flagged) and activity badge beside it, then metadata, then the git
