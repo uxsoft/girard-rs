@@ -1,9 +1,6 @@
 //! The canvas: a collapsible right-hand panel of tool tabs, kept per project.
 
-use gpui_kit::component::{
-    button::Button,
-    tab::{Tab, TabBar},
-};
+use gpui_kit::component::button::Button;
 
 use std::path::Path;
 
@@ -1060,118 +1057,146 @@ impl Workspace {
             .cloned()
             .unwrap_or_default();
         let active = tabs.active_tab().cloned();
-        let selected = active
-            .as_ref()
-            .and_then(|a| tabs.tabs.iter().position(|t| t.id == a.id))
-            .unwrap_or(0);
-        let ids: Vec<String> = tabs.tabs.iter().map(|t| t.id.clone()).collect();
 
-        // The bar is the header: its hairline lines up with the main header's,
-        // and the tabs sit on it. The button hiding the canvas ends it.
-        let header = TabBar::new("canvas-tabs")
-            .underline()
-            .h(px(design::HEADER_HEIGHT))
-            .items_end()
-            .px_2()
-            .selected_index(selected)
-            .children(tabs.tabs.iter().map(|tab| {
-                let id = tab.id.clone();
-                // Terminals show the title their shell sets, pages theirs.
-                let title = match tab.tool {
-                    CanvasTool::Terminal => Some(
-                        self.terminals
-                            .get(&tab.id)
-                            .and_then(|t| t.view.read(cx).title().map(SharedString::from))
-                            .unwrap_or_else(|| tab.tool.label().into()),
-                    ),
-                    CanvasTool::Browser => self
-                        .browsers
+        // The canvas's stretch of the header band: pill tabs, the add menu,
+        // and at the far end the button hiding the canvas.
+        let mut strip = h_flex()
+            .id("canvas-tabs")
+            .flex_shrink(1.)
+            .min_w_0()
+            .gap_1()
+            .overflow_x_scroll();
+        for tab in &tabs.tabs {
+            let id = tab.id.clone();
+            let selected = active.as_ref().is_some_and(|a| a.id == tab.id);
+            // Terminals show the title their shell sets, pages theirs.
+            let title = match tab.tool {
+                CanvasTool::Terminal => Some(
+                    self.terminals
                         .get(&tab.id)
-                        .and_then(|t| t.view.read(cx).title(cx).map(SharedString::from)),
-                    _ => None,
-                };
-                let dirty = self.canvas_tab_dirty(&tab.id, cx);
-                let contained = tab.tool == CanvasTool::Terminal && tab.owner.is_some();
-                let label = h_flex()
-                    .gap_1p5()
-                    .child(tab.tool.icon().small())
+                        .and_then(|t| t.view.read(cx).title().map(SharedString::from))
+                        .unwrap_or_else(|| tab.tool.label().into()),
+                ),
+                CanvasTool::Browser => self
+                    .browsers
+                    .get(&tab.id)
+                    .and_then(|t| t.view.read(cx).title(cx).map(SharedString::from)),
+                _ => None,
+            };
+            let dirty = self.canvas_tab_dirty(&tab.id, cx);
+            let contained = tab.tool == CanvasTool::Terminal && tab.owner.is_some();
+            let label = h_flex()
+                .gap_1p5()
+                .child(tab.tool.icon().small())
+                .child(
+                    div()
+                        .max_w(px(160.))
+                        .truncate()
+                        .child(title.unwrap_or_else(|| tab.label())),
+                )
+                .when(contained, |label| {
+                    label.child(
+                        div()
+                            .id(SharedString::from(format!("canvas-tab-container-{id}")))
+                            .text_color(theme.muted_foreground)
+                            .child(Icon::new(Lucide::Container).xsmall())
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(
+                                    "Runs in the session's container",
+                                )
+                                .build(window, cx)
+                            }),
+                    )
+                })
+                .when(dirty, |label| {
+                    label.child(
+                        div()
+                            .id(SharedString::from(format!("canvas-tab-unsaved-{id}")))
+                            .size(px(6.))
+                            .rounded_full()
+                            .bg(theme.foreground)
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new("Unsaved changes")
+                                    .build(window, cx)
+                            }),
+                    )
+                });
+            let tip = tab
+                .path
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned())
+                .or_else(|| tab.url.clone().filter(|url| url != "about:blank"));
+            let label = match tip {
+                Some(path) => {
+                    let path = SharedString::from(path);
+                    label
+                        .id(SharedString::from(format!("canvas-tab-label-{id}")))
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(path.clone())
+                                .build(window, cx)
+                        })
+                        .into_any_element()
+                }
+                None => label.into_any_element(),
+            };
+            let group = SharedString::from(format!("canvas-tab-{id}"));
+            let close = Button::new(SharedString::from(format!("canvas-close-{id}")))
+                .icon(Icon::new(Lucide::X).size(px(12.)))
+                .xsmall()
+                .ghost()
+                .size(px(20.))
+                .min_w(px(20.))
+                .accessibility_label("Close tab")
+                .tooltip("Close tab")
+                .on_click(cx.listener({
+                    let id = id.clone();
+                    move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.request_close_canvas_tab(&id, cx);
+                    }
+                }));
+            strip = strip.child(
+                h_flex()
+                    .id(group.clone())
+                    .group(group.clone())
+                    .flex_shrink_0()
+                    .h(px(design::COMPACT_CONTROL))
+                    .pl_2()
+                    .pr_1()
+                    .gap_1()
+                    .rounded(theme.radius)
+                    .text_sm()
+                    .cursor_pointer()
+                    .map(|d| {
+                        if selected {
+                            d.bg(theme.background).text_color(theme.foreground)
+                        } else {
+                            d.text_color(theme.muted_foreground)
+                                .hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
+                        }
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.update_canvas_tabs(cx, |tabs| tabs.select(&id));
+                    }))
+                    .child(label)
+                    // Only the shown tab keeps its × in sight; the rest show
+                    // theirs on hover.
                     .child(
                         div()
-                            .max_w(px(160.))
-                            .truncate()
-                            .child(title.unwrap_or_else(|| tab.label())),
-                    )
-                    .when(contained, |label| {
-                        label.child(
-                            div()
-                                .id(SharedString::from(format!("canvas-tab-container-{id}")))
-                                .text_color(theme.muted_foreground)
-                                .child(Icon::new(Lucide::Container).xsmall())
-                                .tooltip(|window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(
-                                        "Runs in the session's container",
-                                    )
-                                    .build(window, cx)
-                                }),
-                        )
-                    })
-                    .when(dirty, |label| {
-                        label.child(
-                            div()
-                                .id(SharedString::from(format!("canvas-tab-unsaved-{id}")))
-                                .size(px(6.))
-                                .rounded_full()
-                                .bg(theme.foreground)
-                                .tooltip(|window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new("Unsaved changes")
-                                        .build(window, cx)
-                                }),
-                        )
-                    });
-                let tip = tab
-                    .path
-                    .as_ref()
-                    .map(|path| path.to_string_lossy().into_owned())
-                    .or_else(|| tab.url.clone().filter(|url| url != "about:blank"));
-                Tab::new()
-                    .child(match tip {
-                        Some(path) => {
-                            let path = SharedString::from(path);
-                            label
-                                .id(SharedString::from(format!("canvas-tab-label-{id}")))
-                                .tooltip(move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(path.clone())
-                                        .build(window, cx)
-                                })
-                                .into_any_element()
-                        }
-                        None => label.into_any_element(),
-                    })
-                    .suffix(
-                        crate::design::button(SharedString::from(format!("canvas-close-{id}")))
-                            .icon(Lucide::X)
-                            .xsmall()
-                            .ghost()
-                            .accessibility_label("Close tab")
-                            .tooltip("Close tab")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.request_close_canvas_tab(&id, cx);
-                            })),
-                    )
-            }))
-            .suffix(
-                h_flex()
-                    .gap_1()
-                    .pb_1()
-                    .child(self.add_tab_button(cx))
-                    .child(self.canvas_toggle(cx)),
-            )
-            .on_click(cx.listener(move |this, ix: &usize, _, cx| {
-                if let Some(id) = ids.get(*ix) {
-                    this.update_canvas_tabs(cx, |tabs| tabs.select(id));
-                }
-            }));
+                            .when(!selected, |d| {
+                                d.opacity(0.).group_hover(group, |d| d.opacity(1.))
+                            })
+                            .child(close),
+                    ),
+            );
+        }
+        let header = design::header_bar(cx)
+            .px_2()
+            .gap_1()
+            .child(strip)
+            .child(self.add_tab_button(cx))
+            .child(div().flex_1())
+            .child(self.canvas_toggle(cx));
 
         let body =
             match active {

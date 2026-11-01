@@ -944,7 +944,7 @@ impl Board {
                 }
             })
             .trigger(
-                crate::design::button("board-settings")
+                crate::design::compact_button("board-settings")
                     .ghost()
                     .small()
                     .icon(Lucide::GitBranch)
@@ -967,31 +967,11 @@ impl Board {
             })
     }
 
-    /// The sync button, whose dot, centered in the icon's circle, tells the
-    /// GitHub issue sync's health, and its popover to turn the sync on or off.
+    /// The sync button, whose cloud tells the GitHub issue sync's state, and
+    /// its popover to turn the sync on or off.
     fn render_sync(&mut self, cx: &mut Context<Self>) -> Popover {
-        let theme = cx.theme();
         let sync = self.model.sync.clone();
-        let dot = sync.on.then(|| {
-            let dot = div()
-                .id("board-sync-dot")
-                .size(px(6.))
-                .rounded_full()
-                .bg(if sync.failed {
-                    theme.danger
-                } else {
-                    theme.success
-                });
-            #[cfg(test)]
-            let dot = dot.test_support();
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(dot)
-        });
+        let (icon, color) = sync_mark(&sync, cx.theme());
         let workspace = self.workspace.clone();
         let project = self.model.project.clone();
         Popover::new("board-sync")
@@ -1001,13 +981,7 @@ impl Board {
                 crate::design::compact_button("board-sync")
                     .small()
                     .ghost()
-                    .relative()
-                    .icon(if sync.on {
-                        Lucide::RefreshCw
-                    } else {
-                        Lucide::RefreshCwOff
-                    })
-                    .children(dot)
+                    .icon(Icon::new(icon).text_color(color))
                     .accessibility_label(sync.status.clone())
                     .tooltip(sync.status.clone()),
             )
@@ -1019,6 +993,20 @@ impl Board {
                     cx,
                 )
             })
+    }
+}
+
+/// The issue sync's cloud and its color: checked when synced, alert when the
+/// last sync failed, turning arrows while one runs, struck through when off.
+fn sync_mark(sync: &SyncPresentation, theme: &Theme) -> (Lucide, Hsla) {
+    if !sync.on {
+        (Lucide::CloudOff, theme.muted_foreground)
+    } else if sync.running {
+        (Lucide::CloudSync, theme.muted_foreground)
+    } else if sync.failed {
+        (Lucide::CloudAlert, theme.danger)
+    } else {
+        (Lucide::CloudCheck, theme.success)
     }
 }
 
@@ -1042,19 +1030,20 @@ impl Render for Board {
             }
         }
         let theme = cx.theme().clone();
-        let header = h_flex()
-            .min_h(px(crate::design::HEADER_HEIGHT))
-            .px_4()
-            .py_2()
-            .gap_2()
-            .flex_wrap()
-            .border_b_1()
-            .border_color(theme.border)
+        // The project, then the board, as the session header's crumbs.
+        let crumbs = h_flex()
+            .flex_1()
+            .min_w(px(120.))
+            .gap_1()
+            .text_sm()
             .child(
                 h_flex()
-                    .flex_1()
-                    .min_w(px(120.))
-                    .gap_2()
+                    .flex_shrink_0()
+                    .h(px(crate::design::COMPACT_CONTROL))
+                    .px_1p5()
+                    .gap_1p5()
+                    .font_medium()
+                    .text_color(theme.muted_foreground)
                     .when_some(self.model.icon.clone(), |d, icon| {
                         d.child(
                             img(icon)
@@ -1063,14 +1052,25 @@ impl Render for Board {
                                 .rounded(px(3.)),
                         )
                     })
-                    .child(
-                        div()
-                            .min_w_0()
-                            .font_semibold()
-                            .truncate()
-                            .child(format!("{} · Kanban", self.model.name)),
-                    ),
+                    .child(self.model.name.clone()),
             )
+            .child(
+                Icon::new(Lucide::ChevronRight)
+                    .xsmall()
+                    .text_color(theme.muted_foreground),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .px_1p5()
+                    .font_semibold()
+                    .truncate()
+                    .child("Kanban"),
+            );
+        let header = crate::design::header_bar(cx)
+            .pl_2()
+            .pr_2()
+            .child(crumbs)
             .child(self.render_settings(cx))
             .child({
                 let (workspace, project) = (self.workspace.clone(), self.model.project.clone());
@@ -1875,9 +1875,50 @@ mod tests {
         use gpui_kit::test::TestWindowExt as _;
         use gpui_kit::{AppContext as _, WeakEntity, px, size};
 
-        /// The status dot sits in the middle of the sync icon's circle.
+        /// The cloud's shape and color tell the sync's state, so no dot is
+        /// drawn over it.
         #[gpui_kit::test]
-        fn sync_dot_is_centered_in_its_button(cx: &mut gpui_kit::TestAppContext) {
+        fn sync_mark_tells_the_state(cx: &mut gpui_kit::TestAppContext) {
+            use super::super::{SyncPresentation, sync_mark};
+            use gpui_kit::assets::IconName as Lucide;
+            use gpui_kit::component::ActiveTheme as _;
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                crate::design::init(cx);
+                let theme = cx.theme();
+                let sync = |on, running, failed| SyncPresentation {
+                    on,
+                    running,
+                    failed,
+                    ..Default::default()
+                };
+                for (state, icon, color) in [
+                    (
+                        sync(false, false, false),
+                        Lucide::CloudOff,
+                        theme.muted_foreground,
+                    ),
+                    (
+                        sync(false, false, true),
+                        Lucide::CloudOff,
+                        theme.muted_foreground,
+                    ),
+                    (
+                        sync(true, true, false),
+                        Lucide::CloudSync,
+                        theme.muted_foreground,
+                    ),
+                    (sync(true, false, true), Lucide::CloudAlert, theme.danger),
+                    (sync(true, false, false), Lucide::CloudCheck, theme.success),
+                ] {
+                    assert_eq!(sync_mark(&state, theme), (icon, color));
+                }
+            });
+        }
+
+        /// The header's controls sit on the middle line of the header band.
+        #[gpui_kit::test]
+        fn header_controls_are_centered_in_the_band(cx: &mut gpui_kit::TestAppContext) {
             cx.update(|cx| {
                 gpui_kit::init(cx);
                 crate::design::init(cx);
@@ -1891,14 +1932,24 @@ mod tests {
             cx.simulate_resize(size(px(1200.), px(500.)));
             cx.update(|window, cx| {
                 window.render_frame(cx);
-                let button = window.find("board-sync").bounds().center();
-                let dot = window.find("board-sync-dot").bounds();
-                assert_eq!(dot.size, size(px(6.), px(6.)));
-                let dot = dot.center();
-                assert!(
-                    (button.x - dot.x).abs() <= px(0.5) && (button.y - dot.y).abs() <= px(0.5),
-                    "dot {dot:?} vs button {button:?}"
-                );
+                let middle = px(crate::design::HEADER_HEIGHT / 2.);
+                for id in [
+                    "board-settings",
+                    "board-worktree-setup",
+                    "board-sync",
+                    "canvas-toggle",
+                ] {
+                    let bounds = window.find(id).bounds();
+                    assert_eq!(
+                        bounds.size.height,
+                        px(crate::design::COMPACT_CONTROL),
+                        "{id}"
+                    );
+                    assert!(
+                        (bounds.center().y - middle).abs() <= px(0.5),
+                        "{id} at {bounds:?}"
+                    );
+                }
             });
         }
     }
