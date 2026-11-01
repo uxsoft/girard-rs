@@ -111,6 +111,46 @@ pub struct PermissionRequest {
     pub mcp_server: Option<String>,
 }
 
+/// An MCP server asking the user for input, through the harness.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ElicitationRequest {
+    pub request_id: String,
+    /// The MCP server asking.
+    pub server: String,
+    pub message: String,
+    /// The page to complete, for a URL-mode request; else a form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// The form's JSON schema: an object whose properties are the fields.
+    #[serde(default)]
+    pub schema: Value,
+    /// The schema's top-level properties in the order the server listed
+    /// them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub property_order: Vec<String>,
+    /// A heading the server gave the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// The user's answer to an [`ElicitationRequest`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ElicitationAction {
+    Accept,
+    Decline,
+    Cancel,
+}
+
+impl ElicitationAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Accept => "accept",
+            Self::Decline => "decline",
+            Self::Cancel => "cancel",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// The harness is dispatching an automatically generated implementation prompt.
@@ -163,6 +203,9 @@ pub enum Event {
     PermissionCancelled {
         request_id: String,
     },
+    /// An MCP server asks the user for input; answer it with
+    /// [`crate::AgentProcess::respond_elicitation`].
+    Elicitation(ElicitationRequest),
     /// The harness rejected a control request (e.g. an unavailable mode).
     ControlError {
         error: String,

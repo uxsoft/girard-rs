@@ -86,6 +86,9 @@ impl Session {
             Event::PermissionCancelled { request_id } => {
                 return self.permission_cancelled(request_id, cx);
             }
+            Event::Elicitation(request) => {
+                return self.elicitation_requested(request, cx);
+            }
             Event::ControlError { error } => {
                 self.notice(
                     NoticeKind::Error,
@@ -114,6 +117,12 @@ impl Session {
             Event::System { subtype, .. } if subtype == "compact_boundary" => {
                 self.compacted = true;
                 return;
+            }
+            Event::System { subtype, raw } => {
+                if !self.system_message(&subtype, &raw) {
+                    return;
+                }
+                self.save();
             }
             Event::Result(info) => {
                 return self.turn_finished(info, cx);
@@ -306,6 +315,11 @@ in again; the session restarts to load it."
                     if self.progress.is_some() && !progress::runs_subagent(&name) {
                         self.open_tools.insert(id.clone());
                     }
+                    let reported = !nested && name == crate::kanban::review::REPORT_FINDINGS_TOOL;
+                    let push = (!nested && name == "PushNotification")
+                        .then(|| input["message"].as_str().map(str::trim).map(str::to_string))
+                        .flatten()
+                        .filter(|m| !m.is_empty());
                     let ix = self.push(ChatItem::Tool {
                         id: id.clone(),
                         name,
@@ -316,6 +330,12 @@ in again; the session restarts to load it."
                         nested,
                     });
                     self.tool_index.insert(id, ix);
+                    if reported {
+                        cx.emit(SessionEvent::FindingsReported);
+                    }
+                    if let Some(message) = push {
+                        cx.emit(SessionEvent::PushNotification { message });
+                    }
                 }
                 _ => {}
             }
@@ -329,11 +349,27 @@ in again; the session restarts to load it."
             self.open_tools.remove(&r.tool_use_id);
             if let Some(&ix) = self.tool_index.get(&r.tool_use_id)
                 && let Some(ChatItem::Tool {
-                    result, is_error, ..
+                    name,
+                    input,
+                    result,
+                    is_error,
+                    ..
                 }) = self.record.items.get_mut(ix)
             {
                 *result = Some(strip_reminders(&r.content));
                 *is_error = r.is_error;
+                let published = (name == crate::chat::artifact::ARTIFACT_TOOL)
+                    .then(|| {
+                        crate::chat::artifact::artifact_link(input, result.as_deref(), r.is_error)
+                    })
+                    .flatten();
+                if let Some(link) = published {
+                    let first = self.artifacts.insert(link.id().to_string());
+                    cx.emit(SessionEvent::ArtifactPublished {
+                        url: link.url,
+                        first,
+                    });
+                }
                 self.touch(ix);
                 if !r.images.is_empty() {
                     self.save_tool_images(r.tool_use_id, r.images, cx);
@@ -486,6 +522,10 @@ in again; the session restarts to load it."
                         | ChatItem::Question { request_id: id, decision: Decision::Pending, .. }
                         | ChatItem::McpRequest { request_id: id, decision: Decision::Pending, .. }
                         if *id == request_id
+                ) || matches!(
+                    item,
+                    ChatItem::Elicitation { request, decision: Decision::Pending, .. }
+                        if request.request_id == request_id
                 )
             })
             .map(|(ix, _)| ix)
@@ -495,7 +535,8 @@ in again; the session restarts to load it."
                 ChatItem::Permission { decision, .. }
                 | ChatItem::Plan { decision, .. }
                 | ChatItem::Question { decision, .. }
-                | ChatItem::McpRequest { decision, .. },
+                | ChatItem::McpRequest { decision, .. }
+                | ChatItem::Elicitation { decision, .. },
             ) = self.record.items.get_mut(ix)
             {
                 *decision = Decision::Cancelled;
@@ -532,6 +573,8 @@ in again; the session restarts to load it."
             self.capture_merge_ready();
         }
         self.turn_start = None;
+        self.cli_notices.clear();
+        self.retry_notice = None;
         let timing = self.finish_turn_clock();
         self.end_busy();
         self._stop_timer = None;

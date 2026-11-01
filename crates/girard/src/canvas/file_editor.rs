@@ -103,6 +103,8 @@ pub struct FileEditor {
     error: Option<String>,
     /// When the editor was last drawn; polling pauses while it isn't.
     drawn: Option<Instant>,
+    /// The 1-based line to put the cursor on once the file has loaded.
+    pending_line: Option<u32>,
     _poll: Task<()>,
     _subscription: Subscription,
 }
@@ -171,6 +173,7 @@ impl FileEditor {
             saving: false,
             error: None,
             drawn: None,
+            pending_line: None,
             _poll: poll,
             _subscription: subscription,
         }
@@ -181,6 +184,16 @@ impl FileEditor {
     pub fn preview_edit(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.editor
             .update(cx, |editor, cx| editor.replace_text(text, window, cx));
+    }
+
+    /// Puts the cursor on 1-based `line`, once the file has loaded.
+    pub fn go_to_line(&mut self, line: u32, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state == State::Ready {
+            self.editor
+                .update(cx, |editor, cx| editor.go_to_line(line, window, cx));
+        } else {
+            self.pending_line = Some(line);
+        }
     }
 
     pub fn is_dirty(&self, cx: &App) -> bool {
@@ -221,6 +234,10 @@ impl FileEditor {
                     self.state = State::Ready;
                     self.conflict = None;
                     self.stamp = stamp;
+                    if let Some(line) = self.pending_line.take() {
+                        self.editor
+                            .update(cx, |editor, cx| editor.go_to_line(line, window, cx));
+                    }
                 }
             }
             Loaded::Missing if dirty => self.conflict = Some(Conflict::Deleted),

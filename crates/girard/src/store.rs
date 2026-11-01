@@ -27,6 +27,9 @@ pub enum Decision {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NoticeKind {
     Info,
+    /// Something the user may need to act on, such as a retried request or
+    /// a switch to the fallback model.
+    Warning,
     Error,
 }
 
@@ -111,6 +114,14 @@ pub enum ChatItem {
     McpRequest {
         request_id: String,
         request: Value,
+        decision: Decision,
+    },
+    /// An MCP server asking the user for input through the harness: a
+    /// form, or a page to complete. `content` is what the user submitted.
+    Elicitation {
+        request: agent_core::ElicitationRequest,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        content: Option<Value>,
         decision: Decision,
     },
     Result {

@@ -366,7 +366,7 @@ impl BrowserView {
         self.page.update(cx, |page, _| page.load_url(&url));
     }
 
-    fn reload(&mut self, cx: &mut Context<Self>) {
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.crashed = false;
         self.page.read(cx).reload();
         cx.notify();

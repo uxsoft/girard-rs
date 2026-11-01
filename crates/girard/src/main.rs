@@ -24,6 +24,7 @@ mod context_panel;
 mod crash;
 mod design;
 mod disk_usage;
+mod elicitation_card;
 mod form;
 mod girard_tools;
 mod git;

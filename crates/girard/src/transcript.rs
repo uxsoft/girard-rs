@@ -61,7 +61,9 @@ impl DigestFlags {
                 ChatItem::Plan { decision, .. } if *decision == Decision::Pending => {
                     flags.pending_plan = true;
                 }
-                ChatItem::McpRequest { decision, .. } if *decision == Decision::Pending => {
+                ChatItem::McpRequest { decision, .. } | ChatItem::Elicitation { decision, .. }
+                    if *decision == Decision::Pending =>
+                {
                     flags.pending_mcp = true;
                 }
                 _ => {}
@@ -364,6 +366,9 @@ impl Transcript {
                     } | ChatItem::McpRequest {
                         decision: Decision::Pending,
                         ..
+                    } | ChatItem::Elicitation {
+                        decision: Decision::Pending,
+                        ..
                     }
                 )
             })
@@ -374,7 +379,8 @@ impl Transcript {
                 ChatItem::Permission { decision, .. }
                 | ChatItem::Plan { decision, .. }
                 | ChatItem::Question { decision, .. }
-                | ChatItem::McpRequest { decision, .. },
+                | ChatItem::McpRequest { decision, .. }
+                | ChatItem::Elicitation { decision, .. },
             ) = self.get_mut(ix)
             {
                 *decision = Decision::Cancelled;

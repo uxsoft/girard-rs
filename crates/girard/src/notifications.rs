@@ -148,6 +148,11 @@ fn pending_request<'a>(
             decision: Decision::Pending,
             ..
         } => Some("Asks to change MCP servers.".into()),
+        ChatItem::Elicitation {
+            request,
+            decision: Decision::Pending,
+            ..
+        } => Some(format!("{} needs your input.", request.server)),
         _ => None,
     });
     request.unwrap_or_else(|| "Waiting for you.".into())

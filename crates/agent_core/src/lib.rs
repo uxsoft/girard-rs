@@ -30,9 +30,9 @@ use futures::channel::mpsc::UnboundedReceiver;
 use serde::{Deserialize, Serialize};
 
 pub use events::{
-    ContentBlock, ContextCategory, ContextKind, ContextSection, ContextUsage, Event, ImageData,
-    PermissionDecision, PermissionRequest, ResultInfo, SlashCommand, ToolResult, Usage,
-    todo_write_events,
+    ContentBlock, ContextCategory, ContextKind, ContextSection, ContextUsage, ElicitationAction,
+    ElicitationRequest, Event, ImageData, PermissionDecision, PermissionRequest, ResultInfo,
+    SlashCommand, ToolResult, Usage, todo_write_events,
 };
 pub use harness_spec::{CLAUDE_PROVIDER_FLAGS, HarnessSpec};
 pub use mcp::{McpServer, McpTransport, secret_var, unique_keys};
@@ -289,6 +289,15 @@ pub trait AgentProcess: Send {
         false
     }
     fn respond_permission(&self, request_id: &str, decision: PermissionDecision);
+    /// Answers an [`Event::Elicitation`]; `content` holds the form's values
+    /// when accepting one. Harnesses that never ask keep the default.
+    fn respond_elicitation(
+        &self,
+        _request_id: &str,
+        _action: ElicitationAction,
+        _content: Option<serde_json::Value>,
+    ) {
+    }
     fn interrupt(&self);
     fn set_mode(&self, mode: &str);
     /// Switches the model in place. Returns false when the harness has to be

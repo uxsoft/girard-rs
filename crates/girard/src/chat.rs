@@ -325,6 +325,12 @@ pub fn render_item(
         ..
     }) = s.record.items.get(ix)
     {
+        let link = (name == artifact::ARTIFACT_TOOL)
+            .then(|| artifact::artifact_link(input, result.as_deref(), *is_error))
+            .flatten();
+        let findings = (name == crate::kanban::review::REPORT_FINDINGS_TOOL)
+            .then(|| crate::kanban::review::from_report_findings(input))
+            .flatten();
         let (server, label) = tool_parts(name);
         let row = ToolRow {
             summary: one_line(&tool_summary(name, input), 110),
@@ -335,7 +341,19 @@ pub fn render_item(
             is_error: *is_error,
             nested: *nested,
         };
-        return tool::render(session, ix, row, cx);
+        let nested = *nested;
+        let row = tool::render(session, ix, row, cx);
+        let card = match (link, findings) {
+            (Some(link), _) => artifact::render(session, ix, link, nested, cx),
+            (None, Some(findings)) => findings::render(session, ix, findings, nested, cx),
+            (None, None) => return row,
+        };
+        return v_flex()
+            .w_full()
+            .gap_1()
+            .child(row)
+            .child(card)
+            .into_any_element();
     }
     let Some(item) = s.record.items.get(ix).map(row_copy) else {
         return match s.turn_indicator() {
@@ -774,6 +792,16 @@ pub fn render_item(
                 .into_any_element()
         }
 
+        ChatItem::Elicitation { request, .. } => {
+            let session = session.clone();
+            let key = SharedString::from(format!("elicitation-{sid}-{ix}"));
+            window
+                .use_keyed_state(key, cx, |window, cx| {
+                    crate::elicitation_card::ElicitationCard::new(session, ix, request, window, cx)
+                })
+                .into_any_element()
+        }
+
         ChatItem::McpRequest { request, .. } => {
             let session = session.clone();
             let key = SharedString::from(format!("mcp-request-{sid}-{ix}"));
@@ -822,6 +850,7 @@ pub fn render_item(
         ChatItem::Notice { kind, text, action } => {
             let color = match kind {
                 NoticeKind::Error => theme.danger,
+                NoticeKind::Warning => theme.warning,
                 NoticeKind::Info => theme.info,
             };
             let actions: Vec<_> = match action {
@@ -1049,6 +1078,8 @@ mod tests;
 #[cfg(all(test, target_os = "linux"))]
 mod merge_preview;
 
+pub mod artifact;
+pub(crate) mod findings;
 mod gallery;
 pub use gallery::open_image;
 mod container_prep;

@@ -108,6 +108,24 @@ impl Session {
         }
     }
 
+    /// The findings of the `ReportFindings` call at item `ix`, or of the
+    /// session's latest one, with its item.
+    pub fn reported_findings(&self, ix: Option<usize>) -> Option<(usize, Vec<review::Finding>)> {
+        let input = |ix: usize| match self.record.items.get(ix) {
+            Some(ChatItem::Tool { name, input, .. }) if name == review::REPORT_FINDINGS_TOOL => {
+                Some(input)
+            }
+            _ => None,
+        };
+        let ix = match ix {
+            Some(ix) => ix,
+            None => (0..self.record.items.len())
+                .rev()
+                .find(|&ix| input(ix).is_some())?,
+        };
+        Some((ix, review::from_report_findings(input(ix)?)?))
+    }
+
     /// The session's last reply, which only the live harness suite reads.
     #[cfg(all(test, target_os = "linux"))]
     pub fn last_reply(&self) -> Option<&str> {
