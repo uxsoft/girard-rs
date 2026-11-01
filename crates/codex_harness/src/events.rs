@@ -47,6 +47,20 @@ impl Driver {
                     .map(str::to_string)
                     .or(self.last_error.take());
                 let is_error = status == "failed";
+                // Codex follows the review item with the same text as a
+                // message; should it not, the review is the reply.
+                if let Some(review) = self
+                    .review
+                    .take()
+                    .filter(|r| !is_error && self.last_text.as_ref() != Some(r))
+                {
+                    self.emit(Event::Assistant {
+                        message_id: None,
+                        parent_tool_use_id: None,
+                        content: vec![ContentBlock::Text(review.clone())],
+                    });
+                    self.last_text = Some(review);
+                }
                 let result = if is_error {
                     error
                 } else {
@@ -419,6 +433,9 @@ impl Driver {
             }
             "webSearch" => self.tool_result(parent, id, String::new(), false),
             "collabAgentToolCall" => self.collab_completed(parent, id, item),
+            "exitedReviewMode" if parent.is_none() => {
+                self.review = item["review"].as_str().map(str::to_string);
+            }
             "contextCompaction" if parent.is_none() => self.emit(Event::System {
                 subtype: "compact_boundary".into(),
                 raw: item.clone(),

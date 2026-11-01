@@ -141,6 +141,13 @@ impl Session {
             self.record.setup.mode = fitted;
             cx.emit(SessionEvent::ModeChanged);
         }
+        let mut env = spawn.env.clone();
+        if self.record.review_of.is_some()
+            && self.record.setup.harness == agent_core::HarnessKind::ClaudeCode
+        {
+            let (name, value) = crate::kanban::review::CLAUDE_REVIEW_ENV;
+            env.push((name.into(), value.into()));
+        }
         let req = SpawnRequest {
             effort: self.record.setup.effort.clone(),
             default_effort: spawn.effort.as_ref().and_then(|c| c.default.clone()),
@@ -150,7 +157,7 @@ impl Session {
             resume: self.record.harness_session_id.clone(),
             binding: spawn.binding.clone(),
             runtime_dir: store::runtime_dir(),
-            env: spawn.env.clone(),
+            env,
             tags: vec![(
                 crate::processes::SESSION_VAR.to_string(),
                 self.record.id.clone(),

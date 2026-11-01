@@ -966,9 +966,13 @@ fn code_review_moves_and_findings() {
             let mut reviewer = SessionRecord::new(&project, setup.clone());
             reviewer.review_of = Some(id.clone());
             reviewer.cwd = ticket.worktree.clone();
+            // Codex's review, as it renders its findings.
             reviewer.items.push(store::ChatItem::Assistant {
                 presentation: None,
-                text: "Found one.\n<girard_review>[{\"severity\":\"high\",\"file\":\"a.rs\",\"line\":3,\"title\":\"Off by one\",\"details\":\"Skips the last row.\"}]</girard_review>".into(),
+                text: format!(
+                    "Found one.\n\nReview comment:\n\n- [P1] Off by one — {}:3-3\n  Skips the last row.",
+                    ticket.worktree.join("a.rs").display()
+                ),
             });
             let reviewer_id = reviewer.id.clone();
             let reviewer = cx.new(|cx| Session::new(reviewer, cx));

@@ -135,7 +135,8 @@ fn earlier_chat(r: &store::SessionRecord) -> Option<String> {
 }
 
 /// The instructions for `r`'s role: its ticket `phase` (which may be the
-/// one it's entering), an automation run, or a code review.
+/// one it's entering) or an automation run. A code review has none: it runs
+/// the harness's own review command.
 fn instructions(
     r: &store::SessionRecord,
     phase: Option<crate::session::TicketPhase>,
@@ -148,7 +149,6 @@ fn instructions(
         Some(TicketPhase::Merging) if via_pr => Some(crate::kanban::MERGE_PR_INSTRUCTIONS),
         Some(TicketPhase::Merging) => Some(crate::kanban::MERGE_INSTRUCTIONS),
         _ if r.automation_id.is_some() => Some(crate::automations::AUTOMATION_INSTRUCTIONS),
-        _ if r.review_of.is_some() => Some(crate::kanban::review::REVIEW_INSTRUCTIONS),
         _ => None,
     }
 }

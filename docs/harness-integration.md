@@ -167,7 +167,7 @@ says so in the notes.
 | Feature | Scenario | Mechanism | Claude Code | Codex | Copilot CLI | Notes |
 |---|---|---|:-:|:-:|:-:|---|
 | Ticket: plan, approve, implement | `ticket_flow` | `PLAN_INSTRUCTIONS` + `<girard_plan>` capture → In Progress | ✅ | ✅ | ✅ |  |
-| Code review by an agent of the same harness | `code_review` | reviewer session in `plan_mode()` → `<girard_review>` findings | ✅ | ✅ | ✅ |  |
+| Code review by an agent of the same harness | `code_review` | native review in `plan_mode()` (`/code-review`, `review/start`, `/review`) → findings | ✅ | ✅ | ✅ | The marks are from the simulated run on Girard's own review prompt, before the switch to each harness's native review; the scenario hasn't been re-run since (the scripted model doesn't answer the native reviews yet). Checked instead (2026-10-31): real Claude Code 2.1.312 `/code-review high` on Haiku found an uncommitted and an untracked planted bug through `ReportFindings`; real Codex 0.165 (`review/start`) and Copilot CLI 1.0.105 (`/review` over ACP) ran through their harness crates against a scripted endpoint, returning their review text as the reply. |
 | Run a project automation now | `automation` | `AUTOMATION_INSTRUCTIONS` → `Sender::Automation`, Girard tools | ✅ | ❌ | ❌ | **Codex:** Girard's tools weren't available: [] — why: behind Girard's gateway Codex gets no MCP tools: it sends them as Responses `namespace` tools, which the gateway drops (gateway/src/wire/responses.rs, `tool_of`)<br>**Copilot:** Girard's tools weren't available: ["Read", "Task completion"] — why: Copilot sends Girard's read-only tools as ACP kind `read` or `search`, which Girard names Read or Grep, losing the tool's name (copilot_harness/src/items.rs:61-66) |
 | An automation without a project has Girard's tools | `automation_no_project` | `girard` MCP server for every non-review session; project-only tools hidden (`LocalServer` session scope) | ✅ | ❌ | ✅ | **Codex:** no Girard tools without a project (wake-ups, skills, web search): TOOLS-NO — why: behind Girard's gateway Codex gets no MCP tools: it sends them as Responses `namespace` tools, which the gateway drops (gateway/src/wire/responses.rs, `tool_of`) |
 
@@ -310,7 +310,9 @@ which shows how far the simulation can be trusted:
 
 - **`code_review` ✅ (live ⚠️).** The scripted reviewer always catches the
   planted `a - b`. Haiku did in one live run and missed it in the next. The
-  mechanism works; the live ⚠️ was about the model.
+  mechanism worked; the live ⚠️ was about the model. Both results predate
+  the switch to each harness's native review (`/code-review`, `review/start`,
+  `/review`), which the scripted model doesn't answer yet.
 - **`web_search` ⏸ (live ✅).** In the second run DuckDuckGo refused this
   machine's searches (its bot check), so the scenario now records a refused
   search as skipped. It passed in the first simulated run.
