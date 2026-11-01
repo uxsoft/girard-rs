@@ -19,13 +19,18 @@ pub(in super::super) const ALL: &[Scenario] = &[
         feature: "Question card",
         mechanism: "`AskUserQuestion` (native for Claude, `requestUserInput` for Codex) → \
                     `submit_answers`",
-        expected: &[(
-            HarnessKind::CopilotCli,
-            Expect::Fail,
-            "Copilot's ACP server has no question request: it sends only `session/update` \
-             and `session/request_permission` (CLI 1.0.104); `ask_user` is in its SDK \
-             protocol only",
-        )],
+        expected: &[
+            (
+                HarnessKind::Codex,
+                Expect::Fail,
+                "`request_user_input` is refused outside plan mode (\"unavailable in Default mode\"): Girard doesn't turn on Codex's `default_mode_request_user_input` feature (codex_harness/src/launch.rs)",
+            ),
+            (
+                HarnessKind::CopilotCli,
+                Expect::Fail,
+                "Copilot's ACP server has no question request: it sends only `session/update` and `session/request_permission` (CLI 1.0.104); `ask_user` is in its SDK protocol only",
+            ),
+        ],
         run: question,
     },
     Scenario {
@@ -33,7 +38,18 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "To-do list above the composer",
         mechanism: "`TodoWrite`/`TaskCreate`, Codex `turn/plan/updated`, ACP `plan`",
-        expected: &[],
+        expected: &[
+            (
+                HarnessKind::Codex,
+                Expect::Fail,
+                "behind Girard's gateway Codex has no metadata for the model and offers no `update_plan` tool (CLI 0.165, \"Defaulting to fallback metadata\")",
+            ),
+            (
+                HarnessKind::CopilotCli,
+                Expect::Fail,
+                "Copilot CLI 1.0.105 sends one empty ACP `plan` update at the first `sql` call and none after, though the rows are in its `session.db`",
+            ),
+        ],
         run: todos,
     },
     Scenario {
@@ -41,12 +57,7 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "Attach a picture",
         mechanism: "`Attachment` → base64 block, `localImage`, or ACP image",
-        expected: &[(
-            HarnessKind::CopilotCli,
-            Expect::Partial,
-            "inline only when the agent reports `promptCapabilities.image`; otherwise a path \
-             (copilot_harness/src/items.rs:82-100)",
-        )],
+        expected: &[],
         run: attach_image,
     },
     Scenario {
@@ -62,12 +73,14 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "Subagent calls nest under their launcher",
         mechanism: "`parent_tool_use_id` (Codex: `collabAgentToolCall` and the subagent's thread)",
-        expected: &[(
-            HarnessKind::CopilotCli,
-            Expect::Fail,
-            "ACP tool calls carry no parent or agent (CLI 1.0.105); events always carry \
-             `parent_tool_use_id: None`",
-        )],
+        expected: &[
+            (HarnessKind::Codex, Expect::Fail, super::CODEX_NO_AGENTS),
+            (
+                HarnessKind::CopilotCli,
+                Expect::Partial,
+                "ACP tool calls carry no parent or agent (CLI 1.0.105): the findings arrive, the subagent's calls aren't nested",
+            ),
+        ],
         run: subagents,
     },
 ];

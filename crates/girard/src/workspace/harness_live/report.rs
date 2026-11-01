@@ -37,6 +37,9 @@ pub(super) struct Record {
     pub model: String,
     #[serde(default)]
     pub version: String,
+    /// The model was the suite's scripted fake (`scripts/harness-sim.sh`).
+    #[serde(default)]
+    pub simulated: bool,
     pub at: chrono::DateTime<chrono::Utc>,
 }
 
@@ -90,6 +93,7 @@ pub(super) fn record(scenario: &Scenario, harness: HarnessKind, outcome: &Outcom
         secs: took.as_secs_f64(),
         model: MODEL.with_borrow_mut(std::mem::take),
         version: version(harness),
+        simulated: std::env::var_os("GIRARD_LIVE_SIMULATED").is_some(),
         at: chrono::Utc::now(),
     };
     std::fs::create_dir_all(out_dir()).unwrap();
@@ -137,6 +141,9 @@ fn cell(text: &str) -> String {
 /// The generated section: run details, then the table.
 pub(super) fn render(scenarios: &[&Scenario], records: Vec<Record>) -> String {
     let latest = latest(records);
+    let records_simulated = latest
+        .values()
+        .any(|r| r.simulated && r.status != "skipped");
     let mut out = String::new();
 
     out.push_str("| Harness | CLI | Model | Last run | ✅ | ⚠️ | ❌ | ➖ | ⏸ |\n");
@@ -157,11 +164,15 @@ pub(super) fn render(scenarios: &[&Scenario], records: Vec<Record>) -> String {
                 .unwrap_or("–")
                 .to_string()
         };
+        let mut model = pick(|r| &r.model);
+        if runs.iter().any(|r| r.simulated && r.status != "skipped") {
+            model.push_str(" (simulated)");
+        }
         out.push_str(&format!(
             "| {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             h.label(),
             cell(&pick(|r| &r.version)),
-            cell(&pick(|r| &r.model)),
+            cell(&model),
             last.map_or("not run".into(), |t| t.format("%Y-%m-%d").to_string()),
             count("pass"),
             count("partial"),
@@ -171,6 +182,14 @@ pub(super) fn render(scenarios: &[&Scenario], records: Vec<Record>) -> String {
         ));
     }
     out.push('\n');
+    if records_simulated {
+        out.push_str(
+            "**Simulated:** the model was the suite's scripted fake \
+             (`harness_live/fixtures/fake_model.py`), which answers each scenario's prompt \
+             with the tool calls and replies a capable model would make. The CLIs, Girard and \
+             its gateway were real.\n\n",
+        );
+    }
     out.push_str(
         "✅ pass · ⚠️ works with a caveat (or passed on the retry) · ❌ fail · ➖ not \
          applicable by design · ⏸ not run here; the icon after it is what the code \
@@ -209,14 +228,20 @@ pub(super) fn render(scenarios: &[&Scenario], records: Vec<Record>) -> String {
                             _ => "➖",
                         };
                         cells.push(icon.to_string());
-                        if !r.note.is_empty() {
-                            notes.push(format!("**{}:** {}", harness_name(h), r.note));
-                        }
                         let matches = match expect {
                             Expect::Pass => r.status == "pass",
                             Expect::Partial => r.status == "partial",
                             Expect::Fail => r.status == "fail",
                         };
+                        // A known cause explains what the run saw.
+                        let cause = if matches && !why.is_empty() {
+                            format!(" — why: {why}")
+                        } else {
+                            String::new()
+                        };
+                        if !r.note.is_empty() || !cause.is_empty() {
+                            notes.push(format!("**{}:** {}{cause}", harness_name(h), r.note));
+                        }
                         if !matches && !why.is_empty() {
                             notes.push(format!(
                                 "**{}:** differs from the code analysis ({} {why})",
@@ -307,6 +332,7 @@ mod tests {
             secs: 1.0,
             model: "m".into(),
             version: "1.0".into(),
+            simulated: false,
             at: chrono::Utc
                 .with_ymd_and_hms(2026, 10, day, 0, 0, 0)
                 .unwrap(),
@@ -335,5 +361,38 @@ mod tests {
             out.contains("| Claude Code | 1.0 | m | 2026-10-02 | 2 | 0 | 0 | 0 | 0 |"),
             "{out}"
         );
+        assert!(!out.contains("Simulated"));
+    }
+
+    #[test]
+    fn an_expected_outcome_names_its_cause() {
+        let out = render(
+            &[&A],
+            vec![record(
+                "a",
+                HarnessKind::CopilotCli,
+                "fail",
+                "nothing came",
+                2,
+            )],
+        );
+        assert!(
+            out.contains("**Copilot:** nothing came — why: never emits it"),
+            "{out}"
+        );
+        assert!(!out.contains("differs from the code analysis"), "{out}");
+    }
+
+    #[test]
+    fn simulated_runs_say_so() {
+        let mut sim = record("a", HarnessKind::Codex, "pass", "", 2);
+        sim.simulated = true;
+        let out = render(&[&A], vec![sim]);
+        assert!(
+            out.contains("| Codex | 1.0 | m (simulated) | 2026-10-02 | 1 | 0 | 0 | 0 | 0 |"),
+            "{out}"
+        );
+        assert!(out.contains("**Simulated:**"), "{out}");
+        assert!(out.contains("| Claude Code | – | – | not run |"), "{out}");
     }
 }

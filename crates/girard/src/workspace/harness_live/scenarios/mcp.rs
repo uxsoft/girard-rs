@@ -24,7 +24,7 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "Add and test an MCP server through Girard's tools",
         mechanism: "`create_mcp_server` → approval card → `test_mcp_server`",
-        expected: &[],
+        expected: &[(HarnessKind::Codex, Expect::Fail, super::CODEX_NO_MCP)],
         run: mcp_manage,
     },
     Scenario {
@@ -32,12 +32,7 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "A local MCP server gets its secret, kept off command lines",
         mechanism: "stdio server env (`${GIRARD_MCP_…}` refs, renamed `env_vars`, private file)",
-        expected: &[(
-            HarnessKind::CopilotCli,
-            Expect::Partial,
-            "secrets go into a private 0600 file in plain text until the session opens \
-             (copilot_harness/src/launch.rs:42-102)",
-        )],
+        expected: &[(HarnessKind::Codex, Expect::Fail, super::CODEX_NO_MCP)],
         run: mcp_stdio_secret,
     },
     Scenario {
@@ -45,7 +40,7 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "A remote MCP server gets its secret header",
         mechanism: "HTTP server headers (`headers`, `env_http_headers`)",
-        expected: &[],
+        expected: &[(HarnessKind::Codex, Expect::Fail, super::CODEX_NO_MCP)],
         run: mcp_http_secret,
     },
     Scenario {
@@ -54,7 +49,11 @@ pub(in super::super) const ALL: &[Scenario] = &[
         feature: "A server that fails to start is reported",
         mechanism: "`Init.mcp_problems`, or a later `McpProblems` (Codex's startup status, \
                     Copilot's log) → error notice",
-        expected: &[],
+        expected: &[(
+            HarnessKind::CopilotCli,
+            Expect::Fail,
+            "Copilot CLI 1.0.105 logs nothing for a stdio server whose command doesn't exist, so Girard's log watcher has nothing to report (copilot_harness/src/mcp_log.rs)",
+        )],
         run: mcp_startup_failure,
     },
     Scenario {
@@ -63,12 +62,14 @@ pub(in super::super) const ALL: &[Scenario] = &[
         feature: "Trusting an MCP server from its permission card",
         mechanism: "`PermissionRequest.mcp_server` → Trust button → `McpServerConfig::trusted` \
                     (Codex: `mcpServer/elicitation/request` with `codex_approval_kind`)",
-        expected: &[(
-            HarnessKind::CopilotCli,
-            Expect::Fail,
-            "ACP's `session/request_permission` doesn't name the MCP server, so the card \
-             has only Always allow (copilot_harness/src/events.rs)",
-        )],
+        expected: &[
+            (HarnessKind::Codex, Expect::Fail, super::CODEX_NO_MCP),
+            (
+                HarnessKind::CopilotCli,
+                Expect::Fail,
+                "ACP's `session/request_permission` doesn't name the MCP server, so the card has only Always allow (copilot_harness/src/events.rs)",
+            ),
+        ],
         run: mcp_trust,
     },
 ];
