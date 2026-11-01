@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "agent_core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1225,7 +1225,7 @@ dependencies = [
 
 [[package]]
 name = "bedrock"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -1718,7 +1718,7 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "claude_harness"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -1830,7 +1830,7 @@ dependencies = [
 
 [[package]]
 name = "codex_harness"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -1981,7 +1981,7 @@ dependencies = [
 
 [[package]]
 name = "copilot_auth"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -1995,7 +1995,7 @@ dependencies = [
 
 [[package]]
 name = "copilot_harness"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -3313,7 +3313,7 @@ dependencies = [
 
 [[package]]
 name = "gateway"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -3426,7 +3426,7 @@ checksum = "e629b9b98ef3dd8afe6ca2bd0f89306cec16d43d907889945bc5d6687f2f13c7"
 
 [[package]]
 name = "girard"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "agent_core",
  "alacritty_terminal",
@@ -7238,7 +7238,7 @@ dependencies = [
 
 [[package]]
 name = "providers"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "agent_core",
  "anyhow",
@@ -8305,7 +8305,7 @@ dependencies = [
 
 [[package]]
 name = "secrets"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "keyring",
@@ -10609,7 +10609,7 @@ dependencies = [
 
 [[package]]
 name = "web_search"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "reqwest",
