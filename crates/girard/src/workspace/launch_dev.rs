@@ -169,7 +169,7 @@ impl Workspace {
             }
         };
         let session = session.clone();
-        crate::design::button("launch-dev")
+        crate::design::compact_button("launch-dev")
             .icon(Lucide::Play)
             .small()
             .ghost()

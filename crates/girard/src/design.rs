@@ -21,10 +21,10 @@ pub const CANVAS_MIN_WIDTH: f32 = 320.;
 /// The narrowest the conversation or board gets as the canvas widens: the
 /// canvas may take the rest of the window.
 pub const MAIN_MIN_WIDTH: f32 = 400.;
-pub const HEADER_LOGO: f32 = 28.;
-/// Minimum height of the session, board and canvas headers, so their
-/// hairlines line up side by side.
-pub const HEADER_HEIGHT: f32 = 60.;
+pub const HEADER_LOGO: f32 = 20.;
+/// Height of the header band: the sidebar, session, board and canvas
+/// headers, side by side, read as one toolbar with one hairline.
+pub const HEADER_HEIGHT: f32 = 44.;
 pub const FOOTER_ICON: f32 = 20.;
 pub const ROW_ICON: f32 = 16.;
 /// Inset of project child rows before their status slot; with the 16px slot
@@ -45,6 +45,22 @@ pub fn compact_button(id: impl Into<ElementId>) -> Button {
         .xsmall()
         .h(px(COMPACT_CONTROL))
         .min_w(px(COMPACT_CONTROL))
+}
+
+/// One column's stretch of the header band: a single line on the sidebar
+/// fill with the hairline under it. Every column header starts from this so
+/// the band and its hairline run unbroken across the window.
+pub fn header_bar(cx: &App) -> Div {
+    let theme = cx.theme();
+    gpui_kit::component::h_flex()
+        .h(px(HEADER_HEIGHT))
+        .flex_shrink_0()
+        .items_center()
+        .gap_1p5()
+        .overflow_hidden()
+        .bg(theme.sidebar)
+        .border_b_1()
+        .border_color(theme.border)
 }
 
 /// Off is the theme's gray track; on is the brand orange, not the pale

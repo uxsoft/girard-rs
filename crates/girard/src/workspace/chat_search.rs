@@ -190,7 +190,7 @@ impl Workspace {
 
     /// The header button that opens the search box.
     pub(super) fn chat_search_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        crate::design::button("find-in-conversation")
+        crate::design::compact_button("find-in-conversation")
             .icon(Lucide::Search)
             .small()
             .ghost()
