@@ -217,9 +217,7 @@ fn small_model(models: &[ModelInfo], model: Option<&str>) -> Option<String> {
 
 /// Model for Claude Code's own auto mode classifier requests: the newest
 /// Sonnet that it takes for the job. It ignores a request for Sonnet 5.5, and
-/// doesn't support auto mode on Sonnets before 4.6. Without one the classifier
-/// is left to its default: one the provider can't serve would make Claude Code
-/// deny every action it checks.
+/// doesn't support auto mode on Sonnets before 4.6.
 fn classifier_model(models: &[ModelInfo]) -> Option<String> {
     models
         .iter()
@@ -229,19 +227,24 @@ fn classifier_model(models: &[ModelInfo]) -> Option<String> {
         .map(|m| m.id.clone())
 }
 
-/// Environment for Claude Code on the gateway. Unless the provider reviews
-/// auto mode's tool calls itself, tell Claude Code not to ask, so it doesn't
-/// warn that the gateway made the session ineligible. Its own classifier
-/// requests, which that leaves and which are billed as usage, go to a Sonnet
-/// rather than to whatever the session runs on; while a provider reviews, the
-/// setting has no effect.
-fn auto_mode_env(kind: ProviderKind, models: &[ModelInfo]) -> Vec<(String, String)> {
+/// Environment for Claude Code on the gateway, with `reviews` saying whether
+/// the upstream reviews auto mode's tool calls for the session's model.
+///
+/// Where it doesn't, tell Claude Code not to ask, so it doesn't warn that the
+/// gateway made the session ineligible. Its own classifier requests, which are
+/// billed as usage, then go to a Sonnet rather than to whatever the session
+/// runs on. Not on Bedrock: it lists models the account may have no access to,
+/// and Claude Code denies every action it checks when the model pinned here
+/// can't be invoked, where its default falls back to the session's model.
+fn auto_mode_env(kind: ProviderKind, reviews: bool, models: &[ModelInfo]) -> Vec<(String, String)> {
     let mut env = Vec::new();
-    if !kind.answers_safeguards() {
+    if !reviews {
         env.push(("CLAUDE_CODE_AUTO_MODE_SERVER".into(), "0".into()));
-    }
-    if let Some(model) = classifier_model(models) {
-        env.push(("CLAUDE_CODE_AUTO_MODE_MODEL".into(), model));
+        if kind != ProviderKind::Bedrock
+            && let Some(model) = classifier_model(models)
+        {
+            env.push(("CLAUDE_CODE_AUTO_MODE_MODEL".into(), model));
+        }
     }
     env
 }
@@ -280,7 +283,11 @@ pub fn launch(
                 _ => gateway.openai_base(provider.id()),
             };
             let env = if harness == HarnessKind::ClaudeCode {
-                auto_mode_env(provider.kind(), &conn.models)
+                let reviews = conn
+                    .upstream
+                    .as_ref()
+                    .is_some_and(|u| u.answers_safeguards(model.unwrap_or_default()));
+                auto_mode_env(provider.kind(), reviews, &conn.models)
             } else {
                 Vec::new()
             };
@@ -358,8 +365,27 @@ mod tests {
         }
     }
 
+    /// Reviews tool calls for every model but `refused`.
+    struct FakeUpstream {
+        refused: &'static str,
+    }
+
+    impl Upstream for FakeUpstream {
+        fn credentials(&self) -> BoxFuture<'_, Result<gateway::UpstreamCredentials>> {
+            Box::pin(async { anyhow::bail!("not used") })
+        }
+        fn models(&self) -> BoxFuture<'_, Result<Vec<UpstreamModel>>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn answers_safeguards(&self, model: &str) -> bool {
+            model != self.refused
+        }
+    }
+
     /// Only Claude Code on the gateway gets the auto mode settings: a native
     /// session talks to Anthropic, and the other harnesses have no auto mode.
+    /// The opt-out goes by the session's model, as what a provider reviews
+    /// is found out per model.
     #[tokio::test]
     async fn launch_sets_auto_mode_env_only_for_claude_code_on_the_gateway() {
         let gateway = gateway::start().await.unwrap();
@@ -367,40 +393,60 @@ mod tests {
             "fake",
             Arc::new(gateway::OpenAiUpstream::new("http://x", "", Vec::new())),
         );
-        let conn = Connection {
+        let conn = |upstream: Arc<dyn Upstream>| Connection {
             account: "a".into(),
             detail: None,
             models: models(&["claude-sonnet-5"]),
-            upstream: None,
+            upstream: Some(upstream),
             direct: None,
             env: vec![("NATIVE".into(), "1".into())],
         };
-        let env = |harness, kind| {
-            launch(harness, &FakeProvider(kind), &conn, Some(&gateway), None)
-                .unwrap()
-                .1
+        let keys = |harness, kind, upstream: &Arc<dyn Upstream>, model| {
+            launch(
+                harness,
+                &FakeProvider(kind),
+                &conn(upstream.clone()),
+                Some(&gateway),
+                model,
+            )
+            .unwrap()
+            .1
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect::<Vec<_>>()
         };
-        let keys =
-            |env: Vec<(String, String)>| env.into_iter().map(|(key, _)| key).collect::<Vec<_>>();
+        let plain: Arc<dyn Upstream> =
+            Arc::new(gateway::OpenAiUpstream::new("http://x", "", Vec::new()));
+        let reviewing: Arc<dyn Upstream> = Arc::new(FakeUpstream { refused: "refused" });
+
         assert_eq!(
-            keys(env(HarnessKind::ClaudeCode, ProviderKind::Copilot)),
+            keys(HarnessKind::ClaudeCode, ProviderKind::Copilot, &plain, None),
             [
                 "CLAUDE_CODE_AUTO_MODE_SERVER",
                 "CLAUDE_CODE_AUTO_MODE_MODEL"
             ]
         );
-        assert_eq!(
-            keys(env(HarnessKind::ClaudeCode, ProviderKind::Bedrock)),
-            ["CLAUDE_CODE_AUTO_MODE_MODEL"]
-        );
-        assert_eq!(
-            keys(env(
+        let bedrock = |model| {
+            keys(
                 HarnessKind::ClaudeCode,
-                ProviderKind::ClaudeSubscription
-            )),
+                ProviderKind::Bedrock,
+                &reviewing,
+                model,
+            )
+        };
+        assert!(bedrock(None).is_empty());
+        assert!(bedrock(Some("reviewed")).is_empty());
+        assert_eq!(bedrock(Some("refused")), ["CLAUDE_CODE_AUTO_MODE_SERVER"]);
+        assert_eq!(
+            keys(
+                HarnessKind::ClaudeCode,
+                ProviderKind::ClaudeSubscription,
+                &plain,
+                None
+            ),
             ["NATIVE"]
         );
-        assert!(env(HarnessKind::Codex, ProviderKind::Bedrock).is_empty());
+        assert!(keys(HarnessKind::Codex, ProviderKind::Bedrock, &plain, None).is_empty());
     }
 
     #[test]
@@ -437,7 +483,7 @@ mod tests {
         };
         let served = models(&["claude-sonnet-5"]);
         for kind in [ProviderKind::Copilot, ProviderKind::OpenAiCompatible] {
-            let env = auto_mode_env(kind, &served);
+            let env = auto_mode_env(kind, false, &served);
             assert_eq!(
                 value(&env, "CLAUDE_CODE_AUTO_MODE_SERVER").as_deref(),
                 Some("0")
@@ -447,12 +493,14 @@ mod tests {
                 Some("claude-sonnet-5")
             );
         }
-        let env = auto_mode_env(ProviderKind::Bedrock, &served);
-        assert_eq!(value(&env, "CLAUDE_CODE_AUTO_MODE_SERVER"), None);
+        // Nothing to set while the provider reviews.
+        assert!(auto_mode_env(ProviderKind::Bedrock, true, &served).is_empty());
+        // Bedrock's listing doesn't show the account can invoke the Sonnet.
+        let env = auto_mode_env(ProviderKind::Bedrock, false, &served);
         assert_eq!(
-            value(&env, "CLAUDE_CODE_AUTO_MODE_MODEL").as_deref(),
-            Some("claude-sonnet-5")
+            value(&env, "CLAUDE_CODE_AUTO_MODE_SERVER").as_deref(),
+            Some("0")
         );
-        assert!(auto_mode_env(ProviderKind::Bedrock, &[]).is_empty());
+        assert_eq!(value(&env, "CLAUDE_CODE_AUTO_MODE_MODEL"), None);
     }
 }
