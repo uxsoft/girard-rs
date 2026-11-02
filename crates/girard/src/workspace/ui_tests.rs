@@ -3609,9 +3609,15 @@ fn palette_ui_preview() {
                 w.settings.recent_targets[0],
                 format!("ticket:{}", started.id)
             );
+            // Opening it brought the panel to its project.
             assert_eq!(
                 w.settings.recent_targets[1],
-                format!("project:{}", atlas.id)
+                format!("project:{}", started.project_id)
+            );
+            assert!(
+                w.settings
+                    .recent_targets
+                    .contains(&format!("project:{}", atlas.id))
             );
         });
 

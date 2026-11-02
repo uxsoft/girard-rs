@@ -166,7 +166,7 @@ pub(super) fn status_mark(status: Status, cx: &App) -> AnyElement {
 }
 
 /// The badge that takes a row's age slot while a session waits for you.
-fn review_badge(label: String, cx: &App) -> Div {
+pub(super) fn review_badge(label: String, cx: &App) -> Div {
     let brand = design::brand(cx);
     div()
         .px_1p5()
@@ -242,6 +242,38 @@ fn title_match(title: &str, query: &str) -> Option<std::ops::Range<usize>> {
     })
 }
 
+/// A project's small picture for the rows that name it: its icon, or its
+/// initial.
+pub(super) fn project_picture(
+    icon: Option<PathBuf>,
+    name: &str,
+    size: f32,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    match icon {
+        Some(icon) => img(icon)
+            .size(px(size))
+            .flex_shrink_0()
+            .rounded(px(4.))
+            .into_any_element(),
+        None => div()
+            .size(px(size))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.))
+            .border_1()
+            .border_color(theme.border)
+            .text_size(px(size * 0.65))
+            .font_semibold()
+            .text_color(theme.muted_foreground)
+            .child(project_initial(name))
+            .into_any_element(),
+    }
+}
+
 /// A group's heading in the panel, with how many it holds: an accent badge
 /// for what needs you, muted otherwise.
 fn group_label(label: impl Into<SharedString>, count: usize, hot: bool, cx: &App) -> Div {
@@ -273,7 +305,7 @@ fn group_label(label: impl Into<SharedString>, count: usize, hot: bool, cx: &App
 impl Workspace {
     /// What the sessions of a project add up to: those it lists, and its
     /// automations'.
-    fn project_summary(&self, project_id: &str, cx: &App) -> Summary {
+    pub(super) fn project_summary(&self, project_id: &str, cx: &App) -> Summary {
         summarize(
             self.sessions
                 .iter()
@@ -287,7 +319,7 @@ impl Workspace {
     }
 
     /// What every automation and the skills sync chat add up to.
-    fn automations_summary(&self, cx: &App) -> Summary {
+    pub(super) fn automations_summary(&self, cx: &App) -> Summary {
         summarize(
             self.sessions
                 .iter()
@@ -1489,34 +1521,6 @@ impl Workspace {
         }
     }
 
-    /// A project's small picture for the rows that name it: its icon, or its
-    /// initial.
-    fn project_tag(&self, project_id: &str, theme: &Theme) -> Option<AnyElement> {
-        const SIZE: f32 = 14.;
-        let project = self.project(project_id)?;
-        Some(match self.project_icon(project_id) {
-            Some(icon) => img(icon)
-                .size(px(SIZE))
-                .flex_shrink_0()
-                .rounded(px(4.))
-                .into_any_element(),
-            None => div()
-                .size(px(SIZE))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(4.))
-                .border_1()
-                .border_color(theme.border)
-                .text_size(px(9.))
-                .font_semibold()
-                .text_color(theme.muted_foreground)
-                .child(project_initial(&project.name))
-                .into_any_element(),
-        })
-    }
-
     /// An automation's row: its mark while it runs or waits for you, and when
     /// it runs next, which give way to Run now and settings on hover. `tagged`
     /// names its project, for the list that mixes them.
@@ -1544,10 +1548,12 @@ impl Workspace {
         let run_id = id.clone();
         let menu = self.automation_menu(&id, session.as_ref(), enabled, cx);
         let flag = flagged.then(|| flags::flag_mark(format!("flag-automation-{id}"), cx));
+        const TAG: f32 = 14.;
         let tag = project_id
             .as_deref()
             .filter(|_| tagged)
-            .and_then(|project| self.project_tag(project, theme));
+            .and_then(|id| self.project(id))
+            .map(|project| project_picture(self.project_icon(&project.id), &project.name, TAG, cx));
         let group = SharedString::from(format!("automation-{id}"));
         h_flex()
             .id(group.clone())

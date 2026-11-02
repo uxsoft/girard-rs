@@ -765,3 +765,132 @@ fn old_files_still_load() {
     .unwrap();
     assert_eq!(project.id, "p");
 }
+
+/// Switching projects from the command palette, by keyboard alone.
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/sidebar-ui-test"]
+fn palette_switches_projects() {
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().join("data"));
+        let (mut cx, handle, workspace) = open(mode, 1240., 900.);
+        settle(&mut cx, handle);
+        cx.update(|cx| {
+            cx.bind_keys([gpui_kit::KeyBinding::new(
+                crate::COMMAND_PALETTE_KEY,
+                crate::OpenCommandPalette,
+                None,
+            )]);
+            crate::register_palette_action(handle, &workspace.downgrade(), cx);
+        });
+        let folder = temp.path().to_path_buf();
+        let ids = cx.update(|cx| {
+            workspace.update(cx, |w, cx| {
+                let ids = seed(w, &folder, cx);
+                automation(
+                    w,
+                    "Weekly release notes",
+                    Some("girard"),
+                    true,
+                    Status::NeedsInput,
+                    cx,
+                );
+                cx.notify();
+                ids
+            })
+        });
+        settle(&mut cx, handle);
+        let press = |cx: &mut HeadlessAppContext, keys: &str| {
+            for key in keys.split(' ') {
+                cx.update_window(handle, |_, window, cx| {
+                    window.dispatch_keystroke(gpui_kit::Keystroke::parse(key).unwrap(), cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+            }
+            settle(cx, handle);
+        };
+        let shot = |cx: &mut HeadlessAppContext, name: &str| {
+            cx.advance_clock(Duration::from_millis(300));
+            shoot(cx, handle, &format!("palette-{name}-{appearance}"));
+        };
+        let panel =
+            |cx: &mut HeadlessAppContext| cx.update(|cx| workspace.read(cx).sidebar_panel(cx));
+        let open_session = |cx: &mut HeadlessAppContext, title: &str| {
+            let id = ids[title].clone();
+            cx.update_window(handle, |_, window, cx| {
+                workspace.update(cx, |w, cx| {
+                    let session = w.session_by_id(&id, cx).unwrap();
+                    w.activate(session, window, cx);
+                });
+            })
+            .unwrap();
+            settle(cx, handle);
+        };
+
+        // Been in infra, now in girard.
+        open_session(&mut cx, "Migrate CI runners");
+        open_session(&mut cx, "Sidebar redesign");
+        assert_eq!(panel(&mut cx), Some(SidebarPanel::Project("girard".into())));
+
+        // Projects lead, most recent first, with what's shown last.
+        press(&mut cx, crate::COMMAND_PALETTE_KEY);
+        let listed = cx.update(|cx| {
+            let w = workspace.read(cx);
+            let entries = w.palette_entries(cx);
+            let recent = w.settings.recent_targets.clone();
+            let sections = crate::palette::rank(&entries, "", &recent);
+            assert_eq!(sections[0].heading, "Projects");
+            sections[0]
+                .entries
+                .iter()
+                .map(|ix| {
+                    let entry = &entries[*ix];
+                    (entry.title.clone(), entry.waiting, entry.current)
+                })
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(listed[0], ("infra".to_string(), 1, false));
+        assert_eq!(listed.last().unwrap(), &("girard".to_string(), 2, true));
+        assert!(
+            listed
+                .iter()
+                .any(|(title, waiting, _)| title == "Automations" && *waiting == 1)
+        );
+        shot(&mut cx, "open");
+
+        // Cmd+K, Enter: back to the project before, and what it last showed.
+        press(&mut cx, "enter");
+        assert_eq!(panel(&mut cx), Some(SidebarPanel::Project("infra".into())));
+        assert_eq!(
+            cx.update(|cx| workspace.read(cx).settings.active_session.clone()),
+            Some(ids["Migrate CI runners"].clone())
+        );
+        shot(&mut cx, "switched");
+
+        // Typing a project's name leads to it, ahead of what's in it.
+        press(&mut cx, crate::COMMAND_PALETTE_KEY);
+        press(&mut cx, "w e b");
+        shot(&mut cx, "query");
+        press(&mut cx, "enter");
+        assert_eq!(
+            panel(&mut cx),
+            Some(SidebarPanel::Project("website".into()))
+        );
+        assert_eq!(
+            cx.update(|cx| workspace.read(cx).settings.active_board.clone()),
+            Some("website".to_string()),
+            "a first visit shows the board"
+        );
+
+        // Automations is one of the places to go, and leaves the main pane be.
+        press(&mut cx, crate::COMMAND_PALETTE_KEY);
+        press(&mut cx, "a u t o m a t i o n s");
+        press(&mut cx, "enter");
+        assert_eq!(panel(&mut cx), Some(SidebarPanel::Automations));
+        assert_eq!(
+            cx.update(|cx| workspace.read(cx).settings.active_board.clone()),
+            Some("website".to_string())
+        );
+    }
+}
