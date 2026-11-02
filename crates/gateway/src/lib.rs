@@ -23,6 +23,7 @@ mod server;
 mod wire;
 
 use anyhow::Result;
+use axum::http::HeaderValue;
 use bytes::Bytes;
 use futures::{future::BoxFuture, stream::BoxStream};
 use serde_json::Value;
@@ -123,6 +124,27 @@ pub fn error_type(status: u16) -> &'static str {
     }
 }
 
+/// The `anthropic-beta` values a client asked for, read from its headers only
+/// when an upstream answering for itself wants them (see [`Upstream::send`]).
+#[derive(Clone, Copy, Default)]
+pub struct ClientBetas<'a>(&'a [(&'static str, HeaderValue)]);
+
+impl<'a> ClientBetas<'a> {
+    pub(crate) fn new(headers: &'a [(&'static str, HeaderValue)]) -> Self {
+        Self(headers)
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = &'a str> {
+        self.0
+            .iter()
+            .filter(|(name, _)| *name == "anthropic-beta")
+            .filter_map(|(_, value)| value.to_str().ok())
+            .flat_map(|value| value.split(','))
+            .map(str::trim)
+            .filter(|beta| !beta.is_empty())
+    }
+}
+
 /// Something that can produce fresh upstream credentials and model metadata.
 /// The provided methods describe a plain OpenAI-compatible API; providers
 /// with their own conventions (GitHub Copilot) override them.
@@ -133,15 +155,26 @@ pub trait Upstream: Send + Sync + 'static {
     /// Sends the request itself, for upstreams that are not a plain HTTP+JSON
     /// endpoint: Bedrock signs each request, puts the model in the URL and
     /// frames its own stream. `None` — the default — leaves the gateway to
-    /// POST `body` to `{api_base}{path}` as usual.
+    /// POST `body` to `{api_base}{path}` as usual. An HTTP upstream gets
+    /// `client_betas` as a header.
     fn send(
         &self,
         path: &str,
         body: &Value,
         streaming: bool,
+        client_betas: ClientBetas<'_>,
     ) -> Option<BoxFuture<'_, Result<UpstreamReply>>> {
-        let _ = (path, body, streaming);
+        let _ = (path, body, streaming, client_betas);
         None
+    }
+
+    /// Whether the upstream reviews Claude Code's auto mode tool calls for
+    /// `model` when a request asks with `safeguards`. Only one that does gets
+    /// the field: the others fail a request over it, each in its own words,
+    /// and a client may send it whatever it was launched with.
+    fn answers_safeguards(&self, model: &str) -> bool {
+        let _ = model;
+        false
     }
 
     /// Extra headers for a request, given whether the user (`"user"`) or

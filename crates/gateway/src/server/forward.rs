@@ -97,7 +97,8 @@ pub(super) async fn send_upstream(
     headers: &[(&'static str, HeaderValue)],
 ) -> Result<Sent, Response> {
     let path = codec(wire).path();
-    if let Some(reply) = t.upstream.send(path, &req, streaming) {
+    let betas = crate::ClientBetas::new(headers);
+    if let Some(reply) = t.upstream.send(path, &req, streaming, betas) {
         return reply.await.map(Sent::Own).map_err(|e| {
             tracing::warn!("upstream failed on {path}: {e:#}");
             reply_error(t.api, &e)
@@ -180,6 +181,17 @@ pub(super) async fn passthrough(
     let mut headers = Vec::new();
     if wire == WireApi::Messages {
         sanitize_messages_request(&mut req);
+        if !t.upstream.answers_safeguards(t.model)
+            && req
+                .as_object_mut()
+                .and_then(|fields| fields.remove("safeguards"))
+                .is_some()
+        {
+            tracing::debug!(
+                "{} isn't reviewed upstream, so its session's classifier requests are billed",
+                t.model
+            );
+        }
         headers.push((
             "anthropic-version",
             client_headers
@@ -187,7 +199,7 @@ pub(super) async fn passthrough(
                 .cloned()
                 .unwrap_or(HeaderValue::from_static(ANTHROPIC_VERSION)),
         ));
-        if let Some(beta) = client_headers.get("anthropic-beta") {
+        for beta in client_headers.get_all("anthropic-beta") {
             headers.push(("anthropic-beta", beta.clone()));
         }
     }
