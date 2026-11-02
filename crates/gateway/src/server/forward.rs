@@ -84,6 +84,18 @@ fn repair(wire: WireApi, req: &mut Value, message: &str, explicit_effort: bool) 
     }
 }
 
+/// The values of the `anthropic-beta` header among `headers`.
+fn client_betas(headers: &[(&'static str, HeaderValue)]) -> Vec<String> {
+    headers
+        .iter()
+        .filter(|(name, _)| *name == "anthropic-beta")
+        .filter_map(|(_, value)| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(|beta| beta.trim().to_string())
+        .filter(|beta| !beta.is_empty())
+        .collect()
+}
+
 /// Sends `req` to the upstream on `wire`'s path. An upstream answering for
 /// itself gets it as it is; an HTTP one gets it with the repairs its earlier
 /// rejections taught, and again after each new rejection it can be repaired
@@ -97,7 +109,8 @@ pub(super) async fn send_upstream(
     headers: &[(&'static str, HeaderValue)],
 ) -> Result<Sent, Response> {
     let path = codec(wire).path();
-    if let Some(reply) = t.upstream.send(path, &req, streaming) {
+    let betas = client_betas(headers);
+    if let Some(reply) = t.upstream.send(path, &req, streaming, &betas) {
         return reply.await.map(Sent::Own).map_err(|e| {
             tracing::warn!("upstream failed on {path}: {e:#}");
             reply_error(t.api, &e)

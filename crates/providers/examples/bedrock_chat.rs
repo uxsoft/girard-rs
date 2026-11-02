@@ -48,7 +48,7 @@ async fn main() -> anyhow::Result<()> {
         }}],
     });
     let reply = upstream
-        .send(CHAT_PATH, &request, true)
+        .send(CHAT_PATH, &request, true, &[])
         .expect("Bedrock answers the chat path")
         .await?;
     let UpstreamReply::Sse(mut events) = reply else {

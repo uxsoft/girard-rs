@@ -133,14 +133,17 @@ pub trait Upstream: Send + Sync + 'static {
     /// Sends the request itself, for upstreams that are not a plain HTTP+JSON
     /// endpoint: Bedrock signs each request, puts the model in the URL and
     /// frames its own stream. `None` — the default — leaves the gateway to
-    /// POST `body` to `{api_base}{path}` as usual.
+    /// POST `body` to `{api_base}{path}` as usual. `client_betas` are the
+    /// `anthropic-beta` values the client asked for, which an HTTP upstream
+    /// would get as a header.
     fn send(
         &self,
         path: &str,
         body: &Value,
         streaming: bool,
+        client_betas: &[String],
     ) -> Option<BoxFuture<'_, Result<UpstreamReply>>> {
-        let _ = (path, body, streaming);
+        let _ = (path, body, streaming, client_betas);
         None
     }
 

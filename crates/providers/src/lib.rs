@@ -20,7 +20,7 @@ use std::{fmt, sync::Arc};
 
 use agent_core::{
     Binding, EffortCapabilities, HarnessKind, ModelInfo, ProviderKind, Route, WireApi,
-    models::{ClaudeFamily, claude_family, newest_of},
+    models::{ClaudeFamily, claude_family, claude_version, cmp_newest, newest_of},
 };
 use anyhow::{Result, bail};
 use futures::future::BoxFuture;
@@ -215,6 +215,37 @@ fn small_model(models: &[ModelInfo], model: Option<&str>) -> Option<String> {
     newest_of(models, ClaudeFamily::Haiku).map(|m| m.id.clone())
 }
 
+/// Model for Claude Code's own auto mode classifier requests: the newest
+/// Sonnet that it takes for the job. It ignores a request for Sonnet 5.5, and
+/// doesn't support auto mode on Sonnets before 4.6. Without one the classifier
+/// is left to its default: one the provider can't serve would make Claude Code
+/// deny every action it checks.
+fn classifier_model(models: &[ModelInfo]) -> Option<String> {
+    models
+        .iter()
+        .filter(|m| claude_family(&m.id) == Some(ClaudeFamily::Sonnet))
+        .filter(|m| claude_version(&m.id).is_some_and(|v| v >= (4, 6) && v != (5, 5)))
+        .max_by(|a, b| cmp_newest(&a.id, &b.id))
+        .map(|m| m.id.clone())
+}
+
+/// Environment for Claude Code on the gateway. Unless the provider reviews
+/// auto mode's tool calls itself, tell Claude Code not to ask, so it doesn't
+/// warn that the gateway made the session ineligible. Its own classifier
+/// requests, which that leaves and which are billed as usage, go to a Sonnet
+/// rather than to whatever the session runs on; while a provider reviews, the
+/// setting has no effect.
+fn auto_mode_env(kind: ProviderKind, models: &[ModelInfo]) -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    if !kind.answers_safeguards() {
+        env.push(("CLAUDE_CODE_AUTO_MODE_SERVER".into(), "0".into()));
+    }
+    if let Some(model) = classifier_model(models) {
+        env.push(("CLAUDE_CODE_AUTO_MODE_MODEL".into(), model));
+    }
+    env
+}
+
 /// How to launch `harness` against `provider`'s `model`.
 pub fn launch(
     harness: HarnessKind,
@@ -248,7 +279,12 @@ pub fn launch(
                 WireApi::Messages => gateway.anthropic_base(provider.id()),
                 _ => gateway.openai_base(provider.id()),
             };
-            (endpoint(base, gateway.secret.clone(), wire), Vec::new())
+            let env = if harness == HarnessKind::ClaudeCode {
+                auto_mode_env(provider.kind(), &conn.models)
+            } else {
+                Vec::new()
+            };
+            (endpoint(base, gateway.secret.clone(), wire), env)
         }
         Route::Direct(wire) => {
             let Some((base, key)) = conn.direct.clone() else {
@@ -296,5 +332,127 @@ mod tests {
             Some("claude-haiku-4.5")
         );
         assert_eq!(small_model(&models, Some("gpt-5")), None);
+    }
+
+    fn models(ids: &[&str]) -> Vec<ModelInfo> {
+        ids.iter().map(|id| model(id, &[])).collect()
+    }
+
+    struct FakeProvider(ProviderKind);
+
+    impl Provider for FakeProvider {
+        fn id(&self) -> &str {
+            "fake"
+        }
+        fn kind(&self) -> ProviderKind {
+            self.0
+        }
+        fn name(&self) -> String {
+            "Fake".into()
+        }
+        fn connect(&self) -> BoxFuture<'_, Result<Option<Connection>>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn logout(&self) -> BoxFuture<'_, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    /// Only Claude Code on the gateway gets the auto mode settings: a native
+    /// session talks to Anthropic, and the other harnesses have no auto mode.
+    #[tokio::test]
+    async fn launch_sets_auto_mode_env_only_for_claude_code_on_the_gateway() {
+        let gateway = gateway::start().await.unwrap();
+        gateway.set_upstream(
+            "fake",
+            Arc::new(gateway::OpenAiUpstream::new("http://x", "", Vec::new())),
+        );
+        let conn = Connection {
+            account: "a".into(),
+            detail: None,
+            models: models(&["claude-sonnet-5"]),
+            upstream: None,
+            direct: None,
+            env: vec![("NATIVE".into(), "1".into())],
+        };
+        let env = |harness, kind| {
+            launch(harness, &FakeProvider(kind), &conn, Some(&gateway), None)
+                .unwrap()
+                .1
+        };
+        let keys =
+            |env: Vec<(String, String)>| env.into_iter().map(|(key, _)| key).collect::<Vec<_>>();
+        assert_eq!(
+            keys(env(HarnessKind::ClaudeCode, ProviderKind::Copilot)),
+            [
+                "CLAUDE_CODE_AUTO_MODE_SERVER",
+                "CLAUDE_CODE_AUTO_MODE_MODEL"
+            ]
+        );
+        assert_eq!(
+            keys(env(HarnessKind::ClaudeCode, ProviderKind::Bedrock)),
+            ["CLAUDE_CODE_AUTO_MODE_MODEL"]
+        );
+        assert_eq!(
+            keys(env(
+                HarnessKind::ClaudeCode,
+                ProviderKind::ClaudeSubscription
+            )),
+            ["NATIVE"]
+        );
+        assert!(env(HarnessKind::Codex, ProviderKind::Bedrock).is_empty());
+    }
+
+    #[test]
+    fn pins_the_classifier_to_a_sonnet_claude_code_takes() {
+        let chosen = |ids: &[&str]| classifier_model(&models(ids));
+        assert_eq!(
+            chosen(&["claude-opus-5-5", "claude-sonnet-4-6", "claude-sonnet-5"]).as_deref(),
+            Some("claude-sonnet-5")
+        );
+        assert_eq!(
+            chosen(&["claude-sonnet-5.5", "claude-sonnet-5"]).as_deref(),
+            Some("claude-sonnet-5"),
+            "Claude Code ignores a request for Sonnet 5.5"
+        );
+        assert_eq!(
+            chosen(&["us.anthropic.claude-sonnet-5-20260101-v1:0"]).as_deref(),
+            Some("us.anthropic.claude-sonnet-5-20260101-v1:0")
+        );
+        for none in [
+            &["claude-sonnet-5.5"][..],
+            &["claude-sonnet-4.5"],
+            &["claude-opus-5-5", "gpt-5"],
+            &["sonnet"],
+            &[],
+        ] {
+            assert_eq!(chosen(none), None, "{none:?}");
+        }
+    }
+
+    #[test]
+    fn opts_out_of_server_review_where_nothing_answers_it() {
+        let value = |env: &[(String, String)], key: &str| {
+            env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+        };
+        let served = models(&["claude-sonnet-5"]);
+        for kind in [ProviderKind::Copilot, ProviderKind::OpenAiCompatible] {
+            let env = auto_mode_env(kind, &served);
+            assert_eq!(
+                value(&env, "CLAUDE_CODE_AUTO_MODE_SERVER").as_deref(),
+                Some("0")
+            );
+            assert_eq!(
+                value(&env, "CLAUDE_CODE_AUTO_MODE_MODEL").as_deref(),
+                Some("claude-sonnet-5")
+            );
+        }
+        let env = auto_mode_env(ProviderKind::Bedrock, &served);
+        assert_eq!(value(&env, "CLAUDE_CODE_AUTO_MODE_SERVER"), None);
+        assert_eq!(
+            value(&env, "CLAUDE_CODE_AUTO_MODE_MODEL").as_deref(),
+            Some("claude-sonnet-5")
+        );
+        assert!(auto_mode_env(ProviderKind::Bedrock, &[]).is_empty());
     }
 }

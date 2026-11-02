@@ -157,6 +157,13 @@ impl HarnessSpec {
 }
 
 impl ProviderKind {
+    /// The provider reviews Claude Code's auto mode tool calls itself when a
+    /// request asks with `safeguards`. Copilot refuses the field; the
+    /// OpenAI-compatible endpoints have nothing to answer it with.
+    pub fn answers_safeguards(self) -> bool {
+        matches!(self, Self::Bedrock)
+    }
+
     /// The gateway can serve the provider's models (it has an HTTP API).
     /// The subscriptions can't: their sign-in belongs to their own CLI, and
     /// their vendors don't allow it to be used from other clients.

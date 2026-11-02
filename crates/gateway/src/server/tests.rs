@@ -134,7 +134,10 @@ fn sanitizes_and_repairs_requests() {
     let mut req =
         json!({"model": "m", "safeguards": {}, "thinking": {"type": "disabled"}, "max_tokens": 1});
     sanitize_messages_request(&mut req);
-    assert_eq!(req, json!({"model": "m", "max_tokens": 1}));
+    assert_eq!(
+        req,
+        json!({"model": "m", "safeguards": {}, "max_tokens": 1})
+    );
 
     let mut req = json!({"foo": 1, "messages": [{"content": [{"cache_hint": 1, "text": "x"}]}]});
     assert!(repair_messages_request(
@@ -452,6 +455,7 @@ fn drops_web_search_tools_copilot_rejects() {
 #[derive(Default)]
 struct SelfServingUpstream {
     seen: Arc<Mutex<Vec<(String, Value)>>>,
+    betas: Mutex<Vec<Vec<String>>>,
 }
 
 /// What a Claude model streams back: a word and a tool call.
@@ -496,7 +500,9 @@ impl Upstream for SelfServingUpstream {
         path: &str,
         body: &Value,
         _streaming: bool,
+        client_betas: &[String],
     ) -> Option<futures::future::BoxFuture<'_, Result<crate::UpstreamReply>>> {
+        self.betas.lock().unwrap().push(client_betas.to_vec());
         self.seen
             .lock()
             .unwrap()
@@ -584,6 +590,153 @@ async fn self_serving_upstreams_answer_all_three_harness_routes() {
     assert!(seen[2].1["max_tokens"].is_u64());
 }
 
+/// The review auto mode asks for and the answer it expects, as Claude Code
+/// reads them: the answer sits in the final `message_delta`'s `delta` of a
+/// stream and at the top of a whole response.
+fn safeguard_request() -> Value {
+    json!({
+        "model": "claude-sonnet-4-5", "max_tokens": 16,
+        "safeguards": [{"type": "dangerous_tool_use",
+                        "classifier_context": {"v": 1, "permission_mode": "auto"}}],
+        "messages": [{"role": "user", "content": "hi"}],
+    })
+}
+
+fn safeguard_results() -> Value {
+    json!([{"type": "dangerous_tool_use", "status": {"type": "available", "tool_uses": {
+        "t1": {"type": "evaluated", "outcome": "not_flagged"},
+    }}}])
+}
+
+/// Posts `body` as Claude Code does, asking for `beta`.
+async fn post_with_beta(
+    url: String,
+    secret: &str,
+    beta: &str,
+    body: Value,
+) -> (StatusCode, String) {
+    let response = reqwest::Client::new()
+        .post(url)
+        .header("x-api-key", secret)
+        .header("anthropic-beta", beta)
+        .json(&body)
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await
+        .unwrap();
+    let status = StatusCode::from_u16(response.status().as_u16()).unwrap();
+    (status, response.text().await.unwrap())
+}
+
+/// A Claude Code request reaches an HTTP upstream with its `safeguards`, and
+/// the upstream's verdicts reach Claude Code: without either the session pays
+/// for its own classifier requests.
+#[tokio::test]
+async fn passes_safeguards_and_their_results_through() {
+    let results = safeguard_results();
+    let events = vec![
+        json!({"type": "message_start", "message": {"id": "msg_1", "usage": {"input_tokens": 3}}}),
+        json!({"type": "message_delta",
+               "delta": {"stop_reason": "tool_use", "safeguard_results": results},
+               "usage": {"output_tokens": 5}}),
+        json!({"type": "message_stop"}),
+    ];
+    let reply = json!({"id": "msg_1", "type": "message", "content": [],
+                       "stop_reason": "end_turn", "safeguard_results": results,
+                       "usage": {"input_tokens": 3, "output_tokens": 5}});
+    let upstream = WireFake::start(
+        MESSAGES_PATH,
+        "claude-sonnet-4-5",
+        None,
+        reply.clone(),
+        events,
+    )
+    .await;
+    let gateway = start().await.unwrap();
+    gateway.set_upstream("up", upstream.clone());
+    let url = format!("{}/v1/messages", gateway.anthropic_base("up"));
+    let beta = "dangerous-tool-use-2026-09-03";
+
+    let (status, text) =
+        post_with_beta(url.clone(), &gateway.secret, beta, safeguard_request()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), reply);
+    assert_eq!(
+        upstream.requests.lock().unwrap()[0]["safeguards"],
+        safeguard_request()["safeguards"]
+    );
+
+    let mut streaming = safeguard_request();
+    streaming["stream"] = json!(true);
+    let (status, text) = post_with_beta(url, &gateway.secret, beta, streaming).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let delta = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+        .find(|event| event["type"] == "message_delta")
+        .unwrap();
+    assert_eq!(delta["delta"]["safeguard_results"], results);
+}
+
+/// An upstream that refuses `safeguards` costs one retry per model; the field
+/// is left off from then on and the request still succeeds.
+#[tokio::test]
+async fn repairs_and_learns_an_upstream_refusing_safeguards() {
+    let reply = json!({"id": "msg_1", "type": "message", "content": [],
+                       "stop_reason": "end_turn", "usage": {"input_tokens": 1, "output_tokens": 1}});
+    let upstream = WireFake::start(
+        MESSAGES_PATH,
+        "claude-sonnet-4-5",
+        Some("safeguards"),
+        reply,
+        Vec::new(),
+    )
+    .await;
+    let gateway = start().await.unwrap();
+    gateway.set_upstream("up", upstream.clone());
+    let url = format!("{}/v1/messages", gateway.anthropic_base("up"));
+
+    for _ in 0..2 {
+        let (status, text) = post_json(url.clone(), &gateway.secret, safeguard_request()).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+    }
+    let requests = upstream.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3, "one refusal, then two without the field");
+    assert!(requests[0].get("safeguards").is_some());
+    assert!(requests[1].get("safeguards").is_none());
+    assert!(requests[2].get("safeguards").is_none());
+}
+
+/// An upstream answering for itself gets the field and the client's betas,
+/// since it has no header to read them from.
+#[tokio::test]
+async fn self_serving_upstreams_get_safeguards_and_client_betas() {
+    let gateway = start().await.unwrap();
+    let upstream = Arc::new(SelfServingUpstream::default());
+    gateway.set_upstream("bedrock", upstream.clone());
+    let url = format!("{}/v1/messages", gateway.anthropic_base("bedrock"));
+    let mut request = safeguard_request();
+    request["stream"] = json!(true);
+
+    let (status, text) = post_with_beta(
+        url,
+        &gateway.secret,
+        "context-1m-2025-08-07, dangerous-tool-use-2026-09-03",
+        request.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(
+        upstream.seen.lock().unwrap()[0].1["safeguards"],
+        request["safeguards"]
+    );
+    assert_eq!(
+        upstream.betas.lock().unwrap()[0],
+        ["context-1m-2025-08-07", "dangerous-tool-use-2026-09-03"]
+    );
+}
+
 /// An upstream answering for itself that rejects every request with `status`,
 /// as Bedrock does an invalid or throttled one.
 struct FailingUpstream {
@@ -614,6 +767,7 @@ impl Upstream for FailingUpstream {
         _path: &str,
         _body: &Value,
         _streaming: bool,
+        _client_betas: &[String],
     ) -> Option<futures::future::BoxFuture<'_, Result<crate::UpstreamReply>>> {
         let status = self.status;
         Some(Box::pin(async move {

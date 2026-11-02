@@ -50,11 +50,14 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     };
     println!("\nstreaming from {}:", model.id);
-    let body = bedrock::bedrock_body(&serde_json::json!({
-        "model": model.id,
-        "max_tokens": 64,
-        "messages": [{"role": "user", "content": "Reply with the single word: ready"}],
-    }));
+    let body = bedrock::bedrock_body(
+        &serde_json::json!({
+            "model": model.id,
+            "max_tokens": 64,
+            "messages": [{"role": "user", "content": "Reply with the single word: ready"}],
+        }),
+        &[],
+    );
     let mut events = Box::pin(session.invoke_stream(&model.id, &body).await?);
     use futures::StreamExt as _;
     while let Some(event) = events.next().await {
