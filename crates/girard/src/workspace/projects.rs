@@ -8,6 +8,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.settings.active_board = None;
+        self.follow_session_into_panel(&session, cx);
         let id = session.read(cx).id().to_string();
         self.remember_target(self.session_target(&id));
         self.settings.active_session = Some(id);
@@ -80,11 +81,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let id = match self.projects.iter_mut().find(|p| p.path == path) {
-            Some(p) => {
-                p.collapsed = false;
-                p.id.clone()
-            }
+        let id = match self.projects.iter().find(|p| p.path == path) {
+            Some(p) => p.id.clone(),
             None => {
                 let p = ProjectRecord::new(name, path);
                 let id = p.id.clone();
@@ -97,14 +95,6 @@ impl Workspace {
         self.open_board(&id, cx);
     }
 
-    pub(super) fn toggle_project(&mut self, project_id: &str, cx: &mut Context<Self>) {
-        if let Some(p) = self.projects.iter_mut().find(|p| p.id == project_id) {
-            p.collapsed = !p.collapsed;
-            self.save_projects();
-            cx.notify();
-        }
-    }
-
     /// Turns the project's name in the sidebar into an input.
     pub(super) fn rename_project(
         &mut self,
@@ -115,6 +105,9 @@ impl Workspace {
         let Some(name) = self.project(&project_id).map(|p| p.name.clone()) else {
             return;
         };
+        // The name to edit is in the panel's header, which a rail tile's menu
+        // may be for another project than.
+        self.show_panel(SidebarPanel::Project(project_id.clone()));
         let input = cx.new(|cx| {
             crate::inline_name::InlineName::new(
                 &name,
@@ -310,8 +303,14 @@ impl Workspace {
             .retain(|id| self.workflow.tickets.iter().any(|ticket| &ticket.id == id));
         if self.settings.active_board.as_deref() == Some(project_id) {
             self.settings.active_board = None;
-            self.save_settings();
         }
+        self.settings.project_last_session.remove(project_id);
+        if self.settings.sidebar_panel.as_ref()
+            == Some(&SidebarPanel::Project(project_id.to_string()))
+        {
+            self.settings.sidebar_panel = None;
+        }
+        self.save_settings();
         self.forget_canvas_tabs(project_id, cx);
         self.projects.retain(|p| p.id != project_id);
         self.save_projects();

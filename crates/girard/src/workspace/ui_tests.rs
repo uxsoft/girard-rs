@@ -337,7 +337,7 @@ fn workspace_ui_preview() {
                 let appearance_bounds = window.find("appearance-toggle").bounds();
                 assert_eq!(settings.size, size(px(32.), px(32.)));
                 assert_eq!(appearance_bounds.size, settings.size);
-                assert_eq!(appearance_bounds.top(), settings.top());
+                assert_eq!(appearance_bounds.left(), settings.left());
                 let board = window.find("board-preview-project").bounds();
                 assert_eq!(board.size.height, px(32.));
                 // Exercise the actual footer control in both directions.

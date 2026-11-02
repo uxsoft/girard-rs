@@ -42,7 +42,7 @@ use crate::{
     send_button::SendButton,
     session::{Session, SessionEvent, SpawnContext, Status},
     settings_dialog::SettingsDialog,
-    store::{self, AgentSetup, ProjectRecord, SessionRecord, Settings},
+    store::{self, AgentSetup, ProjectRecord, SessionRecord, Settings, SidebarPanel},
     usage_panel::{UsagePanel, provider_icon},
 };
 
@@ -118,6 +118,8 @@ pub struct Workspace {
     sidebar_spinning: bool,
     /// Projects whose Done tickets the sidebar lists.
     done_expanded: std::collections::HashSet<String>,
+    /// Projects whose automations the sidebar lists.
+    automations_expanded: std::collections::HashSet<String>,
     /// The drag under way on a side panel's edge.
     panel_drag: Option<resize_band::PanelDrag>,
     /// Counts the workspace's notifications; derived state built in render
@@ -421,6 +423,7 @@ impl Workspace {
             },
             sidebar_spinning: false,
             done_expanded: Default::default(),
+            automations_expanded: Default::default(),
             panel_drag: None,
             revision: 0,
             delete_reasons_revision: None,

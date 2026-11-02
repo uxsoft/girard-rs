@@ -27,9 +27,6 @@ pub const HEADER_LOGO: f32 = 20.;
 pub const HEADER_HEIGHT: f32 = 44.;
 pub const FOOTER_ICON: f32 = 20.;
 pub const ROW_ICON: f32 = 16.;
-/// Inset of project child rows before their status slot; with the 16px slot
-/// and gap, row icons land at a 28px indent.
-pub const CHILD_INSET: f32 = 4.;
 pub const CONTENT_WIDTH: f32 = 948.;
 pub const BOARD_COLUMN: f32 = 272.;
 pub const BUSY_RING: f32 = 40.;

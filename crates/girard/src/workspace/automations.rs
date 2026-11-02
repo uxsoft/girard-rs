@@ -553,7 +553,7 @@ mod tests {
                 assert!(automations::folder(&alone.id).is_dir());
                 let session = w.session_by_id(&triage.session_id, cx).unwrap();
                 assert_eq!(session.read(cx).record.cwd, project.path);
-                // Listed under Automations, by name, not under the project.
+                // Listed under Automations, not among the project's sessions.
                 assert!(
                     w.project_sessions(&project.id, cx).iter().all(|s| s
                         .read(cx)
@@ -561,6 +561,7 @@ mod tests {
                         .automation_id
                         .is_none())
                 );
+                w.show_panel(SidebarPanel::Automations);
                 let titles: Vec<String> = w
                     .sidebar_sessions(cx)
                     .iter()

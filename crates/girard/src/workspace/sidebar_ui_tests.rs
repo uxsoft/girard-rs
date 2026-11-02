@@ -2,7 +2,13 @@
 //! default and write screenshots under `target/sidebar-ui-test`.
 
 use super::Workspace;
-use crate::{assets::Assets, design, store};
+use crate::{
+    assets::Assets,
+    automations::Automation,
+    design,
+    session::{Session, Status, TicketPhase},
+    store::{self, SidebarPanel},
+};
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
@@ -259,4 +265,406 @@ fn sidebar_handle_ui_preview() {
         mouse_up(&mut cx, handle, point(px(1200.), canvas.y));
         assert!(!cx.update(|cx| workspace.read(cx).settings.canvas_open));
     }
+}
+
+/// Sessions in every state across four projects, and automations, in `w`.
+/// Returns the projects' ids, and each session by title.
+fn seed(
+    w: &mut Workspace,
+    folder: &std::path::Path,
+    cx: &mut gpui_kit::Context<Workspace>,
+) -> std::collections::HashMap<&'static str, String> {
+    let mut ids = std::collections::HashMap::new();
+    let projects: Vec<store::ProjectRecord> = ["girard", "infra", "docs", "website"]
+        .into_iter()
+        .map(|name| {
+            let dir = folder.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut project = store::ProjectRecord::new(name.into(), dir);
+            project.id = name.into();
+            project
+        })
+        .collect();
+    let sessions: &[(&str, &'static str, Status, bool, bool)] = &[
+        ("girard", "Orchestrator", Status::Idle, true, false),
+        (
+            "girard",
+            "SQLite analytics",
+            Status::NeedsInput,
+            false,
+            false,
+        ),
+        (
+            "girard",
+            "Fix webview crash on resize",
+            Status::Error,
+            false,
+            false,
+        ),
+        ("girard", "Sidebar redesign", Status::Working, false, false),
+        (
+            "girard",
+            "Processes tool design",
+            Status::Idle,
+            false,
+            false,
+        ),
+        (
+            "girard",
+            "Copilot question channel",
+            Status::Idle,
+            false,
+            false,
+        ),
+        (
+            "girard",
+            "SQL migration for flags",
+            Status::Idle,
+            false,
+            true,
+        ),
+        ("girard", "Theme toggle polish", Status::Idle, false, true),
+        ("infra", "Orchestrator", Status::Idle, true, false),
+        (
+            "infra",
+            "Rotate staging certs",
+            Status::NeedsInput,
+            false,
+            false,
+        ),
+        ("infra", "Migrate CI runners", Status::Working, false, false),
+        ("infra", "SQL backup retention", Status::Idle, false, true),
+        (
+            "docs",
+            "API reference pass",
+            Status::NeedsInput,
+            false,
+            false,
+        ),
+        ("website", "Changelog page copy", Status::Idle, false, false),
+    ];
+    let now = chrono::Utc::now();
+    for (ix, (project, title, status, orchestrator, done)) in sessions.iter().copied().enumerate() {
+        let project = projects.iter().find(|p| p.id == project).unwrap();
+        let mut record = store::SessionRecord::new(project, store::AgentSetup::default());
+        record.title = title.into();
+        record.updated_at = now - chrono::Duration::minutes(ix as i64 * 7);
+        record.project_orchestrator = orchestrator;
+        record.flagged = title == "Processes tool design";
+        if done {
+            record.ticket = Some(TicketPhase::Done);
+        }
+        if !orchestrator {
+            ids.insert(title, record.id.clone());
+        }
+        let session = cx.new(|cx| Session::new(record, cx));
+        session.update(cx, |s, _| s.preview_status(status));
+        w.sessions.push(session);
+    }
+    w.projects = projects;
+    ids
+}
+
+/// A scheduled automation in `project`, its chat in `status`.
+fn automation(
+    w: &mut Workspace,
+    name: &str,
+    project: Option<&str>,
+    enabled: bool,
+    status: Status,
+    cx: &mut gpui_kit::Context<Workspace>,
+) {
+    let mut record = store::SessionRecord::new(
+        &store::ProjectRecord::new("automation".into(), std::env::temp_dir()),
+        store::AgentSetup::default(),
+    );
+    record.project_id = project.map(str::to_string);
+    record.title = name.into();
+    let now = chrono::Utc::now();
+    let mut automation = Automation {
+        id: name.to_lowercase().replace(' ', "-"),
+        name: name.into(),
+        // Scheduled soonest first: this one before the daily rest.
+        schedule: if name.starts_with("Nightly") {
+            "* * * * *"
+        } else {
+            "0 9 * * *"
+        }
+        .into(),
+        instructions: "Preview".into(),
+        project_id: project.map(str::to_string),
+        session_id: record.id.clone(),
+        enabled,
+        created_at: now,
+        last_run_at: None,
+        next_run_at: None,
+    };
+    automation.reschedule(now);
+    record.automation_id = Some(automation.id.clone());
+    let session = cx.new(|cx| Session::new(record, cx));
+    session.update(cx, |s, _| s.preview_status(status));
+    w.sessions.push(session);
+    w.automations
+        .update(cx, |a, cx| a.add(automation, cx))
+        .unwrap();
+}
+
+fn titles(workspace: &Entity<Workspace>, cx: &mut HeadlessAppContext) -> Vec<String> {
+    cx.update(|cx| {
+        workspace
+            .read(cx)
+            .sidebar_sessions(cx)
+            .iter()
+            .map(|s| s.read(cx).record.title.clone())
+            .collect()
+    })
+}
+
+fn select(
+    workspace: &Entity<Workspace>,
+    handle: AnyWindowHandle,
+    cx: &mut HeadlessAppContext,
+    panel: SidebarPanel,
+) {
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |w, cx| w.select_panel(panel, window, cx));
+    })
+    .unwrap();
+    settle(cx, handle);
+}
+
+/// Every panel the sidebar has, and what going between them does.
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/sidebar-ui-test"]
+fn sidebar_panels_ui_preview() {
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().join("data"));
+        let (mut cx, handle, workspace) = open(mode, 1240., 900.);
+        settle(&mut cx, handle);
+        let shot = |cx: &mut HeadlessAppContext, name: &str| {
+            shoot(cx, handle, &format!("panel-{name}-{appearance}"));
+        };
+
+        // Before any project.
+        shot(&mut cx, "first-run");
+        assert_eq!(
+            cx.update(|cx| workspace.read(cx).sidebar_panel(cx)),
+            None,
+            "nothing to show yet"
+        );
+
+        let folder = temp.path().to_path_buf();
+        let ids = cx.update(|cx| {
+            workspace.update(cx, |w, cx| {
+                let ids = seed(w, &folder, cx);
+                automation(
+                    w,
+                    "Weekly release notes",
+                    Some("girard"),
+                    true,
+                    Status::NeedsInput,
+                    cx,
+                );
+                automation(
+                    w,
+                    "Flaky test triage",
+                    Some("girard"),
+                    true,
+                    Status::Working,
+                    cx,
+                );
+                automation(
+                    w,
+                    "Nightly dependency audit",
+                    Some("infra"),
+                    true,
+                    Status::Idle,
+                    cx,
+                );
+                automation(w, "Morning brief", None, true, Status::Idle, cx);
+                automation(
+                    w,
+                    "Stale branch sweep",
+                    Some("infra"),
+                    false,
+                    Status::Idle,
+                    cx,
+                );
+                cx.notify();
+                ids
+            })
+        });
+        settle(&mut cx, handle);
+
+        // With nothing open it starts at the first project by name.
+        assert_eq!(
+            cx.update(|cx| workspace.read(cx).sidebar_panel(cx)),
+            Some(SidebarPanel::Project("docs".into()))
+        );
+
+        // A project's sessions by what they need, Orchestrator first, and
+        // keyboard navigation walks them in that order.
+        cx.update_window(handle, |_, window, cx| {
+            workspace.update(cx, |w, cx| {
+                let session = w.session_by_id(&ids["Sidebar redesign"], cx).unwrap();
+                w.activate(session, window, cx);
+            });
+        })
+        .unwrap();
+        settle(&mut cx, handle);
+        assert_eq!(
+            cx.update(|cx| workspace.read(cx).sidebar_panel(cx)),
+            Some(SidebarPanel::Project("girard".into())),
+            "opening a session shows its project"
+        );
+        let in_order = titles(&workspace, &mut cx);
+        assert_eq!(
+            in_order[..3],
+            [
+                "Orchestrator",
+                "SQLite analytics",
+                "Fix webview crash on resize"
+            ]
+        );
+        assert_eq!(in_order[3], "Sidebar redesign");
+        assert!(
+            !in_order.iter().any(|t| t == "SQL migration for flags"),
+            "Done folds"
+        );
+        assert!(
+            !in_order.iter().any(|t| t == "Weekly release notes"),
+            "automations fold"
+        );
+        shot(&mut cx, "project");
+
+        // The fold says what waits inside it, and opens.
+        cx.update(|cx| {
+            workspace.update(cx, |w, cx| {
+                w.automations_expanded.insert("girard".into());
+                w.done_expanded.insert("girard".into());
+                cx.notify();
+            })
+        });
+        settle(&mut cx, handle);
+        assert!(
+            titles(&workspace, &mut cx)
+                .iter()
+                .any(|t| t == "Weekly release notes")
+        );
+        assert!(
+            titles(&workspace, &mut cx)
+                .iter()
+                .any(|t| t == "SQL migration for flags")
+        );
+        shot(&mut cx, "project-unfolded");
+
+        // Automations has no screen of its own: the main pane stays.
+        let open_before = cx.update(|cx| workspace.read(cx).active.clone());
+        select(&workspace, handle, &mut cx, SidebarPanel::Automations);
+        assert_eq!(
+            cx.update(|cx| workspace.read(cx).active.clone()),
+            open_before
+        );
+        assert_eq!(
+            titles(&workspace, &mut cx),
+            [
+                "Weekly release notes",
+                "Flaky test triage",
+                "Nightly dependency audit",
+                "Morning brief",
+                "Stale branch sweep"
+            ]
+        );
+        shot(&mut cx, "automations");
+
+        // Another project opens its board the first time, and the session it
+        // showed last from then on, unless that's gone.
+        select(
+            &workspace,
+            handle,
+            &mut cx,
+            SidebarPanel::Project("infra".into()),
+        );
+        assert_eq!(
+            cx.update(|cx| workspace.read(cx).settings.active_board.clone()),
+            Some("infra".to_string())
+        );
+        shot(&mut cx, "board");
+        select(
+            &workspace,
+            handle,
+            &mut cx,
+            SidebarPanel::Project("girard".into()),
+        );
+        assert_eq!(
+            cx.update(|cx| workspace.read(cx).settings.active_session.clone()),
+            Some(ids["Sidebar redesign"].clone())
+        );
+        assert_eq!(
+            cx.update(|cx| workspace.read(cx).settings.active_board.clone()),
+            None
+        );
+        cx.update(|cx| {
+            workspace.update(cx, |w, cx| {
+                w.settings
+                    .project_last_session
+                    .insert("girard".into(), "gone".into());
+                cx.notify();
+            })
+        });
+        select(
+            &workspace,
+            handle,
+            &mut cx,
+            SidebarPanel::Project("girard".into()),
+        );
+        assert_eq!(
+            cx.update(|cx| workspace.read(cx).settings.active_board.clone()),
+            Some("girard".to_string())
+        );
+
+        // Collapsed: projects switch and it stays collapsed; Automations opens it.
+        cx.update(|cx| workspace.update(cx, |w, cx| w.toggle_sidebar(cx)));
+        settle(&mut cx, handle);
+        shot(&mut cx, "rail");
+        select(
+            &workspace,
+            handle,
+            &mut cx,
+            SidebarPanel::Project("infra".into()),
+        );
+        assert!(cx.update(|cx| workspace.read(cx).settings.sidebar_collapsed));
+        select(&workspace, handle, &mut cx, SidebarPanel::Automations);
+        assert!(!cx.update(|cx| workspace.read(cx).settings.sidebar_collapsed));
+
+        // Saved panels of projects that are gone fall back.
+        cx.update(|cx| {
+            workspace.update(cx, |w, cx| {
+                w.settings.sidebar_panel = Some(SidebarPanel::Project("gone".into()));
+                w.settings.active_board = None;
+                w.active = None;
+                cx.notify();
+            })
+        });
+        assert_eq!(
+            cx.update(|cx| workspace.read(cx).sidebar_panel(cx)),
+            Some(SidebarPanel::Project("docs".into()))
+        );
+    }
+}
+
+/// Project and settings files from before the rail still load.
+#[::core::prelude::v1::test]
+fn old_files_still_load() {
+    let settings: store::Settings =
+        serde_json::from_str(r#"{"active_session": null, "sidebar_collapsed": true}"#).unwrap();
+    assert_eq!(settings.sidebar_panel, None);
+    assert!(settings.project_last_session.is_empty());
+    let project: store::ProjectRecord = serde_json::from_value(serde_json::json!({
+        "id": "p", "name": "p", "path": "/tmp/p",
+        "created_at": "2026-01-01T00:00:00Z", "collapsed": true
+    }))
+    .unwrap();
+    assert_eq!(project.id, "p");
 }
