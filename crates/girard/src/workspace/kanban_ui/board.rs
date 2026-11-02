@@ -13,6 +13,8 @@ pub(super) enum CardAction {
     Delete,
     RetryDeletion,
     Move(Stage),
+    /// Open the conversation of an agent waiting for an answer.
+    Answer,
     Prepare,
     RetryMerge,
     ResumePlanning,
@@ -34,6 +36,7 @@ impl CardAction {
             Self::Delete => "Delete".into(),
             Self::RetryDeletion => "Retry deletion".into(),
             Self::Move(stage) => format!("Move to {}", stage.label()),
+            Self::Answer => "Answer".into(),
             Self::Prepare => "Prepare session".into(),
             Self::RetryMerge => "Retry merge".into(),
             Self::ResumePlanning => "Resume planning".into(),
@@ -46,6 +49,18 @@ impl CardAction {
             Self::RemoveWithoutTeardown => "Remove anyway".into(),
             Self::ShowProcesses => "Show processes".into(),
         }
+    }
+
+    /// What the status band's button says: a move names only where it goes.
+    fn step_label(&self) -> String {
+        match self {
+            Self::Move(stage) => format!("{} →", stage.label()),
+            _ => self.label(),
+        }
+    }
+
+    fn is_delete(&self) -> bool {
+        matches!(self, Self::Delete | Self::RetryDeletion)
     }
 }
 
@@ -121,6 +136,65 @@ pub(super) struct BoardModel {
 }
 
 impl CardPresentation {
+    /// The one action the status band offers: what a waiting ticket needs,
+    /// else what recovers it, else its next move, else what's left to look at.
+    /// A blocked answer or recovery still holds back moving on, so a stuck
+    /// ticket never offers only to skip past what's wrong. Nothing once it's
+    /// done, and never anything that gives work up without asking.
+    fn step(&self) -> Option<&CardAction> {
+        if self.stage == Stage::Done {
+            return None;
+        }
+        let rank = |action: &CardAction| match action {
+            CardAction::Delete | CardAction::RemoveWithoutTeardown => None,
+            CardAction::Answer => Some(0),
+            CardAction::OpenReview if self.activity.activity == TicketActivity::Waiting => Some(0),
+            CardAction::StopSetup
+            | CardAction::RetrySetup
+            | CardAction::Prepare
+            | CardAction::RetryMerge
+            | CardAction::RetryReview
+            | CardAction::RetryDeletion
+            | CardAction::ResumePlanning
+            | CardAction::ResumeImplementation => Some(1),
+            CardAction::Move(_) => Some(2),
+            CardAction::OpenReview
+            | CardAction::ContinueWithoutSetup
+            | CardAction::ShowProcesses => Some(3),
+        };
+        let held = self
+            .actions
+            .iter()
+            .any(|(action, _)| rank(action).is_some_and(|rank| rank < 2));
+        self.actions
+            .iter()
+            .filter(|(action, disabled)| {
+                !disabled && !(held && matches!(action, CardAction::Move(_)))
+            })
+            .filter_map(|(action, _)| Some((rank(action)?, action)))
+            .min_by_key(|(rank, _)| *rank)
+            .map(|(_, action)| action)
+    }
+
+    /// Why the band offers no step, when a blocked action says why: the
+    /// activity's own tooltip doesn't.
+    fn blocked_note(&self) -> Option<String> {
+        if self.step().is_some() {
+            return None;
+        }
+        self.actions
+            .iter()
+            .filter(|(action, disabled)| {
+                *disabled
+                    && !matches!(
+                        action,
+                        CardAction::Delete | CardAction::RemoveWithoutTeardown
+                    )
+            })
+            .find_map(|(action, _)| blocked_reason(self, action))
+            .filter(|reason| *reason != self.activity.tooltip)
+    }
+
     /// Why the ticket can't move to `stage`, one it may move to.
     fn blocked_to(&self, stage: Stage) -> Option<String> {
         if self.stage.next() == Some(stage) {
@@ -194,7 +268,7 @@ fn card_surface(
     cx: &App,
 ) -> Stateful<Div> {
     let theme = cx.theme();
-    let mut surface = v_flex()
+    v_flex()
         .id(SharedString::from(if workspace.is_some() {
             format!("ticket-{}", card.id)
         } else {
@@ -202,9 +276,7 @@ fn card_surface(
         }))
         .relative()
         .w_full()
-        .gap_2()
-        .p_3()
-        .rounded_lg()
+        .rounded(theme.radius_lg)
         .bg(theme.background)
         .text_color(theme.foreground)
         .border_1()
@@ -213,240 +285,390 @@ fn card_surface(
         } else {
             theme.border
         })
-        .when_some(card.agent.as_ref(), |d, agent| {
-            d.child(agent_row(&card.id, agent, workspace.clone(), cx))
-        })
+        .child(card.activity.band(
+            &card.id,
+            card.blocked_note().as_deref(),
+            step_button(card, workspace.clone(), cx),
+            cx,
+        ))
         .child(
-            h_flex()
-                .items_start()
+            v_flex()
                 .gap_2()
+                .p_3()
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_sm()
-                        .font_semibold()
-                        .line_clamp(2)
-                        .child(card.title.clone()),
+                    h_flex()
+                        .items_start()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_sm()
+                                .font_semibold()
+                                .line_clamp(2)
+                                .child(card.title.clone()),
+                        )
+                        .when(card.flagged, |d| {
+                            d.child(crate::workspace::flags::flag_mark(
+                                format!("ticket-flag-{}", card.id),
+                                cx,
+                            ))
+                        }),
                 )
-                .when(card.flagged, |d| {
-                    d.child(crate::workspace::flags::flag_mark(
-                        format!("ticket-flag-{}", card.id),
-                        cx,
-                    ))
+                .when_some(
+                    card.git.as_ref().and_then(|git| git_row(&card.id, git, cx)),
+                    |d, row| d.child(row),
+                )
+                .when(!card.state.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_xs()
+                            .text_color(if card.error.is_some() {
+                                theme.danger
+                            } else {
+                                theme.muted_foreground
+                            })
+                            .child(card.state),
+                    )
                 })
-                .child(card.activity.render(&card.id, cx)),
+                .when_some(card.error.clone(), |d, error| {
+                    d.child(div().text_xs().text_color(theme.danger).child(error))
+                })
+                .child(meta_row(card, workspace, cx)),
         )
-        .when(!card.metadata.is_empty(), |d| {
-            d.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(card.metadata.clone()),
-            )
-        })
-        .when_some(
-            card.git.as_ref().and_then(|git| git_row(&card.id, git, cx)),
-            |d, row| d.child(row),
-        )
-        .when_some(card.usage.as_ref(), |d, usage| {
-            d.child(usage.label(SharedString::from(format!("ticket-usage-{}", card.id)), cx))
-        })
-        .when(!card.state.is_empty(), |d| {
-            d.child(
-                div()
-                    .text_xs()
-                    .text_color(if card.error.is_some() {
-                        theme.danger
-                    } else {
-                        theme.muted_foreground
-                    })
-                    .child(card.state),
-            )
-        })
-        .when_some(card.error.clone(), |d, error| {
-            d.child(div().text_xs().text_color(theme.danger).child(error))
-        });
-    // One row: the workflow actions, the first of them primary, then delete
-    // as an icon at the trailing edge.
-    let mut actions = h_flex().gap_1().flex_wrap().items_center();
-    let mut delete = None;
-    let mut primary = true;
-    for (index, (action, disabled)) in card.actions.iter().enumerate() {
-        let id = card.id.clone();
-        let action = action.clone();
-        let mut button =
-            crate::design::button(SharedString::from(format!("ticket-action-{id}-{index}")))
-                .small()
-                .disabled(*disabled);
-        let is_delete = matches!(action, CardAction::Delete | CardAction::RetryDeletion);
-        if is_delete {
-            button = button
-                .ghost()
-                .icon(Icon::new(gpui_kit::assets::IconName::Trash).text_color(theme.danger))
-                .accessibility_label(action.label())
-                .tooltip(match (&card.delete_blocked, &action) {
-                    (Some(reason), _) => reason.clone(),
-                    (None, CardAction::RetryDeletion) => "Retry deleting the ticket".into(),
-                    (None, _) if card.stage == Stage::Done => {
-                        "Delete ticket (its usage stays in Analytics)".into()
-                    }
-                    (None, _) => "Delete ticket and session".into(),
-                });
-        } else {
-            button = if std::mem::take(&mut primary) {
-                button.primary()
-            } else {
-                button.secondary()
-            }
-            .label(action.label());
-        }
-        if let CardAction::Move(stage) = action {
-            button = button.tooltip(card.blocked_to(stage).unwrap_or_else(|| {
-                if card.stage.next() == Some(stage) {
-                    "Move ticket to the next stage".into()
-                } else {
-                    "Skip code review and merge".into()
-                }
-            }));
-        }
-        if let CardAction::RetryReview = action {
-            button = button.tooltip(
-                card.review_blocked
-                    .clone()
-                    .unwrap_or_else(|| "Review the ticket's changes again".into()),
-            );
-        }
-        if let CardAction::OpenReview = action {
-            button = button.tooltip("Open the reviewer's conversation");
-        }
-        match action {
-            CardAction::RetrySetup => {
-                button = button.tooltip("Copy the files and run the worktree setup again")
-            }
-            CardAction::ContinueWithoutSetup => {
-                button = button.tooltip("Start the agent without a finished worktree setup")
-            }
-            CardAction::StopSetup => button = button.tooltip("Stop the worktree setup script"),
-            CardAction::RemoveWithoutTeardown => {
-                button = button.tooltip("Remove the worktree without running its teardown")
-            }
-            CardAction::ShowProcesses => {
-                button = button.tooltip("See and end what still runs in the worktree")
-            }
-            _ => {}
-        }
-        if let CardAction::RetryMerge = action {
-            button = button.tooltip(
-                card.retry_blocked
-                    .clone()
-                    .unwrap_or_else(|| "Retry the merge".into()),
-            );
-        }
-        if let Some(workspace) = workspace.clone() {
-            button = button.on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                workspace
-                    .update(cx, |workspace, cx| {
-                        // Stage moves stay on the board; other actions open the chat.
-                        if matches!(
-                            action,
-                            CardAction::Move(_)
-                                | CardAction::Prepare
-                                | CardAction::RetryReview
-                                | CardAction::RetrySetup
-                                | CardAction::StopSetup
-                                | CardAction::RemoveWithoutTeardown
-                                | CardAction::ShowProcesses
-                        ) {
-                            workspace.workflow.background_tickets.insert(id.clone());
-                        } else {
-                            workspace.workflow.background_tickets.remove(&id);
-                        }
-                        match action {
-                            CardAction::Delete | CardAction::RetryDeletion => {
-                                workspace.delete_ticket(&id, window, cx)
-                            }
-                            CardAction::Move(stage) => {
-                                workspace.transition_ticket(&id, stage, window, cx)
-                            }
-                            CardAction::Prepare => {
-                                workspace.run_ticket_operation(&id, false, window, cx)
-                            }
-                            CardAction::RetryMerge => workspace.start_merge_chat(&id, window, cx),
-                            CardAction::ResumePlanning | CardAction::ResumeImplementation => {
-                                workspace.resume_ticket(&id, window, cx)
-                            }
-                            CardAction::OpenReview => workspace.open_ticket_review(&id, window, cx),
-                            CardAction::RetryReview => workspace.start_review(&id, window, cx),
-                            CardAction::RetrySetup => {
-                                workspace.start_worktree_setup(&id, window, cx)
-                            }
-                            CardAction::ContinueWithoutSetup => {
-                                workspace.continue_without_setup(&id, window, cx)
-                            }
-                            CardAction::StopSetup => workspace.stop_worktree_setup(&id, cx),
-                            CardAction::RemoveWithoutTeardown => {
-                                workspace.remove_without_teardown(&id, window, cx)
-                            }
-                            CardAction::ShowProcesses => workspace.show_ticket_processes(&id, cx),
-                        }
-                    })
-                    .ok();
-            });
-        }
-        // Stop the parent card from arming a drag, including disabled buttons.
-        let button = div()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .child(button);
-        if is_delete {
-            delete = Some(button);
-        } else {
-            actions = actions.child(button);
-        }
-    }
-    let pull_request = card.pull_request.clone().map(|(number, url)| {
-        div()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .child(
-                crate::design::button(SharedString::from(format!("ticket-pr-{}", card.id)))
-                    .small()
-                    .ghost()
-                    .icon(Lucide::GitPullRequest)
-                    .label(format!("#{number}"))
-                    .accessibility_label(format!("Open pull request #{number}"))
-                    .tooltip("Open the pull request on GitHub")
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        crate::launch::open_url(&url);
-                    }),
-            )
-    });
-    surface = surface.child(
-        actions
-            .child(div().flex_1())
-            .children(pull_request)
-            .children(delete),
-    );
-    surface
 }
 
-/// The card's agent picker, or in other stages and the drag preview, its
-/// button alone.
-fn agent_row(
+/// Keeps a control from arming the parent card's drag, even when disabled.
+fn without_drag(control: impl IntoElement) -> Div {
+    div()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .child(control)
+}
+
+/// The band's button for the card's next step, if it has one.
+fn step_button(
+    card: &CardPresentation,
+    workspace: Option<WeakEntity<Workspace>>,
+    cx: &App,
+) -> Option<AnyElement> {
+    let action = card.step()?.clone();
+    let mut button =
+        design::band_button(SharedString::from(format!("ticket-step-{}", card.id)), cx)
+            .label(action.step_label())
+            .accessibility_label(action.label());
+    if let Some(tooltip) = action_tooltip(card, &action) {
+        button = button.tooltip(tooltip);
+    }
+    if let Some(workspace) = workspace {
+        let id = card.id.clone();
+        button = button.on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            workspace
+                .update(cx, |workspace, cx| {
+                    run_card_action(workspace, &id, &action, window, cx)
+                })
+                .ok();
+        });
+    }
+    Some(without_drag(button).into_any_element())
+}
+
+/// What the button or menu item of `action`, which is enabled, explains.
+fn action_tooltip(card: &CardPresentation, action: &CardAction) -> Option<String> {
+    Some(match action {
+        CardAction::Move(stage) if card.stage.next() == Some(*stage) => {
+            "Move ticket to the next stage".into()
+        }
+        CardAction::Move(_) => "Skip code review and merge".into(),
+        CardAction::Answer => "Open the conversation to answer the agent".into(),
+        CardAction::RetryReview => "Review the ticket's changes again".into(),
+        CardAction::OpenReview => "Open the reviewer's conversation".into(),
+        CardAction::RetrySetup => "Copy the files and run the worktree setup again".into(),
+        CardAction::ContinueWithoutSetup => {
+            "Start the agent without a finished worktree setup".into()
+        }
+        CardAction::StopSetup => "Stop the worktree setup script".into(),
+        CardAction::RemoveWithoutTeardown => {
+            "Remove the worktree without running its teardown".into()
+        }
+        CardAction::ShowProcesses => "See and end what still runs in the worktree".into(),
+        CardAction::RetryMerge => "Retry the merge".into(),
+        _ => return None,
+    })
+}
+
+/// Why `action`, which is disabled, can't run.
+fn blocked_reason(card: &CardPresentation, action: &CardAction) -> Option<String> {
+    match action {
+        CardAction::Move(stage) => card.blocked_to(*stage),
+        CardAction::RetryReview => card.review_blocked.clone(),
+        CardAction::RetryMerge => card.retry_blocked.clone(),
+        CardAction::Delete | CardAction::RetryDeletion => card.delete_blocked.clone(),
+        CardAction::Answer => Some("Wait for the ticket deletion to finish".into()),
+        CardAction::OpenReview => Some("The reviewer's conversation is gone".into()),
+        _ => None,
+    }
+}
+
+fn run_card_action(
+    workspace: &mut Workspace,
+    id: &str,
+    action: &CardAction,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    // Stage moves stay on the board; other actions open the chat.
+    if matches!(
+        action,
+        CardAction::Move(_)
+            | CardAction::Prepare
+            | CardAction::RetryReview
+            | CardAction::RetrySetup
+            | CardAction::StopSetup
+            | CardAction::RemoveWithoutTeardown
+            | CardAction::ShowProcesses
+    ) {
+        workspace.workflow.background_tickets.insert(id.to_owned());
+    } else {
+        workspace.workflow.background_tickets.remove(id);
+    }
+    match action {
+        CardAction::Delete | CardAction::RetryDeletion => workspace.delete_ticket(id, window, cx),
+        CardAction::Move(stage) => workspace.transition_ticket(id, *stage, window, cx),
+        CardAction::Prepare => workspace.run_ticket_operation(id, false, window, cx),
+        CardAction::RetryMerge => workspace.start_merge_chat(id, window, cx),
+        CardAction::ResumePlanning | CardAction::ResumeImplementation => {
+            workspace.resume_ticket(id, window, cx)
+        }
+        CardAction::Answer => workspace.open_ticket(id, window, cx),
+        CardAction::OpenReview => workspace.open_ticket_review(id, window, cx),
+        CardAction::RetryReview => workspace.start_review(id, window, cx),
+        CardAction::RetrySetup => workspace.start_worktree_setup(id, window, cx),
+        CardAction::ContinueWithoutSetup => workspace.continue_without_setup(id, window, cx),
+        CardAction::StopSetup => workspace.stop_worktree_setup(id, cx),
+        CardAction::RemoveWithoutTeardown => workspace.remove_without_teardown(id, window, cx),
+        CardAction::ShowProcesses => workspace.show_ticket_processes(id, cx),
+    }
+}
+
+/// An action in a card's menu: whether it's disabled, and why.
+type MenuEntry = (CardAction, bool, Option<String>);
+
+#[derive(Debug, PartialEq, Eq)]
+struct MenuEntries {
+    /// The workflow actions the band doesn't offer.
+    others: Vec<MenuEntry>,
+    delete: Option<MenuEntry>,
+}
+
+fn menu_entries(card: &CardPresentation) -> MenuEntries {
+    let step = card.step();
+    let (delete, others): (Vec<_>, Vec<_>) = card
+        .actions
+        .iter()
+        .filter(|(action, _)| Some(action) != step)
+        .map(|(action, disabled)| {
+            let reason = disabled.then(|| blocked_reason(card, action)).flatten();
+            (action.clone(), *disabled, reason)
+        })
+        .partition(|(action, ..)| action.is_delete());
+    MenuEntries {
+        others,
+        delete: delete.into_iter().next(),
+    }
+}
+
+/// A card's menu, from its ⋯ button or a right-click: the workflow actions the
+/// band doesn't offer, Flag or Unflag, then its delete action. A disabled item
+/// says why under it.
+fn card_menu(
+    card: &CardPresentation,
+    workspace: WeakEntity<Workspace>,
+) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+    let (id, flagged) = (card.id.clone(), card.flagged);
+    // A finished ticket goes at once, without asking.
+    let done = card.stage == Stage::Done;
+    let MenuEntries { others, delete } = menu_entries(card);
+    move |mut menu, _, _| {
+        let item = |action: CardAction, item: PopupMenuItem| {
+            let (workspace, id) = (workspace.clone(), id.clone());
+            item.on_click(move |_, window, cx| {
+                workspace
+                    .update(cx, |workspace, cx| {
+                        run_card_action(workspace, &id, &action, window, cx)
+                    })
+                    .ok();
+            })
+        };
+        for (action, disabled, reason) in &others {
+            menu = menu.item(item(
+                action.clone(),
+                PopupMenuItem::new(action.label()).disabled(*disabled),
+            ));
+            if let Some(reason) = reason {
+                menu = menu.item(PopupMenuItem::label(reason.clone()));
+            }
+        }
+        if !others.is_empty() {
+            menu = menu.separator();
+        }
+        let (flag_workspace, flag_id) = (workspace.clone(), id.clone());
+        menu = menu.item(crate::workspace::flags::flag_menu_item(
+            flagged,
+            move |_, window, cx| {
+                flag_workspace
+                    .update(cx, |workspace, cx| {
+                        workspace.set_ticket_flagged(&flag_id, !flagged, window, cx)
+                    })
+                    .ok();
+            },
+        ));
+        let Some((action, disabled, reason)) = delete.clone() else {
+            return menu;
+        };
+        menu = menu.separator().item(item(
+            action.clone(),
+            PopupMenuItem::new(match action {
+                CardAction::RetryDeletion => "Retry deletion…",
+                _ if done => "Delete ticket",
+                _ => "Delete ticket and session…",
+            })
+            .icon(Icon::new(gpui_kit::assets::IconName::Trash))
+            .disabled(disabled),
+        ));
+        if let Some(reason) = reason {
+            menu = menu.item(PopupMenuItem::label(reason));
+        }
+        menu
+    }
+}
+
+/// The card's last row: who runs it, its issue and pull request, then its
+/// usage and menu at the trailing edge.
+fn meta_row(
+    card: &CardPresentation,
+    workspace: Option<WeakEntity<Workspace>>,
+    cx: &App,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    let id = &card.id;
+    let more = crate::design::compact_button(SharedString::from(format!("ticket-menu-{id}")))
+        .size(px(20.))
+        .min_w(px(20.))
+        .ghost()
+        .icon(Lucide::Ellipsis)
+        .accessibility_label("More actions")
+        .tooltip("More actions");
+    let more = match workspace.clone() {
+        Some(workspace) => more
+            .dropdown_menu_with_anchor(Anchor::TopRight, card_menu(card, workspace))
+            .into_any_element(),
+        None => more.into_any_element(),
+    };
+    let pull_request = card.pull_request.clone().map(|(number, url)| {
+        without_drag(
+            crate::design::compact_button(SharedString::from(format!("ticket-pr-{id}")))
+                .h(px(20.))
+                .px_1()
+                .ml(px(-2.))
+                .ghost()
+                .text_color(theme.muted_foreground)
+                .label(format!("PR #{number}"))
+                .accessibility_label(format!("Open pull request #{number}"))
+                .tooltip("Open the pull request on GitHub")
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    crate::launch::open_url(&url);
+                }),
+        )
+        .flex_shrink_0()
+    });
+    let metadata = (!card.metadata.is_empty()).then(|| {
+        // Only a remote ticket's is long.
+        let (text, tooltip) = (card.metadata.clone(), card.metadata.clone());
+        div()
+            .id(SharedString::from(format!("ticket-metadata-{id}")))
+            .min_w_0()
+            .when(card.remote, |d| {
+                d.truncate().tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+                })
+            })
+            .when(!card.remote, |d| d.flex_shrink_0())
+            .child(text)
+    });
+    // The trailing part takes a line of its own when the row can't hold both.
+    h_flex()
+        .flex_wrap()
+        .gap_x_1p5()
+        .items_center()
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .child(
+            h_flex()
+                .min_w_0()
+                .max_w_full()
+                .min_h(px(20.))
+                .gap_1p5()
+                .when_some(card.agent.as_ref(), |d, agent| {
+                    d.child(agent_label(id, agent, workspace, cx))
+                })
+                .when_some(metadata, |d, metadata| {
+                    d.when(card.agent.is_some(), |d| {
+                        d.child(div().flex_shrink_0().child("·"))
+                    })
+                    .child(metadata)
+                })
+                .when_some(pull_request, |d, pull_request| {
+                    d.child(div().flex_shrink_0().child("·"))
+                        .child(pull_request)
+                }),
+        )
+        .child(
+            h_flex()
+                .ml_auto()
+                .min_h(px(20.))
+                .gap_1p5()
+                .when_some(card.usage.as_ref(), |d, usage| {
+                    d.child(
+                        usage.compact_label(SharedString::from(format!("ticket-usage-{id}")), cx),
+                    )
+                })
+                .child(without_drag(more)),
+        )
+}
+
+/// Leaves a long agent name room for the usage and menu beside it.
+const AGENT_MAX_WIDTH: f32 = 160.;
+
+/// Who runs the ticket: the card's picker in To Do, where the drag preview
+/// shows its button alone, and otherwise plain text.
+fn agent_label(
     card_id: &str,
     agent: &CardAgent,
     workspace: Option<WeakEntity<Workspace>>,
     cx: &App,
-) -> impl IntoElement {
+) -> AnyElement {
     let id = SharedString::from(format!("ticket-agent-{card_id}"));
-    let live = workspace
-        .filter(|_| agent.editable)
-        .and_then(|weak| Some((weak.upgrade()?, weak)));
+    if !agent.editable {
+        return h_flex()
+            .id(id)
+            .min_w_0()
+            .max_w(px(AGENT_MAX_WIDTH))
+            .gap_1()
+            .child(agent_picker::choice_icon(agent.icon.clone(), px(14.)))
+            .child(div().min_w_0().truncate().child(agent.label.clone()))
+            .tooltip(|window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(
+                    "Change the agent while the ticket is in To Do",
+                )
+                .build(window, cx)
+            })
+            .into_any_element();
+    }
+    let live = workspace.and_then(|weak| Some((weak.upgrade()?, weak)));
     let picker = match live {
         Some((entity, weak)) => {
             let ticket = card_id.to_string();
@@ -458,6 +680,7 @@ fn agent_row(
             )
             .custom(entity.read(cx).hub.clone(), agent.custom.clone())
             .ghost()
+            .compact()
             .on_select({
                 let (weak, ticket) = (weak.clone(), ticket.clone());
                 move |id, window, cx| {
@@ -476,23 +699,18 @@ fn agent_row(
             .into_any_element()
         }
         // The drag preview looks like the live picker.
-        None => agent_picker::button(id, agent.label.clone(), agent.icon.clone())
+        None => agent_picker::compact_button(id, agent.label.clone(), agent.icon.clone())
             .ghost()
-            .dropdown_caret(agent.editable)
-            .disabled(!agent.editable)
-            .when(!agent.editable, |b| {
-                b.tooltip("Change the agent while the ticket is in To Do")
-            })
+            .dropdown_caret(true)
             .into_any_element(),
     };
     // Keep the picker from arming a drag; the rest of the row still can.
-    h_flex().child(
-        div()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .child(picker),
-    )
+    // Out by the button's padding, so its icon lines up with the title.
+    without_drag(picker)
+        .min_w_0()
+        .max_w(px(AGENT_MAX_WIDTH))
+        .ml(px(-4.))
+        .into_any_element()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -841,7 +1059,7 @@ impl Board {
         div()
             .relative()
             .pb_2()
-            .child(surface.context_menu(self.card_menu(&card)))
+            .child(surface.context_menu(card_menu(&card, self.workspace.clone())))
             .when(insert_before, |d| {
                 d.child(
                     div()
@@ -854,55 +1072,6 @@ impl Board {
                 )
             })
             .into_any_element()
-    }
-
-    /// A card's context menu: Flag or Unflag, then its delete action.
-    fn card_menu(
-        &self,
-        card: &CardPresentation,
-    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
-        let workspace = self.workspace.clone();
-        let (id, flagged) = (card.id.clone(), card.flagged);
-        // A finished ticket goes at once, without asking.
-        let done = card.stage == Stage::Done;
-        let delete = card.actions.iter().find_map(|(action, disabled)| {
-            matches!(action, CardAction::Delete | CardAction::RetryDeletion)
-                .then(|| (action.clone(), *disabled))
-        });
-        move |menu, _, _| {
-            let (flag_workspace, flag_id) = (workspace.clone(), id.clone());
-            let menu = menu.item(crate::workspace::flags::flag_menu_item(
-                flagged,
-                move |_, window, cx| {
-                    flag_workspace
-                        .update(cx, |workspace, cx| {
-                            workspace.set_ticket_flagged(&flag_id, !flagged, window, cx)
-                        })
-                        .ok();
-                },
-            ));
-            let Some((action, disabled)) = delete.clone() else {
-                return menu;
-            };
-            let (workspace, id) = (workspace.clone(), id.clone());
-            menu.separator().item(
-                PopupMenuItem::new(match action {
-                    CardAction::RetryDeletion => "Retry deletion…",
-                    _ if done => "Delete ticket",
-                    _ => "Delete ticket and session…",
-                })
-                .icon(Icon::new(gpui_kit::assets::IconName::Trash))
-                .disabled(disabled)
-                .on_click(move |_, window, cx| {
-                    workspace
-                        .update(cx, |workspace, cx| {
-                            workspace.workflow.background_tickets.remove(&id);
-                            workspace.delete_ticket(&id, window, cx)
-                        })
-                        .ok();
-                }),
-            )
-        }
     }
 }
 
@@ -1432,16 +1601,7 @@ fn git_row(card_id: &str, git: &crate::kanban::GitStatus, cx: &App) -> Option<St
                     })
                     .child(text)
             }))
-            .tooltip(move |window, cx| {
-                let lines: Vec<SharedString> =
-                    tooltip.lines().map(|l| l.to_string().into()).collect();
-                gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
-                    v_flex()
-                        .max_w(px(360.))
-                        .children(lines.iter().map(|line| div().child(line.clone())))
-                })
-                .build(window, cx)
-            }),
+            .tooltip(design::multiline_tooltip(tooltip)),
     )
 }
 
@@ -1514,6 +1674,315 @@ mod tests {
             agent: None,
             git: None,
         })
+    }
+
+    fn step_of(
+        stage: Stage,
+        activity: TicketActivity,
+        actions: Vec<(CardAction, bool)>,
+    ) -> Option<CardAction> {
+        let mut presented = (*card("ticket", stage)).clone();
+        presented.activity.activity = activity;
+        presented.actions = actions;
+        presented.step().cloned()
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_band_offers_one_next_step() {
+        use CardAction::*;
+        use TicketActivity::*;
+        let delete = (Delete, false);
+        assert_eq!(
+            step_of(
+                Stage::Todo,
+                Idle,
+                vec![delete.clone(), (Move(Stage::Planning), false)]
+            ),
+            Some(Move(Stage::Planning))
+        );
+        // A waiting agent comes before moving on.
+        assert_eq!(
+            step_of(
+                Stage::Planning,
+                Waiting,
+                vec![
+                    delete.clone(),
+                    (Answer, false),
+                    (Move(Stage::InProgress), true)
+                ]
+            ),
+            Some(Answer)
+        );
+        // Findings wait in the review, though the move comes first.
+        let findings = vec![
+            delete.clone(),
+            (Move(Stage::Merge), false),
+            (OpenReview, false),
+        ];
+        assert_eq!(
+            step_of(Stage::CodeReview, Waiting, findings.clone()),
+            Some(OpenReview)
+        );
+        assert_eq!(
+            step_of(Stage::CodeReview, Ready, findings),
+            Some(Move(Stage::Merge))
+        );
+        // A running review is still worth opening while its move is blocked.
+        assert_eq!(
+            step_of(
+                Stage::CodeReview,
+                Working,
+                vec![
+                    delete.clone(),
+                    (Move(Stage::Merge), true),
+                    (OpenReview, false)
+                ]
+            ),
+            Some(OpenReview)
+        );
+        // Blocked actions are skipped, and plain delete is never offered.
+        assert_eq!(
+            step_of(
+                Stage::InProgress,
+                Working,
+                vec![
+                    delete.clone(),
+                    (Move(Stage::CodeReview), true),
+                    (Move(Stage::Merge), true)
+                ]
+            ),
+            None
+        );
+        // Only the skip is open once the ticket has been reviewed.
+        assert_eq!(
+            step_of(
+                Stage::InProgress,
+                Ready,
+                vec![
+                    delete.clone(),
+                    (Move(Stage::CodeReview), true),
+                    (Move(Stage::Merge), false)
+                ]
+            ),
+            Some(Move(Stage::Merge))
+        );
+        assert_eq!(
+            step_of(Stage::Done, Done, vec![delete, (OpenReview, false)]),
+            None
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn recovering_comes_before_moving_on() {
+        use CardAction::*;
+        use TicketActivity::*;
+        let delete = (Delete, false);
+        // A failed or stalled review doesn't offer to merge unreviewed code.
+        assert_eq!(
+            step_of(
+                Stage::CodeReview,
+                Error,
+                vec![
+                    delete.clone(),
+                    (Move(Stage::Merge), false),
+                    (RetryReview, false)
+                ]
+            ),
+            Some(RetryReview)
+        );
+        // Nor while the retry is blocked.
+        assert_eq!(
+            step_of(
+                Stage::CodeReview,
+                Error,
+                vec![
+                    delete.clone(),
+                    (Move(Stage::Merge), false),
+                    (RetryReview, true)
+                ]
+            ),
+            None
+        );
+        // A session stopped in plan mode has implemented nothing to review.
+        assert_eq!(
+            step_of(
+                Stage::InProgress,
+                Idle,
+                vec![
+                    delete.clone(),
+                    (Move(Stage::CodeReview), false),
+                    (Move(Stage::Merge), false),
+                    (ResumeImplementation, false)
+                ]
+            ),
+            Some(ResumeImplementation)
+        );
+        // Findings that can't be opened don't offer to merge past them.
+        assert_eq!(
+            step_of(
+                Stage::CodeReview,
+                Waiting,
+                vec![delete, (Move(Stage::Merge), false), (OpenReview, true)]
+            ),
+            None
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_band_retries_a_deletion_and_never_skips_a_teardown() {
+        use CardAction::*;
+        use TicketActivity::*;
+        assert_eq!(
+            step_of(
+                Stage::InProgress,
+                Error,
+                vec![(RetryDeletion, false), (RemoveWithoutTeardown, false)]
+            ),
+            Some(RetryDeletion)
+        );
+        assert_eq!(
+            step_of(
+                Stage::InProgress,
+                Error,
+                vec![(RetryDeletion, true), (RemoveWithoutTeardown, false)]
+            ),
+            None
+        );
+        assert_eq!(
+            step_of(
+                Stage::Merge,
+                Error,
+                vec![
+                    (Delete, false),
+                    (RetryMerge, false),
+                    (RemoveWithoutTeardown, false)
+                ]
+            ),
+            Some(RetryMerge)
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_band_only_explains_a_missing_step() {
+        use CardAction::*;
+        use TicketActivity::*;
+        let presented = |stage, activity, actions, change: fn(&mut CardPresentation)| {
+            let mut card = (*card("ticket", stage)).clone();
+            card.activity.activity = activity;
+            card.actions = actions;
+            change(&mut card);
+            card
+        };
+        // A failed merge's retry is open: "advances automatically" says nothing.
+        let merge = presented(Stage::Merge, Error, vec![(RetryMerge, false)], |c| {
+            c.move_blocked = Some("This stage advances automatically".into());
+        });
+        assert_eq!(merge.blocked_note(), None);
+        // The skip is open: that the ticket has been reviewed doesn't matter.
+        let reviewed = presented(
+            Stage::InProgress,
+            Ready,
+            vec![(Move(Stage::CodeReview), true), (Move(Stage::Merge), false)],
+            |c| c.move_blocked = Some("This ticket has already been reviewed".into()),
+        );
+        assert_eq!(reviewed.blocked_note(), None);
+        let blocked = presented(
+            Stage::Todo,
+            Idle,
+            vec![(Move(Stage::Planning), true)],
+            |c| {
+                c.move_blocked = Some("Choose a model".into());
+            },
+        );
+        assert_eq!(blocked.blocked_note().as_deref(), Some("Choose a model"));
+        // Nor does it say what the activity already says.
+        let same = presented(
+            Stage::Todo,
+            Idle,
+            vec![(Move(Stage::Planning), true)],
+            |c| {
+                c.move_blocked = Some(c.activity.tooltip.clone());
+            },
+        );
+        assert_eq!(same.blocked_note(), None);
+        // A blocked delete isn't why nothing is offered.
+        let done = presented(Stage::Done, Done, vec![(Delete, true)], |c| {
+            c.delete_blocked = Some("Busy".into());
+        });
+        assert_eq!(done.blocked_note(), None);
+        // Findings that can't be opened say so.
+        let gone = presented(
+            Stage::CodeReview,
+            Waiting,
+            vec![(Move(Stage::Merge), false), (OpenReview, true)],
+            |_| {},
+        );
+        assert_eq!(
+            gone.blocked_note().as_deref(),
+            Some("The reviewer's conversation is gone")
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_menu_lists_what_the_band_does_not_with_reasons() {
+        use CardAction::*;
+        use TicketActivity::*;
+        let mut presented = (*card("ticket", Stage::InProgress)).clone();
+        presented.activity.activity = Ready;
+        presented.skip_blocked = Some("Wait for other merges".into());
+        presented.delete_blocked = Some("Busy".into());
+        presented.actions = vec![
+            (Delete, true),
+            (Move(Stage::CodeReview), false),
+            (Move(Stage::Merge), true),
+            (ShowProcesses, false),
+        ];
+        assert_eq!(presented.step(), Some(&Move(Stage::CodeReview)));
+        assert_eq!(
+            menu_entries(&presented),
+            MenuEntries {
+                others: vec![
+                    (
+                        Move(Stage::Merge),
+                        true,
+                        Some("Wait for other merges".into())
+                    ),
+                    (ShowProcesses, false, None),
+                ],
+                delete: Some((Delete, true, Some("Busy".into()))),
+            }
+        );
+
+        // A retried deletion is the band's, and "Remove anyway" stays here.
+        presented.actions = vec![(RetryDeletion, false), (RemoveWithoutTeardown, false)];
+        assert_eq!(
+            menu_entries(&presented),
+            MenuEntries {
+                others: vec![(RemoveWithoutTeardown, false, None)],
+                delete: None,
+            }
+        );
+
+        // Deleting elsewhere blocks answering, and the menu says so.
+        presented.activity.activity = Waiting;
+        presented.actions = vec![(Delete, false), (Answer, true)];
+        assert_eq!(presented.step(), None);
+        assert_eq!(
+            menu_entries(&presented).others,
+            vec![(
+                Answer,
+                true,
+                Some("Wait for the ticket deletion to finish".into())
+            )]
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_move_names_only_where_it_goes_on_the_band() {
+        let action = CardAction::Move(Stage::CodeReview);
+        assert_eq!(action.step_label(), "Code Review →");
+        assert_eq!(action.label(), "Move to Code Review");
+        assert_eq!(CardAction::RetryMerge.step_label(), "Retry merge");
     }
 
     fn model(stage: Stage) -> (BoardModel, DragTicket) {

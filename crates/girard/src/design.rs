@@ -2,7 +2,13 @@
 //! components read, and the brand orange, which the theme has no slot for.
 
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, ThemeRegistry};
-use gpui_kit::component::{Sizable as _, button::Button, switch::Switch};
+use gpui_kit::component::{
+    Sizable as _, StyledExt as _,
+    button::{Button, ButtonCustomVariant, ButtonVariants as _},
+    switch::Switch,
+    tooltip::Tooltip,
+    v_flex,
+};
 use gpui_kit::*;
 
 use crate::store::SettingFile;
@@ -42,6 +48,46 @@ pub fn compact_button(id: impl Into<ElementId>) -> Button {
         .xsmall()
         .h(px(COMPACT_CONTROL))
         .min_w(px(COMPACT_CONTROL))
+}
+
+/// The step button in a ticket card's status band: the card's fill on the
+/// band's tint.
+pub fn band_button(id: impl Into<ElementId>, cx: &App) -> Button {
+    let theme = cx.theme();
+    Button::new(id)
+        .xsmall()
+        .h(px(24.))
+        .px_2()
+        .rounded(px(6.))
+        .font_semibold()
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .foreground(theme.foreground)
+                // Not `muted`: that's the Idle band behind it.
+                .hover(theme.secondary_hover)
+                .active(theme.secondary_active),
+        )
+        // A custom variant's own colour comes out at 20%.
+        .bg(theme.background)
+}
+
+/// A tooltip of `text`'s lines, wrapped at a readable width. A blank line
+/// separates groups.
+pub fn multiline_tooltip(
+    text: impl Into<String>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = text.into();
+    move |window, cx| {
+        let lines: Vec<SharedString> = text.lines().map(|l| l.to_string().into()).collect();
+        Tooltip::element(move |_, _| {
+            v_flex().max_w(px(360.)).children(
+                lines
+                    .iter()
+                    .map(|line| div().min_h(px(8.)).child(line.clone())),
+            )
+        })
+        .build(window, cx)
+    }
 }
 
 /// One column's stretch of the header band: a single line on the sidebar

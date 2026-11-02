@@ -102,7 +102,15 @@ pub fn label_for(
 
 /// The picker's button, without its menu: also the read-only version.
 pub fn button(id: impl Into<ElementId>, label: SharedString, icon: ButtonIcon) -> Button {
-    let button = crate::design::button(id).small();
+    with_choice(crate::design::button(id).small(), label, icon)
+}
+
+/// [`button`] at the compact height, for tight rows.
+pub fn compact_button(id: impl Into<ElementId>, label: SharedString, icon: ButtonIcon) -> Button {
+    with_choice(crate::design::compact_button(id), label, icon)
+}
+
+fn with_choice(button: Button, label: SharedString, icon: ButtonIcon) -> Button {
     match icon {
         // Pictures go in as children, which follow the label.
         ButtonIcon::Agent(Some(path)) => button
@@ -139,6 +147,7 @@ pub struct AgentPicker {
     /// Offers Custom, with the current custom choice.
     custom: Option<(Entity<ProviderHub>, CustomPick)>,
     ghost: bool,
+    compact: bool,
     /// What the button and the first item say when no agent is picked; no
     /// such item while Custom is offered, unless set.
     none_label: Option<&'static str>,
@@ -174,6 +183,7 @@ impl AgentPicker {
             choices,
             custom: None,
             ghost: false,
+            compact: false,
             none_label: None,
             tooltip: None,
             on_select: None,
@@ -197,6 +207,12 @@ impl AgentPicker {
     /// The composer's borderless style, instead of a secondary button.
     pub fn ghost(mut self) -> Self {
         self.ghost = true;
+        self
+    }
+
+    /// The compact height, for tight rows.
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
         self
     }
 
@@ -225,6 +241,14 @@ impl AgentPicker {
     }
 }
 
+/// What the button shows next to its label, at `size`, on its own.
+pub fn choice_icon(icon: ButtonIcon, size: Pixels) -> AnyElement {
+    match icon {
+        ButtonIcon::Agent(icon) => agent_icon(icon, size),
+        ButtonIcon::Harness(kind) => harness_icon(kind).size(size).into_any_element(),
+    }
+}
+
 /// An agent's icon at `size`, or the generic bot.
 pub fn agent_icon(icon: Option<PathBuf>, size: Pixels) -> AnyElement {
     match icon {
@@ -242,6 +266,7 @@ impl RenderOnce for AgentPicker {
             choices,
             custom,
             ghost,
+            compact,
             none_label,
             tooltip,
             on_select,
@@ -273,60 +298,64 @@ impl RenderOnce for AgentPicker {
             current: selected.is_none().then_some(pick),
             on_custom,
         });
-        button(id, label, icon)
-            .map(|b| if ghost { b.ghost() } else { b.secondary() })
-            .dropdown_caret(true)
-            .when_some(tooltip, |b, tooltip| b.tooltip(tooltip))
-            .dropdown_menu(move |mut menu, window, cx| {
-                menu = menu.check_side(Side::Right);
-                if let Some(none_label) = none_label {
-                    let on_none = on_select.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(none_label)
-                            .checked(selected.is_none())
-                            .on_click(move |_, window, cx| {
-                                if let Some(f) = &on_none {
-                                    f(None, window, cx);
-                                }
-                            }),
-                    );
-                }
-                for choice in &choices {
-                    let (id, title, icon) =
-                        (choice.id.clone(), choice.name.clone(), choice.icon.clone());
-                    let on_select = on_select.clone();
-                    menu = menu.item(
-                        PopupMenuItem::element(move |_, _| {
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(agent_icon(icon.clone(), px(16.)))
-                                .child(title.clone())
-                        })
-                        .checked(selected.as_deref() == Some(id.as_str()))
+        (if compact {
+            compact_button(id, label, icon)
+        } else {
+            button(id, label, icon)
+        })
+        .map(|b| if ghost { b.ghost() } else { b.secondary() })
+        .dropdown_caret(true)
+        .when_some(tooltip, |b, tooltip| b.tooltip(tooltip))
+        .dropdown_menu(move |mut menu, window, cx| {
+            menu = menu.check_side(Side::Right);
+            if let Some(none_label) = none_label {
+                let on_none = on_select.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(none_label)
+                        .checked(selected.is_none())
                         .on_click(move |_, window, cx| {
-                            if let Some(f) = &on_select {
-                                f(Some(id.clone()), window, cx);
+                            if let Some(f) = &on_none {
+                                f(None, window, cx);
                             }
                         }),
-                    );
+                );
+            }
+            for choice in &choices {
+                let (id, title, icon) =
+                    (choice.id.clone(), choice.name.clone(), choice.icon.clone());
+                let on_select = on_select.clone();
+                menu = menu.item(
+                    PopupMenuItem::element(move |_, _| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(agent_icon(icon.clone(), px(16.)))
+                            .child(title.clone())
+                    })
+                    .checked(selected.as_deref() == Some(id.as_str()))
+                    .on_click(move |_, window, cx| {
+                        if let Some(f) = &on_select {
+                            f(Some(id.clone()), window, cx);
+                        }
+                    }),
+                );
+            }
+            if let Some(custom) = &custom {
+                if none_label.is_some() || !choices.is_empty() {
+                    menu = menu.separator();
                 }
-                if let Some(custom) = &custom {
-                    if none_label.is_some() || !choices.is_empty() {
-                        menu = menu.separator();
-                    }
-                    let (custom, layout) = (custom.clone(), Rc::new(custom.layout(cx)));
-                    menu = menu.submenu_with_icon(
-                        Some(Icon::new(Lucide::SlidersHorizontal)),
-                        "Custom",
-                        window,
-                        cx,
-                        move |menu, window, cx| custom.build(menu, &layout, window, cx),
-                    );
-                }
-                menu
-            })
+                let (custom, layout) = (custom.clone(), Rc::new(custom.layout(cx)));
+                menu = menu.submenu_with_icon(
+                    Some(Icon::new(Lucide::SlidersHorizontal)),
+                    "Custom",
+                    window,
+                    cx,
+                    move |menu, window, cx| custom.build(menu, &layout, window, cx),
+                );
+            }
+            menu
+        })
     }
 }
 

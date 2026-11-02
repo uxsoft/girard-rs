@@ -327,9 +327,6 @@ async fn fallback(req: axum::extract::Request) -> Response {
     )
 }
 
-/// Fields Claude Code sends that upstream Messages endpoints reject.
-const UNSUPPORTED_FIELDS: &[&str] = &["safeguards"];
-
 mod prepare;
 use prepare::authorized;
 use prepare::explicit_effort;

@@ -27,7 +27,7 @@ use aws_types::sdk_config::SdkConfig;
 use futures::Stream;
 use serde_json::Value;
 
-pub use body::{ANTHROPIC_VERSION, bedrock_body};
+pub use body::{ANTHROPIC_VERSION, bedrock_body, refuses_safeguards, safeguard_betas};
 pub use profiles::{Profile, profiles};
 
 /// Claude models to offer when the role may invoke them but not list them:

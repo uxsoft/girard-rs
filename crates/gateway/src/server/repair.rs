@@ -67,9 +67,6 @@ pub(crate) fn sanitize_messages_request(req: &mut Value) {
     let Some(obj) = req.as_object_mut() else {
         return;
     };
-    for f in UNSUPPORTED_FIELDS {
-        obj.remove(*f);
-    }
     // "disabled" is the API default; newer models reject it explicitly.
     if obj.get("thinking").and_then(|t| t["type"].as_str()) == Some("disabled") {
         obj.remove("thinking");
