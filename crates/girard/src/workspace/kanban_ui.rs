@@ -175,11 +175,11 @@ struct ActivityPresentation {
 }
 
 impl ActivityPresentation {
-    fn render(&self, id: &str, cx: &App) -> AnyElement {
-        let self_tooltip = self.tooltip.clone();
+    /// The activity's text colour and soft fill.
+    fn colors(&self, cx: &App) -> (Hsla, Hsla) {
         let theme = cx.theme();
         let brand = design::brand(cx);
-        let (foreground, background) = match self.activity {
+        match self.activity {
             TicketActivity::Idle => (theme.muted_foreground, theme.secondary),
             TicketActivity::Waiting => (brand.accent_text, brand.accent_soft),
             TicketActivity::Working => {
@@ -190,7 +190,12 @@ impl ActivityPresentation {
                 (theme.success, theme.success.opacity(0.08))
             }
             TicketActivity::Error => (theme.danger, theme.danger.opacity(0.08)),
-        };
+        }
+    }
+
+    fn render(&self, id: &str, cx: &App) -> AnyElement {
+        let self_tooltip = self.tooltip.clone();
+        let (foreground, background) = self.colors(cx);
         div()
             .id(SharedString::from(format!("ticket-activity-{}", id)))
             .flex_shrink_0()
@@ -208,6 +213,76 @@ impl ActivityPresentation {
             .child(self.activity.label())
             .test_support()
             .into_any_element()
+    }
+
+    /// The card's status band: the mark and word, whose tooltip adds why the
+    /// ticket can't move on (`blocked`), then the card's next `step`.
+    fn band(&self, id: &str, blocked: Option<&str>, step: Option<AnyElement>, cx: &App) -> Div {
+        let theme = cx.theme();
+        let (foreground, background) = self.colors(cx);
+        let background = if self.activity == TicketActivity::Idle {
+            theme.muted
+        } else {
+            background
+        };
+        let tooltip = match blocked.filter(|blocked| *blocked != self.tooltip) {
+            Some(blocked) => format!("{}\n{blocked}", self.tooltip),
+            None => self.tooltip.clone(),
+        };
+        let dot = div().size(px(7.)).rounded_full();
+        let mark = match self.activity {
+            TicketActivity::Idle => Icon::new(Lucide::Minus).xsmall().into_any_element(),
+            TicketActivity::Waiting => dot
+                .border_1()
+                .border_color(design::brand(cx).accent)
+                .into_any_element(),
+            // Still: the board is cached, and only redraws when a card changes.
+            TicketActivity::Working => Icon::new(Lucide::Loader).xsmall().into_any_element(),
+            TicketActivity::Ready | TicketActivity::Done => {
+                Icon::new(Lucide::Check).xsmall().into_any_element()
+            }
+            TicketActivity::Error => dot.bg(theme.danger).into_any_element(),
+        };
+        h_flex()
+            .h(px(design::CONTROL))
+            .flex_shrink_0()
+            .gap_1p5()
+            .pl_3()
+            .pr_1()
+            // One radius step in from the card's corners, past its border.
+            .rounded_tl(px(10.))
+            .rounded_tr(px(10.))
+            .bg(background)
+            .text_xs()
+            .font_semibold()
+            .text_color(foreground)
+            .child(
+                h_flex()
+                    .id(SharedString::from(format!("ticket-activity-{id}")))
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .size(px(12.))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(mark),
+                    )
+                    .child(div().min_w_0().truncate().child(self.activity.label()))
+                    .tooltip(move |window, cx| {
+                        let lines: Vec<SharedString> =
+                            tooltip.lines().map(|l| l.to_string().into()).collect();
+                        gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
+                            v_flex().children(lines.iter().map(|line| div().child(line.clone())))
+                        })
+                        .build(window, cx)
+                    }),
+            )
+            .children(step.map(|step| div().flex_shrink_0().child(step)))
     }
 }
 
@@ -605,6 +680,17 @@ impl Workspace {
             }
             if ticket.deletion_pending {
                 actions.clear();
+            }
+            // A merge's retry waits for the merge's agent, which may be asking.
+            let recovering = setting_up
+                || (worktree_setup::setup_stalled(ticket) && ticket.stage != Stage::Todo)
+                || (retry && ticket.stage != Stage::Merge);
+            if activity.activity == TicketActivity::Waiting
+                && !ticket.deletion_pending
+                && !recovering
+                && !actions.iter().any(|(a, _)| *a == CardAction::OpenReview)
+            {
+                actions.insert(0, (CardAction::Answer, false));
             }
             if !working && worktree_setup::teardown_failed(ticket) {
                 actions.push((CardAction::RemoveWithoutTeardown, false));

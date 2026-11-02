@@ -45,6 +45,44 @@ fn kanban_ui_preview() {
             },
         );
         ticket.stage = stage;
+        // The card's last row at its fullest, and its longest agent name.
+        if stage == Stage::Planning {
+            ticket.issue = Some(kanban::IssueLink {
+                number: 142,
+                url: "https://github.com/example/girard/issues/142".into(),
+                title: ticket.title.clone(),
+                body: String::new(),
+                stage,
+                closed: false,
+            });
+            ticket.pull_request = Some(kanban::PullRequest {
+                number: 171,
+                url: "https://github.com/example/girard/pull/171".into(),
+                node_id: "PR_171".into(),
+            });
+            let mut usage = crate::token_usage::UsageTotal {
+                turns: 4,
+                ..Default::default()
+            };
+            usage.models.add(
+                "gpt-5.4",
+                providers::api_cost::TokenCount {
+                    input: 412_000,
+                    ..Default::default()
+                },
+            );
+            ticket.usage.insert(
+                ticket.session_id.clone(),
+                crate::token_usage::TicketSessionUsage {
+                    role: crate::token_usage::UsageRole::Implementation,
+                    usage,
+                },
+            );
+            ticket.setup.model = Some("a-very-long-model-name-that-needs-truncating".into());
+        }
+        if title.starts_with("Keyboard") {
+            ticket.setup.model = Some("a-very-long-model-name-that-needs-truncating".into());
+        }
         if stage != Stage::Todo {
             ticket.prepared = true;
             ticket.initial_sent = true;
@@ -190,6 +228,38 @@ fn kanban_ui_preview() {
                 .unwrap()
                 .save(output.join(format!("kanban-{appearance}-{width}.png")))
                 .unwrap();
+            // The ⋯ menu lists what the status band doesn't offer.
+            if width == 1540. {
+                cx.update_window(handle.into(), |_, window, cx| {
+                    let id = workspace
+                        .as_ref()
+                        .unwrap()
+                        .read(cx)
+                        .workflow
+                        .tickets
+                        .iter()
+                        .find(|t| t.stage == Stage::InProgress)
+                        .unwrap()
+                        .id
+                        .clone();
+                    window.click(SharedString::from(format!("ticket-menu-{id}")), cx);
+                    window.render_frame(cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.capture_screenshot(handle.into())
+                    .unwrap()
+                    .save(output.join(format!("menu-{appearance}-{width}.png")))
+                    .unwrap();
+                cx.update_window(handle.into(), |_, window, cx| {
+                    window.press("escape", cx);
+                    window.render_frame(cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+            }
             let preview_stages = if width == 1540. {
                 vec![
                     Stage::Todo,

@@ -2,7 +2,11 @@
 //! components read, and the brand orange, which the theme has no slot for.
 
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, ThemeRegistry};
-use gpui_kit::component::{Sizable as _, button::Button, switch::Switch};
+use gpui_kit::component::{
+    Sizable as _, StyledExt as _,
+    button::{Button, ButtonCustomVariant, ButtonVariants as _},
+    switch::Switch,
+};
 use gpui_kit::*;
 
 use crate::store::SettingFile;
@@ -45,6 +49,26 @@ pub fn compact_button(id: impl Into<ElementId>) -> Button {
         .xsmall()
         .h(px(COMPACT_CONTROL))
         .min_w(px(COMPACT_CONTROL))
+}
+
+/// The step button in a ticket card's status band: the card's fill on the
+/// band's tint.
+pub fn band_button(id: impl Into<ElementId>, cx: &App) -> Button {
+    let theme = cx.theme();
+    Button::new(id)
+        .xsmall()
+        .h(px(24.))
+        .px_2()
+        .rounded(px(6.))
+        .font_semibold()
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .foreground(theme.foreground)
+                .hover(theme.muted)
+                .active(theme.secondary),
+        )
+        // A custom variant's own colour comes out at 20%.
+        .bg(theme.background)
 }
 
 /// One column's stretch of the header band: a single line on the sidebar
