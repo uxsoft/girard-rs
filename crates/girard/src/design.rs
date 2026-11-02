@@ -11,9 +11,9 @@ use crate::store::SettingFile;
 // typography already inherit the 10% increase; never scale them again.
 pub const CONTROL: f32 = 32.;
 pub const COMPACT_CONTROL: f32 = 28.;
-pub const SIDEBAR_WIDTH: f32 = 280.;
-pub const SIDEBAR_MIN_WIDTH: f32 = 220.;
-pub const SIDEBAR_MAX_WIDTH: f32 = 480.;
+pub const SIDEBAR_WIDTH: f32 = 296.;
+pub const SIDEBAR_MIN_WIDTH: f32 = 276.;
+pub const SIDEBAR_MAX_WIDTH: f32 = 536.;
 pub const SIDEBAR_FOOTER: f32 = 64.;
 pub const SIDEBAR_RAIL: f32 = 56.;
 pub const CANVAS_WIDTH: f32 = 420.;

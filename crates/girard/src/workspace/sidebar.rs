@@ -86,10 +86,14 @@ impl Render for SidebarView {
     }
 }
 
-/// Where a sidebar drag to `pointer` px lands; `None` snaps to the rail.
-fn dragged_sidebar_width(pointer: f32) -> Option<f32> {
-    (pointer >= (design::SIDEBAR_RAIL + design::SIDEBAR_MIN_WIDTH) / 2.)
-        .then(|| pointer.clamp(design::SIDEBAR_MIN_WIDTH, design::SIDEBAR_MAX_WIDTH))
+/// Where a sidebar drag to `pointer` px lands.
+fn sidebar_landing(pointer: f32) -> resize_band::Landing {
+    resize_band::Landing::of(
+        pointer,
+        (design::SIDEBAR_RAIL + design::SIDEBAR_MIN_WIDTH) / 2.,
+        design::SIDEBAR_MIN_WIDTH,
+        design::SIDEBAR_MAX_WIDTH,
+    )
 }
 
 /// A status slot's mark, which differs in shape as well as color: an orange
@@ -153,26 +157,65 @@ impl Workspace {
             .clamp(design::SIDEBAR_MIN_WIDTH, design::SIDEBAR_MAX_WIDTH)
     }
 
-    /// Follows an edge drag to `pointer` px from the sidebar's left edge,
-    /// snapping to the rail when narrow; saved on drop.
+    /// Follows an edge drag to `pointer` px from the sidebar's left edge, `y`
+    /// px down the row. Past the snap point the sidebar holds its minimum
+    /// width until the drag ends; a sidebar already on the rail just stays
+    /// there.
     pub(super) fn resize_sidebar(
         &mut self,
         pointer: f32,
+        y: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if cx.active_drag_cursor_style() != Some(CursorStyle::ResizeLeftRight) {
             cx.set_active_drag_cursor_style(CursorStyle::ResizeLeftRight, window);
         }
-        let (collapsed, width) = match dragged_sidebar_width(pointer) {
-            Some(width) => (false, Some(width)),
-            None => (true, self.settings.sidebar_width),
-        };
-        if (collapsed, width) != (self.settings.sidebar_collapsed, self.settings.sidebar_width) {
-            self.settings.sidebar_collapsed = collapsed;
-            self.settings.sidebar_width = width;
-            cx.notify();
+        let width_before = self
+            .panel_drag
+            .as_ref()
+            .map_or(self.settings.sidebar_width, |drag| drag.width_before);
+        let landing = sidebar_landing(pointer);
+        let on_rail = self.settings.sidebar_collapsed;
+        match landing.width() {
+            Some(width) => {
+                self.settings.sidebar_collapsed = false;
+                self.settings.sidebar_width = Some(width);
+            }
+            None if on_rail => {}
+            None => self.settings.sidebar_width = Some(design::SIDEBAR_MIN_WIDTH),
         }
+        let pending = landing.width().is_none() && !on_rail;
+        self.panel_drag = Some(resize_band::PanelDrag {
+            edge: resize_band::DraggedEdge::Sidebar,
+            size: pointer.max(design::SIDEBAR_RAIL),
+            y,
+            readout: (landing.width().is_some() || pending)
+                .then(|| landing.readout("Release to collapse")),
+            pending,
+            width_before,
+        });
+        cx.notify();
+    }
+
+    /// Ends a sidebar edge drag, collapsing to the rail if it was let go past
+    /// the snap point, and saves the outcome.
+    pub(super) fn finish_sidebar_drag(&mut self, cx: &mut Context<Self>) {
+        if let Some(drag) = self.panel_drag.take()
+            && drag.pending
+        {
+            self.settings.sidebar_collapsed = true;
+            self.settings.sidebar_width = drag.width_before;
+        }
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// Whether letting go of a sidebar edge drag now collapses the sidebar.
+    fn sidebar_collapse_pending(&self) -> bool {
+        self.panel_drag
+            .as_ref()
+            .is_some_and(|drag| drag.pending && drag.edge == resize_band::DraggedEdge::Sidebar)
     }
 
     fn reset_sidebar_width(&mut self, cx: &mut Context<Self>) {
@@ -181,13 +224,27 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The draggable trailing edge; a double-click restores the default width.
-    fn sidebar_resize_handle(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The draggable trailing edge, rail included; a double-click restores
+    /// the default width. It sits over the main pane as well, so the workspace
+    /// draws it after that.
+    pub(super) fn sidebar_resize_handle(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let workspace = cx.entity().downgrade();
+        let collapsed = self.settings.sidebar_collapsed;
+        let width = if collapsed {
+            design::SIDEBAR_RAIL
+        } else {
+            self.sidebar_width()
+        };
         resize_band::resize_band(
             "sidebar-resize",
-            base::HandleEdge::Trailing,
+            px(width - 1.),
             SidebarResize,
+            if collapsed {
+                "Drag to open\nClick the toggle to expand"
+            } else {
+                "Drag to resize\nDouble-click to reset"
+            },
+            self.sidebar_collapse_pending(),
             move |cx| {
                 workspace
                     .update(cx, |this, cx| this.reset_sidebar_width(cx))
@@ -492,6 +549,9 @@ impl Workspace {
             .flex_shrink_0()
             .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
+            .when(self.sidebar_collapse_pending(), |d| {
+                d.opacity(resize_band::PENDING_OPACITY)
+            })
             .child(
                 design::header_bar(cx)
                     .pl_3()
@@ -511,7 +571,6 @@ impl Workspace {
             )
             .children(self.render_active_usage(&theme, cx))
             .child(self.render_sidebar_footer(&theme, cx))
-            .child(self.sidebar_resize_handle(cx))
             .into_any_element()
     }
 
@@ -663,8 +722,6 @@ impl Workspace {
             .items_center()
             .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
-            .border_r_1()
-            .border_color(theme.sidebar_border)
             // Only the toggle fits the band; the logo shows again expanded.
             .child(
                 design::header_bar(cx)
@@ -1396,9 +1453,15 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn dragged_width_clamps_and_snaps_to_the_rail() {
-        assert_eq!(dragged_sidebar_width(100.), None);
-        assert_eq!(dragged_sidebar_width(150.), Some(design::SIDEBAR_MIN_WIDTH));
-        assert_eq!(dragged_sidebar_width(320.), Some(320.));
-        assert_eq!(dragged_sidebar_width(900.), Some(design::SIDEBAR_MAX_WIDTH));
+        assert_eq!(sidebar_landing(100.).width(), None);
+        assert_eq!(
+            sidebar_landing(170.).width(),
+            Some(design::SIDEBAR_MIN_WIDTH)
+        );
+        assert_eq!(sidebar_landing(320.).width(), Some(320.));
+        assert_eq!(
+            sidebar_landing(900.).width(),
+            Some(design::SIDEBAR_MAX_WIDTH)
+        );
     }
 }
