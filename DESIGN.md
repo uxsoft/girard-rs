@@ -13,6 +13,9 @@ to iterate. Earlier rounds and the rejected directions are on the design canvas,
 on its "Round 4 · Unified headers" page (variant B):
 https://claude.ai/artifact/9EVxJpXJ9sbyz1Nct5vBx3
 
+The ticket card's options are on their own canvas (variant C · Status band):
+https://claude.ai/artifact/TaTWriXWKLj172DcihVGkN
+
 ## Principles
 
 1. **Flat.** No gradients, inner highlights, bevels or drop shadows on controls. Depth comes
@@ -173,7 +176,7 @@ tint, is too faint to tell on from off.
   - Flags mark sessions to come back to: a 12px Lucide flag in `accent_text` after the title (tooltip
     "Flagged") on session, Orchestrator and automation rows, and in a Kanban card's
     title row. Flagging leaves the row where it is. Right-click a row or card for **Flag** /
-    **Unflag**, then its own action: Delete for sessions and cards, settings for automations. A ticket keeps the flag, so it shows on the card and its session alike.
+    **Unflag**, then its own action: Delete for sessions and cards, settings for automations. A card's ⋯ button opens the same menu. A ticket keeps the flag, so it shows on the card and its session alike.
   - A collapsed project shows its sessions' most urgent status at the trailing edge: the
     ring with an **n Review** badge when any wait for you, else the error dot or spinner.
     The Kanban and actions buttons replace it on hover.
@@ -225,6 +228,10 @@ tint, is too faint to tell on from off.
   - A `background` fill with a 1px border, 11px corners and `p_3` padding.
   - The border is `ACCENT` at 55% while the card waits for the user, and `border` once decided.
   - The header is a 24px icon tile (`accent_soft` fill, `accent_text` icon) plus a 600 title.
+- **Ticket cards.** A `background` card with a 1px `border` and 11px corners, led by a status band.
+  - The band is 32px, tinted by the ticket's activity: Idle `muted` with a minus, Waiting for input `accent_soft` / `accent_text` with the orange ring, In progress `progress.soft` / `progress.text` with a still loader (the board is cached, so nothing on it spins), Ready and Done `success` at 8% with a check, Error `danger` at 8% with a dot. Its tooltip gives the activity's reason and, when no step is offered, what blocks it.
+  - At most one step button ends the band, a 24px `design::band_button` (`background` fill, 6px corners, 600), and only when there is something to do now. A waiting ticket offers Open review, or Answer, which opens its conversation. Then come recoveries (retrying a review, merge, setup or deletion, resuming a stopped agent), then the next move: a stuck ticket never offers only to move past what's wrong, even while its recovery is blocked. Moves read `Planning →`. Done offers none, and neither Delete nor Remove anyway, which skips a teardown, is ever the step.
+  - Everything else is in the `⋯` menu (20px, ghost), which right-click also opens: the other workflow actions, a disabled one with its reason under it, then Flag and Delete.
 - **Question options.** 1px `border` rows. A selected option gets an `ACCENT` border, an
   `accent_soft` fill and an `accent_text` indicator.
 - **Queued messages.** `muted.background` blocks with 9px corners above the composer.
@@ -413,13 +420,15 @@ Keep it minimal: hover and active fills change instantly, the busy ring on Send 
   it: `cloud-check` in `success` when synced, `cloud-alert` in `danger` when the last sync
   failed, a muted `cloud-sync` while one runs, and a muted `cloud-off` when the sync is off.
 - Kanban columns are 272px wide, with equal-height headers and reserved action rows so
-  the first cards align. Cards keep their natural content height: the title (up to two
-  lines) with the flag (when flagged) and activity badge beside it, then metadata, then the git
+  the first cards align. Cards keep their natural content height: the status band, then the
+  title (up to two lines) with the flag (when flagged) beside it, then the git
   line of a started ticket (`↑ahead ↓behind · +added −removed · N uncommitted · Conflicts with
   <target>`, `text_xs`, muted with diff colours and the conflict in warning, zero parts left
-  out, details in its tooltip), then one action row: the first
-  workflow action primary, any others secondary, and delete as a trailing icon. A Done
-  ticket's delete doesn't ask: its worktree and branch went at merge, and its usage stays in
-  the archive.
+  out, details in its tooltip), then any state and error lines, then the meta row: who runs it
+  (a compact picker in To Do, otherwise muted text; 160px at most, then truncated), the issue,
+  the pull request as a small ghost button, and at the trailing edge the usage without its units
+  (`412k · ~$1.84`, details in its tooltip) and `⋯`. The trailing part wraps to its own line when
+  the row can't hold both. A Done ticket's delete doesn't ask: its worktree and branch went at
+  merge, and its usage stays in the archive.
 - Settings content heights are bounded by the viewport and scroll. Native window sizes,
   OS display scaling, palette, font family, and animation timing remain unchanged.
