@@ -274,6 +274,231 @@ pub(super) fn project_picture(
     }
 }
 
+/// How wide a collapsed tile's menu is.
+const RAIL_MENU_WIDTH: f32 = 288.;
+
+/// What a row of a collapsed tile's menu says about itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowMark {
+    None,
+    /// It's on screen.
+    Current,
+    /// It's what its project reopens.
+    Last,
+}
+
+/// A collapsed tile: a button, so it opens a menu and tests can find it.
+fn rail_menu_button(
+    id: SharedString,
+    name: String,
+    tooltip: String,
+    active: bool,
+    theme: &Theme,
+) -> Button {
+    crate::design::button(id)
+        .w(px(design::CONTROL + 4.))
+        .h(px(design::CONTROL + 4.))
+        .p_0()
+        .ghost()
+        .accessibility_label(name)
+        .tooltip(tooltip)
+        .when(active, |b| b.bg(theme.sidebar_accent))
+}
+
+/// A collapsed tile's menu before its rows: as wide as drawn, scrolling past
+/// most of the window's height.
+fn rail_menu(menu: PopupMenu, window: &Window) -> PopupMenu {
+    menu.min_w(px(RAIL_MENU_WIDTH))
+        .max_w(px(RAIL_MENU_WIDTH))
+        .max_h(window.viewport_size().height * 0.8)
+        .scrollable(true)
+}
+
+/// A row of a collapsed tile's menu: `icon`, `title`, then `trailing`, on the
+/// selection fill while marked.
+fn menu_row(
+    icon: AnyElement,
+    title: String,
+    flag: Option<AnyElement>,
+    trailing: Vec<AnyElement>,
+    mark: RowMark,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    h_flex()
+        .flex_1()
+        .min_w_0()
+        .gap_2()
+        .items_center()
+        .text_sm()
+        .when(mark != RowMark::None, |d| {
+            d.mx(px(-6.))
+                .px(px(6.))
+                .h(px(design::COMPACT_CONTROL))
+                .rounded(theme.radius)
+                .bg(theme.sidebar_accent)
+                .font_medium()
+        })
+        .child(
+            div()
+                .w(px(design::ROW_ICON))
+                .flex_shrink_0()
+                .flex()
+                .justify_center()
+                .child(icon),
+        )
+        .child(div().flex_1().min_w_0().truncate().child(title))
+        .children(flag)
+        .child(
+            h_flex()
+                .flex_shrink_0()
+                .gap_1p5()
+                .items_center()
+                .text_xs()
+                .font_normal()
+                .text_color(theme.muted_foreground)
+                .when(mark == RowMark::Last, |d| d.child("Last view"))
+                .when(mark != RowMark::Last, |d| d.children(trailing)),
+        )
+}
+
+/// A session's row in a collapsed tile's menu, its status kept live while the
+/// menu stays open. `title` stands in for the session's own.
+fn session_menu_row(
+    session: Entity<Session>,
+    title: Option<&'static str>,
+    badge: bool,
+    flagged: bool,
+    mark: RowMark,
+    workspace: WeakEntity<Workspace>,
+) -> PopupMenuItem {
+    let opened = session.clone();
+    PopupMenuItem::element(move |_, cx| {
+        let s = session.read(cx);
+        let status = s.status();
+        let icon = if status != Status::Idle {
+            status_mark(status, cx)
+        } else if s.record.project_orchestrator {
+            Icon::new(Lucide::House)
+                .size(px(design::ROW_ICON))
+                .into_any_element()
+        } else if s.record.skills_sync {
+            Icon::new(Lucide::GitBranch)
+                .size(px(design::ROW_ICON))
+                .into_any_element()
+        } else {
+            let agent = s.record.setup.agent.as_deref().and_then(|id| {
+                let hub = crate::agents::try_hub(cx)?;
+                Some(hub.read(cx).get(id)?.icon.clone())
+            });
+            match agent {
+                Some(icon) => {
+                    crate::agent_picker::agent_icon(icon, px(design::ROW_ICON)).into_any_element()
+                }
+                None => harness_icon(s.record.setup.harness)
+                    .size(px(design::ROW_ICON))
+                    .into_any_element(),
+            }
+        };
+        let trailing = if badge && status == Status::NeedsInput {
+            review_badge("Review".into(), cx).into_any_element()
+        } else {
+            crate::text::ago(s.record.updated_at).into_any_element()
+        };
+        let flag = flagged.then(|| flags::flag_mark(format!("menu-flag-{}", s.id()), cx));
+        menu_row(
+            icon,
+            title.map_or_else(|| s.record.title.clone(), str::to_string),
+            flag,
+            vec![trailing],
+            mark,
+            cx,
+        )
+    })
+    .on_click(move |_, window, cx| {
+        workspace
+            .update(cx, |w, cx| w.activate(opened.clone(), window, cx))
+            .ok();
+    })
+}
+
+/// An automation's row in a collapsed tile's menu; `tag` is the picture and
+/// name of the project it names.
+fn automation_menu_row(
+    row: AutomationRow,
+    tag: Option<(Option<PathBuf>, String)>,
+    workspace: WeakEntity<Workspace>,
+) -> PopupMenuItem {
+    const TAG: f32 = 14.;
+    let AutomationRow {
+        session,
+        name,
+        status,
+        next_run,
+        last_run,
+        active,
+        ..
+    } = row;
+    let opened = session.clone();
+    PopupMenuItem::element(move |_, cx| {
+        let status = session
+            .as_ref()
+            .map_or(status, |session| session.read(cx).status());
+        let icon = match status {
+            Status::Idle => Icon::new(Lucide::CalendarClock)
+                .size(px(design::ROW_ICON))
+                .into_any_element(),
+            status => status_mark(status, cx),
+        };
+        let when = match status {
+            Status::NeedsInput => review_badge("Review".into(), cx).into_any_element(),
+            Status::Idle => next_run
+                .map_or_else(|| "Paused".to_string(), crate::text::until)
+                .into_any_element(),
+            _ => last_run
+                .map(crate::text::ago)
+                .unwrap_or_default()
+                .into_any_element(),
+        };
+        let picture = tag
+            .clone()
+            .map(|(icon, name)| project_picture(icon, &name, TAG, cx));
+        let mut trailing = vec![when];
+        trailing.extend(picture);
+        menu_row(
+            icon,
+            name.clone(),
+            None,
+            trailing,
+            if active {
+                RowMark::Current
+            } else {
+                RowMark::None
+            },
+            cx,
+        )
+    })
+    .disabled(opened.is_none())
+    .on_click(move |_, window, cx| {
+        if let Some(session) = &opened {
+            workspace
+                .update(cx, |w, cx| w.activate(session.clone(), window, cx))
+                .ok();
+        }
+    })
+}
+
+/// The name a collapsed tile's menu starts with.
+fn menu_heading(name: String) -> PopupMenuItem {
+    PopupMenuItem::element(move |_, _| div().font_semibold().child(name.clone())).disabled(true)
+}
+
+/// A group's heading in a collapsed tile's menu.
+fn menu_group(label: &'static str, count: usize, hot: bool) -> PopupMenuItem {
+    PopupMenuItem::element(move |_, cx| group_label(label, count, hot, cx).mt_0().px_0())
+        .disabled(true)
+}
+
 /// A group's heading in the panel, with how many it holds: an accent badge
 /// for what needs you, muted otherwise.
 fn group_label(label: impl Into<SharedString>, count: usize, hot: bool, cx: &App) -> Div {
@@ -943,39 +1168,62 @@ impl Workspace {
             let summary = self.project_summary(&id, cx);
             // The project's initial, so neighbouring projects tell apart.
             let initial = project_initial(&project.name);
-            list = list.child(
-                tile(
-                    SharedString::from(format!("rail-project-{id}")),
-                    summary.tooltip(&project.name),
-                    shown.as_ref() == Some(&panel),
-                )
-                .map(|d| match self.project_icon(&id) {
-                    Some(icon) => d.child(
-                        img(icon)
-                            .size(px(design::CONTROL - 8.))
-                            .rounded(theme.radius),
-                    ),
-                    None => d.child(
-                        div()
-                            .size(px(design::CONTROL - 8.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(theme.radius)
-                            .border_1()
-                            .border_color(theme.border)
-                            .text_sm()
-                            .font_semibold()
-                            .text_color(theme.muted_foreground)
-                            .child(initial),
-                    ),
-                })
-                .children(badge(summary.status))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.select_panel(panel.clone(), window, cx)
-                }))
-                .context_menu(self.project_menu(project, cx)),
-            );
+            let picture = match self.project_icon(&id) {
+                Some(icon) => img(icon)
+                    .size(px(design::CONTROL - 8.))
+                    .rounded(theme.radius)
+                    .into_any_element(),
+                None => div()
+                    .size(px(design::CONTROL - 8.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(theme.radius)
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_sm()
+                    .font_semibold()
+                    .text_color(theme.muted_foreground)
+                    .child(initial)
+                    .into_any_element(),
+            };
+            let tile_id = SharedString::from(format!("rail-project-{id}"));
+            let tooltip = summary.tooltip(&project.name);
+            let active = shown.as_ref() == Some(&panel);
+            // Collapsed, a tile offers the project's views rather than
+            // switching to the last one.
+            list = list.child(if self.settings.sidebar_collapsed {
+                div()
+                    .id(SharedString::from(format!("rail-tile-{id}")))
+                    .child(
+                        rail_menu_button(tile_id, project.name.clone(), tooltip, active, theme)
+                            .child(
+                                div()
+                                    .relative()
+                                    .size_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(picture)
+                                    .children(badge(summary.status)),
+                            )
+                            .dropdown_menu_with_anchor(
+                                Anchor::LeftCenter,
+                                self.project_views_menu(id.clone(), cx),
+                            ),
+                    )
+                    .context_menu(self.project_menu(project, cx))
+                    .into_any_element()
+            } else {
+                tile(tile_id, tooltip, active)
+                    .child(picture)
+                    .children(badge(summary.status))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_panel(panel.clone(), window, cx)
+                    }))
+                    .context_menu(self.project_menu(project, cx))
+                    .into_any_element()
+            });
         }
         list = list
             .child(
@@ -988,23 +1236,45 @@ impl Workspace {
                     .tooltip("Add project")
                     .dropdown_menu(self.add_project_menu(cx)),
             )
-            .child(divider())
+            .child(divider());
+        let automations = self.automations_summary(cx);
+        let automations_icon = Icon::new(Lucide::CalendarClock)
+            .size(px(18.))
+            .text_color(theme.muted_foreground);
+        let automations_shown = shown == Some(SidebarPanel::Automations);
+        list = list.child(if self.settings.sidebar_collapsed {
+            rail_menu_button(
+                "rail-automations".into(),
+                "Automations".into(),
+                automations.tooltip("Automations"),
+                automations_shown,
+                theme,
+            )
             .child(
-                tile(
-                    "rail-automations".into(),
-                    self.automations_summary(cx).tooltip("Automations"),
-                    shown == Some(SidebarPanel::Automations),
-                )
-                .child(
-                    Icon::new(Lucide::CalendarClock)
-                        .size(px(18.))
-                        .text_color(theme.muted_foreground),
-                )
-                .children(badge(self.automations_summary(cx).status))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.select_panel(SidebarPanel::Automations, window, cx)
-                })),
-            );
+                div()
+                    .relative()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(automations_icon)
+                    .children(badge(automations.status)),
+            )
+            .dropdown_menu_with_anchor(Anchor::LeftCenter, self.automations_menu(cx))
+            .into_any_element()
+        } else {
+            tile(
+                "rail-automations".into(),
+                automations.tooltip("Automations"),
+                automations_shown,
+            )
+            .child(automations_icon)
+            .children(badge(automations.status))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.select_panel(SidebarPanel::Automations, window, cx)
+            }))
+            .into_any_element()
+        });
 
         let collapsed = self.settings.sidebar_collapsed;
         v_flex()
@@ -1469,6 +1739,247 @@ impl Workspace {
                     cx.listener(|this, _, window, cx| this.open_new_project_dialog(window, cx)),
                 ),
             )
+    }
+
+    /// A collapsed project tile's menu: everything its panel would list, for
+    /// going straight to one of them. Built each time the menu opens.
+    fn project_views_menu(
+        &self,
+        project_id: String,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let this = cx.entity().downgrade();
+        move |menu, window, cx| {
+            let Some(workspace) = this.upgrade() else {
+                return menu;
+            };
+            let w = workspace.read(cx);
+            let Some(name) = w.project(&project_id).map(|p| p.name.clone()) else {
+                return menu;
+            };
+            let groups = w.project_groups(&project_id, cx);
+            let automations = w.automation_groups(Some(&project_id), cx);
+            let on_board = w.settings.active_board.as_deref() == Some(project_id.as_str());
+            let in_view = w.sidebar_panel(cx) == Some(SidebarPanel::Project(project_id.clone()));
+            let last = w.settings.project_last_session.get(&project_id).cloned();
+            let active = w.active.clone().filter(|_| !on_board);
+            // What the menu marks: what's on screen, or what the project
+            // showed last while it's another project's turn.
+            let mark = |session: &Entity<Session>, cx: &App| {
+                if active.as_ref() == Some(session) {
+                    RowMark::Current
+                } else if !in_view && last.as_deref() == Some(session.read(cx).id()) {
+                    RowMark::Last
+                } else {
+                    RowMark::None
+                }
+            };
+            let rows = |w: &Workspace, sessions: &[Entity<Session>], badge: bool, cx: &App| {
+                sessions
+                    .iter()
+                    .map(|session| {
+                        session_menu_row(
+                            session.clone(),
+                            None,
+                            badge,
+                            w.session_flagged(session.read(cx)),
+                            mark(session, cx),
+                            this.clone(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let board = {
+                let (this, id) = (this.clone(), project_id.clone());
+                PopupMenuItem::element(move |_, cx| {
+                    let mark = if on_board {
+                        RowMark::Current
+                    } else {
+                        RowMark::None
+                    };
+                    menu_row(
+                        Icon::new(Lucide::Columns3)
+                            .size(px(design::ROW_ICON))
+                            .into_any_element(),
+                        "Kanban".to_string(),
+                        None,
+                        Vec::new(),
+                        mark,
+                        cx,
+                    )
+                })
+                .on_click(move |_, _, cx| {
+                    this.update(cx, |w, cx| w.open_board(&id, cx)).ok();
+                })
+            };
+            let top = groups
+                .orchestrator
+                .as_ref()
+                .map(|o| rows(w, std::slice::from_ref(o), true, cx))
+                .unwrap_or_default();
+            let sections = [
+                ("Needs you", true, rows(w, &groups.needs_you, false, cx)),
+                ("Working", false, rows(w, &groups.working, true, cx)),
+                ("Idle", false, rows(w, &groups.idle, true, cx)),
+            ];
+            let done = rows(w, &groups.done, true, cx);
+            let review = automations
+                .needs_you
+                .iter()
+                .filter(|row| row.status == Status::NeedsInput)
+                .count();
+            let automation_count = automations.needs_you.len()
+                + automations.running.len()
+                + automations.scheduled.len()
+                + automations.paused.len();
+            let done_len = done.len();
+            let mut menu = rail_menu(menu, window).item(menu_heading(name)).item(board);
+            for row in top {
+                menu = menu.item(row);
+            }
+            for (label, hot, rows) in sections {
+                if rows.is_empty() {
+                    continue;
+                }
+                menu = menu.item(menu_group(label, rows.len(), hot));
+                for row in rows {
+                    menu = menu.item(row);
+                }
+            }
+            if automation_count > 0 || done_len > 0 {
+                menu = menu.separator();
+            }
+            if automation_count > 0 {
+                let label = match review {
+                    0 => format!("Automations ({automation_count})"),
+                    n => format!("Automations ({n} Review)"),
+                };
+                let this = this.clone();
+                let id = project_id.clone();
+                menu = menu.submenu(label, window, cx, move |menu, _, cx| {
+                    let Some(workspace) = this.upgrade() else {
+                        return menu;
+                    };
+                    let groups = workspace.read(cx).automation_groups(Some(&id), cx);
+                    let menu = menu.min_w(px(RAIL_MENU_WIDTH)).max_w(px(RAIL_MENU_WIDTH));
+                    groups
+                        .needs_you
+                        .into_iter()
+                        .chain(groups.running)
+                        .chain(groups.scheduled)
+                        .chain(groups.paused)
+                        .fold(menu, |menu, row| {
+                            menu.item(automation_menu_row(row, None, this.clone()))
+                        })
+                });
+            }
+            if done_len > 0 {
+                let this = this.clone();
+                let id = project_id.clone();
+                menu = menu.submenu(
+                    format!("Done ({done_len})"),
+                    window,
+                    cx,
+                    move |menu, _, cx| {
+                        let Some(workspace) = this.upgrade() else {
+                            return menu;
+                        };
+                        let w = workspace.read(cx);
+                        let done = w.project_groups(&id, cx).done;
+                        let flagged: Vec<bool> =
+                            done.iter().map(|s| w.session_flagged(s.read(cx))).collect();
+                        let menu = menu.min_w(px(RAIL_MENU_WIDTH)).max_w(px(RAIL_MENU_WIDTH));
+                        done.into_iter()
+                            .zip(flagged)
+                            .fold(menu, |menu, (session, flagged)| {
+                                menu.item(session_menu_row(
+                                    session,
+                                    None,
+                                    true,
+                                    flagged,
+                                    RowMark::None,
+                                    this.clone(),
+                                ))
+                            })
+                    },
+                );
+            }
+            menu
+        }
+    }
+
+    /// The collapsed Automations tile's menu: every automation by what it's up
+    /// to, and the skills sync chat. Built each time the menu opens.
+    fn automations_menu(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let this = cx.entity().downgrade();
+        move |menu, window, cx| {
+            let Some(workspace) = this.upgrade() else {
+                return menu;
+            };
+            let w = workspace.read(cx);
+            let groups = w.automation_groups(None, cx);
+            let skills_sync = w.skills_sync_session(cx);
+            let tag = |row: &AutomationRow| {
+                row.project_id
+                    .as_deref()
+                    .and_then(|id| w.project(id))
+                    .map(|p| (w.project_icon(&p.id), p.name.clone()))
+            };
+            let section = |rows: Vec<AutomationRow>| {
+                rows.into_iter()
+                    .map(|row| {
+                        let tag = tag(&row);
+                        automation_menu_row(row, tag, this.clone())
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let sections = [
+                ("Needs you", true, section(groups.needs_you)),
+                ("Running", false, section(groups.running)),
+                ("Scheduled", false, section(groups.scheduled)),
+                ("Paused", false, section(groups.paused)),
+            ];
+            let background = skills_sync.map(|session| {
+                let flagged = w.session_flagged(session.read(cx));
+                session_menu_row(
+                    session,
+                    Some("Skills sync"),
+                    true,
+                    flagged,
+                    RowMark::None,
+                    this.clone(),
+                )
+            });
+            let empty = sections.iter().all(|(_, _, rows)| rows.is_empty()) && background.is_none();
+            let mut menu = rail_menu(menu, window).item(menu_heading("Automations".into()));
+            if empty {
+                menu = menu.item(
+                    PopupMenuItem::element(|_, cx| {
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Schedule an agent to run on its own")
+                    })
+                    .disabled(true),
+                );
+            }
+            for (label, hot, rows) in sections {
+                if rows.is_empty() {
+                    continue;
+                }
+                menu = menu.item(menu_group(label, rows.len(), hot));
+                for row in rows {
+                    menu = menu.item(row);
+                }
+            }
+            if let Some(row) = background {
+                menu = menu.item(menu_group("Background", 1, false)).item(row);
+            }
+            menu
+        }
     }
 
     /// The actions offered for a project, both in its `⋯` menu and on right-click.

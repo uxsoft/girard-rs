@@ -894,3 +894,242 @@ fn palette_switches_projects() {
         );
     }
 }
+
+/// Choosing a view from the collapsed rail, with real clicks and keys.
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/sidebar-ui-test"]
+fn rail_menu_ui_preview() {
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().join("data"));
+        let (mut cx, handle, workspace) = open(mode, 1240., 900.);
+        settle(&mut cx, handle);
+        let folder = temp.path().to_path_buf();
+        let ids = cx.update(|cx| {
+            workspace.update(cx, |w, cx| {
+                let ids = seed(w, &folder, cx);
+                automation(
+                    w,
+                    "Weekly release notes",
+                    Some("girard"),
+                    true,
+                    Status::NeedsInput,
+                    cx,
+                );
+                automation(
+                    w,
+                    "Flaky test triage",
+                    Some("girard"),
+                    true,
+                    Status::Working,
+                    cx,
+                );
+                automation(w, "Morning brief", None, true, Status::Idle, cx);
+                automation(
+                    w,
+                    "Stale branch sweep",
+                    Some("infra"),
+                    false,
+                    Status::Idle,
+                    cx,
+                );
+                // Enough to scroll.
+                let website = w
+                    .projects
+                    .iter()
+                    .find(|p| p.id == "website")
+                    .unwrap()
+                    .clone();
+                for ix in 0..30 {
+                    let mut record =
+                        store::SessionRecord::new(&website, store::AgentSetup::default());
+                    record.title = format!("Page copy {ix}");
+                    w.sessions.push(cx.new(|cx| Session::new(record, cx)));
+                }
+                w.settings.sidebar_collapsed = true;
+                cx.notify();
+                ids
+            })
+        });
+        settle(&mut cx, handle);
+        let shot = |cx: &mut HeadlessAppContext, name: &str| {
+            cx.advance_clock(Duration::from_millis(300));
+            shoot(cx, handle, &format!("rail-menu-{name}-{appearance}"));
+        };
+        let press = |cx: &mut HeadlessAppContext, keys: &str| {
+            for key in keys.split(' ') {
+                cx.update_window(handle, |_, window, cx| {
+                    window.dispatch_keystroke(gpui_kit::Keystroke::parse(key).unwrap(), cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+            }
+            settle(cx, handle);
+        };
+        let click = |cx: &mut HeadlessAppContext, id: &'static str| {
+            cx.update_window(handle, |_, window, cx| window.click(id, cx))
+                .unwrap();
+            settle(cx, handle);
+            cx.advance_clock(Duration::from_millis(300));
+            settle(cx, handle);
+        };
+        let menu = |cx: &mut HeadlessAppContext| {
+            cx.update_window(handle, |_, window, _| {
+                window.try_find("popup-menu").map(|m| m.bounds())
+            })
+            .unwrap()
+        };
+        let state = |cx: &mut HeadlessAppContext| {
+            cx.update(|cx| {
+                let w = workspace.read(cx);
+                (
+                    w.sidebar_panel(cx),
+                    w.settings.active_board.clone(),
+                    w.active.as_ref().map(|s| s.read(cx).record.title.clone()),
+                    w.settings.sidebar_collapsed,
+                )
+            })
+        };
+        let in_project = |id: &str| Some(SidebarPanel::Project(id.to_string()));
+
+        cx.update_window(handle, |_, window, cx| {
+            workspace.update(cx, |w, cx| {
+                let session = w.session_by_id(&ids["Migrate CI runners"], cx).unwrap();
+                w.activate(session, window, cx);
+                let session = w.session_by_id(&ids["Sidebar redesign"], cx).unwrap();
+                w.activate(session, window, cx);
+            });
+        })
+        .unwrap();
+        settle(&mut cx, handle);
+        let before = state(&mut cx);
+        assert_eq!(before.0, in_project("girard"));
+        shot(&mut cx, "rest");
+
+        // The tile opens a menu beside it, and nothing switches yet.
+        click(&mut cx, "rail-project-girard");
+        let bounds = menu(&mut cx).expect("the tile opens its menu");
+        let tile = cx
+            .update_window(handle, |_, window, _| {
+                window.find("rail-project-girard").bounds()
+            })
+            .unwrap();
+        assert!(bounds.left() >= tile.right(), "beside the tile: {bounds:?}");
+        assert_eq!(state(&mut cx), before);
+        shot(&mut cx, "current");
+        // The last row is Done: its submenu opens to the side.
+        press(&mut cx, "up right");
+        shot(&mut cx, "submenu");
+        press(&mut cx, "escape");
+        press(&mut cx, "escape");
+        settle(&mut cx, handle);
+        if menu(&mut cx).is_some() {
+            press(&mut cx, "escape");
+        }
+        assert!(menu(&mut cx).is_none(), "escape closes it");
+        assert_eq!(state(&mut cx), before);
+
+        // Another project: still nothing switches until a row is chosen.
+        click(&mut cx, "rail-project-infra");
+        assert!(menu(&mut cx).is_some());
+        assert_eq!(state(&mut cx), before);
+        shot(&mut cx, "other");
+        // Past the name, Kanban comes first.
+        press(&mut cx, "down down enter");
+        assert_eq!(
+            state(&mut cx),
+            (in_project("infra"), Some("infra".to_string()), None, true),
+            "Kanban opens, with the rail still collapsed"
+        );
+        assert!(menu(&mut cx).is_none());
+
+        // Then a session, by keyboard: past the name and Kanban, the Orchestrator.
+        click(&mut cx, "rail-project-girard");
+        press(&mut cx, "down down down enter");
+        let chosen = state(&mut cx);
+        assert_eq!(chosen.0, in_project("girard"));
+        assert_eq!(chosen.1, None);
+        assert_eq!(chosen.2.as_deref(), Some("Orchestrator"));
+        assert!(chosen.3);
+
+        // A list longer than the window scrolls instead of overflowing it.
+        click(&mut cx, "rail-project-website");
+        let bounds = menu(&mut cx).expect("the tile opens its menu");
+        assert!(bounds.bottom() <= px(900.), "fits the window: {bounds:?}");
+        shot(&mut cx, "long");
+        // Going to the last row brings it into view.
+        press(&mut cx, "up");
+        shot(&mut cx, "long-end");
+        press(&mut cx, "escape");
+        settle(&mut cx, handle);
+
+        // Automations has its menu too, and leaves the main pane until chosen.
+        let before = state(&mut cx);
+        click(&mut cx, "rail-automations");
+        assert!(menu(&mut cx).is_some());
+        assert_eq!(state(&mut cx), before);
+        shot(&mut cx, "automations");
+        press(&mut cx, "down down enter");
+        let chosen = state(&mut cx);
+        // It belongs to the project in view, so the panel stays with that.
+        assert_eq!(chosen.0, in_project("girard"));
+        assert_eq!(chosen.2.as_deref(), Some("Weekly release notes"));
+        assert!(chosen.3, "the rail stays collapsed");
+
+        // A right-click still offers the project's own menu, and switches nothing.
+        let before = state(&mut cx);
+        let tile = cx
+            .update_window(handle, |_, window, _| {
+                window.find("rail-project-girard").bounds().center()
+            })
+            .unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Right,
+                    position: tile,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Right,
+                    position: tile,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+        settle(&mut cx, handle);
+        assert!(
+            menu(&mut cx).is_some(),
+            "right-click opens the project menu"
+        );
+        assert_eq!(state(&mut cx), before);
+        shot(&mut cx, "right-click");
+        press(&mut cx, "escape");
+        settle(&mut cx, handle);
+
+        // Expanded, a tile switches at once, without a menu.
+        cx.update(|cx| workspace.update(cx, |w, cx| w.toggle_sidebar(cx)));
+        settle(&mut cx, handle);
+        let add = cx
+            .update_window(handle, |_, window, _| window.find("add-project").bounds())
+            .unwrap();
+        // Tiles by name above the add button: docs, girard, infra, website.
+        let infra = point(
+            add.center().x,
+            add.center().y - px(2. * (design::CONTROL + 8.)),
+        );
+        mouse_move(&mut cx, handle, infra, false);
+        mouse_down(&mut cx, handle, infra);
+        mouse_up(&mut cx, handle, infra);
+        assert_eq!(state(&mut cx).0, in_project("infra"));
+        assert!(menu(&mut cx).is_none(), "no menu while expanded");
+    }
+}
