@@ -2,8 +2,10 @@
 //! over titles and details, recent targets first.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use crate::canvas::CanvasTool;
+use crate::session::Status;
 
 /// How many targets the palette remembers.
 pub(crate) const RECENT_LIMIT: usize = 20;
@@ -38,6 +40,9 @@ pub(crate) enum Target {
     Session(String),
     Ticket(String),
     Project(String),
+    /// The sidebar's Automations panel, which the palette lists with the
+    /// projects since the rail does.
+    Automations,
     Action(PaletteAction),
 }
 
@@ -51,7 +56,8 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
-    const ALL: [Self; 4] = [Self::Action, Self::Session, Self::Ticket, Self::Project];
+    /// What follows the projects and the recent targets.
+    const REST: [Self; 3] = [Self::Action, Self::Session, Self::Ticket];
 
     fn heading(self) -> &'static str {
         match self {
@@ -70,6 +76,7 @@ impl Target {
             Self::Session(id) => format!("session:{id}"),
             Self::Ticket(id) => format!("ticket:{id}"),
             Self::Project(id) => format!("project:{id}"),
+            Self::Automations => "automations".into(),
             Self::Action(action) => match action {
                 PaletteAction::OpenSettings => "action:open-settings".into(),
                 PaletteAction::NewTicket { project } => format!("action:new-ticket:{project}"),
@@ -95,7 +102,7 @@ impl Target {
             Self::Action(_) => Kind::Action,
             Self::Session(_) => Kind::Session,
             Self::Ticket(_) => Kind::Ticket,
-            Self::Project(_) => Kind::Project,
+            Self::Project(_) | Self::Automations => Kind::Project,
         }
     }
 }
@@ -109,6 +116,14 @@ pub(crate) struct Entry {
     pub detail: String,
     /// The entry's shortcut, in `Keystroke::parse` syntax.
     pub keys: &'static [&'static str],
+    /// What the sessions behind the entry are up to.
+    pub status: Status,
+    /// How many of them wait for you.
+    pub waiting: usize,
+    /// The project's picture.
+    pub icon: Option<PathBuf>,
+    /// The sidebar shows it already.
+    pub current: bool,
 }
 
 impl Entry {
@@ -118,7 +133,17 @@ impl Entry {
             title: title.into(),
             detail: detail.into(),
             keys: &[],
+            status: Status::Idle,
+            waiting: 0,
+            icon: None,
+            current: false,
         }
+    }
+
+    pub(crate) fn status(mut self, status: Status, waiting: usize) -> Self {
+        self.status = status;
+        self.waiting = waiting;
+        self
     }
 
     pub(crate) fn keys(mut self, keys: &'static [&'static str]) -> Self {
@@ -226,9 +251,11 @@ fn entry_score(entry: &Entry, query: &str) -> Option<i32> {
     }
 }
 
-/// The palette's sections for `query`. Without one: the entries of
-/// `recent` (keys, most recent first), then each kind's other entries.
-/// With one: the matches, best first, the more recent winning ties.
+/// The palette's sections for `query`. Without one: the projects as listed,
+/// so switching is a keystroke away, then the other entries of `recent` (keys,
+/// most recent first), then each kind's other entries. With one: projects
+/// named like it on top, then the rest of the matches, best first, the more
+/// recent winning ties.
 pub(crate) fn rank(entries: &[Entry], query: &str, recent: &[String]) -> Vec<Section> {
     let recency: HashMap<&str, usize> = recent
         .iter()
@@ -243,18 +270,29 @@ pub(crate) fn rank(entries: &[Entry], query: &str, recent: &[String]) -> Vec<Sec
             .enumerate()
             .map(|(ix, key)| (key.as_str(), ix))
             .collect();
+        let is_project = |ix: &usize| entries[*ix].target.kind() == Kind::Project;
         let mut shown = std::collections::HashSet::new();
         let recent: Vec<usize> = recent
             .iter()
             .filter_map(|key| by_key.get(key.as_str()).copied())
+            .filter(|ix| !is_project(ix))
             .filter(|ix| shown.insert(*ix))
             .take(RECENT_SHOWN)
             .collect();
-        let mut sections = vec![Section {
-            heading: "Recent",
-            entries: recent,
-        }];
-        for kind in Kind::ALL {
+        let mut sections = vec![
+            Section {
+                heading: Kind::Project.heading(),
+                entries: (0..entries.len())
+                    .filter(is_project)
+                    .take(SECTION_LIMIT)
+                    .collect(),
+            },
+            Section {
+                heading: "Recent",
+                entries: recent,
+            },
+        ];
+        for kind in Kind::REST {
             sections.push(Section {
                 heading: kind.heading(),
                 entries: (0..entries.len())
@@ -283,14 +321,26 @@ pub(crate) fn rank(entries: &[Entry], query: &str, recent: &[String]) -> Vec<Sec
             entry.title.to_lowercase(),
         )
     });
-    hits.truncate(RESULTS_LIMIT);
-    if hits.is_empty() {
-        return Vec::new();
-    }
-    vec![Section {
-        heading: "Results",
-        entries: hits.into_iter().map(|(_, ix)| ix).collect(),
-    }]
+    // A project only leads for its name: a path can match nearly anything.
+    let (mut projects, mut results): (Vec<usize>, Vec<usize>) =
+        hits.into_iter().map(|(_, ix)| ix).partition(|ix| {
+            let entry = &entries[*ix];
+            entry.target.kind() == Kind::Project && score(query, &entry.title).is_some()
+        });
+    projects.truncate(RESULTS_LIMIT);
+    results.truncate(RESULTS_LIMIT);
+    let mut sections = vec![
+        Section {
+            heading: Kind::Project.heading(),
+            entries: projects,
+        },
+        Section {
+            heading: "Results",
+            entries: results,
+        },
+    ];
+    sections.retain(|s| !s.entries.is_empty());
+    sections
 }
 
 /// Puts `key` first among the recent targets.
@@ -379,16 +429,72 @@ mod tests {
         let ranked = rank(&entries, "", &recent);
         let headings: Vec<_> = ranked.iter().map(|s| s.heading).collect();
         // The only ticket is recent, so its section is left out.
-        assert_eq!(headings, ["Recent", "Actions", "Sessions", "Projects"]);
+        assert_eq!(headings, ["Projects", "Recent", "Actions", "Sessions"]);
         assert_eq!(
-            titles(&entries, &ranked[..1]),
+            titles(&entries, &ranked[1..2]),
             ["Fix the login bug", "Open settings"]
         );
         // Not listed again under their kind.
         assert_eq!(
-            titles(&entries, &ranked[1..2]),
+            titles(&entries, &ranked[2..3]),
             ["Open terminal", "New ticket"]
         );
+    }
+
+    #[test]
+    fn projects_come_first_in_their_listed_order_and_never_as_recent() {
+        let mut entries = entries();
+        entries.push(Entry::new(Target::Automations, "Automations", ""));
+        entries.push(Entry::new(
+            Target::Project("p2".into()),
+            "Infra",
+            "~/Repos/infra",
+        ));
+        let recent = vec!["project:p2".to_string(), "project:p1".into()];
+        let ranked = rank(&entries, "", &recent);
+        assert_eq!(ranked[0].heading, "Projects");
+        assert_eq!(
+            titles(&entries, &ranked[..1]),
+            ["Girard", "Automations", "Infra"]
+        );
+        assert!(ranked.iter().all(|s| s.heading != "Recent"));
+    }
+
+    #[test]
+    fn a_project_named_like_the_query_stays_on_top() {
+        let mut entries = entries();
+        entries.push(Entry::new(
+            Target::Project("p2".into()),
+            "Infra",
+            "~/Repos/infra",
+        ));
+        entries.push(Entry::new(Target::Session("s2".into()), "Info", "Girard"));
+        entries.push(Entry::new(Target::Session("s3".into()), "Inf", "Girard"));
+        let ranked = rank(&entries, "inf", &[]);
+        assert_eq!(ranked[0].heading, "Projects");
+        assert_eq!(titles(&entries, &ranked[..1]), ["Infra"]);
+        assert_eq!(ranked[1].heading, "Results");
+        assert_eq!(titles(&entries, &ranked[1..2])[0], "Inf");
+        // Only its path matches here, so it doesn't lead.
+        let ranked = rank(&entries, "repos", &[]);
+        assert!(ranked.iter().all(|s| s.heading != "Projects"));
+        assert_eq!(titles(&entries, &ranked).len(), 2);
+    }
+
+    #[test]
+    fn a_project_named_like_the_query_survives_the_results_limit() {
+        let mut entries: Vec<Entry> = (0..RESULTS_LIMIT * 2)
+            .map(|ix| Entry::new(Target::Session(format!("s{ix}")), format!("inf {ix}"), ""))
+            .collect();
+        entries.push(Entry::new(
+            Target::Project("p".into()),
+            "Some inf project",
+            "",
+        ));
+        let ranked = rank(&entries, "inf", &[]);
+        assert_eq!(ranked[0].heading, "Projects");
+        assert_eq!(titles(&entries, &ranked[..1]), ["Some inf project"]);
+        assert_eq!(ranked[1].entries.len(), RESULTS_LIMIT);
     }
 
     #[test]

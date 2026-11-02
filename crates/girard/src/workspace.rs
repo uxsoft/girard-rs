@@ -42,7 +42,7 @@ use crate::{
     send_button::SendButton,
     session::{Session, SessionEvent, SpawnContext, Status},
     settings_dialog::SettingsDialog,
-    store::{self, AgentSetup, ProjectRecord, SessionRecord, Settings},
+    store::{self, AgentSetup, ProjectRecord, SessionRecord, Settings, SidebarPanel},
     usage_panel::{UsagePanel, provider_icon},
 };
 
@@ -118,6 +118,18 @@ pub struct Workspace {
     sidebar_spinning: bool,
     /// Projects whose Done tickets the sidebar lists.
     done_expanded: std::collections::HashSet<String>,
+    /// Projects whose automations the sidebar lists.
+    automations_expanded: std::collections::HashSet<String>,
+    /// What the panel's search field holds.
+    sidebar_search: Entity<InputState>,
+    /// The field's placeholder, which names what the panel shows.
+    sidebar_search_placeholder: SharedString,
+    /// The search covers all projects rather than the one shown.
+    sidebar_search_all: bool,
+    /// The panel changed, so the next draw empties the field.
+    sidebar_search_stale: bool,
+    /// The drag under way on a side panel's edge.
+    panel_drag: Option<resize_band::PanelDrag>,
     /// Counts the workspace's notifications; derived state built in render
     /// remembers the revision it was built at.
     revision: u64,
@@ -398,6 +410,14 @@ impl Workspace {
                 }
             })
             .collect();
+        let sidebar_search = cx.new(|cx| InputState::new(window, cx));
+        subs.push(
+            cx.subscribe(&sidebar_search, |_, _, event: &InputEvent, cx| {
+                if let InputEvent::Change = event {
+                    cx.notify();
+                }
+            }),
+        );
         let this = Self {
             hub,
             mcp,
@@ -419,6 +439,12 @@ impl Workspace {
             },
             sidebar_spinning: false,
             done_expanded: Default::default(),
+            automations_expanded: Default::default(),
+            sidebar_search,
+            sidebar_search_placeholder: "".into(),
+            sidebar_search_all: false,
+            sidebar_search_stale: false,
+            panel_drag: None,
             revision: 0,
             delete_reasons_revision: None,
             active,
@@ -767,6 +793,8 @@ impl Render for Workspace {
         self.follow_shown_session(cx);
         self.sync_composer_draft(window, cx);
         self.sync_composer_placeholder(window, cx);
+        self.drop_abandoned_panel_drag(cx);
+        self.sync_sidebar_search(window, cx);
         // Only what the workspace notifies for changes these; redraws for
         // streaming and spinners reuse them.
         if self.delete_reasons_revision != Some(self.revision) {
@@ -806,17 +834,19 @@ impl Render for Workspace {
         root.child(
             v_flex().size_full().children(banner).child(
                 h_flex()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     // Resize handles carry their payload as an `Rc`.
                     .on_drag_move(cx.listener(
                         |this, event: &DragMoveEvent<Rc<sidebar::SidebarResize>>, window, cx| {
                             let pointer = event.event.position.x - event.bounds.left();
-                            this.resize_sidebar(f32::from(pointer), window, cx)
+                            let y = event.event.position.y - event.bounds.top();
+                            this.resize_sidebar(f32::from(pointer), f32::from(y), window, cx)
                         },
                     ))
-                    .on_drop(cx.listener(|this, _: &Rc<sidebar::SidebarResize>, _, _| {
-                        this.save_settings()
+                    .on_drop(cx.listener(|this, _: &Rc<sidebar::SidebarResize>, _, cx| {
+                        this.finish_sidebar_drag(cx)
                     }))
                     .on_drag_move(cx.listener(
                         |this,
@@ -825,12 +855,19 @@ impl Render for Workspace {
                          cx| {
                             let width = event.bounds.right() - event.event.position.x;
                             let row = event.bounds.size.width;
-                            this.resize_canvas(f32::from(width), f32::from(row), window, cx)
+                            let y = event.event.position.y - event.bounds.top();
+                            this.resize_canvas(
+                                f32::from(width),
+                                f32::from(row),
+                                f32::from(y),
+                                window,
+                                cx,
+                            )
                         },
                     ))
                     .on_drop(
-                        cx.listener(|this, _: &Rc<canvas_panel::CanvasResize>, _, _| {
-                            this.save_settings()
+                        cx.listener(|this, _: &Rc<canvas_panel::CanvasResize>, _, cx| {
+                            this.finish_canvas_drag(cx)
                         }),
                     )
                     .child(
@@ -846,13 +883,35 @@ impl Render for Workspace {
                         ),
                     )
                     .child(self.render_main(cx))
-                    .children(self.render_canvas(window, cx)),
+                    .children(self.render_canvas(window, cx))
+                    .child(self.sidebar_resize_handle(cx))
+                    .children(self.panel_drag.as_ref().map(|drag| drag.overlay(cx))),
             ),
         )
     }
 }
 
 impl Workspace {
+    /// Forgets an edge drag that ended without landing on the row, undoing
+    /// the hold at the minimum width if it would have collapsed the panel.
+    fn drop_abandoned_panel_drag(&mut self, cx: &App) {
+        if cx.has_active_drag() {
+            return;
+        }
+        if let Some(drag) = self.panel_drag.take()
+            && drag.pending
+        {
+            match drag.edge {
+                resize_band::DraggedEdge::Sidebar => {
+                    self.settings.sidebar_width = drag.width_before;
+                }
+                resize_band::DraggedEdge::Canvas => {
+                    self.settings.canvas_width = drag.width_before;
+                }
+            }
+        }
+    }
+
     /// The open session with id `id`.
     pub(crate) fn session_by_id(&self, id: &str, cx: &App) -> Option<Entity<Session>> {
         self.sessions
@@ -919,6 +978,8 @@ mod projects;
 mod resize_band;
 mod selection;
 mod sidebar;
+#[cfg(test)]
+mod sidebar_ui_tests;
 mod skills_sync;
 #[cfg(all(test, target_os = "linux"))]
 mod ui_tests;

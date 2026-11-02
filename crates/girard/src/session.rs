@@ -500,6 +500,29 @@ impl Session {
         }
     }
 
+    /// Makes the session report `status`, for checks of what shows it. Idle
+    /// doesn't take back a pending request.
+    #[cfg(test)]
+    pub(crate) fn preview_status(&mut self, status: Status) {
+        match status {
+            Status::Working => self.busy = true,
+            Status::Error => self.last_error = Some("Preview".into()),
+            Status::NeedsInput => self.record.items.push(store::ChatItem::Permission {
+                request_id: "preview".into(),
+                tool_name: "Bash".into(),
+                input: serde_json::Value::Null,
+                reason: None,
+                suggestions: serde_json::Value::Null,
+                mcp_server: None,
+                decision: store::Decision::Pending,
+            }),
+            Status::Idle => {
+                self.busy = false;
+                self.last_error = None;
+            }
+        }
+    }
+
     /// Asks the harness for its context breakdown. Harnesses that report
     /// usage on their own keep their latest report.
     pub fn request_context(&mut self, cx: &mut Context<Self>) {

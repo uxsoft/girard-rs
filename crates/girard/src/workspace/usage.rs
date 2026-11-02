@@ -293,8 +293,7 @@ impl Workspace {
         )
     }
 
-    /// A logo per connected provider, opening its plan usage, and the way to
-    /// settings.
+    /// A logo per connected provider, opening its plan usage.
     pub(super) fn render_sidebar_footer(
         &mut self,
         theme: &Theme,
@@ -380,8 +379,6 @@ impl Workspace {
         let chip = self.render_usage_chip(theme, cx);
         row.when(has_providers, |row| row.child(logos))
             .children(chip)
-            .child(self.appearance_button(theme))
-            .child(self.settings_button(cx))
     }
 
     pub(super) fn appearance_button(&self, theme: &Theme) -> impl IntoElement {

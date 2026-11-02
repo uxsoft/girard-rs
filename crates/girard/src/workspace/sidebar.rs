@@ -1,15 +1,20 @@
 use super::flags;
 use super::*;
+use gpui_kit::component::button::Button;
 
-/// What the sidebar shows for an automation, in the full list and on the rail.
+/// What the sidebar shows for an automation.
 struct AutomationRow {
     id: String,
+    project_id: Option<String>,
     session: Option<Entity<Session>>,
     name: String,
     active: bool,
     status: Status,
     /// When it runs next; `None` while paused.
     next_run: Option<chrono::DateTime<chrono::Utc>>,
+    last_run: Option<chrono::DateTime<chrono::Utc>>,
+    /// Whether it is switched on, as opposed to just having no next run.
+    enabled: bool,
     flagged: bool,
 }
 
@@ -22,6 +27,67 @@ impl AutomationRow {
                 crate::wakeups::format_local(at)
             ),
             None => format!("{} · Paused", self.name),
+        }
+    }
+}
+
+/// The automations the panel lists, each group in its own order.
+#[derive(Default)]
+struct AutomationGroups {
+    needs_you: Vec<AutomationRow>,
+    running: Vec<AutomationRow>,
+    scheduled: Vec<AutomationRow>,
+    paused: Vec<AutomationRow>,
+}
+
+impl AutomationGroups {
+    /// Every row, in the order the panel lists them.
+    fn into_rows(self) -> impl Iterator<Item = AutomationRow> {
+        self.needs_you
+            .into_iter()
+            .chain(self.running)
+            .chain(self.scheduled)
+            .chain(self.paused)
+    }
+}
+
+/// A project's sessions as its panel lists them; those of a group by most
+/// recently updated.
+#[derive(Default)]
+struct ProjectGroups {
+    orchestrator: Option<Entity<Session>>,
+    needs_you: Vec<Entity<Session>>,
+    working: Vec<Entity<Session>>,
+    idle: Vec<Entity<Session>>,
+    done: Vec<Entity<Session>>,
+}
+
+/// What a rail tile says about the sessions behind it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Summary {
+    /// The most urgent status.
+    pub(super) status: Status,
+    /// How many wait for you.
+    pub(super) waiting: usize,
+    pub(super) working: usize,
+    pub(super) failed: usize,
+}
+
+impl Summary {
+    /// `name`, with what its sessions are up to.
+    fn tooltip(&self, name: &str) -> String {
+        let parts: Vec<String> = [
+            (self.waiting, "Review"),
+            (self.working, "working"),
+            (self.failed, "failed"),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, what)| format!("{count} {what}"))
+        .collect();
+        match parts.is_empty() {
+            true => name.to_string(),
+            false => format!("{name}: {}", parts.join(", ")),
         }
     }
 }
@@ -86,10 +152,14 @@ impl Render for SidebarView {
     }
 }
 
-/// Where a sidebar drag to `pointer` px lands; `None` snaps to the rail.
-fn dragged_sidebar_width(pointer: f32) -> Option<f32> {
-    (pointer >= (design::SIDEBAR_RAIL + design::SIDEBAR_MIN_WIDTH) / 2.)
-        .then(|| pointer.clamp(design::SIDEBAR_MIN_WIDTH, design::SIDEBAR_MAX_WIDTH))
+/// Where a sidebar drag to `pointer` px lands.
+fn sidebar_landing(pointer: f32) -> resize_band::Landing {
+    resize_band::Landing::of(
+        pointer,
+        (design::SIDEBAR_RAIL + design::SIDEBAR_MIN_WIDTH) / 2.,
+        design::SIDEBAR_MIN_WIDTH,
+        design::SIDEBAR_MAX_WIDTH,
+    )
 }
 
 /// A status slot's mark, which differs in shape as well as color: an orange
@@ -107,7 +177,7 @@ pub(super) fn status_mark(status: Status, cx: &App) -> AnyElement {
 }
 
 /// The badge that takes a row's age slot while a session waits for you.
-fn review_badge(label: String, cx: &App) -> Div {
+pub(super) fn review_badge(label: String, cx: &App) -> Div {
     let brand = design::brand(cx);
     div()
         .px_1p5()
@@ -119,31 +189,648 @@ fn review_badge(label: String, cx: &App) -> Div {
         .child(label)
 }
 
-/// The most urgent status among `statuses`, and how many wait for you.
-fn summarize(statuses: impl IntoIterator<Item = Status>) -> (Status, usize) {
+/// What `statuses` add up to.
+fn summarize(statuses: impl IntoIterator<Item = Status>) -> Summary {
     let statuses: Vec<Status> = statuses.into_iter().collect();
-    let waiting = statuses
-        .iter()
-        .filter(|s| **s == Status::NeedsInput)
-        .count();
-    let status = [Status::NeedsInput, Status::Error, Status::Working]
-        .into_iter()
-        .find(|s| statuses.contains(s))
-        .unwrap_or(Status::Idle);
-    (status, waiting)
+    let count = |status| statuses.iter().filter(|s| **s == status).count();
+    Summary {
+        status: [Status::NeedsInput, Status::Error, Status::Working]
+            .into_iter()
+            .find(|s| statuses.contains(s))
+            .unwrap_or(Status::Idle),
+        waiting: count(Status::NeedsInput),
+        working: count(Status::Working),
+        failed: count(Status::Error),
+    }
+}
+
+/// A full-width button in the panel's empty states, its icon and label at the
+/// start.
+fn panel_action(id: &'static str, label: &'static str, icon: impl Into<Icon>) -> Button {
+    crate::design::button(id)
+        .secondary()
+        .small()
+        .w_full()
+        .justify_start()
+        .accessibility_label(label)
+        .child(
+            h_flex()
+                .w_full()
+                .gap_2()
+                .child(icon.into().size(px(design::ROW_ICON)))
+                .child(label),
+        )
+}
+
+/// A project's initial, for where it has no icon.
+fn project_initial(name: &str) -> String {
+    name.chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_else(|| "·".into())
+}
+
+/// Where `query`, which is lower case, first occurs in `title`, ignoring case.
+fn title_match(title: &str, query: &str) -> Option<std::ops::Range<usize>> {
+    if query.is_empty() {
+        return None;
+    }
+    title.char_indices().find_map(|(start, _)| {
+        let mut wanted = query.chars();
+        let mut end = start;
+        for c in title[start..].chars() {
+            for lower in c.to_lowercase() {
+                if wanted.next() != Some(lower) {
+                    return None;
+                }
+            }
+            end += c.len_utf8();
+            if wanted.as_str().is_empty() {
+                return Some(start..end);
+            }
+        }
+        None
+    })
+}
+
+/// A project's small picture for the rows that name it: its icon, or its
+/// initial.
+pub(super) fn project_picture(
+    icon: Option<PathBuf>,
+    name: &str,
+    size: f32,
+    radius: Pixels,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    match icon {
+        Some(icon) => img(icon)
+            .size(px(size))
+            .flex_shrink_0()
+            .rounded(radius)
+            .into_any_element(),
+        None => div()
+            .size(px(size))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(radius)
+            .border_1()
+            .border_color(theme.border)
+            .text_size(px(size * 0.6))
+            .font_semibold()
+            .text_color(theme.muted_foreground)
+            .child(project_initial(name))
+            .into_any_element(),
+    }
+}
+
+/// How many open menus are redrawing themselves, so a test can see that closing
+/// one stops it.
+#[cfg(test)]
+pub(super) mod rail_menu_tickers {
+    use std::cell::Cell;
+
+    thread_local! {
+        static RUNNING: Cell<isize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn started() {
+        RUNNING.set(RUNNING.get() + 1);
+    }
+
+    pub(super) fn stopped() {
+        RUNNING.set(RUNNING.get() - 1);
+    }
+
+    pub(in crate::workspace) fn running() -> isize {
+        RUNNING.get()
+    }
+}
+
+/// How wide a collapsed tile's menu is.
+const RAIL_MENU_WIDTH: f32 = 288.;
+
+/// What a row of a collapsed tile's menu says about itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowMark {
+    None,
+    /// It's on screen.
+    Current,
+    /// It's what its project reopens.
+    Last,
+}
+
+/// A collapsed tile: a button, so it opens a menu and tests can find it.
+fn rail_menu_button(
+    id: SharedString,
+    name: String,
+    tooltip: String,
+    active: bool,
+    theme: &Theme,
+) -> Button {
+    crate::design::button(id)
+        .w(px(design::CONTROL + 4.))
+        .h(px(design::CONTROL + 4.))
+        .p_0()
+        .ghost()
+        .accessibility_label(name)
+        .tooltip(tooltip)
+        .when(active, |b| b.bg(theme.sidebar_accent))
+}
+
+/// A collapsed tile's menu before its rows: as wide as drawn, scrolling past
+/// most of the window's height, and redrawing while it's open so its spinners
+/// turn and its marks keep up with their sessions.
+fn rail_menu(menu: PopupMenu, window: &Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+    cx.spawn(async move |menu, cx| {
+        #[cfg(test)]
+        rail_menu_tickers::started();
+        loop {
+            cx.background_executor().timer(design::SPINNER_STEP).await;
+            if menu.update(cx, |_, cx| cx.notify()).is_err() {
+                break;
+            }
+        }
+        #[cfg(test)]
+        rail_menu_tickers::stopped();
+    })
+    .detach();
+    menu.min_w(px(RAIL_MENU_WIDTH))
+        .max_w(px(RAIL_MENU_WIDTH))
+        .max_h(window.viewport_size().height * 0.8)
+        .scrollable(true)
+}
+
+/// A row of a collapsed tile's menu: `icon`, `title`, then `trailing`, on the
+/// selection fill while marked.
+fn menu_row(
+    icon: AnyElement,
+    title: String,
+    flag: Option<AnyElement>,
+    trailing: Vec<AnyElement>,
+    mark: RowMark,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    h_flex()
+        .flex_1()
+        .min_w_0()
+        .gap_2()
+        .items_center()
+        .text_sm()
+        .when(mark != RowMark::None, |d| {
+            d.mx(px(-6.))
+                .px(px(6.))
+                .h(px(design::COMPACT_CONTROL))
+                .rounded(theme.radius)
+                .bg(theme.sidebar_accent)
+                .font_medium()
+        })
+        .child(
+            div()
+                .w(px(design::ROW_ICON))
+                .flex_shrink_0()
+                .flex()
+                .justify_center()
+                .child(icon),
+        )
+        .child(div().flex_1().min_w_0().truncate().child(title))
+        .children(flag)
+        .child(
+            h_flex()
+                .flex_shrink_0()
+                .gap_1p5()
+                .items_center()
+                .text_xs()
+                .font_normal()
+                .text_color(theme.muted_foreground)
+                .when(mark == RowMark::Last, |d| d.child("Last view"))
+                .when(mark != RowMark::Last, |d| d.children(trailing)),
+        )
+}
+
+/// A session's row in a collapsed tile's menu, its status kept live while the
+/// menu stays open. `title` stands in for the session's own.
+fn session_menu_row(
+    session: Entity<Session>,
+    title: Option<&'static str>,
+    badge: bool,
+    flagged: bool,
+    mark: RowMark,
+    workspace: WeakEntity<Workspace>,
+) -> PopupMenuItem {
+    let opened = session.clone();
+    PopupMenuItem::element(move |_, cx| {
+        let s = session.read(cx);
+        let status = s.status();
+        let icon = if status != Status::Idle {
+            status_mark(status, cx)
+        } else if s.record.project_orchestrator {
+            Icon::new(Lucide::House)
+                .size(px(design::ROW_ICON))
+                .into_any_element()
+        } else if s.record.skills_sync {
+            Icon::new(Lucide::GitBranch)
+                .size(px(design::ROW_ICON))
+                .into_any_element()
+        } else {
+            let agent = s.record.setup.agent.as_deref().and_then(|id| {
+                let hub = crate::agents::try_hub(cx)?;
+                Some(hub.read(cx).get(id)?.icon.clone())
+            });
+            match agent {
+                Some(icon) => {
+                    crate::agent_picker::agent_icon(icon, px(design::ROW_ICON)).into_any_element()
+                }
+                None => harness_icon(s.record.setup.harness)
+                    .size(px(design::ROW_ICON))
+                    .into_any_element(),
+            }
+        };
+        let trailing = if badge && status == Status::NeedsInput {
+            review_badge("Review".into(), cx).into_any_element()
+        } else {
+            crate::text::ago(s.record.updated_at).into_any_element()
+        };
+        let flag = flagged.then(|| flags::flag_mark(format!("menu-flag-{}", s.id()), cx));
+        menu_row(
+            icon,
+            title.map_or_else(|| s.record.title.clone(), str::to_string),
+            flag,
+            vec![trailing],
+            mark,
+            cx,
+        )
+    })
+    .on_click(move |_, window, cx| {
+        workspace
+            .update(cx, |w, cx| w.activate(opened.clone(), window, cx))
+            .ok();
+    })
+}
+
+/// An automation's row in a collapsed tile's menu; `tag` is the picture and
+/// name of the project it names.
+fn automation_menu_row(
+    row: AutomationRow,
+    tag: Option<(Option<PathBuf>, String)>,
+    workspace: WeakEntity<Workspace>,
+) -> PopupMenuItem {
+    const TAG: f32 = 14.;
+    let AutomationRow {
+        session,
+        name,
+        status,
+        next_run,
+        last_run,
+        active,
+        ..
+    } = row;
+    let opened = session.clone();
+    PopupMenuItem::element(move |_, cx| {
+        let status = session
+            .as_ref()
+            .map_or(status, |session| session.read(cx).status());
+        let icon = match status {
+            Status::Idle => Icon::new(Lucide::CalendarClock)
+                .size(px(design::ROW_ICON))
+                .into_any_element(),
+            status => status_mark(status, cx),
+        };
+        let when = match status {
+            Status::NeedsInput => review_badge("Review".into(), cx).into_any_element(),
+            Status::Idle => next_run
+                .map_or_else(|| "Paused".to_string(), crate::text::until)
+                .into_any_element(),
+            _ => last_run
+                .map(crate::text::ago)
+                .unwrap_or_default()
+                .into_any_element(),
+        };
+        let picture = tag
+            .clone()
+            .map(|(icon, name)| project_picture(icon, &name, TAG, px(4.), cx));
+        let mut trailing = vec![when];
+        trailing.extend(picture);
+        menu_row(
+            icon,
+            name.clone(),
+            None,
+            trailing,
+            if active {
+                RowMark::Current
+            } else {
+                RowMark::None
+            },
+            cx,
+        )
+    })
+    .disabled(opened.is_none())
+    .on_click(move |_, window, cx| {
+        if let Some(session) = &opened {
+            workspace
+                .update(cx, |w, cx| w.activate(session.clone(), window, cx))
+                .ok();
+        }
+    })
+}
+
+/// The name a collapsed tile's menu starts with.
+fn menu_heading(name: String) -> PopupMenuItem {
+    PopupMenuItem::element(move |_, _| div().font_semibold().child(name.clone())).disabled(true)
+}
+
+/// A group's heading in a collapsed tile's menu.
+fn menu_group(label: &'static str, count: usize, hot: bool) -> PopupMenuItem {
+    PopupMenuItem::element(move |_, cx| group_label(label, count, hot, cx).mt_0().px_0())
+        .disabled(true)
+}
+
+/// A group's heading in the panel, with how many it holds: an accent badge
+/// for what needs you, muted otherwise.
+fn group_label(label: impl Into<SharedString>, count: usize, hot: bool, cx: &App) -> Div {
+    let theme = cx.theme();
+    let label = label.into();
+    h_flex()
+        .h(px(design::COMPACT_CONTROL))
+        .flex_shrink_0()
+        .mt_1()
+        .px_2()
+        .gap_1p5()
+        .items_center()
+        .text_xs()
+        .font_medium()
+        .text_color(theme.muted_foreground)
+        .map(|d| match hot {
+            true => d
+                .child(
+                    div()
+                        .text_color(theme.foreground)
+                        .font_semibold()
+                        .child(label),
+                )
+                .child(review_badge(count.to_string(), cx)),
+            false => d.child(label).child(count.to_string()),
+        })
 }
 
 impl Workspace {
-    /// What a project shows for its sessions while folded away: the most
-    /// urgent status, and how many sessions wait for you.
-    fn project_status(&self, project_id: &str, cx: &App) -> (Status, usize) {
+    /// What the sessions of a project add up to: those it lists, and its
+    /// automations'.
+    pub(super) fn project_summary(&self, project_id: &str, cx: &App) -> Summary {
         summarize(
             self.sessions
                 .iter()
                 .map(|s| s.read(cx))
-                .filter(|s| s.record.project_id.as_deref() == Some(project_id))
+                .filter(|s| {
+                    s.record.project_id.as_deref() == Some(project_id)
+                        && s.record.review_of.is_none()
+                })
                 .map(|s| s.status()),
         )
+    }
+
+    /// What every automation and the skills sync chat add up to.
+    pub(super) fn automations_summary(&self, cx: &App) -> Summary {
+        summarize(
+            self.sessions
+                .iter()
+                .map(|s| s.read(cx))
+                .filter(|s| s.record.automation_id.is_some() || s.record.skills_sync)
+                .map(|s| s.status()),
+        )
+    }
+
+    /// What the panel shows: the saved choice while it still exists, else the
+    /// project of what is open, else the first project; `None` without any.
+    pub(super) fn sidebar_panel(&self, cx: &App) -> Option<SidebarPanel> {
+        match &self.settings.sidebar_panel {
+            Some(SidebarPanel::Automations) => return Some(SidebarPanel::Automations),
+            Some(SidebarPanel::Project(id)) if self.project(id).is_some() => {
+                return Some(SidebarPanel::Project(id.clone()));
+            }
+            _ => {}
+        }
+        let open = self.settings.active_board.clone().or_else(|| {
+            let record = &self.active.as_ref()?.read(cx).record;
+            record.project_id.clone()
+        });
+        open.filter(|id| self.project(id).is_some())
+            .or_else(|| {
+                self.projects
+                    .iter()
+                    .min_by_key(|p| p.name.to_lowercase())
+                    .map(|p| p.id.clone())
+            })
+            .map(SidebarPanel::Project)
+    }
+
+    /// Shows `panel` without changing what is open.
+    pub(super) fn show_panel(&mut self, panel: SidebarPanel, cx: &App) {
+        if self.settings.sidebar_panel.as_ref() == Some(&panel) {
+            return;
+        }
+        // One only followed from what's open is on screen already, so its
+        // search carries on.
+        if self.sidebar_panel(cx).as_ref() != Some(&panel) {
+            self.sidebar_search_stale = true;
+        }
+        if let SidebarPanel::Project(id) = &panel {
+            self.remember_target(crate::palette::Target::Project(id.clone()));
+        }
+        self.settings.sidebar_panel = Some(panel);
+    }
+
+    /// What the panel's search field asks for, lower case; empty without a
+    /// search.
+    pub(super) fn sidebar_query(&self, cx: &App) -> String {
+        if self.sidebar_search_stale {
+            return String::new();
+        }
+        self.sidebar_search.read(cx).value().trim().to_lowercase()
+    }
+
+    /// Empties the search field once the panel has changed, and has it name
+    /// what the panel shows.
+    pub(super) fn sync_sidebar_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.sidebar_search_stale) {
+            self.sidebar_search_all = false;
+            self.sidebar_search
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        // Emptied by typing, the scope switch hides, so the next search starts
+        // from the project again.
+        if self.sidebar_search_all && self.sidebar_query(cx).is_empty() {
+            self.sidebar_search_all = false;
+        }
+        let name = match self.sidebar_panel(cx) {
+            Some(SidebarPanel::Project(id)) => self.project(&id).map(|p| p.name.clone()),
+            Some(SidebarPanel::Automations) => Some("automations".to_string()),
+            None => None,
+        };
+        let placeholder: SharedString = format!("Search {}", name.unwrap_or_default()).into();
+        if self.sidebar_search_placeholder != placeholder {
+            self.sidebar_search.update(cx, |input, cx| {
+                input.set_placeholder(placeholder.clone(), window, cx)
+            });
+            self.sidebar_search_placeholder = placeholder;
+        }
+    }
+
+    /// Ends the search, back to the composer.
+    fn clear_sidebar_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_search_all = false;
+        self.sidebar_search
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.composer.update(cx, |c, cx| c.focus(window, cx));
+        cx.notify();
+    }
+
+    /// `title`, with what the search found in it marked.
+    fn titled(&self, title: String, theme: &Theme, cx: &App) -> AnyElement {
+        match title_match(&title, &self.sidebar_query(cx)) {
+            Some(found) => StyledText::new(title)
+                .with_highlights(vec![(
+                    found,
+                    HighlightStyle {
+                        font_weight: Some(FontWeight::SEMIBOLD),
+                        background_color: Some(theme.sidebar_accent),
+                        ..Default::default()
+                    },
+                )])
+                .into_any_element(),
+            None => title.into_any_element(),
+        }
+    }
+
+    /// The projects a search covers and what it finds in each, by name:
+    /// the one shown, or all of them.
+    fn sidebar_search_results(
+        &self,
+        shown: &str,
+        query: &str,
+        cx: &App,
+    ) -> Vec<(ProjectRecord, Vec<Entity<Session>>)> {
+        let mut projects: Vec<&ProjectRecord> = self
+            .projects
+            .iter()
+            .filter(|p| self.sidebar_search_all || p.id == shown)
+            .collect();
+        projects.sort_by_cached_key(|p| p.name.to_lowercase());
+        projects
+            .into_iter()
+            .filter_map(|project| {
+                let groups = self.project_groups(&project.id, cx);
+                let found: Vec<_> = groups
+                    .orchestrator
+                    .into_iter()
+                    .chain(groups.needs_you)
+                    .chain(groups.working)
+                    .chain(groups.idle)
+                    .chain(groups.done)
+                    .filter(|s| title_match(&s.read(cx).record.title, query).is_some())
+                    .collect();
+                (!found.is_empty()).then(|| (project.clone(), found))
+            })
+            .collect()
+    }
+
+    /// The skills sync chat, while the panel lists it.
+    fn listed_skills_sync(&self, cx: &App) -> Option<Entity<Session>> {
+        let query = self.sidebar_query(cx);
+        self.skills_sync_session(cx)
+            .filter(|_| query.is_empty() || title_match("Skills sync", &query).is_some())
+    }
+
+    /// Goes to `panel`, as a rail tile or the command palette does: a project
+    /// reopens what it last showed, or its board. Automations has no screen of
+    /// its own, so the main pane stays and a collapsed sidebar opens to show it.
+    pub(super) fn select_panel(
+        &mut self,
+        panel: SidebarPanel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let SidebarPanel::Project(id) = &panel else {
+            self.show_panel(panel, cx);
+            self.settings.sidebar_collapsed = false;
+            self.save_settings();
+            cx.notify();
+            return;
+        };
+        let id = id.clone();
+        let last = self
+            .settings
+            .project_last_session
+            .get(&id)
+            .and_then(|session| self.session_by_id(session, cx));
+        self.show_panel(panel, cx);
+        match last {
+            Some(session) => self.activate(session, window, cx),
+            None => self.open_board(&id, cx),
+        }
+    }
+
+    /// Brings the panel along when `session` opens, and has its project
+    /// remember it. An automation stays in the fold of the project it was
+    /// opened from; a session with no place in the panel leaves it alone.
+    pub(super) fn follow_session_into_panel(&mut self, session: &Entity<Session>, cx: &App) {
+        let record = &session.read(cx).record;
+        if record.automation_id.is_some() || record.skills_sync {
+            let in_fold = matches!(
+                (self.sidebar_panel(cx), &record.project_id),
+                (Some(SidebarPanel::Project(shown)), Some(project)) if shown == *project
+            );
+            if !in_fold {
+                self.show_panel(SidebarPanel::Automations, cx);
+            }
+            return;
+        }
+        let Some(project) = record.project_id.clone() else {
+            return;
+        };
+        if record.review_of.is_none() {
+            self.settings
+                .project_last_session
+                .insert(project.clone(), record.id.clone());
+        }
+        // A search of all projects goes on, for the next thing it found.
+        let searching = self.sidebar_search_all && !self.sidebar_query(cx).is_empty();
+        self.show_panel(SidebarPanel::Project(project), cx);
+        if searching {
+            self.sidebar_search_stale = false;
+        }
+    }
+
+    /// Opens something in place of the session just deleted, without taking
+    /// the panel or a project's memory anywhere you didn't go: a project
+    /// reopens what it last showed, Automations the next on its list. Only
+    /// with nothing left there does it go to the project last in view.
+    pub(super) fn open_after_deleting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = self.sidebar_panel(cx);
+        if panel == Some(SidebarPanel::Automations)
+            && let Some(next) = self.sidebar_sessions(cx).first().cloned()
+        {
+            self.activate(next, window, cx);
+            return;
+        }
+        let project = match panel {
+            Some(SidebarPanel::Project(id)) => Some(id),
+            _ => self
+                .projects
+                .iter()
+                .min_by_key(|p| {
+                    let key = crate::palette::Target::Project(p.id.clone()).key();
+                    let recent = self.settings.recent_targets.iter().position(|k| *k == key);
+                    (recent.unwrap_or(usize::MAX), p.name.to_lowercase())
+                })
+                .map(|p| p.id.clone()),
+        };
+        if let Some(project) = project {
+            self.select_panel(SidebarPanel::Project(project), window, cx);
+        }
     }
 
     pub(super) fn sidebar_width(&self) -> f32 {
@@ -153,26 +840,65 @@ impl Workspace {
             .clamp(design::SIDEBAR_MIN_WIDTH, design::SIDEBAR_MAX_WIDTH)
     }
 
-    /// Follows an edge drag to `pointer` px from the sidebar's left edge,
-    /// snapping to the rail when narrow; saved on drop.
+    /// Follows an edge drag to `pointer` px from the sidebar's left edge, `y`
+    /// px down the row. Past the snap point the sidebar holds its minimum
+    /// width until the drag ends; a sidebar already on the rail just stays
+    /// there.
     pub(super) fn resize_sidebar(
         &mut self,
         pointer: f32,
+        y: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if cx.active_drag_cursor_style() != Some(CursorStyle::ResizeLeftRight) {
             cx.set_active_drag_cursor_style(CursorStyle::ResizeLeftRight, window);
         }
-        let (collapsed, width) = match dragged_sidebar_width(pointer) {
-            Some(width) => (false, Some(width)),
-            None => (true, self.settings.sidebar_width),
-        };
-        if (collapsed, width) != (self.settings.sidebar_collapsed, self.settings.sidebar_width) {
-            self.settings.sidebar_collapsed = collapsed;
-            self.settings.sidebar_width = width;
-            cx.notify();
+        let width_before = self
+            .panel_drag
+            .as_ref()
+            .map_or(self.settings.sidebar_width, |drag| drag.width_before);
+        let landing = sidebar_landing(pointer);
+        let on_rail = self.settings.sidebar_collapsed;
+        match landing.width() {
+            Some(width) => {
+                self.settings.sidebar_collapsed = false;
+                self.settings.sidebar_width = Some(width);
+            }
+            None if on_rail => {}
+            None => self.settings.sidebar_width = Some(design::SIDEBAR_MIN_WIDTH),
         }
+        let pending = landing.width().is_none() && !on_rail;
+        self.panel_drag = Some(resize_band::PanelDrag {
+            edge: resize_band::DraggedEdge::Sidebar,
+            size: pointer.max(design::SIDEBAR_RAIL),
+            y,
+            readout: (landing.width().is_some() || pending)
+                .then(|| landing.readout("Release to collapse")),
+            pending,
+            width_before,
+        });
+        cx.notify();
+    }
+
+    /// Ends a sidebar edge drag, collapsing to the rail if it was let go past
+    /// the snap point, and saves the outcome.
+    pub(super) fn finish_sidebar_drag(&mut self, cx: &mut Context<Self>) {
+        if let Some(drag) = self.panel_drag.take()
+            && drag.pending
+        {
+            self.settings.sidebar_collapsed = true;
+            self.settings.sidebar_width = drag.width_before;
+        }
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// Whether letting go of a sidebar edge drag now collapses the sidebar.
+    fn sidebar_collapse_pending(&self) -> bool {
+        self.panel_drag
+            .as_ref()
+            .is_some_and(|drag| drag.pending && drag.edge == resize_band::DraggedEdge::Sidebar)
     }
 
     fn reset_sidebar_width(&mut self, cx: &mut Context<Self>) {
@@ -181,13 +907,27 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The draggable trailing edge; a double-click restores the default width.
-    fn sidebar_resize_handle(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The draggable trailing edge, rail included; a double-click restores
+    /// the default width. It sits over the main pane as well, so the workspace
+    /// draws it after that.
+    pub(super) fn sidebar_resize_handle(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let workspace = cx.entity().downgrade();
+        let collapsed = self.settings.sidebar_collapsed;
+        let width = if collapsed {
+            design::SIDEBAR_RAIL
+        } else {
+            self.sidebar_width()
+        };
         resize_band::resize_band(
             "sidebar-resize",
-            base::HandleEdge::Trailing,
+            px(width - 1.),
             SidebarResize,
+            if collapsed {
+                "Drag to open\nClick the toggle to expand"
+            } else {
+                "Drag to resize\nDouble-click to reset"
+            },
+            self.sidebar_collapse_pending(),
             move |cx| {
                 workspace
                     .update(cx, |this, cx| this.reset_sidebar_width(cx))
@@ -206,6 +946,7 @@ impl Workspace {
                 let session = self.session_by_id(&a.session_id, cx);
                 AutomationRow {
                     id: a.id.clone(),
+                    project_id: a.project_id.clone(),
                     name: a.name.clone(),
                     active: session
                         .as_ref()
@@ -215,6 +956,8 @@ impl Workspace {
                         .map(|s| s.read(cx).status())
                         .unwrap_or(Status::Idle),
                     next_run: a.next_run_at.filter(|_| a.enabled),
+                    last_run: a.last_run_at,
+                    enabled: a.enabled,
                     flagged: session
                         .as_ref()
                         .is_some_and(|s| self.session_flagged(s.read(cx))),
@@ -224,6 +967,32 @@ impl Workspace {
             .collect();
         rows.sort_by_cached_key(|r| r.name.to_lowercase());
         rows
+    }
+
+    /// The automations of `project`, or all of them, grouped as the panel
+    /// lists them: what's scheduled soonest first, the rest by name.
+    fn automation_groups(&self, project: Option<&str>, cx: &App) -> AutomationGroups {
+        let mut groups = AutomationGroups::default();
+        let query = match project {
+            Some(_) => String::new(),
+            None => self.sidebar_query(cx),
+        };
+        for row in self.automation_rows(cx) {
+            if project.is_some() && row.project_id.as_deref() != project {
+                continue;
+            }
+            if !query.is_empty() && title_match(&row.name, &query).is_none() {
+                continue;
+            }
+            match (row.status, row.next_run) {
+                (Status::NeedsInput | Status::Error, _) => groups.needs_you.push(row),
+                (Status::Working, _) => groups.running.push(row),
+                (Status::Idle, Some(_)) => groups.scheduled.push(row),
+                (Status::Idle, None) => groups.paused.push(row),
+            }
+        }
+        groups.scheduled.sort_by_key(|row| row.next_run);
+        groups
     }
 
     fn sidebar_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -253,28 +1022,28 @@ impl Workspace {
             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
     }
 
-    /// A project's sessions as the sidebar lists them: Orchestrator, then the most
-    /// recently updated.
-    fn sidebar_project_sessions(&self, project_id: &str, cx: &App) -> Vec<Entity<Session>> {
-        let (mut sessions, done) = self.sidebar_project_groups(project_id, cx);
-        sessions.extend(done.into_iter().filter(|s| self.done_shown(project_id, s)));
-        sessions
-    }
-
-    /// A project's sessions, split into those in progress and Done tickets,
-    /// each in sidebar order. Done tickets fold away, so the list doesn't grow
-    /// with history.
-    fn sidebar_project_groups(
-        &self,
-        project_id: &str,
-        cx: &App,
-    ) -> (Vec<Entity<Session>>, Vec<Entity<Session>>) {
-        let mut sessions = self.project_sessions(project_id, cx);
-        sessions.sort_by_key(|s| !s.read(cx).record.project_orchestrator);
-        let (done, live) = sessions
-            .into_iter()
-            .partition(|s| s.read(cx).record.ticket == Some(crate::session::TicketPhase::Done));
-        (live, done)
+    /// A project's sessions, grouped as its panel lists them. Idle Done
+    /// tickets fold away, so the list doesn't grow with history.
+    fn project_groups(&self, project_id: &str, cx: &App) -> ProjectGroups {
+        let mut groups = ProjectGroups::default();
+        for session in self.project_sessions(project_id, cx) {
+            let s = session.read(cx);
+            if s.record.project_orchestrator && groups.orchestrator.is_none() {
+                groups.orchestrator = Some(session);
+                continue;
+            }
+            // A Done ticket only folds away while nothing's happening in it,
+            // so the list and the rail's badges tell the same story.
+            match s.status() {
+                Status::NeedsInput | Status::Error => groups.needs_you.push(session),
+                Status::Working => groups.working.push(session),
+                Status::Idle if s.record.ticket == Some(crate::session::TicketPhase::Done) => {
+                    groups.done.push(session)
+                }
+                Status::Idle => groups.idle.push(session),
+            }
+        }
+        groups
     }
 
     /// Whether the sidebar shows Done `session`: while its project's Done
@@ -283,20 +1052,46 @@ impl Workspace {
         self.done_expanded.contains(project_id) || self.active.as_ref() == Some(session)
     }
 
-    /// Every session the expanded sidebar shows, top to bottom: automations,
-    /// then the sessions of each expanded project.
+    /// Every session the panel lists, top to bottom, which is what keyboard
+    /// navigation steps through.
     pub(super) fn sidebar_sessions(&self, cx: &App) -> Vec<Entity<Session>> {
-        let mut sessions: Vec<_> = self
-            .automation_rows(cx)
-            .into_iter()
-            .filter_map(|row| row.session)
-            .collect();
-        let mut projects: Vec<_> = self.projects.iter().filter(|p| !p.collapsed).collect();
-        projects.sort_by_key(|p| p.name.to_lowercase());
-        for project in projects {
-            sessions.extend(self.sidebar_project_sessions(&project.id, cx));
+        let query = self.sidebar_query(cx);
+        match self.sidebar_panel(cx) {
+            Some(SidebarPanel::Project(id)) if !query.is_empty() => self
+                .sidebar_search_results(&id, &query, cx)
+                .into_iter()
+                .flat_map(|(_, sessions)| sessions)
+                .collect(),
+            Some(SidebarPanel::Project(id)) => {
+                let groups = self.project_groups(&id, cx);
+                let mut sessions: Vec<_> = groups
+                    .orchestrator
+                    .into_iter()
+                    .chain(groups.needs_you)
+                    .chain(groups.working)
+                    .chain(groups.idle)
+                    .collect();
+                let expanded = self.automations_expanded.contains(&id);
+                sessions.extend(
+                    self.automation_groups(Some(&id), cx)
+                        .into_rows()
+                        .filter(|row| expanded || row.active)
+                        .filter_map(|row| row.session),
+                );
+                sessions.extend(groups.done.into_iter().filter(|s| self.done_shown(&id, s)));
+                sessions
+            }
+            Some(SidebarPanel::Automations) => {
+                let mut sessions: Vec<_> = self
+                    .automation_groups(None, cx)
+                    .into_rows()
+                    .filter_map(|row| row.session)
+                    .collect();
+                sessions.extend(self.listed_skills_sync(cx));
+                sessions
+            }
+            None => Vec::new(),
         }
-        sessions
     }
 
     /// Moves `delta` sessions down the sidebar (up when negative), wrapping
@@ -337,32 +1132,26 @@ impl Workspace {
         }
     }
 
+    /// The rail, and beside it the panel unless collapsed.
     pub(super) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        if self.settings.sidebar_collapsed {
-            return self.render_sidebar_rail(cx);
-        }
         let theme = cx.theme().clone();
-        let section = |label: &str| {
-            h_flex()
-                .h(px(design::CONTROL))
-                .px_2()
-                .items_center()
-                .justify_between()
-                .text_sm()
-                .font_medium()
-                .text_color(theme.muted_foreground)
-                .child(label.to_string())
-        };
-        let hint = |text: &str| {
-            div()
-                .px_2()
-                .py_1()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(text.to_string())
-        };
+        let panel = (!self.settings.sidebar_collapsed).then(|| self.render_panel(&theme, cx));
+        h_flex()
+            .size_full()
+            .bg(theme.sidebar)
+            .text_color(theme.sidebar_foreground)
+            .child(self.render_rail(&theme, cx))
+            .children(panel)
+            .into_any_element()
+    }
+
+    /// What adding a project offers, on the rail and in the palette's words.
+    fn add_project_menu(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
         let this = cx.entity().downgrade();
-        let add_menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
+        move |menu, _, _| {
             let (folder, clone, idea) = (this.clone(), this.clone(), this.clone());
             menu.item(
                 PopupMenuItem::new("Open Folder…")
@@ -390,134 +1179,12 @@ impl Workspace {
                             .ok();
                     }),
             )
-        };
-
-        let mut list = v_flex().gap_0p5().p_2().child(
-            section("Automations").child(
-                crate::design::compact_button("add-automation")
-                    .icon(IconName::Plus)
-                    .xsmall()
-                    .ghost()
-                    .tooltip("New automation")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_automation_dialog(None, window, cx)
-                    })),
-            ),
-        );
-        let automations = self.automation_rows(cx);
-        self.sidebar_spinning |= automations.iter().any(|a| a.status == Status::Working);
-        let skills_sync = self.skills_sync_session(cx);
-        if automations.is_empty() && skills_sync.is_none() {
-            list = list.child(hint("Schedule an agent to run on its own"));
         }
-        for row in automations {
-            list = list.child(self.render_automation_row(row, &theme, cx));
-        }
-        if let Some(session) = skills_sync {
-            self.sidebar_spinning |= session.read(cx).status() == Status::Working;
-            list = list.child(self.render_skills_sync_row(session, &theme, cx));
-        }
-        list = list.child(
-            section("Projects").child(
-                crate::design::compact_button("add-project")
-                    .icon(IconName::Plus)
-                    .xsmall()
-                    .ghost()
-                    .tooltip("Add project")
-                    .dropdown_menu(add_menu),
-            ),
-        );
-        let mut projects: Vec<&ProjectRecord> = self.projects.iter().collect();
-        projects.sort_by_cached_key(|p| p.name.to_lowercase());
-        if projects.is_empty() {
-            list = list.child(hint("No projects yet"));
-        }
-        let mut spinning = false;
-        for project in projects {
-            let folded = project
-                .collapsed
-                .then(|| self.project_status(&project.id, cx));
-            spinning |= folded.is_some_and(|(status, _)| status == Status::Working);
-            list = list.child(self.render_project_row(project, folded, &theme, cx));
-            if project.collapsed {
-                continue;
-            }
-            let board_id = project.id.clone();
-            list = list.child(
-                crate::design::button(SharedString::from(format!("board-{}", project.id)))
-                    .ghost()
-                    .small()
-                    .w_full()
-                    .justify_start()
-                    .pl(px(design::CHILD_INSET))
-                    .accessibility_label("Kanban")
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .gap_2()
-                            .child(div().w(px(design::ROW_ICON)).flex_shrink_0())
-                            .child(Icon::new(Lucide::Columns3).size(px(design::ROW_ICON)))
-                            .child("Kanban"),
-                    )
-                    .when(
-                        self.settings.active_board.as_deref() == Some(&project.id),
-                        |b| b.bg(theme.sidebar_accent),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_board(&board_id, cx))),
-            );
-            // The same rows, in the same order, as keyboard navigation steps
-            // through (`sidebar_project_sessions`).
-            let (live, done) = self.sidebar_project_groups(&project.id, cx);
-            if live.is_empty() && done.is_empty() {
-                list = list.child(hint("No sessions").pl(px(30.)));
-            }
-            for session in &live {
-                spinning |= session.read(cx).status() == Status::Working;
-                list = list.child(self.render_session_row(session, &theme, cx));
-            }
-            if !done.is_empty() {
-                let open = self.done_expanded.contains(&project.id);
-                list = list.child(self.render_done_toggle(&project.id, done.len(), open, cx));
-                for session in done.iter().filter(|s| self.done_shown(&project.id, s)) {
-                    list = list.child(self.render_session_row(session, &theme, cx));
-                }
-            }
-        }
-        self.sidebar_spinning |= spinning;
-
-        v_flex()
-            .relative()
-            .w(px(self.sidebar_width()))
-            .h_full()
-            .flex_shrink_0()
-            .bg(theme.sidebar)
-            .text_color(theme.sidebar_foreground)
-            .child(
-                design::header_bar(cx)
-                    .pl_3()
-                    .pr_2()
-                    .gap_2()
-                    .child(app_logo(px(design::HEADER_LOGO)))
-                    .child(div().flex_1().font_semibold().child("Girard"))
-                    .child(self.sidebar_toggle(cx)),
-            )
-            .child(
-                div()
-                    .id("session-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scrollbar()
-                    .child(list),
-            )
-            .children(self.render_active_usage(&theme, cx))
-            .child(self.render_sidebar_footer(&theme, cx))
-            .child(self.sidebar_resize_handle(cx))
-            .into_any_element()
     }
 
-    /// The collapsed sidebar: automations and projects as icons, names in tooltips.
-    fn render_sidebar_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+    /// The rail: every project and Automations as tiles, names in tooltips,
+    /// and the appearance and Settings buttons.
+    fn render_rail(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let brand = design::brand(cx);
         let tile = |id: SharedString, tooltip: String, active: bool| {
             div()
@@ -557,121 +1224,149 @@ impl Workspace {
                 Status::Idle => None,
             }
         };
+        let divider = || {
+            div()
+                .w(px(design::CONTROL - 8.))
+                .h(px(1.))
+                .my_1()
+                .flex_shrink_0()
+                .bg(theme.sidebar_border)
+        };
+        let shown = self.sidebar_panel(cx);
         let mut list = v_flex().items_center().gap_1().py_2();
-        let automations = self.automation_rows(cx);
-        let skills_sync = self.skills_sync_session(cx);
-        for row in automations {
-            let tooltip = row.tooltip();
-            let session = row.session;
-            list = list.child(
-                tile(
-                    SharedString::from(format!("rail-automation-{}", row.id)),
-                    tooltip,
-                    row.active,
-                )
+        if self.settings.sidebar_collapsed {
+            list = list
                 .child(
-                    Icon::new(Lucide::CalendarClock)
-                        .size(px(18.))
-                        .text_color(theme.muted_foreground),
+                    tile("rail-search".into(), "Search".into(), false)
+                        .child(
+                            Icon::new(Lucide::Search)
+                                .size(px(18.))
+                                .text_color(theme.muted_foreground),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_sidebar(cx);
+                            this.sidebar_search
+                                .update(cx, |input, cx| input.focus(window, cx));
+                        })),
                 )
-                .children(badge(row.status))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if let Some(session) = &session {
-                        this.activate(session.clone(), window, cx);
-                    }
-                })),
-            );
+                .child(divider());
         }
-        if let Some(session) = skills_sync {
-            let active = self.active.as_ref() == Some(&session);
-            let status = session.read(cx).status();
-            list = list.child(
-                tile("rail-skills-sync".into(), "Skills sync".into(), active)
-                    .child(
-                        Icon::new(Lucide::GitBranch)
-                            .size(px(18.))
-                            .text_color(theme.muted_foreground),
-                    )
-                    .children(badge(status))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.activate(session.clone(), window, cx)
-                    })),
-            );
-        }
-        let mut projects: Vec<&ProjectRecord> = self.projects.iter().collect();
+        let mut projects: Vec<ProjectRecord> = self.projects.clone();
         projects.sort_by_cached_key(|p| p.name.to_lowercase());
-        if !projects.is_empty() {
-            list = list.child(
-                div()
-                    .w(px(design::CONTROL))
-                    .h(px(1.))
-                    .my_1()
-                    .bg(theme.sidebar_border),
-            );
-        }
-        for project in projects {
-            let active = self.settings.active_board.as_deref() == Some(&project.id);
+        for project in &projects {
             let id = project.id.clone();
-            let (status, waiting) = self.project_status(&id, cx);
-            let tooltip = match waiting {
-                0 => project.name.clone(),
-                n => format!("{} · {n} waiting for you", project.name),
-            };
-            // The project's initial, so neighbouring projects tell apart.
-            let initial: String = project
-                .name
-                .chars()
-                .find(|c| c.is_alphanumeric())
-                .map(|c| c.to_uppercase().collect())
-                .unwrap_or_else(|| "·".into());
-            list = list.child(
-                tile(
-                    SharedString::from(format!("rail-project-{id}")),
-                    tooltip,
-                    active,
-                )
-                .map(|d| match self.project_icon(&id) {
-                    Some(icon) => d.child(
-                        img(icon)
-                            .size(px(design::CONTROL - 8.))
-                            .rounded(theme.radius),
-                    ),
-                    None => d.child(
-                        div()
-                            .size(px(design::CONTROL - 8.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(theme.radius)
-                            .border_1()
-                            .border_color(theme.border)
-                            .text_sm()
-                            .font_semibold()
-                            .text_color(theme.muted_foreground)
-                            .child(initial),
-                    ),
-                })
-                .children(badge(status))
-                .on_click(cx.listener(move |this, _, _, cx| this.open_board(&id, cx))),
+            let panel = SidebarPanel::Project(id.clone());
+            let summary = self.project_summary(&id, cx);
+            let picture = project_picture(
+                self.project_icon(&id),
+                &project.name,
+                design::CONTROL - 8.,
+                theme.radius,
+                cx,
             );
+            let tile_id = SharedString::from(format!("rail-project-{id}"));
+            let tooltip = summary.tooltip(&project.name);
+            let active = shown.as_ref() == Some(&panel);
+            // Collapsed, a tile offers the project's views rather than
+            // switching to the last one.
+            list = list.child(if self.settings.sidebar_collapsed {
+                div()
+                    .id(SharedString::from(format!("rail-tile-{id}")))
+                    .child(
+                        rail_menu_button(tile_id, project.name.clone(), tooltip, active, theme)
+                            .child(
+                                div()
+                                    .relative()
+                                    .size_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(picture)
+                                    .children(badge(summary.status)),
+                            )
+                            .dropdown_menu_with_anchor(
+                                Anchor::LeftCenter,
+                                self.project_views_menu(id.clone(), cx),
+                            ),
+                    )
+                    .context_menu(self.project_menu(project, cx))
+                    .into_any_element()
+            } else {
+                tile(tile_id, tooltip, active)
+                    .child(picture)
+                    .children(badge(summary.status))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_panel(panel.clone(), window, cx)
+                    }))
+                    .context_menu(self.project_menu(project, cx))
+                    .into_any_element()
+            });
         }
+        list = list
+            .child(
+                crate::design::button("add-project")
+                    .icon(IconName::Plus)
+                    .w(px(design::CONTROL + 4.))
+                    .h(px(design::CONTROL + 4.))
+                    .p_0()
+                    .ghost()
+                    .tooltip("Add project")
+                    .dropdown_menu(self.add_project_menu(cx)),
+            )
+            .child(divider());
+        let automations = self.automations_summary(cx);
+        let automations_icon = Icon::new(Lucide::CalendarClock)
+            .size(px(18.))
+            .text_color(theme.muted_foreground);
+        let automations_shown = shown == Some(SidebarPanel::Automations);
+        list = list.child(if self.settings.sidebar_collapsed {
+            rail_menu_button(
+                "rail-automations".into(),
+                "Automations".into(),
+                automations.tooltip("Automations"),
+                automations_shown,
+                theme,
+            )
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(automations_icon)
+                    .children(badge(automations.status)),
+            )
+            .dropdown_menu_with_anchor(Anchor::LeftCenter, self.automations_menu(cx))
+            .into_any_element()
+        } else {
+            tile(
+                "rail-automations".into(),
+                automations.tooltip("Automations"),
+                automations_shown,
+            )
+            .child(automations_icon)
+            .children(badge(automations.status))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.select_panel(SidebarPanel::Automations, window, cx)
+            }))
+            .into_any_element()
+        });
 
+        let collapsed = self.settings.sidebar_collapsed;
         v_flex()
             .w(px(design::SIDEBAR_RAIL))
             .h_full()
             .flex_shrink_0()
             .items_center()
-            .bg(theme.sidebar)
-            .text_color(theme.sidebar_foreground)
-            .border_r_1()
-            .border_color(theme.sidebar_border)
-            // Only the toggle fits the band; the logo shows again expanded.
-            .child(
-                design::header_bar(cx)
-                    .w_full()
-                    .justify_center()
-                    .child(self.sidebar_toggle(cx)),
-            )
+            .child(design::header_bar(cx).w_full().justify_center().map(|bar| {
+                match collapsed {
+                    true => bar.child(self.sidebar_toggle(cx)).into_any_element(),
+                    false => bar
+                        .child(app_logo(px(design::HEADER_LOGO)))
+                        .into_any_element(),
+                }
+            }))
             .child(
                 div()
                     .id("session-rail")
@@ -689,10 +1384,669 @@ impl Workspace {
                     .py_2()
                     .border_t_1()
                     .border_color(theme.sidebar_border)
-                    .child(self.appearance_button(&theme))
+                    .child(self.appearance_button(theme))
                     .child(self.settings_button(cx)),
             )
             .into_any_element()
+    }
+
+    /// The panel beside the rail: one project, or Automations.
+    fn render_panel(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let shown = self.sidebar_panel(cx);
+        let project = match &shown {
+            Some(SidebarPanel::Project(id)) => self.project(id).cloned(),
+            _ => None,
+        };
+        let title: SharedString = match (&shown, &project) {
+            (Some(SidebarPanel::Automations), _) => "Automations".into(),
+            (_, Some(project)) => project.name.clone().into(),
+            _ => "Projects".into(),
+        };
+        let renaming = project.as_ref().and_then(|project| {
+            self.renaming_project
+                .as_ref()
+                .filter(|(renamed, _, _)| *renamed == project.id)
+                .map(|(_, name, _)| name.clone())
+        });
+        let actions = match (&shown, &project) {
+            (Some(SidebarPanel::Automations), _) => Some(
+                crate::design::compact_button("add-automation")
+                    .icon(IconName::Plus)
+                    .small()
+                    .ghost()
+                    .tooltip("New automation")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_automation_dialog(None, window, cx)
+                    }))
+                    .into_any_element(),
+            ),
+            (_, Some(project)) => Some(
+                crate::design::compact_button("project-actions")
+                    .icon(IconName::Ellipsis)
+                    .small()
+                    .ghost()
+                    .tooltip("Project actions")
+                    .dropdown_menu(self.project_menu(project, cx))
+                    .into_any_element(),
+            ),
+            _ => None,
+        };
+        let query = self.sidebar_query(cx);
+        let list = match (&shown, &project) {
+            (Some(SidebarPanel::Automations), _) => self.render_automations_list(theme, cx),
+            (_, Some(project)) if !query.is_empty() => {
+                self.render_search_results(project, &query, theme, cx)
+            }
+            (_, Some(project)) => self.render_project_list(&project.id, theme, cx),
+            _ => self.render_first_run(theme, cx),
+        };
+        let search = shown
+            .is_some()
+            .then(|| self.render_search_field(&query, project.is_some(), theme, cx));
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .border_l_1()
+            .border_color(theme.sidebar_border)
+            .when(self.sidebar_collapse_pending(), |d| {
+                d.opacity(resize_band::PENDING_OPACITY)
+            })
+            .child(
+                design::header_bar(cx)
+                    .pl_3()
+                    .pr_2()
+                    .gap_2()
+                    .map(|bar| match renaming {
+                        Some(name) => bar.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(design::COMPACT_CONTROL))
+                                .child(name),
+                        ),
+                        None => bar.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_semibold()
+                                .child(title),
+                        ),
+                    })
+                    .children(actions)
+                    .child(self.sidebar_toggle(cx)),
+            )
+            .children(search)
+            .child(
+                div()
+                    .id("session-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .child(list),
+            )
+            .children(self.render_active_usage(theme, cx))
+            .child(self.render_sidebar_footer(theme, cx))
+            .into_any_element()
+    }
+
+    /// The search field, and while a search is on in a project the switch of
+    /// what it covers.
+    fn render_search_field(
+        &self,
+        query: &str,
+        in_project: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let scope = |id: &'static str, label: &'static str, all: bool| {
+            crate::design::compact_button(id)
+                .label(label)
+                .ghost()
+                .small()
+                .flex_1()
+                .when(self.sidebar_search_all == all, |b| {
+                    b.bg(theme.sidebar_accent)
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.sidebar_search_all = all;
+                    cx.notify();
+                }))
+        };
+        v_flex()
+            .flex_shrink_0()
+            .px_2()
+            .pt_2()
+            .gap_1()
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                this.clear_sidebar_search(window, cx);
+                cx.stop_propagation();
+            }))
+            .child(
+                h_flex()
+                    .h(px(design::CONTROL))
+                    .px_1()
+                    .gap_1()
+                    .rounded(theme.radius)
+                    .bg(theme.muted)
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.sidebar_search)
+                                .small()
+                                .appearance(false)
+                                .prefix(
+                                    Icon::new(Lucide::Search)
+                                        .xsmall()
+                                        .text_color(theme.muted_foreground),
+                                ),
+                        ),
+                    )
+                    .when(!query.is_empty(), |d| {
+                        d.child(
+                            crate::design::compact_button("sidebar-search-clear")
+                                .icon(Lucide::X)
+                                .xsmall()
+                                .ghost()
+                                .tooltip("Clear search")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.clear_sidebar_search(window, cx)
+                                })),
+                        )
+                    }),
+            )
+            .when(in_project && !query.is_empty(), |d| {
+                d.child(
+                    h_flex()
+                        .gap_1()
+                        .child(scope("sidebar-search-project", "This project", false))
+                        .child(scope("sidebar-search-all", "All projects", true)),
+                )
+            })
+    }
+
+    /// What a search finds, by project when it covers several.
+    fn render_search_results(
+        &mut self,
+        project: &ProjectRecord,
+        query: &str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let hint = |text: String| {
+            div()
+                .px_2()
+                .py_1()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(text)
+        };
+        let results = self.sidebar_search_results(&project.id, query, cx);
+        let mut list = v_flex().gap_0p5().p_2();
+        if results.is_empty() {
+            return if self.sidebar_search_all {
+                list.child(hint("No matches".into()))
+            } else {
+                list.child(hint(format!("No matches in {}", project.name)))
+                    .child(
+                        panel_action(
+                            "sidebar-search-everywhere",
+                            "Search all projects",
+                            Lucide::Search,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.sidebar_search_all = true;
+                            cx.notify();
+                        })),
+                    )
+            };
+        }
+        let mut count = 0;
+        for (found_in, sessions) in &results {
+            count += sessions.len();
+            if self.sidebar_search_all {
+                list = list.child(group_label(
+                    found_in.name.clone(),
+                    sessions.len(),
+                    false,
+                    cx,
+                ));
+            }
+            for session in sessions {
+                self.sidebar_spinning |= session.read(cx).status() == Status::Working;
+                list = list.child(self.render_session_row(session, true, theme, cx));
+            }
+        }
+        list.child(hint(format!(
+            "{}, including Done. Esc clears.",
+            crate::text::count(count, "session", "sessions")
+        )))
+    }
+
+    /// A project's board, its sessions by what they need from you, then its
+    /// automations and Done tickets folded away.
+    fn render_project_list(
+        &mut self,
+        project_id: &str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let board_id = project_id.to_string();
+        let mut list = v_flex().gap_0p5().p_2().child(
+            crate::design::button(SharedString::from(format!("board-{project_id}")))
+                .ghost()
+                .small()
+                .w_full()
+                .justify_start()
+                .accessibility_label("Kanban")
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .child(Icon::new(Lucide::Columns3).size(px(design::ROW_ICON)))
+                        .child("Kanban"),
+                )
+                .when(
+                    self.settings.active_board.as_deref() == Some(project_id),
+                    |b| b.bg(theme.sidebar_accent),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.open_board(&board_id, cx))),
+        );
+        // The same rows, in the same order, as keyboard navigation steps
+        // through (`sidebar_sessions`).
+        let groups = self.project_groups(project_id, cx);
+        self.sidebar_spinning |= !groups.working.is_empty()
+            || groups
+                .orchestrator
+                .as_ref()
+                .is_some_and(|s| s.read(cx).status() == Status::Working);
+        if let Some(orchestrator) = &groups.orchestrator {
+            list = list.child(self.render_session_row(orchestrator, true, theme, cx));
+        }
+        if groups.needs_you.is_empty()
+            && groups.working.is_empty()
+            && groups.idle.is_empty()
+            && groups.done.is_empty()
+        {
+            list = list.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("No sessions"),
+            );
+        }
+        for (label, hot, sessions) in [
+            ("Needs you", true, &groups.needs_you),
+            ("Working", false, &groups.working),
+            ("Idle", false, &groups.idle),
+        ] {
+            if sessions.is_empty() {
+                continue;
+            }
+            list = list.child(group_label(label, sessions.len(), hot, cx));
+            for session in sessions {
+                list = list.child(self.render_session_row(session, !hot, theme, cx));
+            }
+        }
+        let rows: Vec<AutomationRow> = self
+            .automation_groups(Some(project_id), cx)
+            .into_rows()
+            .collect();
+        if !rows.is_empty() {
+            let open = self.automations_expanded.contains(project_id);
+            let waiting = rows
+                .iter()
+                .filter(|row| row.status == Status::NeedsInput)
+                .count();
+            list = list
+                .child(div().h_1())
+                .child(self.render_automations_toggle(project_id, rows.len(), waiting, open, cx));
+            // Folded, it still shows the one that's open, as Done does.
+            for row in rows.into_iter().filter(|row| open || row.active) {
+                self.sidebar_spinning |= row.status == Status::Working;
+                list = list.child(self.render_automation_row(row, false, theme, cx));
+            }
+        }
+        if !groups.done.is_empty() {
+            let open = self.done_expanded.contains(project_id);
+            list = list.child(self.render_done_toggle(project_id, groups.done.len(), open, cx));
+            for session in groups
+                .done
+                .iter()
+                .filter(|s| self.done_shown(project_id, s))
+            {
+                list = list.child(self.render_session_row(session, true, theme, cx));
+            }
+        }
+        list
+    }
+
+    /// Every automation by what it's up to, and the skills sync chat.
+    fn render_automations_list(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let mut list = v_flex().gap_0p5().p_2();
+        let groups = self.automation_groups(None, cx);
+        let skills_sync = self.listed_skills_sync(cx);
+        let empty = groups.needs_you.is_empty()
+            && groups.running.is_empty()
+            && groups.scheduled.is_empty()
+            && groups.paused.is_empty()
+            && skills_sync.is_none();
+        if empty && !self.sidebar_query(cx).is_empty() {
+            list = list.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("No matches"),
+            );
+        } else if empty {
+            list = list
+                .child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("Schedule an agent to run on its own"),
+                )
+                .child(
+                    panel_action("automations-empty-add", "New automation", IconName::Plus)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_automation_dialog(None, window, cx)
+                        })),
+                );
+        }
+        self.sidebar_spinning |= !groups.running.is_empty();
+        for (label, hot, rows) in [
+            ("Needs you", true, groups.needs_you),
+            ("Running", false, groups.running),
+            ("Scheduled", false, groups.scheduled),
+            ("Paused", false, groups.paused),
+        ] {
+            if rows.is_empty() {
+                continue;
+            }
+            list = list.child(group_label(label, rows.len(), hot, cx));
+            for row in rows {
+                list = list.child(self.render_automation_row(row, true, theme, cx));
+            }
+        }
+        if let Some(session) = skills_sync {
+            self.sidebar_spinning |= session.read(cx).status() == Status::Working;
+            list = list
+                .child(group_label("Background", 1, false, cx))
+                .child(self.render_skills_sync_row(session, theme, cx));
+        }
+        list
+    }
+
+    /// What the panel shows before there's any project: the ways to add one.
+    fn render_first_run(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        v_flex()
+            .gap_1()
+            .p_2()
+            .child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("No projects yet"),
+            )
+            .child(
+                panel_action("first-open-folder", "Open Folder…", IconName::FolderOpen).on_click(
+                    cx.listener(|this, _, window, cx| this.new_project_from_folder(window, cx)),
+                ),
+            )
+            .child(
+                panel_action("first-clone", "Clone from GitHub…", IconName::Github).on_click(
+                    cx.listener(|this, _, window, cx| this.open_clone_dialog(window, cx)),
+                ),
+            )
+            .child(
+                panel_action("first-new-project", "New Project…", Lucide::Lightbulb).on_click(
+                    cx.listener(|this, _, window, cx| this.open_new_project_dialog(window, cx)),
+                ),
+            )
+    }
+
+    /// A collapsed project tile's menu: everything its panel would list, for
+    /// going straight to one of them. Built each time the menu opens.
+    fn project_views_menu(
+        &self,
+        project_id: String,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let this = cx.entity().downgrade();
+        move |menu, window, cx| {
+            let Some(workspace) = this.upgrade() else {
+                return menu;
+            };
+            let w = workspace.read(cx);
+            let Some(name) = w.project(&project_id).map(|p| p.name.clone()) else {
+                return menu;
+            };
+            let groups = w.project_groups(&project_id, cx);
+            let automations: Vec<AutomationRow> = w
+                .automation_groups(Some(&project_id), cx)
+                .into_rows()
+                .collect();
+            let on_board = w.settings.active_board.as_deref() == Some(project_id.as_str());
+            let in_view = w.sidebar_panel(cx) == Some(SidebarPanel::Project(project_id.clone()));
+            let last = w.settings.project_last_session.get(&project_id).cloned();
+            let active = w.active.clone().filter(|_| !on_board);
+            // What the menu marks: what's on screen, or what the project
+            // showed last while it's another project's turn.
+            let mark = |session: &Entity<Session>, cx: &App| {
+                if active.as_ref() == Some(session) {
+                    RowMark::Current
+                } else if !in_view && last.as_deref() == Some(session.read(cx).id()) {
+                    RowMark::Last
+                } else {
+                    RowMark::None
+                }
+            };
+            let rows = |w: &Workspace, sessions: &[Entity<Session>], badge: bool, cx: &App| {
+                sessions
+                    .iter()
+                    .map(|session| {
+                        session_menu_row(
+                            session.clone(),
+                            None,
+                            badge,
+                            w.session_flagged(session.read(cx)),
+                            mark(session, cx),
+                            this.clone(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let board = {
+                let (this, id) = (this.clone(), project_id.clone());
+                PopupMenuItem::element(move |_, cx| {
+                    let mark = if on_board {
+                        RowMark::Current
+                    } else {
+                        RowMark::None
+                    };
+                    menu_row(
+                        Icon::new(Lucide::Columns3)
+                            .size(px(design::ROW_ICON))
+                            .into_any_element(),
+                        "Kanban".to_string(),
+                        None,
+                        Vec::new(),
+                        mark,
+                        cx,
+                    )
+                })
+                .on_click(move |_, _, cx| {
+                    this.update(cx, |w, cx| w.open_board(&id, cx)).ok();
+                })
+            };
+            let top = groups
+                .orchestrator
+                .as_ref()
+                .map(|o| rows(w, std::slice::from_ref(o), true, cx))
+                .unwrap_or_default();
+            let sections = [
+                ("Needs you", true, rows(w, &groups.needs_you, false, cx)),
+                ("Working", false, rows(w, &groups.working, true, cx)),
+                ("Idle", false, rows(w, &groups.idle, true, cx)),
+            ];
+            let done = rows(w, &groups.done, true, cx);
+            let review = automations
+                .iter()
+                .filter(|row| row.status == Status::NeedsInput)
+                .count();
+            let automation_count = automations.len();
+            let done_len = done.len();
+            let mut menu = rail_menu(menu, window, cx)
+                .item(menu_heading(name))
+                .item(board);
+            for row in top {
+                menu = menu.item(row);
+            }
+            for (label, hot, rows) in sections {
+                if rows.is_empty() {
+                    continue;
+                }
+                menu = menu.item(menu_group(label, rows.len(), hot));
+                for row in rows {
+                    menu = menu.item(row);
+                }
+            }
+            if automation_count > 0 || done_len > 0 {
+                menu = menu.separator();
+            }
+            if automation_count > 0 {
+                let label = match review {
+                    0 => format!("Automations ({automation_count})"),
+                    n => format!("Automations ({n} Review)"),
+                };
+                let this = this.clone();
+                let id = project_id.clone();
+                menu = menu.submenu(label, window, cx, move |menu, _, cx| {
+                    let Some(workspace) = this.upgrade() else {
+                        return menu;
+                    };
+                    let groups = workspace.read(cx).automation_groups(Some(&id), cx);
+                    let menu = menu.min_w(px(RAIL_MENU_WIDTH)).max_w(px(RAIL_MENU_WIDTH));
+                    groups.into_rows().fold(menu, |menu, row| {
+                        menu.item(automation_menu_row(row, None, this.clone()))
+                    })
+                });
+            }
+            if done_len > 0 {
+                let this = this.clone();
+                let id = project_id.clone();
+                menu = menu.submenu(
+                    format!("Done ({done_len})"),
+                    window,
+                    cx,
+                    move |menu, _, cx| {
+                        let Some(workspace) = this.upgrade() else {
+                            return menu;
+                        };
+                        let w = workspace.read(cx);
+                        let done = w.project_groups(&id, cx).done;
+                        let flagged: Vec<bool> =
+                            done.iter().map(|s| w.session_flagged(s.read(cx))).collect();
+                        let menu = menu.min_w(px(RAIL_MENU_WIDTH)).max_w(px(RAIL_MENU_WIDTH));
+                        done.into_iter()
+                            .zip(flagged)
+                            .fold(menu, |menu, (session, flagged)| {
+                                menu.item(session_menu_row(
+                                    session,
+                                    None,
+                                    true,
+                                    flagged,
+                                    RowMark::None,
+                                    this.clone(),
+                                ))
+                            })
+                    },
+                );
+            }
+            menu
+        }
+    }
+
+    /// The collapsed Automations tile's menu: every automation by what it's up
+    /// to, and the skills sync chat. Built each time the menu opens.
+    fn automations_menu(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let this = cx.entity().downgrade();
+        move |menu, window, cx| {
+            let Some(workspace) = this.upgrade() else {
+                return menu;
+            };
+            let w = workspace.read(cx);
+            let groups = w.automation_groups(None, cx);
+            let skills_sync = w.skills_sync_session(cx);
+            let tag = |row: &AutomationRow| {
+                row.project_id
+                    .as_deref()
+                    .and_then(|id| w.project(id))
+                    .map(|p| (w.project_icon(&p.id), p.name.clone()))
+            };
+            let section = |rows: Vec<AutomationRow>| {
+                rows.into_iter()
+                    .map(|row| {
+                        let tag = tag(&row);
+                        automation_menu_row(row, tag, this.clone())
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let sections = [
+                ("Needs you", true, section(groups.needs_you)),
+                ("Running", false, section(groups.running)),
+                ("Scheduled", false, section(groups.scheduled)),
+                ("Paused", false, section(groups.paused)),
+            ];
+            let background = skills_sync.map(|session| {
+                let flagged = w.session_flagged(session.read(cx));
+                session_menu_row(
+                    session,
+                    Some("Skills sync"),
+                    true,
+                    flagged,
+                    RowMark::None,
+                    this.clone(),
+                )
+            });
+            let empty = sections.iter().all(|(_, _, rows)| rows.is_empty()) && background.is_none();
+            let mut menu = rail_menu(menu, window, cx).item(menu_heading("Automations".into()));
+            if empty {
+                menu = menu.item(
+                    PopupMenuItem::element(|_, cx| {
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Schedule an agent to run on its own")
+                    })
+                    .disabled(true),
+                );
+            }
+            for (label, hot, rows) in sections {
+                if rows.is_empty() {
+                    continue;
+                }
+                menu = menu.item(menu_group(label, rows.len(), hot));
+                for row in rows {
+                    menu = menu.item(row);
+                }
+            }
+            if let Some(row) = background {
+                menu = menu.item(menu_group("Background", 1, false)).item(row);
+            }
+            menu
+        }
     }
 
     /// The actions offered for a project, both in its `⋯` menu and on right-click.
@@ -745,101 +2099,89 @@ impl Workspace {
         }
     }
 
-    /// A project's row; `folded` is its sessions' summary while collapsed.
-    pub(super) fn render_project_row(
+    /// An automation's row: its mark while it runs or waits for you, and when
+    /// it runs next, which give way to Run now and settings on hover. `tagged`
+    /// names its project, for the list that mixes them.
+    fn render_automation_row(
         &self,
-        project: &ProjectRecord,
-        folded: Option<(Status, usize)>,
+        row: AutomationRow,
+        tagged: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let id = project.id.clone();
-        let renaming = self
-            .renaming_project
-            .as_ref()
-            .filter(|(renamed, _, _)| *renamed == id)
-            .map(|(_, name, _)| name.clone());
-        let group = SharedString::from(format!("project-{id}"));
+        let tooltip = row.tooltip();
+        let AutomationRow {
+            id,
+            project_id,
+            session,
+            name,
+            active,
+            status,
+            next_run,
+            last_run,
+            enabled,
+            flagged,
+        } = row;
+        let settings_id = id.clone();
+        let run_id = id.clone();
+        let menu = self.automation_menu(&id, session.as_ref(), enabled, cx);
+        let flag = flagged.then(|| flags::flag_mark(format!("flag-automation-{id}"), cx));
+        const TAG: f32 = 14.;
+        let tag = project_id
+            .as_deref()
+            .filter(|_| tagged)
+            .and_then(|id| self.project(id))
+            .map(|project| {
+                project_picture(
+                    self.project_icon(&project.id),
+                    &project.name,
+                    TAG,
+                    px(4.),
+                    cx,
+                )
+            });
+        let group = SharedString::from(format!("automation-{id}"));
         h_flex()
             .id(group.clone())
             .group(group.clone())
             .h(px(design::CONTROL))
-            .flex_shrink_0()
-            .w_full()
-            .gap_1()
-            .pl_1()
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+            })
+            .gap_2()
+            .pl_2()
             .pr_1()
+            .flex_shrink_0()
             .rounded(theme.radius)
-            .hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
+            .cursor_pointer()
+            .when(active, |d| d.bg(theme.sidebar_accent))
+            .when(!active, |d| {
+                d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
+            })
             .child(
-                h_flex()
-                    .id(SharedString::from(format!("project-toggle-{id}")))
+                div()
+                    .w(px(design::ROW_ICON))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_center()
+                    .child(match status {
+                        Status::Idle => Icon::new(Lucide::CalendarClock)
+                            .size(px(design::ROW_ICON))
+                            .text_color(theme.muted_foreground)
+                            .into_any_element(),
+                        status => status_mark(status, cx),
+                    }),
+            )
+            .child(
+                div()
                     .flex_1()
                     .min_w_0()
-                    .gap_1p5()
-                    .cursor_pointer()
-                    .child(
-                        Icon::new(if project.collapsed {
-                            IconName::ChevronRight
-                        } else {
-                            IconName::ChevronDown
-                        })
-                        .xsmall()
-                        .text_color(theme.muted_foreground),
-                    )
-                    .map(|d| match self.project_icon(&id) {
-                        Some(icon) => d.child(
-                            img(icon)
-                                .size(px(design::ROW_ICON))
-                                .flex_shrink_0()
-                                .rounded(px(3.)),
-                        ),
-                        None => d.child(
-                            Icon::new(if project.collapsed {
-                                IconName::FolderClosed
-                            } else {
-                                IconName::FolderOpen
-                            })
-                            .small()
-                            .text_color(theme.muted_foreground),
-                        ),
-                    })
-                    .map(|d| match renaming {
-                        Some(name) => d.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .h(px(design::COMPACT_CONTROL))
-                                .child(name),
-                        ),
-                        None => d.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_sm()
-                                .font_medium()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .overflow_hidden()
-                                .child(project.name.clone()),
-                        ),
-                    })
-                    .on_click(cx.listener({
-                        let id = id.clone();
-                        move |this, _, _, cx| {
-                            // Clicks in the name being typed are the input's.
-                            if this
-                                .renaming_project
-                                .as_ref()
-                                .is_none_or(|(r, _, _)| *r != id)
-                            {
-                                this.toggle_project(&id, cx)
-                            }
-                        }
-                    })),
+                    .text_sm()
+                    .truncate()
+                    .child(self.titled(name, theme, cx)),
             )
-            // The folded sessions' status gives way to the actions on hover,
-            // as a session row's age does (visibility, not display: see there).
+            .children(flag)
+            // Toggle visibility, not display, as a session row does.
             .child(
                 div()
                     .relative()
@@ -848,17 +2190,23 @@ impl Workspace {
                     .justify_end()
                     .min_w(px(2. * design::COMPACT_CONTROL))
                     .flex_shrink_0()
-                    .when_some(folded, |d, (status, waiting)| {
-                        d.child(
-                            h_flex()
-                                .pr_1()
-                                .group_hover(group.clone(), |d| d.invisible())
-                                .map(|d| match waiting {
-                                    0 => d.child(status_mark(status, cx)),
-                                    n => d.child(review_badge(format!("{n} Review"), cx)),
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .pr_1()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .group_hover(group.clone(), |d| d.invisible())
+                            .map(|d| match status {
+                                Status::NeedsInput => d.child(review_badge("Review".into(), cx)),
+                                Status::Idle => d.child(match next_run {
+                                    Some(at) => crate::text::until(at),
+                                    None => "Paused".into(),
                                 }),
-                        )
-                    })
+                                _ => d.children(last_run.map(crate::text::ago)),
+                            })
+                            .children(tag),
+                    )
                     .child(
                         h_flex()
                             .absolute()
@@ -867,122 +2215,39 @@ impl Workspace {
                             .group_hover(group, |d| d.visible())
                             .child(
                                 crate::design::compact_button(SharedString::from(format!(
-                                    "project-new-{id}"
+                                    "automation-run-{id}"
                                 )))
-                                .icon(Lucide::Columns3)
+                                .icon(Lucide::Play)
                                 .xsmall()
                                 .ghost()
-                                .tooltip("Open Kanban")
-                                .on_click(cx.listener({
-                                    let id = id.clone();
-                                    move |this, _, _window, cx| this.open_board(&id, cx)
-                                })),
+                                .tooltip("Run now")
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.run_automation_now(&run_id, window, cx);
+                                    },
+                                )),
                             )
                             .child(
                                 crate::design::compact_button(SharedString::from(format!(
-                                    "project-more-{id}"
+                                    "automation-settings-{id}"
                                 )))
-                                .icon(IconName::Ellipsis)
+                                .icon(IconName::Settings)
                                 .xsmall()
                                 .ghost()
-                                .tooltip("Project actions")
-                                .dropdown_menu(self.project_menu(project, cx)),
+                                .tooltip("Automation settings")
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.open_automation_dialog(
+                                            Some(settings_id.clone()),
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                )),
                             ),
                     ),
-            )
-            .context_menu(self.project_menu(project, cx))
-            .into_any_element()
-    }
-
-    /// An automation's row: its status while it runs or waits for you,
-    /// otherwise when it runs next.
-    fn render_automation_row(
-        &self,
-        row: AutomationRow,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let tooltip = row.tooltip();
-        let AutomationRow {
-            id,
-            session,
-            name,
-            active,
-            status,
-            next_run,
-            flagged,
-        } = row;
-        let settings_id = id.clone();
-        let menu = {
-            let id = id.clone();
-            self.settings_row_menu(
-                session.as_ref(),
-                "Automation settings…",
-                move |this, window, cx| this.open_automation_dialog(Some(id.clone()), window, cx),
-                cx,
-            )
-        };
-        let flag = flagged.then(|| flags::flag_mark(format!("flag-automation-{id}"), cx));
-        h_flex()
-            .id(SharedString::from(format!("automation-{id}")))
-            .h(px(design::CONTROL))
-            .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
-            })
-            .gap_2()
-            .px_2()
-            .flex_shrink_0()
-            .rounded(theme.radius)
-            .cursor_pointer()
-            .when(active, |d| d.bg(theme.sidebar_accent))
-            .when(!active, |d| {
-                d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
-            })
-            // As wide as a picture, so the names line up.
-            .child(
-                div()
-                    .w(px(24.))
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_center()
-                    .child(
-                        Icon::new(Lucide::CalendarClock)
-                            .size(px(design::ROW_ICON))
-                            .text_color(theme.muted_foreground),
-                    ),
-            )
-            .child(div().flex_1().min_w_0().text_sm().truncate().child(name))
-            .children(flag)
-            .child(
-                h_flex()
-                    .min_w(px(44.))
-                    .flex_shrink_0()
-                    .justify_end()
-                    .map(|d| match status {
-                        Status::NeedsInput => d.child(review_badge("Review".into(), cx)),
-                        Status::Idle => {
-                            d.text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(match next_run {
-                                    Some(at) => crate::text::until(at),
-                                    None => "Paused".into(),
-                                })
-                        }
-                        status => d.child(status_mark(status, cx)),
-                    }),
-            )
-            .child(
-                crate::design::compact_button(SharedString::from(format!(
-                    "automation-settings-{id}"
-                )))
-                .icon(IconName::Settings)
-                .xsmall()
-                .ghost()
-                .tooltip("Automation settings")
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.open_automation_dialog(Some(settings_id.clone()), window, cx);
-                })),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 if let Some(session) = &session {
@@ -1044,15 +2309,17 @@ impl Workspace {
             })
             .child(
                 div()
-                    .w(px(24.))
+                    .w(px(design::ROW_ICON))
                     .flex_shrink_0()
                     .flex()
                     .justify_center()
-                    .child(
-                        Icon::new(Lucide::GitBranch)
+                    .child(match status {
+                        Status::Idle => Icon::new(Lucide::GitBranch)
                             .size(px(design::ROW_ICON))
-                            .text_color(theme.muted_foreground),
-                    ),
+                            .text_color(theme.muted_foreground)
+                            .into_any_element(),
+                        status => status_mark(status, cx),
+                    }),
             )
             .child(
                 div()
@@ -1060,7 +2327,7 @@ impl Workspace {
                     .min_w_0()
                     .text_sm()
                     .truncate()
-                    .child("Skills sync"),
+                    .child(self.titled("Skills sync".into(), theme, cx)),
             )
             .children(flag)
             .child(
@@ -1068,10 +2335,8 @@ impl Workspace {
                     .min_w(px(44.))
                     .flex_shrink_0()
                     .justify_end()
-                    .map(|d| match status {
-                        Status::NeedsInput => d.child(review_badge("Review".into(), cx)),
-                        Status::Idle => d,
-                        status => d.child(status_mark(status, cx)),
+                    .when(status == Status::NeedsInput, |d| {
+                        d.child(review_badge("Review".into(), cx))
                     }),
             )
             .on_click(
@@ -1079,6 +2344,40 @@ impl Workspace {
             )
             .context_menu(menu)
             .into_any_element()
+    }
+
+    /// A row that folds a group of the panel away, with `trailing` where a
+    /// session row has its age.
+    fn fold_row(
+        &self,
+        id: String,
+        label: &'static str,
+        open: bool,
+        trailing: AnyElement,
+        cx: &App,
+    ) -> Button {
+        crate::design::button(SharedString::from(id))
+            .ghost()
+            .small()
+            .w_full()
+            .justify_start()
+            .accessibility_label(format!("{} {label}", if open { "Hide" } else { "Show" }))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        Icon::new(if open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .size(px(design::ROW_ICON)),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(label))
+                    .child(trailing),
+            )
     }
 
     /// The row that shows or hides a project's Done tickets.
@@ -1090,45 +2389,59 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = project_id.to_owned();
-        crate::design::button(SharedString::from(format!("done-{project_id}")))
-            .ghost()
-            .small()
-            .w_full()
-            .justify_start()
-            .pl(px(design::CHILD_INSET))
-            .accessibility_label(if open {
-                "Hide Done tickets"
-            } else {
-                "Show Done tickets"
-            })
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(div().w(px(design::ROW_ICON)).flex_shrink_0())
-                    .child(
-                        Icon::new(if open {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .size(px(design::ROW_ICON)),
-                    )
-                    .child(format!("Done ({count})")),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.done_expanded.remove(&id) {
-                    this.done_expanded.insert(id.clone());
-                }
-                cx.notify();
-            }))
-            .into_any_element()
+        self.fold_row(
+            format!("done-{project_id}"),
+            "Done",
+            open,
+            div().text_xs().child(count.to_string()).into_any_element(),
+            cx,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if !this.done_expanded.remove(&id) {
+                this.done_expanded.insert(id.clone());
+            }
+            cx.notify();
+        }))
+        .into_any_element()
     }
 
+    /// The row that shows or hides a project's automations, saying how many
+    /// wait for you while they're folded away.
+    fn render_automations_toggle(
+        &self,
+        project_id: &str,
+        count: usize,
+        waiting: usize,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = project_id.to_owned();
+        let trailing = match waiting {
+            n if n > 0 && !open => review_badge(format!("{n} Review"), cx).into_any_element(),
+            _ => div().text_xs().child(count.to_string()).into_any_element(),
+        };
+        self.fold_row(
+            format!("project-automations-{project_id}"),
+            "Automations",
+            open,
+            trailing,
+            cx,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if !this.automations_expanded.remove(&id) {
+                this.automations_expanded.insert(id.clone());
+            }
+            cx.notify();
+        }))
+        .into_any_element()
+    }
+
+    /// A session's row. `badge` says it waits for you with a Review badge in
+    /// place of its age, for a row outside the group that says so already.
     pub(super) fn render_session_row(
         &self,
         session: &Entity<Session>,
+        badge: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1146,9 +2459,9 @@ impl Workspace {
             });
         let status = s.status();
         // Orange means "live": a spinner while working, a ring when the
-        // session waits for you. Idle sessions show nothing.
-        let indicator = status_mark(status, cx);
-        let needs_input = status == Status::NeedsInput;
+        // session waits for you. Idle sessions show who is behind them.
+        let indicator = (status != Status::Idle).then(|| status_mark(status, cx));
+        let needs_input = badge && status == Status::NeedsInput;
         let id = s.id().to_string();
         let wakeups = self.wakeup_indicator(&id, cx);
         let menu = self.session_menu(session, delete_reason, cx);
@@ -1157,7 +2470,14 @@ impl Workspace {
             .session_flagged(s)
             .then(|| flags::flag_mark(format!("flag-{id}"), cx));
         let title = s.record.title.clone();
-        let age = crate::text::ago(s.record.updated_at);
+        // A search lists Done tickets among the rest, so it says which they are.
+        let age = if s.record.ticket == Some(crate::session::TicketPhase::Done)
+            && !self.sidebar_query(cx).is_empty()
+        {
+            "Done".to_string()
+        } else {
+            crate::text::ago(s.record.updated_at)
+        };
         let key = session.entity_id().as_u64();
         // The session's agent preset, shown in place of the harness logo.
         let agent = s.record.setup.agent.as_deref().and_then(|id| {
@@ -1176,7 +2496,7 @@ impl Workspace {
             .flex_shrink_0()
             .w_full()
             .gap_2()
-            .pl(px(design::CHILD_INSET))
+            .pl_2()
             .pr_1()
             .rounded(theme.radius)
             .cursor_pointer()
@@ -1187,15 +2507,15 @@ impl Workspace {
             .when(!active, |d| {
                 d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
             })
-            .child(
+            .child(if let Some(indicator) = indicator {
                 div()
                     .w(px(design::ROW_ICON))
                     .flex_shrink_0()
                     .flex()
                     .justify_center()
-                    .child(indicator),
-            )
-            .child(if s.record.project_orchestrator {
+                    .child(indicator)
+                    .into_any_element()
+            } else if s.record.project_orchestrator {
                 Icon::new(Lucide::House)
                     .size(px(design::ROW_ICON))
                     .flex_shrink_0()
@@ -1223,7 +2543,7 @@ impl Workspace {
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .overflow_hidden()
-                    .child(title),
+                    .child(self.titled(title.to_string(), theme, cx)),
             )
             .children(flag)
             .children(wakeups)
@@ -1349,33 +2669,56 @@ impl Workspace {
         }
     }
 
-    /// An automation's context menu: Flag or Unflag while it
-    /// has a session, then `settings_label`, which opens its settings.
-    fn settings_row_menu(
+    /// An automation's context menu: Run now, Pause or Resume, Flag or Unflag
+    /// while it has a session, then its settings.
+    fn automation_menu(
         &self,
+        id: &str,
         session: Option<&Entity<Session>>,
-        settings_label: &'static str,
-        open_settings: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+        enabled: bool,
         cx: &mut Context<Self>,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
         let flag = session.map(|session| self.session_flag_toggle(session, cx));
         let this = cx.entity().downgrade();
-        let open_settings = std::rc::Rc::new(open_settings);
+        let id = id.to_string();
         move |menu, _, _| {
+            let action = |f: fn(&mut Workspace, &str, &mut Window, &mut Context<Workspace>)| {
+                let (this, id) = (this.clone(), id.clone());
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    this.update(cx, |this, cx| f(this, &id, window, cx)).ok();
+                }
+            };
+            let menu = menu
+                .item(
+                    PopupMenuItem::new("Run now")
+                        .icon(Icon::new(Lucide::Play))
+                        .on_click(action(Workspace::run_automation_now)),
+                )
+                .item(if enabled {
+                    PopupMenuItem::new("Pause")
+                        .icon(Icon::new(Lucide::Pause))
+                        .on_click(action(|this, id, window, cx| {
+                            this.set_automation_enabled(id, false, window, cx)
+                        }))
+                } else {
+                    PopupMenuItem::new("Resume")
+                        .icon(Icon::new(Lucide::Play))
+                        .on_click(action(|this, id, window, cx| {
+                            this.set_automation_enabled(id, true, window, cx)
+                        }))
+                });
             let menu = match &flag {
-                Some((flagged, toggle)) => menu
-                    .item(flags::flag_menu_item(*flagged, toggle.clone()))
-                    .separator(),
+                Some((flagged, toggle)) => {
+                    menu.item(flags::flag_menu_item(*flagged, toggle.clone()))
+                }
                 None => menu,
             };
-            let (this, open_settings) = (this.clone(), open_settings.clone());
-            menu.item(
-                PopupMenuItem::new(settings_label)
+            menu.separator().item(
+                PopupMenuItem::new("Automation settings…")
                     .icon(IconName::Settings)
-                    .on_click(move |_, window, cx| {
-                        this.update(cx, |this, cx| open_settings(this, window, cx))
-                            .ok();
-                    }),
+                    .on_click(action(|this, id, window, cx| {
+                        this.open_automation_dialog(Some(id.to_string()), window, cx)
+                    })),
             )
         }
     }
@@ -1388,17 +2731,51 @@ mod tests {
     #[::core::prelude::v1::test]
     fn summary_puts_waiting_first_and_counts_it() {
         use Status::*;
-        assert_eq!(summarize([]), (Idle, 0));
-        assert_eq!(summarize([Idle, Working]), (Working, 0));
-        assert_eq!(summarize([Working, Error]), (Error, 0));
-        assert_eq!(summarize([NeedsInput, Error, NeedsInput]), (NeedsInput, 2));
+        let summary = |statuses: &[Status]| {
+            let s = summarize(statuses.iter().copied());
+            (s.status, s.waiting)
+        };
+        assert_eq!(summary(&[]), (Idle, 0));
+        assert_eq!(summary(&[Idle, Working]), (Working, 0));
+        assert_eq!(summary(&[Working, Error]), (Error, 0));
+        assert_eq!(summary(&[NeedsInput, Error, NeedsInput]), (NeedsInput, 2));
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_search_finds_titles_ignoring_case() {
+        assert_eq!(title_match("SQLite analytics", "sql"), Some(0..3));
+        assert_eq!(title_match("My SQL notes", "sql"), Some(3..6));
+        assert_eq!(title_match("Fix Čeština", "češ"), Some(4..9));
+        assert_eq!(title_match("SQLite", "sqlite plus"), None);
+        assert_eq!(title_match("SQLite", "postgres"), None);
+        assert_eq!(title_match("SQLite", ""), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_tooltip_says_what_a_project_is_up_to() {
+        use Status::*;
+        assert_eq!(summarize([Idle]).tooltip("infra"), "infra");
+        assert_eq!(
+            summarize([NeedsInput, Working, Idle]).tooltip("infra"),
+            "infra: 1 Review, 1 working"
+        );
+        assert_eq!(
+            summarize([Error, Error]).tooltip("infra"),
+            "infra: 2 failed"
+        );
     }
 
     #[::core::prelude::v1::test]
     fn dragged_width_clamps_and_snaps_to_the_rail() {
-        assert_eq!(dragged_sidebar_width(100.), None);
-        assert_eq!(dragged_sidebar_width(150.), Some(design::SIDEBAR_MIN_WIDTH));
-        assert_eq!(dragged_sidebar_width(320.), Some(320.));
-        assert_eq!(dragged_sidebar_width(900.), Some(design::SIDEBAR_MAX_WIDTH));
+        assert_eq!(sidebar_landing(100.).width(), None);
+        assert_eq!(
+            sidebar_landing(170.).width(),
+            Some(design::SIDEBAR_MIN_WIDTH)
+        );
+        assert_eq!(sidebar_landing(320.).width(), Some(320.));
+        assert_eq!(
+            sidebar_landing(900.).width(),
+            Some(design::SIDEBAR_MAX_WIDTH)
+        );
     }
 }

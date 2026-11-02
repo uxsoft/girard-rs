@@ -384,9 +384,6 @@ pub struct ProjectRecord {
     pub name: String,
     pub path: PathBuf,
     pub created_at: DateTime<Utc>,
-    /// Sessions hidden in the sidebar.
-    #[serde(default)]
-    pub collapsed: bool,
     /// The Kanban board is synced with the remote's GitHub issues.
     #[serde(default)]
     pub sync_issues: bool,
@@ -437,7 +434,6 @@ impl ProjectRecord {
             target_branch: None,
             remote: default_remote(),
             created_at: Utc::now(),
-            collapsed: false,
             sync_issues: false,
             pull_requests: false,
             worktree: WorktreeConfig::default(),
@@ -505,6 +501,13 @@ pub fn folder_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
+/// What the sidebar's panel shows beside the rail.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SidebarPanel {
+    Project(String),
+    Automations,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Settings {
     #[serde(default)]
@@ -525,6 +528,13 @@ pub struct Settings {
     /// The sidebar is shrunk to its icon rail.
     #[serde(default)]
     pub sidebar_collapsed: bool,
+    /// What the sidebar's panel shows; `None` follows what is open.
+    #[serde(default)]
+    pub sidebar_panel: Option<SidebarPanel>,
+    /// The session each project last showed; a project without one shows its
+    /// board.
+    #[serde(default)]
+    pub project_last_session: HashMap<String, String>,
     /// Dragged sidebar width; `None` is the default.
     #[serde(default)]
     pub sidebar_width: Option<f32>,

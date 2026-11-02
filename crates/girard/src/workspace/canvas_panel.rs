@@ -65,9 +65,14 @@ fn max_canvas_width(row: f32, sidebar: f32) -> f32 {
 }
 
 /// Where a canvas drag to `width` px from the window's right edge lands,
-/// with at most `max` px to take; `None` hides the canvas.
-fn dragged_canvas_width(width: f32, max: f32) -> Option<f32> {
-    (width >= design::CANVAS_MIN_WIDTH / 2.).then(|| width.clamp(design::CANVAS_MIN_WIDTH, max))
+/// with at most `max` px to take.
+fn canvas_landing(width: f32, max: f32) -> resize_band::Landing {
+    resize_band::Landing::of(
+        width,
+        design::CANVAS_MIN_WIDTH / 2.,
+        design::CANVAS_MIN_WIDTH,
+        max,
+    )
 }
 
 /// The button that shows the canvas from the main header, or hides it from
@@ -146,26 +151,54 @@ impl Workspace {
     }
 
     /// Follows an edge drag to `width` px from the right edge of a row `row`
-    /// px wide, hiding the canvas when narrow; saved on drop.
+    /// px wide, `y` px down it. Past the hide point the canvas holds its
+    /// minimum width until the drag ends.
     pub(super) fn resize_canvas(
         &mut self,
         width: f32,
         row: f32,
+        y: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if cx.active_drag_cursor_style() != Some(CursorStyle::ResizeLeftRight) {
             cx.set_active_drag_cursor_style(CursorStyle::ResizeLeftRight, window);
         }
-        let (open, width) = match dragged_canvas_width(width, self.max_canvas_width(row)) {
-            Some(width) => (true, Some(width)),
-            None => (false, self.settings.canvas_width),
-        };
-        if (open, width) != (self.settings.canvas_open, self.settings.canvas_width) {
-            self.settings.canvas_open = open;
-            self.settings.canvas_width = width;
-            cx.notify();
+        let width_before = self
+            .panel_drag
+            .as_ref()
+            .map_or(self.settings.canvas_width, |drag| drag.width_before);
+        let landing = canvas_landing(width, self.max_canvas_width(row));
+        self.settings.canvas_width = Some(landing.width().unwrap_or(design::CANVAS_MIN_WIDTH));
+        self.panel_drag = Some(resize_band::PanelDrag {
+            edge: resize_band::DraggedEdge::Canvas,
+            size: width,
+            y,
+            readout: Some(landing.readout("Release to hide")),
+            pending: landing.width().is_none(),
+            width_before,
+        });
+        cx.notify();
+    }
+
+    /// Ends a canvas edge drag, hiding the canvas if it was let go past the
+    /// hide point, and saves the outcome.
+    pub(super) fn finish_canvas_drag(&mut self, cx: &mut Context<Self>) {
+        if let Some(drag) = self.panel_drag.take()
+            && drag.pending
+        {
+            self.settings.canvas_open = false;
+            self.settings.canvas_width = drag.width_before;
         }
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// Whether letting go of a canvas edge drag now hides the canvas.
+    fn canvas_hide_pending(&self) -> bool {
+        self.panel_drag
+            .as_ref()
+            .is_some_and(|drag| drag.pending && drag.edge == resize_band::DraggedEdge::Canvas)
     }
 
     fn reset_canvas_width(&mut self, cx: &mut Context<Self>) {
@@ -1002,8 +1035,10 @@ impl Workspace {
         let workspace = cx.entity().downgrade();
         resize_band::resize_band(
             "canvas-resize",
-            base::HandleEdge::Leading,
+            px(0.),
             CanvasResize,
+            "Drag to resize\nDouble-click to reset",
+            self.canvas_hide_pending(),
             move |cx| {
                 workspace
                     .update(cx, |this, cx| this.reset_canvas_width(cx))
@@ -1236,6 +1271,9 @@ impl Workspace {
                 .w(px(self.canvas_width(window)))
                 .h_full()
                 .flex_shrink_0()
+                .when(self.canvas_hide_pending(), |d| {
+                    d.opacity(resize_band::PENDING_OPACITY)
+                })
                 // No background: the window's (HoleBackground) shows here,
                 // except where a page shows through.
                 .child(header)
@@ -1257,13 +1295,13 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn dragged_width_clamps_and_hides() {
-        assert_eq!(dragged_canvas_width(100., 1000.), None);
+        assert_eq!(canvas_landing(100., 1000.).width(), None);
         assert_eq!(
-            dragged_canvas_width(200., 1000.),
+            canvas_landing(200., 1000.).width(),
             Some(design::CANVAS_MIN_WIDTH)
         );
-        assert_eq!(dragged_canvas_width(500., 1000.), Some(500.));
-        assert_eq!(dragged_canvas_width(1200., 1000.), Some(1000.));
+        assert_eq!(canvas_landing(500., 1000.).width(), Some(500.));
+        assert_eq!(canvas_landing(1200., 1000.).width(), Some(1000.));
     }
 
     #[::core::prelude::v1::test]

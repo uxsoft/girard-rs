@@ -17,9 +17,9 @@ use crate::store::SettingFile;
 // typography already inherit the 10% increase; never scale them again.
 pub const CONTROL: f32 = 32.;
 pub const COMPACT_CONTROL: f32 = 28.;
-pub const SIDEBAR_WIDTH: f32 = 280.;
-pub const SIDEBAR_MIN_WIDTH: f32 = 220.;
-pub const SIDEBAR_MAX_WIDTH: f32 = 480.;
+pub const SIDEBAR_WIDTH: f32 = 296.;
+pub const SIDEBAR_MIN_WIDTH: f32 = 276.;
+pub const SIDEBAR_MAX_WIDTH: f32 = 536.;
 pub const SIDEBAR_FOOTER: f32 = 64.;
 pub const SIDEBAR_RAIL: f32 = 56.;
 pub const CANVAS_WIDTH: f32 = 420.;
@@ -33,9 +33,6 @@ pub const HEADER_LOGO: f32 = 20.;
 pub const HEADER_HEIGHT: f32 = 44.;
 pub const FOOTER_ICON: f32 = 20.;
 pub const ROW_ICON: f32 = 16.;
-/// Inset of project child rows before their status slot; with the 16px slot
-/// and gap, row icons land at a 28px indent.
-pub const CHILD_INSET: f32 = 4.;
 pub const CONTENT_WIDTH: f32 = 948.;
 pub const BOARD_COLUMN: f32 = 272.;
 pub const BUSY_RING: f32 = 40.;
