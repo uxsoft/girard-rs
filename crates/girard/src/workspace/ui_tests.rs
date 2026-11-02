@@ -337,7 +337,7 @@ fn workspace_ui_preview() {
                 let appearance_bounds = window.find("appearance-toggle").bounds();
                 assert_eq!(settings.size, size(px(32.), px(32.)));
                 assert_eq!(appearance_bounds.size, settings.size);
-                assert_eq!(appearance_bounds.top(), settings.top());
+                assert_eq!(appearance_bounds.left(), settings.left());
                 let board = window.find("board-preview-project").bounds();
                 assert_eq!(board.size.height, px(32.));
                 // Exercise the actual footer control in both directions.
@@ -3609,9 +3609,15 @@ fn palette_ui_preview() {
                 w.settings.recent_targets[0],
                 format!("ticket:{}", started.id)
             );
+            // Opening it brought the panel to its project.
             assert_eq!(
                 w.settings.recent_targets[1],
-                format!("project:{}", atlas.id)
+                format!("project:{}", started.project_id)
+            );
+            assert!(
+                w.settings
+                    .recent_targets
+                    .contains(&format!("project:{}", atlas.id))
             );
         });
 

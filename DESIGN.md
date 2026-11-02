@@ -13,6 +13,9 @@ to iterate. Earlier rounds and the rejected directions are on the design canvas,
 on its "Round 4 · Unified headers" page (variant B):
 https://claude.ai/artifact/9EVxJpXJ9sbyz1Nct5vBx3
 
+The sidebar has a canvas of its own, with the option chosen and its states and menus on the
+"Round 2 · Project switcher in full" page: https://claude.ai/artifact/X11xskZwaMZUwi9JfYzKVR
+
 The ticket card's options are on their own canvas (variant C · Status band):
 https://claude.ai/artifact/TaTWriXWKLj172DcihVGkN
 
@@ -156,36 +159,29 @@ tint, is too faint to tell on from off.
 
 ## Components
 
-- **Sidebar.**
-  - 280px wide, sentence-case section labels, and a 64px footer.
-  - Its header is the band's first stretch: the 20px logo, "Girard" (600), then the collapse toggle. The rail's header holds only the expand toggle.
-  - Drag the right edge to resize it between 220px and 480px. Dragging below the minimum snaps it to the icon rail, and double-clicking the edge restores 280px. The width persists.
-  - Active model provider quota sits above the footer; full usage stays available from provider buttons.
-  - Provider, theme, and Settings buttons are 32px squares with centered 20px artwork. Provider shortcuts scroll horizontally; theme and Settings remain fixed.
-  - Agent rows use 24px avatars and show one line; full sync/error detail is in the row tooltip. Status and trailing action slots stay reserved. Project child rows (Kanban, Orchestrator, sessions) share one layout: a 16px status slot, a 16px icon (Kanban: columns; Orchestrator: house; sessions: their harness logo), the title, then the trailing age/badge slot. Icons and titles sit at a 28px indent.
-  - The theme toggle sits immediately left of Settings. Settings → General offers System, Light, and Dark.
-  - Rows: `sidebar.background`, single-line 32px rows, 7px corners. The selected row uses
-    `sidebar.accent.background`, and hover uses the same at 50%.
-  - Status sits left of the title:
-    - working: orange spinner
-    - needs you: 7px orange ring, plus a **Review** badge (`accent_soft` / `accent_text`)
-      in place of the age
-    - error: danger dot
-    - idle: nothing
-  - Automation rows use the same marks and the same **Review** badge.
-  - Flags mark sessions to come back to: a 12px Lucide flag in `accent_text` after the title (tooltip
-    "Flagged") on session, Orchestrator and automation rows, and in a Kanban card's
-    title row. Flagging leaves the row where it is. Right-click a row or card for **Flag** /
-    **Unflag**, then its own action: Delete for sessions and cards, settings for automations. A card's ⋯ button opens the same menu. A ticket keeps the flag, so it shows on the card and its session alike.
-  - A collapsed project shows its sessions' most urgent status at the trailing edge: the
-    ring with an **n Review** badge when any wait for you, else the error dot or spinner.
-    The Kanban and actions buttons replace it on hover.
-  - A project row shows the project's icon (an SVG or PNG chosen in Project settings, 16px)
-    in place of the folder glyph; the chevron still tells open from collapsed. Its `⋯` menu and
-    right-click offer Open Kanban, Rename, Project settings…, Reveal and Remove project….
-  - The icon rail shows projects by their icon, or their initial without one. Corner badges keep
-    the shapes: a filled orange dot while working, an orange ring while waiting for you, a
-    danger dot on error.
+- **Sidebar.** A permanent rail of project tiles, and beside it a panel showing one project or Automations. 296px wide in all by default, the rail taking 56px.
+  - **Rail.**
+    - Its header holds the 20px logo, or the expand toggle while the panel is collapsed.
+    - Project tiles by name show the project's icon, or their initial without one, then **+** (Open Folder…, Clone from GitHub…, New Project…), a divider and the Automations tile. A collapsed rail starts with a search tile. The list scrolls when it overflows; Theme and Settings stay at the bottom.
+    - Corner badges keep the status shapes: a filled orange dot while working, an orange ring while waiting for you, a danger dot on error. A project's badge counts the sessions it lists and its automations; the Automations tile counts every automation and the skills sync chat.
+    - A tile's tooltip says what it's up to ("infra: 1 Review, 1 working"), and right-clicking a project opens its menu.
+    - Expanded, choosing a project reopens the session it last showed, or its board, and choosing Automations leaves the main pane alone, since it has no screen of its own.
+    - Collapsed, a click opens a 288px menu beside the tile, and nothing switches until a row is chosen: the name, Kanban and Orchestrator, then Needs you, Working and Idle, with submenus for the project's automations and its Done tickets. What's on screen is marked with `sidebar.accent.background`, and so is the view another project would reopen, labelled "Last view". The Automations tile lists every automation the same way, by status. Choosing a row keeps the rail collapsed. Cmd/Ctrl+K still switches without a menu: a project reopens its last view and stays collapsed, and Automations opens the panel.
+  - **Panel header.** The name (600), then `⋯` for a project (Open Kanban, Rename, Project settings…, Analytics…, Reveal, Remove project…) or **+** for Automations, then the collapse toggle. Rename happens in place here.
+  - **Project panel.** Kanban and Orchestrator, then Needs you (waiting and failed, with an accent count badge), Working and Idle (each by most recent), a folded Automations row ("n Review" while one waits) and a folded Done row of idle Done tickets; a Done ticket with something going on is listed by its status instead. A folded row still shows the session that's open. Empty groups disappear, and a session moves between groups as its status changes.
+  - **Automations panel.** Needs you, Running, Scheduled (soonest first), Paused and Background (skills sync). Each row has a 14px tag of its project. Hovering swaps the trailing slot for Run now and settings; the context menu has Run now, Pause or Resume, Flag and settings.
+  - **Search.** A 32px `muted` field under the header filters the panel by title, ignoring case and including Done, and marks what it finds with `sidebar.accent` and 600. In a project, This project / All projects sets what it covers, and All projects groups results by project. Esc or changing panel ends it, except that opening a hit from All projects keeps the search going for the next hit. Emptying the field returns the scope to This project. The command palette is the fuzzy search.
+  - **Rows.** Single-line 32px on `sidebar.background`, with 7px corners. The selected row uses `sidebar.accent.background`, and hover uses the same at 50%.
+    - One 16px slot holds the status or the icon. Working: orange spinner. Needs you: 7px orange ring. Error: danger dot. Idle: the icon (Orchestrator: house; sessions: their agent or harness logo).
+    - The trailing slot holds the age, swapped for a delete button on hover. A session waiting for you outside the Needs you group shows a **Review** badge (`accent_soft` / `accent_text`) instead of the age.
+    - Group labels are 28px and `text_xs`, muted with their count, except Needs you in `foreground` (600).
+  - **Flags** mark sessions to come back to: a 12px Lucide flag in `accent_text` after the title (tooltip "Flagged") on session, Orchestrator and automation rows, and in a Kanban card's title row. Flagging leaves the row where it is. Right-click a row or card for **Flag** / **Unflag**, then its own action: Delete for sessions and cards, settings for automations. A card's ⋯ button opens the same menu. A ticket keeps the flag, so it shows on the card and its session alike.
+  - **Footer.** The active model provider's quota card sits above a 64px footer of provider buttons, 32px squares with centered 20px artwork that scroll horizontally and open the provider's full usage. The card minimizes to a chip in the footer.
+  - **Keyboard.** Cmd/Ctrl+K lists projects first, the last one in view first and the current one last, so Cmd/Ctrl+K then Enter goes back to the previous project; a project named like the query stays on top of the results. Cmd/Ctrl+{ and } and Cmd/Ctrl+1–9 walk the rows in the panel.
+  - **Panel edges.** The sidebar and canvas share one handle.
+    - It's a 9px grab area across the edge, drawn over both sides so the scrollbar stays free: a 1px `border` hairline at rest, a full-height 2px `foreground` line at 40% on hover, and 2px `brand.accent` while dragging. A tooltip names what it does.
+    - While dragging, a readout beside the pointer gives the width and says when it reaches a limit ("276px, minimum").
+    - The sidebar resizes between 276px and 536px, and double-clicking the edge restores the default. Past the snap point the panel holds its minimum width at 35% opacity, the line follows the pointer and the readout says "Release to collapse"; it only collapses on release. The rail's edge drags open too. The canvas does the same with "Release to hide". Widths persist.
 - **Canvas.**
   - A right-hand panel of tool tabs (Diff, Files, Markdown, Browser, Terminal), hidden by default. The
     toggle (panel-right icon) is the last button in the session and Kanban headers;

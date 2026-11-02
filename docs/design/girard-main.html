@@ -117,10 +117,17 @@ nav > a { flex-shrink: 0; }
 .sidebar-footer svg { width: 20px; height: 20px; }
 .sidebar-footer button:hover { background: var(--active); }
 .provider-shortcuts { flex: 1; min-width: 0; overflow-x: auto; display: flex; }
-.section-label { height: 32px; display: flex; align-items: center; justify-content: space-between; padding: 0 8px; color: var(--muted); font-size: 11.55px; }
-.section-label button, .agent-row button { width: 28px; height: 28px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--muted); }
-.agent-row { height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; text-decoration: none; color: var(--text); }
-.row-icon { width: 24px; flex-shrink: 0; }.row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.row-status { width: 44px; }
+.rail { width: 56px; flex-shrink: 0; display: flex; flex-direction: column; }
+.tile { position: relative; width: 36px; height: 36px; flex-shrink: 0; border-radius: 7px; display: flex; align-items: center; justify-content: center; color: var(--muted); text-decoration: none; }
+.initial { width: 24px; height: 24px; border-radius: 7px; box-shadow: inset 0 0 0 1px var(--line); display: flex; align-items: center; justify-content: center; font-size: 13.48px; font-weight: 600; }
+.badge-ring, .badge-work { position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; }
+.badge-ring { background: var(--side); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.badge-work { background: var(--accent); }
+.group-label { height: 28px; flex-shrink: 0; margin-top: 4px; padding: 0 8px; display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 11.55px; font-weight: 500; }
+.panel-row { height: 32px; flex-shrink: 0; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 7px; color: var(--text); text-decoration: none; font-size: 13.48px; }
+.panel-row .slot { width: 16px; height: 16px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); }
+.row-age { font-size: 11.55px; color: var(--muted); }
+.row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .band { height: 44px; flex-shrink: 0; box-sizing: border-box; display: flex; align-items: center; gap: 6px; background: var(--side); border-bottom: 1px solid var(--line); }
 .band-icon { width: 28px; height: 28px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; cursor: pointer; }
 .band-icon:hover, .crumb:hover { background: var(--b-g-hover); }
@@ -136,55 +143,53 @@ nav > a { flex-shrink: 0; }
 <body>
 <div style="width: 100%; height: 800px; display: flex; background: var(--bg); color: var(--text); font-family: 'Figtree', system-ui, sans-serif; font-size: 15.4px; line-height: 1.5; overflow: hidden">
 
-  <nav aria-label="Sessions" style="flex: 0 0 280px; width: 280px; height: 100%; box-sizing: border-box; background: var(--side); display: flex; flex-direction: column; padding: 8px; gap: 1px">
-    <div class="band" style="margin: -8px -8px 6px; padding: 0 8px 0 12px">
-      <img src="../../crates/girard/assets/app/icon.svg" alt="" style="width: 20px; height: 20px; border-radius: 5px">
-      <span style="font-weight: 600; flex: 1">Girard</span>
-      <button type="button" class="band-icon" aria-label="Collapse sidebar" title="Collapse sidebar">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M9 3v18M16 15l-3-3 3-3"></path></svg>
-      </button>
+  <nav aria-label="Sidebar" style="flex: 0 0 296px; width: 296px; height: 100%; box-sizing: border-box; background: var(--side); display: flex; border-right: 1px solid var(--line)">
+    <div class="rail">
+      <div class="band" style="justify-content: center"><img src="../../crates/girard/assets/app/icon.svg" alt="Girard" style="width: 20px; height: 20px; border-radius: 5px"></div>
+      <div style="flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 0">
+        <a class="tile" href="#" title="docs: 1 Review" aria-label="docs"><span class="initial">D</span><span class="badge-ring"></span></a>
+        <a class="tile" href="#" title="girard: 2 Review, 1 working" aria-label="girard" style="background: var(--active)"><img src="../../crates/girard/assets/app/icon.svg" alt="" style="width: 24px; height: 24px; border-radius: 7px"><span class="badge-ring"></span></a>
+        <a class="tile" href="#" title="infra: 1 working" aria-label="infra"><span class="initial">I</span><span class="badge-work"></span></a>
+        <a class="tile" href="#" title="website" aria-label="website"><span class="initial">W</span></a>
+        <a class="tile" href="#" title="Add project" aria-label="Add project">+</a>
+        <span style="width: 24px; height: 1px; margin: 4px 0; background: var(--line)"></span>
+        <a class="tile" href="#" title="Automations: 1 Review" aria-label="Automations"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 14v2.2l1.6 1M16 2v4M8 2v4M3 10h5M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5M16 22a6 6 0 1 0 0-12 6 6 0 0 0 0 12z"></path></svg><span class="badge-ring"></span></a>
+      </div>
+      <footer class="sidebar-footer" style="height: auto; flex-direction: column; padding: 8px 0; margin: 0">
+        <button title="Switch appearance" aria-label="Switch appearance" onclick="document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12l2 2M4 20l2-2M18 6l2-2"/></svg></button>
+        <button title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg></button>
+      </footer>
     </div>
+    <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 0 8px; gap: 1px; border-left: 1px solid var(--line)">
+      <div class="band" style="margin: 0 -8px 8px; padding: 0 8px 0 12px">
+        <span style="font-weight: 600; flex: 1">girard</span>
+        <button type="button" class="band-icon" aria-label="Project actions" title="Project actions">⋯</button>
+        <button type="button" class="band-icon" aria-label="Collapse sidebar" title="Collapse sidebar">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M9 3v18M16 15l-3-3 3-3"></path></svg>
+        </button>
+      </div>
+      <label style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; margin-bottom: 4px; border-radius: 7px; background: var(--active); color: var(--muted); font-size: 13.48px">⌕ <input type="text" placeholder="Search girard" aria-label="Search girard" style="flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit"></label>
+      <a class="panel-row" href="#"><span class="slot">▥</span><span class="row-title">Kanban</span></a>
+      <a class="panel-row" href="#"><span class="slot">⌂</span><span class="row-title">Orchestrator</span></a>
+      <div class="group-label" style="color: var(--text); font-weight: 600">Needs you <span style="height: 18px; padding: 0 6px; border-radius: 4px; background: var(--accent-soft); color: var(--accent-text); font-weight: 600; line-height: 18px">1</span></div>
+      <a class="panel-row" href="#"><span class="slot"><span style="width: 7px; height: 7px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--accent)"></span></span><span class="row-title">Codex plan mode</span><span class="row-age">6m</span></a>
+      <div class="group-label">Working 1</div>
+      <a class="panel-row" href="#" style="background: var(--active); font-weight: 500"><span class="slot"><span style="width: 7px; height: 7px; border-radius: 50%; background: var(--accent)"></span></span><span class="row-title">Add message queueing</span><span class="row-age">now</span></a>
+      <div class="group-label">Idle 2</div>
+      <a class="panel-row" href="#"><span class="slot">✳</span><span class="row-title">App icon on every platform</span><span class="row-age">2h</span></a>
+      <a class="panel-row" href="#"><span class="slot">✳</span><span class="row-title">Codex auto mode approvals</span><span class="row-age">5h</span></a>
+      <a class="panel-row" href="#" style="margin-top: 4px; color: var(--muted)"><span class="slot">›</span><span class="row-title">Automations</span><span style="height: 18px; padding: 0 6px; border-radius: 4px; background: var(--accent-soft); color: var(--accent-text); font-size: 11px; font-weight: 600; line-height: 18px">1 Review</span></a>
+      <a class="panel-row" href="#" style="color: var(--muted)"><span class="slot">›</span><span class="row-title">Done</span><span class="row-age">4</span></a>
 
-    <div class="section-label">Agents <button title="New agent" aria-label="New agent">+</button></div>
-    <a class="agent-row" href="#" title="Girard helper · Repository is up to date"><span class="row-icon">◇</span><span class="row-title">Girard helper</span><span class="row-status"></span><button aria-label="Agent settings" title="Agent settings">⚙</button></a>
-    <div class="section-label">Projects <button title="Add project" aria-label="Add project">+</button></div>
-    <div style="padding: 8px 8px 3px; font-size: 11.55px; font-weight: 500; color: var(--faint)">girard</div>
-    <a href="#" style="display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; border-radius: 7px; background: var(--active); color: var(--text); text-decoration: none">
-      <span style="width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex-shrink: 0"></span>
-      <span style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500">Add message queueing</span>
-    </a>
-    <a href="#" style="display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; border-radius: 7px; color: var(--text); text-decoration: none">
-      <span style="width: 6px; height: 6px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--accent); flex-shrink: 0"></span>
-      <span style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Codex plan mode</span>
-      <span style="height: 18px; padding: 0 6px; border-radius: 4px; background: var(--accent-soft); color: var(--accent-text); font-size: 11px; font-weight: 600; line-height: 18px">Review</span>
-    </a>
-    <a href="#" style="display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; border-radius: 7px; color: var(--text); text-decoration: none">
-      <span style="width: 6px; height: 6px; flex-shrink: 0"></span>
-      <span style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">App icon on every platform</span>
-      <span style="font-size: 11.55px; color: var(--faint)">2h</span>
-    </a>
-    <a href="#" style="display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; border-radius: 7px; color: var(--text); text-decoration: none">
-      <span style="width: 6px; height: 6px; flex-shrink: 0"></span>
-      <span style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Codex auto mode approvals</span>
-      <span style="font-size: 11.55px; color: var(--faint)">5h</span>
-    </a>
-    <div style="padding: 12px 8px 3px; font-size: 11.55px; font-weight: 500; color: var(--faint)">infra</div>
-    <a href="#" style="display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; border-radius: 7px; color: var(--text); text-decoration: none">
-      <span style="width: 6px; height: 6px; flex-shrink: 0"></span>
-      <span style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Rotate Traefik certificates</span>
-      <span style="font-size: 11.55px; color: var(--faint)">1d</span>
-    </a>
-
-    <div style="flex: 1"></div>
-    <div style="display: flex; flex-direction: column; gap: 5px; padding: 8px; border-radius: 8px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--line)">
-      <div style="display: flex; justify-content: space-between; font-size: 12px"><span>Claude · 5h</span><span style="font-family: 'Geist Mono', monospace; font-size: 11.55px; color: var(--muted)">42%</span></div>
-      <div style="height: 3px; border-radius: 2px; background: var(--track)"><div style="width: 42%; height: 3px; border-radius: 2px; background: var(--accent)"></div></div>
+      <div style="flex: 1"></div>
+      <div style="display: flex; flex-direction: column; gap: 5px; padding: 8px; border-radius: 8px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--line)">
+        <div style="display: flex; justify-content: space-between; font-size: 12px"><span>Claude · 5h</span><span style="font-family: 'Geist Mono', monospace; font-size: 11.55px; color: var(--muted)">42%</span></div>
+        <div style="height: 3px; border-radius: 2px; background: var(--track)"><div style="width: 42%; height: 3px; border-radius: 2px; background: var(--accent)"></div></div>
+      </div>
+      <footer class="sidebar-footer">
+        <div class="provider-shortcuts"><button title="Claude · Provider usage" aria-label="Claude usage"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v20M2 12h20M5 5l14 14M5 19L19 5M3 8l18 8M8 3l8 18"/></svg></button></div>
+      </footer>
     </div>
-    <footer class="sidebar-footer">
-      <div class="provider-shortcuts"><button title="Claude · Provider usage" aria-label="Claude usage"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v20M2 12h20M5 5l14 14M5 19L19 5M3 8l18 8M8 3l8 18"/></svg></button></div>
-      <button title="Switch appearance" aria-label="Switch appearance" onclick="document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12l2 2M4 20l2-2M18 6l2-2"/></svg></button>
-      <button title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg></button>
-    </footer>
   </nav>
 
   <main style="flex: 1 1 0; min-width: 0; height: 100%; display: flex; flex-direction: column">

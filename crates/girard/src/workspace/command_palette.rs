@@ -7,6 +7,7 @@ use gpui_kit::component::kbd::Kbd;
 use super::*;
 use crate::canvas::CanvasTool;
 use crate::palette::{self, Entry, PaletteAction, Section, Target};
+use crate::session::Status;
 use crate::{
     FIND_KEY, FOCUS_COMPOSER_KEY, NEW_TICKET_KEY, OPEN_KANBAN_KEY, OPEN_SETTINGS_KEY,
     TOGGLE_CANVAS_KEY, TOGGLE_SIDEBAR_KEY,
@@ -19,6 +20,8 @@ pub(super) struct PaletteView {
     recent: Vec<String>,
     sections: Rc<Vec<Section>>,
     workspace: WeakEntity<Workspace>,
+    /// Keeps the listed rows' statuses live while the palette is open.
+    _ticker: Task<()>,
 }
 
 impl PaletteView {
@@ -36,6 +39,55 @@ impl PaletteView {
             recent,
             sections: Rc::new(sections),
             workspace,
+            _ticker: cx.spawn(async move |view, cx| {
+                loop {
+                    cx.background_executor().timer(design::SPINNER_STEP).await;
+                    if view
+                        .update(cx, |view, cx| view.refresh_statuses(cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }),
+        }
+    }
+
+    /// How many sessions wait for you behind the entry with `key`.
+    #[cfg(test)]
+    pub(super) fn waiting_for(&self, key: &str) -> Option<usize> {
+        self.entries
+            .iter()
+            .find(|entry| entry.target.key() == key)
+            .map(|entry| entry.waiting)
+    }
+
+    /// Brings the listed rows up to date with their sessions, and redraws while
+    /// that changed something or a spinner has to turn.
+    fn refresh_statuses(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let listed: Vec<usize> = self
+            .sections
+            .iter()
+            .flat_map(|section| section.entries.iter().copied())
+            .collect();
+        let mut changed = false;
+        let mut spinning = false;
+        for ix in listed {
+            let status = workspace
+                .read(cx)
+                .palette_status(&self.entries[ix].target, cx);
+            spinning |= status.0 == Status::Working;
+            if (self.entries[ix].status, self.entries[ix].waiting) != status {
+                let entry = &mut Rc::make_mut(&mut self.entries)[ix];
+                (entry.status, entry.waiting) = status;
+                changed = true;
+            }
+        }
+        if changed || spinning {
+            cx.notify();
         }
     }
 
@@ -50,6 +102,7 @@ fn target_icon(target: &Target) -> Icon {
         Target::Session(_) => Icon::new(Lucide::CircleDot),
         Target::Ticket(_) => Icon::new(Lucide::ListTodo),
         Target::Project(_) => Icon::new(Lucide::Folder),
+        Target::Automations => Icon::new(Lucide::CalendarClock),
         Target::Action(action) => match action {
             PaletteAction::OpenSettings => Icon::new(IconName::Settings),
             PaletteAction::NewTicket { .. } => Icon::new(Lucide::Plus),
@@ -68,15 +121,55 @@ fn target_icon(target: &Target) -> Icon {
     }
 }
 
-/// An entry's row: icon, title, detail and shortcut.
+/// An entry's row: its picture, or what its session is up to, then title,
+/// detail, how a project is doing and shortcut.
 fn entry_row(entry: &Entry, cx: &App) -> AnyElement {
     let muted = cx.theme().muted_foreground;
+    let in_panel = matches!(entry.target, Target::Project(_) | Target::Automations);
+    let leading = match &entry.target {
+        Target::Project(_) => sidebar::project_picture(
+            entry.icon.clone(),
+            &entry.title,
+            design::ROW_ICON,
+            px(4.),
+            cx,
+        ),
+        _ if entry.status != Status::Idle && !in_panel => div()
+            .w(px(design::ROW_ICON))
+            .flex_shrink_0()
+            .flex()
+            .justify_center()
+            .child(sidebar::status_mark(entry.status, cx))
+            .into_any_element(),
+        target => target_icon(target)
+            .size_4()
+            .text_color(muted)
+            .into_any_element(),
+    };
+    let doing = in_panel.then(|| {
+        h_flex()
+            .flex_shrink_0()
+            .gap_1p5()
+            .items_center()
+            .when(entry.status != Status::Idle, |d| {
+                d.child(sidebar::status_mark(entry.status, cx))
+            })
+            .when(entry.waiting > 0, |d| {
+                d.child(sidebar::review_badge(
+                    format!("{} Review", entry.waiting),
+                    cx,
+                ))
+            })
+            .when(entry.current, |d| {
+                d.child(div().text_xs().text_color(muted).child("Current"))
+            })
+    });
     h_flex()
         .flex_1()
         .min_w_0()
         .gap_2()
         .items_center()
-        .child(target_icon(&entry.target).size_4().text_color(muted))
+        .child(leading)
         .child(
             div()
                 .flex_shrink(1.)
@@ -96,6 +189,7 @@ fn entry_row(entry: &Entry, cx: &App) -> AnyElement {
             )
         })
         .child(div().flex_1())
+        .children(doing)
         .children(
             entry
                 .keys
@@ -118,7 +212,7 @@ impl Render for PaletteView {
             .filterable(false)
             .bordered(false)
             .max_h(px(420.))
-            .placeholder("Search sessions, tickets, projects and actions…")
+            .placeholder("Switch project, search sessions and actions…")
             .empty(|_, _, cx| {
                 div()
                     .py_6()
@@ -218,13 +312,14 @@ impl Workspace {
         palette::remember(&mut self.settings.recent_targets, target.key());
     }
 
-    fn palette_entries(&self, cx: &App) -> Vec<Entry> {
+    pub(super) fn palette_entries(&self, cx: &App) -> Vec<Entry> {
         let action = |action: PaletteAction, title: &str| {
             Entry::new(Target::Action(action), title, String::new())
         };
         let project_name = |id: &str| self.project(id).map(|p| p.name.clone()).unwrap_or_default();
         let mut projects: Vec<&ProjectRecord> = self.projects.iter().collect();
         projects.sort_by_cached_key(|p| p.name.to_lowercase());
+        let panel = self.sidebar_panel(cx);
         let current = self.palette_project(cx).map(|p| p.id.clone());
         let in_session = self.active.is_some() && self.settings.active_board.is_none();
 
@@ -333,11 +428,15 @@ impl Workspace {
             } else {
                 project.unwrap_or_default()
             };
-            entries.push(Entry::new(
-                Target::Session(s.id().to_string()),
-                s.record.title.clone(),
-                detail,
-            ));
+            let status = s.status();
+            entries.push(
+                Entry::new(
+                    Target::Session(s.id().to_string()),
+                    s.record.title.clone(),
+                    detail,
+                )
+                .status(status, 0),
+            );
         }
         for ticket in self.workflow.tickets.iter().filter(|t| !t.deletion_pending) {
             let mut detail = format!(
@@ -348,20 +447,76 @@ impl Workspace {
             if ticket.remote {
                 detail.push_str(" · remote");
             }
-            entries.push(Entry::new(
-                Target::Ticket(ticket.id.clone()),
-                ticket.title.clone(),
-                detail,
-            ));
+            let status = self
+                .session_by_id(&ticket.session_id, cx)
+                .map_or(Status::Idle, |s| s.read(cx).status());
+            entries.push(
+                Entry::new(
+                    Target::Ticket(ticket.id.clone()),
+                    ticket.title.clone(),
+                    detail,
+                )
+                .status(status, 0),
+            );
         }
-        for project in projects {
-            entries.push(Entry::new(
-                Target::Project(project.id.clone()),
-                project.name.clone(),
-                display_path(&project.path),
-            ));
-        }
+
+        // Where switching goes first: the projects last in view, so the one
+        // before this is a keystroke away; what's shown already comes last.
+        let recency = |key: &str| {
+            self.settings
+                .recent_targets
+                .iter()
+                .position(|k| k == key)
+                .unwrap_or(usize::MAX)
+        };
+        projects.sort_by_key(|p| recency(&Target::Project(p.id.clone()).key()));
+        let mut places: Vec<Entry> = projects
+            .into_iter()
+            .map(|project| {
+                let summary = self.project_summary(&project.id, cx);
+                let mut entry = Entry::new(
+                    Target::Project(project.id.clone()),
+                    project.name.clone(),
+                    display_path(&project.path),
+                )
+                .status(summary.status, summary.waiting);
+                entry.icon = self.project_icon(&project.id);
+                entry.current = panel == Some(SidebarPanel::Project(project.id.clone()));
+                entry
+            })
+            .collect();
+        let summary = self.automations_summary(cx);
+        let mut automations = Entry::new(Target::Automations, "Automations", "All projects")
+            .status(summary.status, summary.waiting);
+        automations.current = panel == Some(SidebarPanel::Automations);
+        places.push(automations);
+        places.sort_by_key(|entry| entry.current);
+        entries.extend(places);
         entries
+    }
+
+    /// What's behind `target` is up to, and how many of its sessions wait for
+    /// you where it stands for several.
+    fn palette_status(&self, target: &Target, cx: &App) -> (Status, usize) {
+        let of_session = |id: &str| {
+            let status = self
+                .session_by_id(id, cx)
+                .map_or(Status::Idle, |s| s.read(cx).status());
+            (status, 0)
+        };
+        let of_summary = |summary: sidebar::Summary| (summary.status, summary.waiting);
+        match target {
+            Target::Session(id) => of_session(id),
+            Target::Ticket(id) => self
+                .workflow
+                .tickets
+                .iter()
+                .find(|ticket| ticket.id == *id)
+                .map_or((Status::Idle, 0), |ticket| of_session(&ticket.session_id)),
+            Target::Project(id) => of_summary(self.project_summary(id, cx)),
+            Target::Automations => of_summary(self.automations_summary(cx)),
+            Target::Action(_) => (Status::Idle, 0),
+        }
     }
 
     /// Goes to or runs `target`, chosen in the palette.
@@ -380,7 +535,8 @@ impl Workspace {
                 }
             }
             Target::Ticket(id) => self.open_ticket(&id, window, cx),
-            Target::Project(id) => self.open_board(&id, cx),
+            Target::Project(id) => self.select_panel(SidebarPanel::Project(id), window, cx),
+            Target::Automations => self.select_panel(SidebarPanel::Automations, window, cx),
             Target::Action(action) => match action {
                 PaletteAction::OpenSettings => self.open_settings(window, cx),
                 PaletteAction::NewTicket { project } => {

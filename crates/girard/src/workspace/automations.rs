@@ -175,6 +175,29 @@ impl Workspace {
         }
     }
 
+    /// Pauses or resumes automation `id`, keeping its schedule.
+    pub(super) fn set_automation_enabled(
+        &mut self,
+        id: &str,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut automation) = self.automations.read(cx).get(id).cloned() else {
+            return;
+        };
+        automation.enabled = enabled;
+        automation.reschedule(Utc::now());
+        self.automation_retries.remove(id);
+        if let Err(error) = self
+            .automations
+            .update(cx, |a, cx| a.update(automation, cx))
+        {
+            window.push_notification(format!("Cannot save the automation: {error:#}"), cx);
+        }
+        cx.notify();
+    }
+
     /// Opens the form for a new automation, or for editing `id`.
     pub(super) fn open_automation_dialog(
         &mut self,
@@ -433,9 +456,7 @@ impl Workspace {
         if self.active.as_ref() == Some(&session) {
             self.switch_chat_search(None, cx);
             self.active = None;
-            if let Some(next) = self.sessions.first().cloned() {
-                self.activate(next, window, cx);
-            }
+            self.open_after_deleting(window, cx);
         }
         self.save_settings();
         cx.notify();
@@ -553,7 +574,7 @@ mod tests {
                 assert!(automations::folder(&alone.id).is_dir());
                 let session = w.session_by_id(&triage.session_id, cx).unwrap();
                 assert_eq!(session.read(cx).record.cwd, project.path);
-                // Listed under Automations, by name, not under the project.
+                // Listed under Automations, not among the project's sessions.
                 assert!(
                     w.project_sessions(&project.id, cx).iter().all(|s| s
                         .read(cx)
@@ -561,6 +582,7 @@ mod tests {
                         .automation_id
                         .is_none())
                 );
+                w.show_panel(SidebarPanel::Automations, cx);
                 let titles: Vec<String> = w
                     .sidebar_sessions(cx)
                     .iter()
