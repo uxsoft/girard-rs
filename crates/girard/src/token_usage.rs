@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use agent_core::HarnessKind;
-use gpui_kit::component::{ActiveTheme as _, tooltip::Tooltip, v_flex};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 use providers::api_cost::{self, Prices, Tally, TokenCount};
 use serde::{Deserialize, Serialize};
@@ -314,18 +314,7 @@ impl UsageLine {
             .text_color(cx.theme().muted_foreground)
             .truncate()
             .child(text)
-            .tooltip(move |window, cx| {
-                let lines: Vec<SharedString> =
-                    tooltip.lines().map(|l| l.to_string().into()).collect();
-                Tooltip::element(move |_, _| {
-                    v_flex().max_w(px(360.)).children(
-                        lines
-                            .iter()
-                            .map(|line| div().min_h(px(8.)).child(line.clone())),
-                    )
-                })
-                .build(window, cx)
-            })
+            .tooltip(crate::design::multiline_tooltip(tooltip))
     }
 }
 

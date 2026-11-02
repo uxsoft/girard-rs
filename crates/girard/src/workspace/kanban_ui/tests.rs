@@ -228,6 +228,30 @@ fn kanban_ui_preview() {
                 .unwrap()
                 .save(output.join(format!("kanban-{appearance}-{width}.png")))
                 .unwrap();
+            // The step button shows its shape on hover.
+            if width == 1540. {
+                cx.update_window(handle.into(), |_, window, cx| {
+                    let id = workspace
+                        .as_ref()
+                        .unwrap()
+                        .read(cx)
+                        .workflow
+                        .tickets
+                        .iter()
+                        .find(|t| t.stage == Stage::Planning)
+                        .unwrap()
+                        .id
+                        .clone();
+                    window.hover(SharedString::from(format!("ticket-step-{id}")), cx);
+                    window.render_frame(cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.capture_screenshot(handle.into())
+                    .unwrap()
+                    .save(output.join(format!("step-hover-{appearance}-{width}.png")))
+                    .unwrap();
+            }
             // The ⋯ menu lists what the status band doesn't offer.
             if width == 1540. {
                 cx.update_window(handle.into(), |_, window, cx| {

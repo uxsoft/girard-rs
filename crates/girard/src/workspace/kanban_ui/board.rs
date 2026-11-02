@@ -136,23 +136,63 @@ pub(super) struct BoardModel {
 }
 
 impl CardPresentation {
-    /// The one action the status band offers: a waiting ticket's review, else
-    /// its first enabled workflow action. Nothing once it's done.
+    /// The one action the status band offers: what a waiting ticket needs,
+    /// else what recovers it, else its next move, else what's left to look at.
+    /// A blocked answer or recovery still holds back moving on, so a stuck
+    /// ticket never offers only to skip past what's wrong. Nothing once it's
+    /// done, and never anything that gives work up without asking.
     fn step(&self) -> Option<&CardAction> {
         if self.stage == Stage::Done {
             return None;
         }
-        let mut enabled = self
+        let rank = |action: &CardAction| match action {
+            CardAction::Delete | CardAction::RemoveWithoutTeardown => None,
+            CardAction::Answer => Some(0),
+            CardAction::OpenReview if self.activity.activity == TicketActivity::Waiting => Some(0),
+            CardAction::StopSetup
+            | CardAction::RetrySetup
+            | CardAction::Prepare
+            | CardAction::RetryMerge
+            | CardAction::RetryReview
+            | CardAction::RetryDeletion
+            | CardAction::ResumePlanning
+            | CardAction::ResumeImplementation => Some(1),
+            CardAction::Move(_) => Some(2),
+            CardAction::OpenReview
+            | CardAction::ContinueWithoutSetup
+            | CardAction::ShowProcesses => Some(3),
+        };
+        let held = self
             .actions
             .iter()
-            .filter(|(action, disabled)| !disabled && !action.is_delete())
-            .map(|(action, _)| action);
-        if self.activity.activity == TicketActivity::Waiting
-            && let Some(review) = enabled.clone().find(|a| **a == CardAction::OpenReview)
-        {
-            return Some(review);
+            .any(|(action, _)| rank(action).is_some_and(|rank| rank < 2));
+        self.actions
+            .iter()
+            .filter(|(action, disabled)| {
+                !disabled && !(held && matches!(action, CardAction::Move(_)))
+            })
+            .filter_map(|(action, _)| Some((rank(action)?, action)))
+            .min_by_key(|(rank, _)| *rank)
+            .map(|(_, action)| action)
+    }
+
+    /// Why the band offers no step, when a blocked action says why: the
+    /// activity's own tooltip doesn't.
+    fn blocked_note(&self) -> Option<String> {
+        if self.step().is_some() {
+            return None;
         }
-        enabled.next()
+        self.actions
+            .iter()
+            .filter(|(action, disabled)| {
+                *disabled
+                    && !matches!(
+                        action,
+                        CardAction::Delete | CardAction::RemoveWithoutTeardown
+                    )
+            })
+            .find_map(|(action, _)| blocked_reason(self, action))
+            .filter(|reason| *reason != self.activity.tooltip)
     }
 
     /// Why the ticket can't move to `stage`, one it may move to.
@@ -236,7 +276,7 @@ fn card_surface(
         }))
         .relative()
         .w_full()
-        .rounded_lg()
+        .rounded(theme.radius_lg)
         .bg(theme.background)
         .text_color(theme.foreground)
         .border_1()
@@ -247,7 +287,7 @@ fn card_surface(
         })
         .child(card.activity.band(
             &card.id,
-            card.move_blocked.as_deref(),
+            card.blocked_note().as_deref(),
             step_button(card, workspace.clone(), cx),
             cx,
         ))
@@ -366,6 +406,8 @@ fn blocked_reason(card: &CardPresentation, action: &CardAction) -> Option<String
         CardAction::RetryReview => card.review_blocked.clone(),
         CardAction::RetryMerge => card.retry_blocked.clone(),
         CardAction::Delete | CardAction::RetryDeletion => card.delete_blocked.clone(),
+        CardAction::Answer => Some("Wait for the ticket deletion to finish".into()),
+        CardAction::OpenReview => Some("The reviewer's conversation is gone".into()),
         _ => None,
     }
 }
@@ -411,6 +453,33 @@ fn run_card_action(
     }
 }
 
+/// An action in a card's menu: whether it's disabled, and why.
+type MenuEntry = (CardAction, bool, Option<String>);
+
+#[derive(Debug, PartialEq, Eq)]
+struct MenuEntries {
+    /// The workflow actions the band doesn't offer.
+    others: Vec<MenuEntry>,
+    delete: Option<MenuEntry>,
+}
+
+fn menu_entries(card: &CardPresentation) -> MenuEntries {
+    let step = card.step();
+    let (delete, others): (Vec<_>, Vec<_>) = card
+        .actions
+        .iter()
+        .filter(|(action, _)| Some(action) != step)
+        .map(|(action, disabled)| {
+            let reason = disabled.then(|| blocked_reason(card, action)).flatten();
+            (action.clone(), *disabled, reason)
+        })
+        .partition(|(action, ..)| action.is_delete());
+    MenuEntries {
+        others,
+        delete: delete.into_iter().next(),
+    }
+}
+
 /// A card's menu, from its ⋯ button or a right-click: the workflow actions the
 /// band doesn't offer, Flag or Unflag, then its delete action. A disabled item
 /// says why under it.
@@ -421,22 +490,7 @@ fn card_menu(
     let (id, flagged) = (card.id.clone(), card.flagged);
     // A finished ticket goes at once, without asking.
     let done = card.stage == Stage::Done;
-    let step = card.step().cloned();
-    let entry = |action: &CardAction, disabled: bool| {
-        let reason = disabled.then(|| blocked_reason(card, action)).flatten();
-        (action.clone(), disabled, reason)
-    };
-    let others: Vec<_> = card
-        .actions
-        .iter()
-        .filter(|(action, _)| !action.is_delete() && Some(action) != step.as_ref())
-        .map(|(action, disabled)| entry(action, *disabled))
-        .collect();
-    let delete = card
-        .actions
-        .iter()
-        .find(|(action, _)| action.is_delete())
-        .map(|(action, disabled)| entry(action, *disabled));
+    let MenuEntries { others, delete } = menu_entries(card);
     move |mut menu, _, _| {
         let item = |action: CardAction, item: PopupMenuItem| {
             let (workspace, id) = (workspace.clone(), id.clone());
@@ -1547,16 +1601,7 @@ fn git_row(card_id: &str, git: &crate::kanban::GitStatus, cx: &App) -> Option<St
                     })
                     .child(text)
             }))
-            .tooltip(move |window, cx| {
-                let lines: Vec<SharedString> =
-                    tooltip.lines().map(|l| l.to_string().into()).collect();
-                gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
-                    v_flex()
-                        .max_w(px(360.))
-                        .children(lines.iter().map(|line| div().child(line.clone())))
-                })
-                .build(window, cx)
-            }),
+            .tooltip(design::multiline_tooltip(tooltip)),
     )
 }
 
@@ -1682,7 +1727,20 @@ mod tests {
             step_of(Stage::CodeReview, Ready, findings),
             Some(Move(Stage::Merge))
         );
-        // Blocked actions are skipped, and only delete is never offered.
+        // A running review is still worth opening while its move is blocked.
+        assert_eq!(
+            step_of(
+                Stage::CodeReview,
+                Working,
+                vec![
+                    delete.clone(),
+                    (Move(Stage::Merge), true),
+                    (OpenReview, false)
+                ]
+            ),
+            Some(OpenReview)
+        );
+        // Blocked actions are skipped, and plain delete is never offered.
         assert_eq!(
             step_of(
                 Stage::InProgress,
@@ -1695,13 +1753,227 @@ mod tests {
             ),
             None
         );
+        // Only the skip is open once the ticket has been reviewed.
         assert_eq!(
-            step_of(Stage::InProgress, Error, vec![(RetryDeletion, false)]),
-            None
+            step_of(
+                Stage::InProgress,
+                Ready,
+                vec![
+                    delete.clone(),
+                    (Move(Stage::CodeReview), true),
+                    (Move(Stage::Merge), false)
+                ]
+            ),
+            Some(Move(Stage::Merge))
         );
         assert_eq!(
             step_of(Stage::Done, Done, vec![delete, (OpenReview, false)]),
             None
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn recovering_comes_before_moving_on() {
+        use CardAction::*;
+        use TicketActivity::*;
+        let delete = (Delete, false);
+        // A failed or stalled review doesn't offer to merge unreviewed code.
+        assert_eq!(
+            step_of(
+                Stage::CodeReview,
+                Error,
+                vec![
+                    delete.clone(),
+                    (Move(Stage::Merge), false),
+                    (RetryReview, false)
+                ]
+            ),
+            Some(RetryReview)
+        );
+        // Nor while the retry is blocked.
+        assert_eq!(
+            step_of(
+                Stage::CodeReview,
+                Error,
+                vec![
+                    delete.clone(),
+                    (Move(Stage::Merge), false),
+                    (RetryReview, true)
+                ]
+            ),
+            None
+        );
+        // A session stopped in plan mode has implemented nothing to review.
+        assert_eq!(
+            step_of(
+                Stage::InProgress,
+                Idle,
+                vec![
+                    delete.clone(),
+                    (Move(Stage::CodeReview), false),
+                    (Move(Stage::Merge), false),
+                    (ResumeImplementation, false)
+                ]
+            ),
+            Some(ResumeImplementation)
+        );
+        // Findings that can't be opened don't offer to merge past them.
+        assert_eq!(
+            step_of(
+                Stage::CodeReview,
+                Waiting,
+                vec![delete, (Move(Stage::Merge), false), (OpenReview, true)]
+            ),
+            None
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_band_retries_a_deletion_and_never_skips_a_teardown() {
+        use CardAction::*;
+        use TicketActivity::*;
+        assert_eq!(
+            step_of(
+                Stage::InProgress,
+                Error,
+                vec![(RetryDeletion, false), (RemoveWithoutTeardown, false)]
+            ),
+            Some(RetryDeletion)
+        );
+        assert_eq!(
+            step_of(
+                Stage::InProgress,
+                Error,
+                vec![(RetryDeletion, true), (RemoveWithoutTeardown, false)]
+            ),
+            None
+        );
+        assert_eq!(
+            step_of(
+                Stage::Merge,
+                Error,
+                vec![
+                    (Delete, false),
+                    (RetryMerge, false),
+                    (RemoveWithoutTeardown, false)
+                ]
+            ),
+            Some(RetryMerge)
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_band_only_explains_a_missing_step() {
+        use CardAction::*;
+        use TicketActivity::*;
+        let presented = |stage, activity, actions, change: fn(&mut CardPresentation)| {
+            let mut card = (*card("ticket", stage)).clone();
+            card.activity.activity = activity;
+            card.actions = actions;
+            change(&mut card);
+            card
+        };
+        // A failed merge's retry is open: "advances automatically" says nothing.
+        let merge = presented(Stage::Merge, Error, vec![(RetryMerge, false)], |c| {
+            c.move_blocked = Some("This stage advances automatically".into());
+        });
+        assert_eq!(merge.blocked_note(), None);
+        // The skip is open: that the ticket has been reviewed doesn't matter.
+        let reviewed = presented(
+            Stage::InProgress,
+            Ready,
+            vec![(Move(Stage::CodeReview), true), (Move(Stage::Merge), false)],
+            |c| c.move_blocked = Some("This ticket has already been reviewed".into()),
+        );
+        assert_eq!(reviewed.blocked_note(), None);
+        let blocked = presented(
+            Stage::Todo,
+            Idle,
+            vec![(Move(Stage::Planning), true)],
+            |c| {
+                c.move_blocked = Some("Choose a model".into());
+            },
+        );
+        assert_eq!(blocked.blocked_note().as_deref(), Some("Choose a model"));
+        // Nor does it say what the activity already says.
+        let same = presented(
+            Stage::Todo,
+            Idle,
+            vec![(Move(Stage::Planning), true)],
+            |c| {
+                c.move_blocked = Some(c.activity.tooltip.clone());
+            },
+        );
+        assert_eq!(same.blocked_note(), None);
+        // A blocked delete isn't why nothing is offered.
+        let done = presented(Stage::Done, Done, vec![(Delete, true)], |c| {
+            c.delete_blocked = Some("Busy".into());
+        });
+        assert_eq!(done.blocked_note(), None);
+        // Findings that can't be opened say so.
+        let gone = presented(
+            Stage::CodeReview,
+            Waiting,
+            vec![(Move(Stage::Merge), false), (OpenReview, true)],
+            |_| {},
+        );
+        assert_eq!(
+            gone.blocked_note().as_deref(),
+            Some("The reviewer's conversation is gone")
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_menu_lists_what_the_band_does_not_with_reasons() {
+        use CardAction::*;
+        use TicketActivity::*;
+        let mut presented = (*card("ticket", Stage::InProgress)).clone();
+        presented.activity.activity = Ready;
+        presented.skip_blocked = Some("Wait for other merges".into());
+        presented.delete_blocked = Some("Busy".into());
+        presented.actions = vec![
+            (Delete, true),
+            (Move(Stage::CodeReview), false),
+            (Move(Stage::Merge), true),
+            (ShowProcesses, false),
+        ];
+        assert_eq!(presented.step(), Some(&Move(Stage::CodeReview)));
+        assert_eq!(
+            menu_entries(&presented),
+            MenuEntries {
+                others: vec![
+                    (
+                        Move(Stage::Merge),
+                        true,
+                        Some("Wait for other merges".into())
+                    ),
+                    (ShowProcesses, false, None),
+                ],
+                delete: Some((Delete, true, Some("Busy".into()))),
+            }
+        );
+
+        // A retried deletion is the band's, and "Remove anyway" stays here.
+        presented.actions = vec![(RetryDeletion, false), (RemoveWithoutTeardown, false)];
+        assert_eq!(
+            menu_entries(&presented),
+            MenuEntries {
+                others: vec![(RemoveWithoutTeardown, false, None)],
+                delete: None,
+            }
+        );
+
+        // Deleting elsewhere blocks answering, and the menu says so.
+        presented.activity.activity = Waiting;
+        presented.actions = vec![(Delete, false), (Answer, true)];
+        assert_eq!(presented.step(), None);
+        assert_eq!(
+            menu_entries(&presented).others,
+            vec![(
+                Answer,
+                true,
+                Some("Wait for the ticket deletion to finish".into())
+            )]
         );
     }
 

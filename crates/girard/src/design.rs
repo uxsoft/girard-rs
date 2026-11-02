@@ -6,6 +6,8 @@ use gpui_kit::component::{
     Sizable as _, StyledExt as _,
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     switch::Switch,
+    tooltip::Tooltip,
+    v_flex,
 };
 use gpui_kit::*;
 
@@ -64,11 +66,31 @@ pub fn band_button(id: impl Into<ElementId>, cx: &App) -> Button {
         .custom(
             ButtonCustomVariant::new(cx)
                 .foreground(theme.foreground)
-                .hover(theme.muted)
-                .active(theme.secondary),
+                // Not `muted`: that's the Idle band behind it.
+                .hover(theme.secondary_hover)
+                .active(theme.secondary_active),
         )
         // A custom variant's own colour comes out at 20%.
         .bg(theme.background)
+}
+
+/// A tooltip of `text`'s lines, wrapped at a readable width. A blank line
+/// separates groups.
+pub fn multiline_tooltip(
+    text: impl Into<String>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = text.into();
+    move |window, cx| {
+        let lines: Vec<SharedString> = text.lines().map(|l| l.to_string().into()).collect();
+        Tooltip::element(move |_, _| {
+            v_flex().max_w(px(360.)).children(
+                lines
+                    .iter()
+                    .map(|line| div().min_h(px(8.)).child(line.clone())),
+            )
+        })
+        .build(window, cx)
+    }
 }
 
 /// One column's stretch of the header band: a single line on the sidebar
