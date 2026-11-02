@@ -456,9 +456,7 @@ impl Workspace {
         if self.active.as_ref() == Some(&session) {
             self.switch_chat_search(None, cx);
             self.active = None;
-            if let Some(next) = self.sessions.first().cloned() {
-                self.activate(next, window, cx);
-            }
+            self.open_after_deleting(window, cx);
         }
         self.save_settings();
         cx.notify();
@@ -584,7 +582,7 @@ mod tests {
                         .automation_id
                         .is_none())
                 );
-                w.show_panel(SidebarPanel::Automations);
+                w.show_panel(SidebarPanel::Automations, cx);
                 let titles: Vec<String> = w
                     .sidebar_sessions(cx)
                     .iter()

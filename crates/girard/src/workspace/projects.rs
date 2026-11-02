@@ -106,8 +106,12 @@ impl Workspace {
             return;
         };
         // The name to edit is in the panel's header, which a rail tile's menu
-        // may be for another project than.
-        self.show_panel(SidebarPanel::Project(project_id.clone()));
+        // may be for another project than, with the panel collapsed.
+        self.show_panel(SidebarPanel::Project(project_id.clone()), cx);
+        if self.settings.sidebar_collapsed {
+            self.settings.sidebar_collapsed = false;
+        }
+        self.save_settings();
         let input = cx.new(|cx| {
             crate::inline_name::InlineName::new(
                 &name,
@@ -748,8 +752,8 @@ impl Workspace {
         if self.forget_session(&session, &id, cx) {
             if let Some(project) = project_id.filter(|p| self.project(p).is_some()) {
                 self.open_board(&project, cx);
-            } else if let Some(next) = self.sessions.first().cloned() {
-                self.activate(next, window, cx);
+            } else {
+                self.open_after_deleting(window, cx);
             }
         }
         self.save_settings();

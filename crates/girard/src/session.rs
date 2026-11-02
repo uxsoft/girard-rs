@@ -500,7 +500,8 @@ impl Session {
         }
     }
 
-    /// Makes the session report `status`, for checks of what shows it.
+    /// Makes the session report `status`, for checks of what shows it. Idle
+    /// doesn't take back a pending request.
     #[cfg(test)]
     pub(crate) fn preview_status(&mut self, status: Status) {
         match status {
@@ -515,7 +516,10 @@ impl Session {
                 mcp_server: None,
                 decision: store::Decision::Pending,
             }),
-            Status::Idle => {}
+            Status::Idle => {
+                self.busy = false;
+                self.last_error = None;
+            }
         }
     }
 

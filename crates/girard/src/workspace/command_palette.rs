@@ -20,6 +20,8 @@ pub(super) struct PaletteView {
     recent: Vec<String>,
     sections: Rc<Vec<Section>>,
     workspace: WeakEntity<Workspace>,
+    /// Keeps the listed rows' statuses live while the palette is open.
+    _ticker: Task<()>,
 }
 
 impl PaletteView {
@@ -37,6 +39,55 @@ impl PaletteView {
             recent,
             sections: Rc::new(sections),
             workspace,
+            _ticker: cx.spawn(async move |view, cx| {
+                loop {
+                    cx.background_executor().timer(design::SPINNER_STEP).await;
+                    if view
+                        .update(cx, |view, cx| view.refresh_statuses(cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }),
+        }
+    }
+
+    /// How many sessions wait for you behind the entry with `key`.
+    #[cfg(test)]
+    pub(super) fn waiting_for(&self, key: &str) -> Option<usize> {
+        self.entries
+            .iter()
+            .find(|entry| entry.target.key() == key)
+            .map(|entry| entry.waiting)
+    }
+
+    /// Brings the listed rows up to date with their sessions, and redraws while
+    /// that changed something or a spinner has to turn.
+    fn refresh_statuses(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let listed: Vec<usize> = self
+            .sections
+            .iter()
+            .flat_map(|section| section.entries.iter().copied())
+            .collect();
+        let mut changed = false;
+        let mut spinning = false;
+        for ix in listed {
+            let status = workspace
+                .read(cx)
+                .palette_status(&self.entries[ix].target, cx);
+            spinning |= status.0 == Status::Working;
+            if (self.entries[ix].status, self.entries[ix].waiting) != status {
+                let entry = &mut Rc::make_mut(&mut self.entries)[ix];
+                (entry.status, entry.waiting) = status;
+                changed = true;
+            }
+        }
+        if changed || spinning {
+            cx.notify();
         }
     }
 
@@ -76,9 +127,13 @@ fn entry_row(entry: &Entry, cx: &App) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     let in_panel = matches!(entry.target, Target::Project(_) | Target::Automations);
     let leading = match &entry.target {
-        Target::Project(_) => {
-            sidebar::project_picture(entry.icon.clone(), &entry.title, design::ROW_ICON, cx)
-        }
+        Target::Project(_) => sidebar::project_picture(
+            entry.icon.clone(),
+            &entry.title,
+            design::ROW_ICON,
+            px(4.),
+            cx,
+        ),
         _ if entry.status != Status::Idle && !in_panel => div()
             .w(px(design::ROW_ICON))
             .flex_shrink_0()
@@ -438,6 +493,30 @@ impl Workspace {
         places.sort_by_key(|entry| entry.current);
         entries.extend(places);
         entries
+    }
+
+    /// What's behind `target` is up to, and how many of its sessions wait for
+    /// you where it stands for several.
+    fn palette_status(&self, target: &Target, cx: &App) -> (Status, usize) {
+        let of_session = |id: &str| {
+            let status = self
+                .session_by_id(id, cx)
+                .map_or(Status::Idle, |s| s.read(cx).status());
+            (status, 0)
+        };
+        let of_summary = |summary: sidebar::Summary| (summary.status, summary.waiting);
+        match target {
+            Target::Session(id) => of_session(id),
+            Target::Ticket(id) => self
+                .workflow
+                .tickets
+                .iter()
+                .find(|ticket| ticket.id == *id)
+                .map_or((Status::Idle, 0), |ticket| of_session(&ticket.session_id)),
+            Target::Project(id) => of_summary(self.project_summary(id, cx)),
+            Target::Automations => of_summary(self.automations_summary(cx)),
+            Target::Action(_) => (Status::Idle, 0),
+        }
     }
 
     /// Goes to or runs `target`, chosen in the palette.

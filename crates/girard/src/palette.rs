@@ -321,13 +321,14 @@ pub(crate) fn rank(entries: &[Entry], query: &str, recent: &[String]) -> Vec<Sec
             entry.title.to_lowercase(),
         )
     });
-    hits.truncate(RESULTS_LIMIT);
     // A project only leads for its name: a path can match nearly anything.
-    let (projects, results): (Vec<usize>, Vec<usize>) =
+    let (mut projects, mut results): (Vec<usize>, Vec<usize>) =
         hits.into_iter().map(|(_, ix)| ix).partition(|ix| {
             let entry = &entries[*ix];
             entry.target.kind() == Kind::Project && score(query, &entry.title).is_some()
         });
+    projects.truncate(RESULTS_LIMIT);
+    results.truncate(RESULTS_LIMIT);
     let mut sections = vec![
         Section {
             heading: Kind::Project.heading(),
@@ -478,6 +479,22 @@ mod tests {
         let ranked = rank(&entries, "repos", &[]);
         assert!(ranked.iter().all(|s| s.heading != "Projects"));
         assert_eq!(titles(&entries, &ranked).len(), 2);
+    }
+
+    #[test]
+    fn a_project_named_like_the_query_survives_the_results_limit() {
+        let mut entries: Vec<Entry> = (0..RESULTS_LIMIT * 2)
+            .map(|ix| Entry::new(Target::Session(format!("s{ix}")), format!("inf {ix}"), ""))
+            .collect();
+        entries.push(Entry::new(
+            Target::Project("p".into()),
+            "Some inf project",
+            "",
+        ));
+        let ranked = rank(&entries, "inf", &[]);
+        assert_eq!(ranked[0].heading, "Projects");
+        assert_eq!(titles(&entries, &ranked[..1]), ["Some inf project"]);
+        assert_eq!(ranked[1].entries.len(), RESULTS_LIMIT);
     }
 
     #[test]
