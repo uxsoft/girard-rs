@@ -663,6 +663,64 @@ fn sidebar_panels_ui_preview() {
             Some("girard".to_string())
         );
 
+        // Search: within the project, then everywhere, Done included. Keyboard
+        // navigation follows what it finds, and changing panel ends it.
+        select(
+            &workspace,
+            handle,
+            &mut cx,
+            SidebarPanel::Project("girard".into()),
+        );
+        let search = |cx: &mut HeadlessAppContext, query: &str| {
+            cx.update_window(handle, |_, window, cx| {
+                workspace.update(cx, |w, cx| {
+                    w.sidebar_search
+                        .update(cx, |input, cx| input.set_value(query, window, cx));
+                    cx.notify();
+                });
+            })
+            .unwrap();
+            settle(cx, handle);
+        };
+        search(&mut cx, "SQL");
+        assert_eq!(
+            titles(&workspace, &mut cx),
+            ["SQLite analytics", "SQL migration for flags"]
+        );
+        shot(&mut cx, "search");
+        cx.update(|cx| {
+            workspace.update(cx, |w, cx| {
+                w.sidebar_search_all = true;
+                cx.notify();
+            })
+        });
+        settle(&mut cx, handle);
+        assert_eq!(
+            titles(&workspace, &mut cx),
+            [
+                "SQLite analytics",
+                "SQL migration for flags",
+                "SQL backup retention"
+            ]
+        );
+        shot(&mut cx, "search-all");
+        cx.update(|cx| {
+            workspace.update(cx, |w, cx| {
+                w.sidebar_search_all = false;
+                cx.notify();
+            })
+        });
+        search(&mut cx, "kubernetes");
+        assert!(titles(&workspace, &mut cx).is_empty());
+        shot(&mut cx, "search-none");
+        search(&mut cx, "brief");
+        select(&workspace, handle, &mut cx, SidebarPanel::Automations);
+        assert_eq!(cx.update(|cx| workspace.read(cx).sidebar_query(cx)), "");
+        search(&mut cx, "brief");
+        assert_eq!(titles(&workspace, &mut cx), ["Morning brief"]);
+        shot(&mut cx, "search-automations");
+        search(&mut cx, "");
+
         // Collapsed: projects switch and it stays collapsed; Automations opens it.
         cx.update(|cx| workspace.update(cx, |w, cx| w.toggle_sidebar(cx)));
         settle(&mut cx, handle);

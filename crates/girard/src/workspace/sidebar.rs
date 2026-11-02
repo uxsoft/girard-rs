@@ -193,6 +193,24 @@ fn summarize(statuses: impl IntoIterator<Item = Status>) -> Summary {
     }
 }
 
+/// A full-width button in the panel's empty states, its icon and label at the
+/// start.
+fn panel_action(id: &'static str, label: &'static str, icon: impl Into<Icon>) -> Button {
+    crate::design::button(id)
+        .secondary()
+        .small()
+        .w_full()
+        .justify_start()
+        .accessibility_label(label)
+        .child(
+            h_flex()
+                .w_full()
+                .gap_2()
+                .child(icon.into().size(px(design::ROW_ICON)))
+                .child(label),
+        )
+}
+
 /// A project's initial, for where it has no icon.
 fn project_initial(name: &str) -> String {
     name.chars()
@@ -201,10 +219,34 @@ fn project_initial(name: &str) -> String {
         .unwrap_or_else(|| "·".into())
 }
 
+/// Where `query`, which is lower case, first occurs in `title`, ignoring case.
+fn title_match(title: &str, query: &str) -> Option<std::ops::Range<usize>> {
+    if query.is_empty() {
+        return None;
+    }
+    title.char_indices().find_map(|(start, _)| {
+        let mut wanted = query.chars();
+        let mut end = start;
+        for c in title[start..].chars() {
+            for lower in c.to_lowercase() {
+                if wanted.next() != Some(lower) {
+                    return None;
+                }
+            }
+            end += c.len_utf8();
+            if wanted.as_str().is_empty() {
+                return Some(start..end);
+            }
+        }
+        None
+    })
+}
+
 /// A group's heading in the panel, with how many it holds: an accent badge
 /// for what needs you, muted otherwise.
-fn group_label(label: &'static str, count: usize, hot: bool, cx: &App) -> Div {
+fn group_label(label: impl Into<SharedString>, count: usize, hot: bool, cx: &App) -> Div {
     let theme = cx.theme();
+    let label = label.into();
     h_flex()
         .h(px(design::COMPACT_CONTROL))
         .flex_shrink_0()
@@ -288,6 +330,103 @@ impl Workspace {
             self.remember_target(crate::palette::Target::Project(id.clone()));
         }
         self.settings.sidebar_panel = Some(panel);
+        self.sidebar_search_stale = true;
+    }
+
+    /// What the panel's search field asks for, lower case; empty without a
+    /// search.
+    pub(super) fn sidebar_query(&self, cx: &App) -> String {
+        if self.sidebar_search_stale {
+            return String::new();
+        }
+        self.sidebar_search.read(cx).value().trim().to_lowercase()
+    }
+
+    /// Empties the search field once the panel has changed, and has it name
+    /// what the panel shows.
+    pub(super) fn sync_sidebar_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.sidebar_search_stale) {
+            self.sidebar_search_all = false;
+            self.sidebar_search
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        let name = match self.sidebar_panel(cx) {
+            Some(SidebarPanel::Project(id)) => self.project(&id).map(|p| p.name.clone()),
+            Some(SidebarPanel::Automations) => Some("automations".to_string()),
+            None => None,
+        };
+        let placeholder: SharedString = format!("Search {}", name.unwrap_or_default()).into();
+        if self.sidebar_search_placeholder != placeholder {
+            self.sidebar_search.update(cx, |input, cx| {
+                input.set_placeholder(placeholder.clone(), window, cx)
+            });
+            self.sidebar_search_placeholder = placeholder;
+        }
+    }
+
+    /// Ends the search, back to the composer.
+    fn clear_sidebar_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_search_all = false;
+        self.sidebar_search
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.composer.update(cx, |c, cx| c.focus(window, cx));
+        cx.notify();
+    }
+
+    /// `title`, with what the search found in it marked.
+    fn titled(&self, title: String, theme: &Theme, cx: &App) -> AnyElement {
+        match title_match(&title, &self.sidebar_query(cx)) {
+            Some(found) => StyledText::new(title)
+                .with_highlights(vec![(
+                    found,
+                    HighlightStyle {
+                        font_weight: Some(FontWeight::SEMIBOLD),
+                        background_color: Some(theme.sidebar_accent),
+                        ..Default::default()
+                    },
+                )])
+                .into_any_element(),
+            None => title.into_any_element(),
+        }
+    }
+
+    /// The projects a search covers and what it finds in each, by name:
+    /// the one shown, or all of them.
+    fn sidebar_search_results(
+        &self,
+        shown: &str,
+        query: &str,
+        cx: &App,
+    ) -> Vec<(ProjectRecord, Vec<Entity<Session>>)> {
+        let mut projects: Vec<&ProjectRecord> = self
+            .projects
+            .iter()
+            .filter(|p| self.sidebar_search_all || p.id == shown)
+            .collect();
+        projects.sort_by_cached_key(|p| p.name.to_lowercase());
+        projects
+            .into_iter()
+            .filter_map(|project| {
+                let groups = self.project_groups(&project.id, cx);
+                let found: Vec<_> = groups
+                    .orchestrator
+                    .into_iter()
+                    .chain(groups.needs_you)
+                    .chain(groups.working)
+                    .chain(groups.idle)
+                    .chain(groups.done)
+                    .filter(|s| title_match(&s.read(cx).record.title, query).is_some())
+                    .collect();
+                (!found.is_empty()).then(|| (project.clone(), found))
+            })
+            .collect()
+    }
+
+    /// The skills sync chat, while the panel lists it.
+    fn listed_skills_sync(&self, cx: &App) -> Option<Entity<Session>> {
+        let query = self.sidebar_query(cx);
+        self.skills_sync_session(cx)
+            .filter(|_| query.is_empty() || title_match("Skills sync", &query).is_some())
     }
 
     /// Goes to `panel`, as a rail tile or the command palette does: a project
@@ -485,8 +624,15 @@ impl Workspace {
     /// lists them: what's scheduled soonest first, the rest by name.
     fn automation_groups(&self, project: Option<&str>, cx: &App) -> AutomationGroups {
         let mut groups = AutomationGroups::default();
+        let query = match project {
+            Some(_) => String::new(),
+            None => self.sidebar_query(cx),
+        };
         for row in self.automation_rows(cx) {
             if project.is_some() && row.project_id.as_deref() != project {
+                continue;
+            }
+            if !query.is_empty() && title_match(&row.name, &query).is_none() {
                 continue;
             }
             match (row.status, row.next_run) {
@@ -569,7 +715,13 @@ impl Workspace {
                 .filter_map(|row| row.session)
                 .collect::<Vec<_>>()
         };
+        let query = self.sidebar_query(cx);
         match self.sidebar_panel(cx) {
+            Some(SidebarPanel::Project(id)) if !query.is_empty() => self
+                .sidebar_search_results(&id, &query, cx)
+                .into_iter()
+                .flat_map(|(_, sessions)| sessions)
+                .collect(),
             Some(SidebarPanel::Project(id)) => {
                 let groups = self.project_groups(&id, cx);
                 let mut sessions: Vec<_> = groups
@@ -587,7 +739,7 @@ impl Workspace {
             }
             Some(SidebarPanel::Automations) => {
                 let mut sessions = automation_sessions(self.automation_groups(None, cx));
-                sessions.extend(self.skills_sync_session(cx));
+                sessions.extend(self.listed_skills_sync(cx));
                 sessions
             }
             None => Vec::new(),
@@ -734,6 +886,23 @@ impl Workspace {
         };
         let shown = self.sidebar_panel(cx);
         let mut list = v_flex().items_center().gap_1().py_2();
+        if self.settings.sidebar_collapsed {
+            list = list
+                .child(
+                    tile("rail-search".into(), "Search".into(), false)
+                        .child(
+                            Icon::new(Lucide::Search)
+                                .size(px(18.))
+                                .text_color(theme.muted_foreground),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_sidebar(cx);
+                            this.sidebar_search
+                                .update(cx, |input, cx| input.focus(window, cx));
+                        })),
+                )
+                .child(divider());
+        }
         let mut projects: Vec<ProjectRecord> = self.projects.clone();
         projects.sort_by_cached_key(|p| p.name.to_lowercase());
         for project in &projects {
@@ -883,11 +1052,18 @@ impl Workspace {
             ),
             _ => None,
         };
+        let query = self.sidebar_query(cx);
         let list = match (&shown, &project) {
             (Some(SidebarPanel::Automations), _) => self.render_automations_list(theme, cx),
+            (_, Some(project)) if !query.is_empty() => {
+                self.render_search_results(project, &query, theme, cx)
+            }
             (_, Some(project)) => self.render_project_list(&project.id, theme, cx),
             _ => self.render_first_run(theme, cx),
         };
+        let search = shown
+            .is_some()
+            .then(|| self.render_search_field(&query, project.is_some(), theme, cx));
         v_flex()
             .flex_1()
             .min_w_0()
@@ -922,6 +1098,7 @@ impl Workspace {
                     .children(actions)
                     .child(self.sidebar_toggle(cx)),
             )
+            .children(search)
             .child(
                 div()
                     .id("session-list")
@@ -933,6 +1110,138 @@ impl Workspace {
             .children(self.render_active_usage(theme, cx))
             .child(self.render_sidebar_footer(theme, cx))
             .into_any_element()
+    }
+
+    /// The search field, and while a search is on in a project the switch of
+    /// what it covers.
+    fn render_search_field(
+        &self,
+        query: &str,
+        in_project: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let scope = |id: &'static str, label: &'static str, all: bool| {
+            crate::design::compact_button(id)
+                .label(label)
+                .ghost()
+                .small()
+                .flex_1()
+                .when(self.sidebar_search_all == all, |b| {
+                    b.bg(theme.sidebar_accent)
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.sidebar_search_all = all;
+                    cx.notify();
+                }))
+        };
+        v_flex()
+            .flex_shrink_0()
+            .px_2()
+            .pt_2()
+            .gap_1()
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                this.clear_sidebar_search(window, cx);
+                cx.stop_propagation();
+            }))
+            .child(
+                h_flex()
+                    .h(px(design::CONTROL))
+                    .px_1()
+                    .gap_1()
+                    .rounded(theme.radius)
+                    .bg(theme.muted)
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.sidebar_search)
+                                .small()
+                                .appearance(false)
+                                .prefix(
+                                    Icon::new(Lucide::Search)
+                                        .xsmall()
+                                        .text_color(theme.muted_foreground),
+                                ),
+                        ),
+                    )
+                    .when(!query.is_empty(), |d| {
+                        d.child(
+                            crate::design::compact_button("sidebar-search-clear")
+                                .icon(Lucide::X)
+                                .xsmall()
+                                .ghost()
+                                .tooltip("Clear search")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.clear_sidebar_search(window, cx)
+                                })),
+                        )
+                    }),
+            )
+            .when(in_project && !query.is_empty(), |d| {
+                d.child(
+                    h_flex()
+                        .gap_1()
+                        .child(scope("sidebar-search-project", "This project", false))
+                        .child(scope("sidebar-search-all", "All projects", true)),
+                )
+            })
+    }
+
+    /// What a search finds, by project when it covers several.
+    fn render_search_results(
+        &mut self,
+        project: &ProjectRecord,
+        query: &str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let hint = |text: String| {
+            div()
+                .px_2()
+                .py_1()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(text)
+        };
+        let results = self.sidebar_search_results(&project.id, query, cx);
+        let mut list = v_flex().gap_0p5().p_2();
+        if results.is_empty() {
+            return if self.sidebar_search_all {
+                list.child(hint("No matches".into()))
+            } else {
+                list.child(hint(format!("No matches in {}", project.name)))
+                    .child(
+                        panel_action(
+                            "sidebar-search-everywhere",
+                            "Search all projects",
+                            Lucide::Search,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.sidebar_search_all = true;
+                            cx.notify();
+                        })),
+                    )
+            };
+        }
+        let mut count = 0;
+        for (found_in, sessions) in &results {
+            count += sessions.len();
+            if self.sidebar_search_all {
+                list = list.child(group_label(
+                    found_in.name.clone(),
+                    sessions.len(),
+                    false,
+                    cx,
+                ));
+            }
+            for session in sessions {
+                self.sidebar_spinning |= session.read(cx).status() == Status::Working;
+                list = list.child(self.render_session_row(session, true, theme, cx));
+            }
+        }
+        list.child(hint(format!(
+            "{}, including Done. Esc clears.",
+            crate::text::count(count, "session", "sessions")
+        )))
     }
 
     /// A project's board, its sessions by what they need from you, then its
@@ -1044,13 +1353,22 @@ impl Workspace {
     fn render_automations_list(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let mut list = v_flex().gap_0p5().p_2();
         let groups = self.automation_groups(None, cx);
-        let skills_sync = self.skills_sync_session(cx);
+        let skills_sync = self.listed_skills_sync(cx);
         let empty = groups.needs_you.is_empty()
             && groups.running.is_empty()
             && groups.scheduled.is_empty()
             && groups.paused.is_empty()
             && skills_sync.is_none();
-        if empty {
+        if empty && !self.sidebar_query(cx).is_empty() {
+            list = list.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("No matches"),
+            );
+        } else if empty {
             list = list
                 .child(
                     div()
@@ -1061,12 +1379,7 @@ impl Workspace {
                         .child("Schedule an agent to run on its own"),
                 )
                 .child(
-                    crate::design::button("automations-empty-add")
-                        .label("New automation")
-                        .icon(IconName::Plus)
-                        .secondary()
-                        .small()
-                        .w_full()
+                    panel_action("automations-empty-add", "New automation", IconName::Plus)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_automation_dialog(None, window, cx)
                         })),
@@ -1110,40 +1423,19 @@ impl Workspace {
                     .child("No projects yet"),
             )
             .child(
-                crate::design::button("first-open-folder")
-                    .label("Open Folder…")
-                    .icon(IconName::FolderOpen)
-                    .secondary()
-                    .small()
-                    .w_full()
-                    .justify_start()
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.new_project_from_folder(window, cx)),
-                    ),
+                panel_action("first-open-folder", "Open Folder…", IconName::FolderOpen).on_click(
+                    cx.listener(|this, _, window, cx| this.new_project_from_folder(window, cx)),
+                ),
             )
             .child(
-                crate::design::button("first-clone")
-                    .label("Clone from GitHub…")
-                    .icon(IconName::Github)
-                    .secondary()
-                    .small()
-                    .w_full()
-                    .justify_start()
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.open_clone_dialog(window, cx)),
-                    ),
+                panel_action("first-clone", "Clone from GitHub…", IconName::Github).on_click(
+                    cx.listener(|this, _, window, cx| this.open_clone_dialog(window, cx)),
+                ),
             )
             .child(
-                crate::design::button("first-new-project")
-                    .label("New Project…")
-                    .icon(Lucide::Lightbulb)
-                    .secondary()
-                    .small()
-                    .w_full()
-                    .justify_start()
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.open_new_project_dialog(window, cx)),
-                    ),
+                panel_action("first-new-project", "New Project…", Lucide::Lightbulb).on_click(
+                    cx.listener(|this, _, window, cx| this.open_new_project_dialog(window, cx)),
+                ),
             )
     }
 
@@ -1288,7 +1580,14 @@ impl Workspace {
                         status => status_mark(status, cx),
                     }),
             )
-            .child(div().flex_1().min_w_0().text_sm().truncate().child(name))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_sm()
+                    .truncate()
+                    .child(self.titled(name, theme, cx)),
+            )
             .children(flag)
             // Toggle visibility, not display, as a session row does.
             .child(
@@ -1436,7 +1735,7 @@ impl Workspace {
                     .min_w_0()
                     .text_sm()
                     .truncate()
-                    .child("Skills sync"),
+                    .child(self.titled("Skills sync".into(), theme, cx)),
             )
             .children(flag)
             .child(
@@ -1579,7 +1878,14 @@ impl Workspace {
             .session_flagged(s)
             .then(|| flags::flag_mark(format!("flag-{id}"), cx));
         let title = s.record.title.clone();
-        let age = crate::text::ago(s.record.updated_at);
+        // A search lists Done tickets among the rest, so it says which they are.
+        let age = if s.record.ticket == Some(crate::session::TicketPhase::Done)
+            && !self.sidebar_query(cx).is_empty()
+        {
+            "Done".to_string()
+        } else {
+            crate::text::ago(s.record.updated_at)
+        };
         let key = session.entity_id().as_u64();
         // The session's agent preset, shown in place of the harness logo.
         let agent = s.record.setup.agent.as_deref().and_then(|id| {
@@ -1645,7 +1951,7 @@ impl Workspace {
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .overflow_hidden()
-                    .child(title),
+                    .child(self.titled(title.to_string(), theme, cx)),
             )
             .children(flag)
             .children(wakeups)
@@ -1841,6 +2147,16 @@ mod tests {
         assert_eq!(summary(&[Idle, Working]), (Working, 0));
         assert_eq!(summary(&[Working, Error]), (Error, 0));
         assert_eq!(summary(&[NeedsInput, Error, NeedsInput]), (NeedsInput, 2));
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_search_finds_titles_ignoring_case() {
+        assert_eq!(title_match("SQLite analytics", "sql"), Some(0..3));
+        assert_eq!(title_match("My SQL notes", "sql"), Some(3..6));
+        assert_eq!(title_match("Fix Čeština", "češ"), Some(4..9));
+        assert_eq!(title_match("SQLite", "sqlite plus"), None);
+        assert_eq!(title_match("SQLite", "postgres"), None);
+        assert_eq!(title_match("SQLite", ""), None);
     }
 
     #[::core::prelude::v1::test]

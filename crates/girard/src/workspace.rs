@@ -120,6 +120,14 @@ pub struct Workspace {
     done_expanded: std::collections::HashSet<String>,
     /// Projects whose automations the sidebar lists.
     automations_expanded: std::collections::HashSet<String>,
+    /// What the panel's search field holds.
+    sidebar_search: Entity<InputState>,
+    /// The field's placeholder, which names what the panel shows.
+    sidebar_search_placeholder: SharedString,
+    /// The search covers all projects rather than the one shown.
+    sidebar_search_all: bool,
+    /// The panel changed, so the next draw empties the field.
+    sidebar_search_stale: bool,
     /// The drag under way on a side panel's edge.
     panel_drag: Option<resize_band::PanelDrag>,
     /// Counts the workspace's notifications; derived state built in render
@@ -402,6 +410,14 @@ impl Workspace {
                 }
             })
             .collect();
+        let sidebar_search = cx.new(|cx| InputState::new(window, cx));
+        subs.push(
+            cx.subscribe(&sidebar_search, |_, _, event: &InputEvent, cx| {
+                if let InputEvent::Change = event {
+                    cx.notify();
+                }
+            }),
+        );
         let this = Self {
             hub,
             mcp,
@@ -424,6 +440,10 @@ impl Workspace {
             sidebar_spinning: false,
             done_expanded: Default::default(),
             automations_expanded: Default::default(),
+            sidebar_search,
+            sidebar_search_placeholder: "".into(),
+            sidebar_search_all: false,
+            sidebar_search_stale: false,
             panel_drag: None,
             revision: 0,
             delete_reasons_revision: None,
@@ -774,6 +794,7 @@ impl Render for Workspace {
         self.sync_composer_draft(window, cx);
         self.sync_composer_placeholder(window, cx);
         self.drop_abandoned_panel_drag(cx);
+        self.sync_sidebar_search(window, cx);
         // Only what the workspace notifies for changes these; redraws for
         // streaming and spinners reuse them.
         if self.delete_reasons_revision != Some(self.revision) {
