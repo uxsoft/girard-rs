@@ -12,6 +12,9 @@ struct AutomationRow {
     status: Status,
     /// When it runs next; `None` while paused.
     next_run: Option<chrono::DateTime<chrono::Utc>>,
+    last_run: Option<chrono::DateTime<chrono::Utc>>,
+    /// Whether it is switched on, as opposed to just having no next run.
+    enabled: bool,
     flagged: bool,
 }
 
@@ -188,6 +191,14 @@ fn summarize(statuses: impl IntoIterator<Item = Status>) -> Summary {
         working: count(Status::Working),
         failed: count(Status::Error),
     }
+}
+
+/// A project's initial, for where it has no icon.
+fn project_initial(name: &str) -> String {
+    name.chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_else(|| "·".into())
 }
 
 /// A group's heading in the panel, with how many it holds: an accent badge
@@ -457,6 +468,8 @@ impl Workspace {
                         .map(|s| s.read(cx).status())
                         .unwrap_or(Status::Idle),
                     next_run: a.next_run_at.filter(|_| a.enabled),
+                    last_run: a.last_run_at,
+                    enabled: a.enabled,
                     flagged: session
                         .as_ref()
                         .is_some_and(|s| self.session_flagged(s.read(cx))),
@@ -728,12 +741,7 @@ impl Workspace {
             let panel = SidebarPanel::Project(id.clone());
             let summary = self.project_summary(&id, cx);
             // The project's initial, so neighbouring projects tell apart.
-            let initial: String = project
-                .name
-                .chars()
-                .find(|c| c.is_alphanumeric())
-                .map(|c| c.to_uppercase().collect())
-                .unwrap_or_else(|| "·".into());
+            let initial = project_initial(&project.name);
             list = list.child(
                 tile(
                     SharedString::from(format!("rail-project-{id}")),
@@ -1014,7 +1022,7 @@ impl Workspace {
             if open {
                 self.sidebar_spinning |= rows.iter().any(|row| row.status == Status::Working);
                 for row in rows {
-                    list = list.child(self.render_automation_row(row, theme, cx));
+                    list = list.child(self.render_automation_row(row, false, theme, cx));
                 }
             }
         }
@@ -1076,7 +1084,7 @@ impl Workspace {
             }
             list = list.child(group_label(label, rows.len(), hot, cx));
             for row in rows {
-                list = list.child(self.render_automation_row(row, theme, cx));
+                list = list.child(self.render_automation_row(row, true, theme, cx));
             }
         }
         if let Some(session) = skills_sync {
@@ -1189,44 +1197,76 @@ impl Workspace {
         }
     }
 
-    /// An automation's row: its status while it runs or waits for you,
-    /// otherwise when it runs next.
+    /// A project's small picture for the rows that name it: its icon, or its
+    /// initial.
+    fn project_tag(&self, project_id: &str, theme: &Theme) -> Option<AnyElement> {
+        const SIZE: f32 = 14.;
+        let project = self.project(project_id)?;
+        Some(match self.project_icon(project_id) {
+            Some(icon) => img(icon)
+                .size(px(SIZE))
+                .flex_shrink_0()
+                .rounded(px(4.))
+                .into_any_element(),
+            None => div()
+                .size(px(SIZE))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(theme.border)
+                .text_size(px(9.))
+                .font_semibold()
+                .text_color(theme.muted_foreground)
+                .child(project_initial(&project.name))
+                .into_any_element(),
+        })
+    }
+
+    /// An automation's row: its mark while it runs or waits for you, and when
+    /// it runs next, which give way to Run now and settings on hover. `tagged`
+    /// names its project, for the list that mixes them.
     fn render_automation_row(
         &self,
         row: AutomationRow,
+        tagged: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tooltip = row.tooltip();
         let AutomationRow {
             id,
-            project_id: _,
+            project_id,
             session,
             name,
             active,
             status,
             next_run,
+            last_run,
+            enabled,
             flagged,
         } = row;
         let settings_id = id.clone();
-        let menu = {
-            let id = id.clone();
-            self.settings_row_menu(
-                session.as_ref(),
-                "Automation settings…",
-                move |this, window, cx| this.open_automation_dialog(Some(id.clone()), window, cx),
-                cx,
-            )
-        };
+        let run_id = id.clone();
+        let menu = self.automation_menu(&id, session.as_ref(), enabled, cx);
         let flag = flagged.then(|| flags::flag_mark(format!("flag-automation-{id}"), cx));
+        let tag = project_id
+            .as_deref()
+            .filter(|_| tagged)
+            .and_then(|project| self.project_tag(project, theme));
+        let group = SharedString::from(format!("automation-{id}"));
         h_flex()
-            .id(SharedString::from(format!("automation-{id}")))
+            .id(group.clone())
+            .group(group.clone())
             .h(px(design::CONTROL))
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
             })
             .gap_2()
-            .px_2()
+            .pl_2()
+            .pr_1()
             .flex_shrink_0()
             .rounded(theme.radius)
             .cursor_pointer()
@@ -1250,36 +1290,73 @@ impl Workspace {
             )
             .child(div().flex_1().min_w_0().text_sm().truncate().child(name))
             .children(flag)
+            // Toggle visibility, not display, as a session row does.
             .child(
-                h_flex()
-                    .min_w(px(44.))
-                    .flex_shrink_0()
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
                     .justify_end()
-                    .map(|d| match status {
-                        Status::NeedsInput => d.child(review_badge("Review".into(), cx)),
-                        Status::Idle => {
-                            d.text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(match next_run {
+                    .min_w(px(2. * design::COMPACT_CONTROL))
+                    .flex_shrink_0()
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .pr_1()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .group_hover(group.clone(), |d| d.invisible())
+                            .map(|d| match status {
+                                Status::NeedsInput => d.child(review_badge("Review".into(), cx)),
+                                Status::Idle => d.child(match next_run {
                                     Some(at) => crate::text::until(at),
                                     None => "Paused".into(),
-                                })
-                        }
-                        _ => d,
-                    }),
-            )
-            .child(
-                crate::design::compact_button(SharedString::from(format!(
-                    "automation-settings-{id}"
-                )))
-                .icon(IconName::Settings)
-                .xsmall()
-                .ghost()
-                .tooltip("Automation settings")
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.open_automation_dialog(Some(settings_id.clone()), window, cx);
-                })),
+                                }),
+                                _ => d.children(last_run.map(crate::text::ago)),
+                            })
+                            .children(tag),
+                    )
+                    .child(
+                        h_flex()
+                            .absolute()
+                            .right_0()
+                            .invisible()
+                            .group_hover(group, |d| d.visible())
+                            .child(
+                                crate::design::compact_button(SharedString::from(format!(
+                                    "automation-run-{id}"
+                                )))
+                                .icon(Lucide::Play)
+                                .xsmall()
+                                .ghost()
+                                .tooltip("Run now")
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.run_automation_now(&run_id, window, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                crate::design::compact_button(SharedString::from(format!(
+                                    "automation-settings-{id}"
+                                )))
+                                .icon(IconName::Settings)
+                                .xsmall()
+                                .ghost()
+                                .tooltip("Automation settings")
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.open_automation_dialog(
+                                            Some(settings_id.clone()),
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                )),
+                            ),
+                    ),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 if let Some(session) = &session {
@@ -1694,33 +1771,56 @@ impl Workspace {
         }
     }
 
-    /// An automation's context menu: Flag or Unflag while it
-    /// has a session, then `settings_label`, which opens its settings.
-    fn settings_row_menu(
+    /// An automation's context menu: Run now, Pause or Resume, Flag or Unflag
+    /// while it has a session, then its settings.
+    fn automation_menu(
         &self,
+        id: &str,
         session: Option<&Entity<Session>>,
-        settings_label: &'static str,
-        open_settings: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+        enabled: bool,
         cx: &mut Context<Self>,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
         let flag = session.map(|session| self.session_flag_toggle(session, cx));
         let this = cx.entity().downgrade();
-        let open_settings = std::rc::Rc::new(open_settings);
+        let id = id.to_string();
         move |menu, _, _| {
+            let action = |f: fn(&mut Workspace, &str, &mut Window, &mut Context<Workspace>)| {
+                let (this, id) = (this.clone(), id.clone());
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    this.update(cx, |this, cx| f(this, &id, window, cx)).ok();
+                }
+            };
+            let menu = menu
+                .item(
+                    PopupMenuItem::new("Run now")
+                        .icon(Icon::new(Lucide::Play))
+                        .on_click(action(Workspace::run_automation_now)),
+                )
+                .item(if enabled {
+                    PopupMenuItem::new("Pause")
+                        .icon(Icon::new(Lucide::Pause))
+                        .on_click(action(|this, id, window, cx| {
+                            this.set_automation_enabled(id, false, window, cx)
+                        }))
+                } else {
+                    PopupMenuItem::new("Resume")
+                        .icon(Icon::new(Lucide::Play))
+                        .on_click(action(|this, id, window, cx| {
+                            this.set_automation_enabled(id, true, window, cx)
+                        }))
+                });
             let menu = match &flag {
-                Some((flagged, toggle)) => menu
-                    .item(flags::flag_menu_item(*flagged, toggle.clone()))
-                    .separator(),
+                Some((flagged, toggle)) => {
+                    menu.item(flags::flag_menu_item(*flagged, toggle.clone()))
+                }
                 None => menu,
             };
-            let (this, open_settings) = (this.clone(), open_settings.clone());
-            menu.item(
-                PopupMenuItem::new(settings_label)
+            menu.separator().item(
+                PopupMenuItem::new("Automation settings…")
                     .icon(IconName::Settings)
-                    .on_click(move |_, window, cx| {
-                        this.update(cx, |this, cx| open_settings(this, window, cx))
-                            .ok();
-                    }),
+                    .on_click(action(|this, id, window, cx| {
+                        this.open_automation_dialog(Some(id.to_string()), window, cx)
+                    })),
             )
         }
     }

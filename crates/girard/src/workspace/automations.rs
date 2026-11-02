@@ -175,6 +175,29 @@ impl Workspace {
         }
     }
 
+    /// Pauses or resumes automation `id`, keeping its schedule.
+    pub(super) fn set_automation_enabled(
+        &mut self,
+        id: &str,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut automation) = self.automations.read(cx).get(id).cloned() else {
+            return;
+        };
+        automation.enabled = enabled;
+        automation.reschedule(Utc::now());
+        self.automation_retries.remove(id);
+        if let Err(error) = self
+            .automations
+            .update(cx, |a, cx| a.update(automation, cx))
+        {
+            window.push_notification(format!("Cannot save the automation: {error:#}"), cx);
+        }
+        cx.notify();
+    }
+
     /// Opens the form for a new automation, or for editing `id`.
     pub(super) fn open_automation_dialog(
         &mut self,

@@ -578,6 +578,45 @@ fn sidebar_panels_ui_preview() {
         );
         shot(&mut cx, "automations");
 
+        // Hover gives the row's trailing slot to its actions, which fit it.
+        let (run, settings) = cx
+            .update_window(handle, |_, window, _| {
+                (
+                    window.find("automation-run-morning-brief").bounds(),
+                    window.find("automation-settings-morning-brief").bounds(),
+                )
+            })
+            .unwrap();
+        assert!(settings.right() - run.left() <= px(2. * design::COMPACT_CONTROL));
+        mouse_move(&mut cx, handle, settings.center(), false);
+        shot(&mut cx, "automations-hover");
+        mouse_move(&mut cx, handle, point(px(800.), px(400.)), false);
+
+        // Pausing moves it from Scheduled to Paused, and resuming back.
+        let toggle = |cx: &mut HeadlessAppContext, enabled: bool| {
+            cx.update_window(handle, |_, window, cx| {
+                workspace.update(cx, |w, cx| {
+                    w.set_automation_enabled("morning-brief", enabled, window, cx)
+                });
+            })
+            .unwrap();
+            settle(cx, handle);
+            cx.update(|cx| {
+                let a = workspace.read(cx).automations.read(cx);
+                let a = a.get("morning-brief").unwrap();
+                (a.enabled, a.next_run_at.is_some())
+            })
+        };
+        assert_eq!(toggle(&mut cx, false), (false, false));
+        assert_eq!(
+            titles(&workspace, &mut cx).last().map(String::as_str),
+            Some("Stale branch sweep"),
+            "paused goes last, by name"
+        );
+        assert_eq!(titles(&workspace, &mut cx)[3], "Morning brief");
+        shot(&mut cx, "automations-paused");
+        assert_eq!(toggle(&mut cx, true), (true, true));
+
         // Another project opens its board the first time, and the session it
         // showed last from then on, unless that's gone.
         select(
