@@ -1031,7 +1031,16 @@ def sse(event, data):
     return f"event: {event}\ndata: {json.dumps(data)}\n\n".encode()
 
 
-def messages_stream(action, model, raw):
+def safeguard_fields(body, call_ids):
+    """The verdicts a request's `safeguards` ask for, as the Anthropic API
+    returns them: Claude Code's auto mode reviews tool calls itself without."""
+    if not body.get("safeguards"):
+        return {}
+    verdicts = {call_id: {"type": "evaluated", "outcome": "not_flagged"} for call_id in call_ids}
+    return {"safeguard_results": [{"type": "dangerous_tool_use", "status": {"type": "available", "tool_uses": verdicts}}]}
+
+
+def messages_stream(action, model, raw, body):
     msg_id = "msg_" + uuid.uuid4().hex[:20]
     text = action.text if isinstance(action, Text) else json.dumps(action.args)
     tokens_in, tokens_out = usage_of(raw, text)
@@ -1062,7 +1071,7 @@ def messages_stream(action, model, raw):
                 time.sleep(action.chunk_delay)
             yield sse("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": piece}})
         yield sse("content_block_stop", {"type": "content_block_stop", "index": 0})
-        stop = "end_turn"
+        stop, call_ids = "end_turn", []
     else:
         call_id = "toolu_" + uuid.uuid4().hex[:20]
         yield sse(
@@ -1074,12 +1083,13 @@ def messages_stream(action, model, raw):
             {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": json.dumps(action.args)}},
         )
         yield sse("content_block_stop", {"type": "content_block_stop", "index": 0})
-        stop = "tool_use"
-    yield sse("message_delta", {"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None}, "usage": {"output_tokens": tokens_out}})
+        stop, call_ids = "tool_use", [call_id]
+    delta = {"stop_reason": stop, "stop_sequence": None, **safeguard_fields(body, call_ids)}
+    yield sse("message_delta", {"type": "message_delta", "delta": delta, "usage": {"output_tokens": tokens_out}})
     yield sse("message_stop", {"type": "message_stop"})
 
 
-def messages_json(action, model, raw):
+def messages_json(action, model, raw, body):
     text = action.text if isinstance(action, Text) else json.dumps(action.args)
     tokens_in, tokens_out = usage_of(raw, text)
     if isinstance(action, Text):
@@ -1087,6 +1097,7 @@ def messages_json(action, model, raw):
     else:
         content = [{"type": "tool_use", "id": "toolu_" + uuid.uuid4().hex[:20], "name": action.name, "input": action.args}]
         stop = "tool_use"
+    call_ids = [block["id"] for block in content if block["type"] == "tool_use"]
     return {
         "id": "msg_" + uuid.uuid4().hex[:20],
         "type": "message",
@@ -1096,6 +1107,7 @@ def messages_json(action, model, raw):
         "stop_reason": stop,
         "stop_sequence": None,
         "usage": {"input_tokens": tokens_in, "output_tokens": tokens_out},
+        **safeguard_fields(body, call_ids),
     }
 
 
@@ -1109,7 +1121,7 @@ def chat_chunk(cid, model, delta, finish=None):
     }
 
 
-def chat_stream(action, model, raw):
+def chat_stream(action, model, raw, body):
     cid = "chatcmpl-" + uuid.uuid4().hex[:20]
     text = action.text if isinstance(action, Text) else json.dumps(action.args)
     tokens_in, tokens_out = usage_of(raw, text)
@@ -1146,7 +1158,7 @@ def chat_stream(action, model, raw):
     yield b"data: [DONE]\n\n"
 
 
-def chat_json(action, model, raw):
+def chat_json(action, model, raw, body):
     text = action.text if isinstance(action, Text) else json.dumps(action.args)
     tokens_in, tokens_out = usage_of(raw, text)
     if isinstance(action, Text):
@@ -1244,7 +1256,7 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(action.delay)
         model = conv.model or MODELS[-1]
         if not body.get("stream"):
-            self.send_json(encode(action, model, raw))
+            self.send_json(encode(action, model, raw, body))
             return
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
@@ -1252,7 +1264,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("connection", "close")
         self.end_headers()
         try:
-            for piece in stream(action, model, raw):
+            for piece in stream(action, model, raw, body):
                 self.wfile.write(piece)
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
