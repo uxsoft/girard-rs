@@ -84,18 +84,6 @@ fn repair(wire: WireApi, req: &mut Value, message: &str, explicit_effort: bool) 
     }
 }
 
-/// The values of the `anthropic-beta` header among `headers`.
-fn client_betas(headers: &[(&'static str, HeaderValue)]) -> Vec<String> {
-    headers
-        .iter()
-        .filter(|(name, _)| *name == "anthropic-beta")
-        .filter_map(|(_, value)| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .map(|beta| beta.trim().to_string())
-        .filter(|beta| !beta.is_empty())
-        .collect()
-}
-
 /// Sends `req` to the upstream on `wire`'s path. An upstream answering for
 /// itself gets it as it is; an HTTP one gets it with the repairs its earlier
 /// rejections taught, and again after each new rejection it can be repaired
@@ -109,8 +97,8 @@ pub(super) async fn send_upstream(
     headers: &[(&'static str, HeaderValue)],
 ) -> Result<Sent, Response> {
     let path = codec(wire).path();
-    let betas = client_betas(headers);
-    if let Some(reply) = t.upstream.send(path, &req, streaming, &betas) {
+    let betas = crate::ClientBetas::new(headers);
+    if let Some(reply) = t.upstream.send(path, &req, streaming, betas) {
         return reply.await.map(Sent::Own).map_err(|e| {
             tracing::warn!("upstream failed on {path}: {e:#}");
             reply_error(t.api, &e)
@@ -193,6 +181,17 @@ pub(super) async fn passthrough(
     let mut headers = Vec::new();
     if wire == WireApi::Messages {
         sanitize_messages_request(&mut req);
+        if !t.upstream.answers_safeguards(t.model)
+            && req
+                .as_object_mut()
+                .and_then(|fields| fields.remove("safeguards"))
+                .is_some()
+        {
+            tracing::debug!(
+                "{} isn't reviewed upstream, so its session's classifier requests are billed",
+                t.model
+            );
+        }
         headers.push((
             "anthropic-version",
             client_headers
@@ -200,7 +199,7 @@ pub(super) async fn passthrough(
                 .cloned()
                 .unwrap_or(HeaderValue::from_static(ANTHROPIC_VERSION)),
         ));
-        if let Some(beta) = client_headers.get("anthropic-beta") {
+        for beta in client_headers.get_all("anthropic-beta") {
             headers.push(("anthropic-beta", beta.clone()));
         }
     }

@@ -500,9 +500,12 @@ impl Upstream for SelfServingUpstream {
         path: &str,
         body: &Value,
         _streaming: bool,
-        client_betas: &[String],
+        client_betas: crate::ClientBetas<'_>,
     ) -> Option<futures::future::BoxFuture<'_, Result<crate::UpstreamReply>>> {
-        self.betas.lock().unwrap().push(client_betas.to_vec());
+        self.betas
+            .lock()
+            .unwrap()
+            .push(client_betas.iter().map(str::to_string).collect());
         self.seen
             .lock()
             .unwrap()
@@ -519,6 +522,10 @@ impl Upstream for SelfServingUpstream {
             });
             Ok(crate::UpstreamReply::Sse(sse.boxed()))
         }))
+    }
+
+    fn answers_safeguards(&self, _model: &str) -> bool {
+        true
     }
 }
 
@@ -608,6 +615,23 @@ fn safeguard_results() -> Value {
     }}}])
 }
 
+/// A [`WireFake`] whose provider says it reviews tool calls.
+struct Reviewing(Arc<WireFake>);
+
+impl Upstream for Reviewing {
+    fn credentials(&self) -> futures::future::BoxFuture<'_, Result<UpstreamCredentials>> {
+        self.0.credentials()
+    }
+
+    fn models(&self) -> futures::future::BoxFuture<'_, Result<Vec<UpstreamModel>>> {
+        self.0.models()
+    }
+
+    fn answers_safeguards(&self, _model: &str) -> bool {
+        true
+    }
+}
+
 /// Posts `body` as Claude Code does, asking for `beta`.
 async fn post_with_beta(
     url: String,
@@ -653,7 +677,7 @@ async fn passes_safeguards_and_their_results_through() {
     )
     .await;
     let gateway = start().await.unwrap();
-    gateway.set_upstream("up", upstream.clone());
+    gateway.set_upstream("up", Arc::new(Reviewing(upstream.clone())));
     let url = format!("{}/v1/messages", gateway.anthropic_base("up"));
     let beta = "dangerous-tool-use-2026-09-03";
 
@@ -679,8 +703,33 @@ async fn passes_safeguards_and_their_results_through() {
     assert_eq!(delta["delta"]["safeguard_results"], results);
 }
 
-/// An upstream that refuses `safeguards` costs one retry per model; the field
-/// is left off from then on and the request still succeeds.
+/// A provider that doesn't review never sees the field, however it would have
+/// refused it, even from a client that ignores being told not to ask.
+#[tokio::test]
+async fn upstreams_that_dont_review_never_get_safeguards() {
+    let reply = json!({"id": "msg_1", "type": "message", "content": [],
+                       "stop_reason": "end_turn", "usage": {"input_tokens": 1, "output_tokens": 1}});
+    let upstream = WireFake::start(
+        MESSAGES_PATH,
+        "claude-sonnet-4-5",
+        Some("safeguards"),
+        reply,
+        Vec::new(),
+    )
+    .await;
+    let gateway = start().await.unwrap();
+    gateway.set_upstream("up", upstream.clone());
+    let url = format!("{}/v1/messages", gateway.anthropic_base("up"));
+
+    let (status, text) = post_json(url, &gateway.secret, safeguard_request()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let requests = upstream.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1, "nothing to refuse, so nothing to retry");
+    assert!(requests[0].get("safeguards").is_none());
+}
+
+/// A provider that says it reviews but refuses `safeguards` costs one retry
+/// per model; the field is left off from then on and the request succeeds.
 #[tokio::test]
 async fn repairs_and_learns_an_upstream_refusing_safeguards() {
     let reply = json!({"id": "msg_1", "type": "message", "content": [],
@@ -694,7 +743,7 @@ async fn repairs_and_learns_an_upstream_refusing_safeguards() {
     )
     .await;
     let gateway = start().await.unwrap();
-    gateway.set_upstream("up", upstream.clone());
+    gateway.set_upstream("up", Arc::new(Reviewing(upstream.clone())));
     let url = format!("{}/v1/messages", gateway.anthropic_base("up"));
 
     for _ in 0..2 {
@@ -719,22 +768,81 @@ async fn self_serving_upstreams_get_safeguards_and_client_betas() {
     let mut request = safeguard_request();
     request["stream"] = json!(true);
 
-    let (status, text) = post_with_beta(
-        url,
-        &gateway.secret,
-        "context-1m-2025-08-07, dangerous-tool-use-2026-09-03",
-        request.clone(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{text}");
+    // Several values on a line, and a value on a line of its own.
+    let response = reqwest::Client::new()
+        .post(url)
+        .header("x-api-key", &gateway.secret)
+        .header("anthropic-beta", "context-1m-2025-08-07, oauth-2025-04-20")
+        .header("anthropic-beta", "dangerous-tool-use-2026-09-03")
+        .json(&request)
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await
+        .unwrap();
+    assert!(response.status().is_success());
+    response.text().await.unwrap();
     assert_eq!(
         upstream.seen.lock().unwrap()[0].1["safeguards"],
         request["safeguards"]
     );
     assert_eq!(
         upstream.betas.lock().unwrap()[0],
-        ["context-1m-2025-08-07", "dangerous-tool-use-2026-09-03"]
+        [
+            "context-1m-2025-08-07",
+            "oauth-2025-04-20",
+            "dangerous-tool-use-2026-09-03"
+        ]
     );
+}
+
+/// An HTTP upstream gets every `anthropic-beta` line a client sent.
+#[tokio::test]
+async fn forwards_every_anthropic_beta_line() {
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let app = Router::new().route(
+        MESSAGES_PATH,
+        post({
+            let seen = seen.clone();
+            move |headers: HeaderMap| async move {
+                seen.lock().unwrap().extend(
+                    headers
+                        .get_all("anthropic-beta")
+                        .iter()
+                        .map(|v| v.to_str().unwrap().to_string()),
+                );
+                Json(json!({"id": "msg_1", "type": "message", "content": []}))
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let gateway = start().await.unwrap();
+    gateway.set_upstream(
+        "up",
+        Arc::new(crate::OpenAiUpstream::new(
+            &base,
+            "",
+            vec![UpstreamModel::new("m", &[MESSAGES_PATH])],
+        )),
+    );
+
+    let response = reqwest::Client::new()
+        .post(format!("{}/v1/messages", gateway.anthropic_base("up")))
+        .header("x-api-key", &gateway.secret)
+        .header("anthropic-beta", "first-2026-01-01")
+        .header("anthropic-beta", "second-2026-01-01")
+        .json(&json!({"model": "m", "max_tokens": 1, "messages": []}))
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await
+        .unwrap();
+    assert!(response.status().is_success());
+    assert_eq!(
+        *seen.lock().unwrap(),
+        ["first-2026-01-01", "second-2026-01-01"]
+    );
+    server.abort();
 }
 
 /// An upstream answering for itself that rejects every request with `status`,
@@ -767,7 +875,7 @@ impl Upstream for FailingUpstream {
         _path: &str,
         _body: &Value,
         _streaming: bool,
-        _client_betas: &[String],
+        _client_betas: crate::ClientBetas<'_>,
     ) -> Option<futures::future::BoxFuture<'_, Result<crate::UpstreamReply>>> {
         let status = self.status;
         Some(Box::pin(async move {

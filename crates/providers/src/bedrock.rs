@@ -8,8 +8,9 @@
 //! gateway for Codex and Copilot CLI.
 
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
 };
 
 use agent_core::{
@@ -20,7 +21,8 @@ use anyhow::Result;
 use bytes::Bytes;
 use futures::{StreamExt as _, future::BoxFuture, stream::Stream};
 use gateway::{
-    MESSAGES_PATH, Upstream, UpstreamCredentials, UpstreamError, UpstreamModel, UpstreamReply,
+    ClientBetas, MESSAGES_PATH, Upstream, UpstreamCredentials, UpstreamError, UpstreamModel,
+    UpstreamReply,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -95,45 +97,77 @@ fn anthropic_sse(
 pub(crate) struct BedrockUpstream {
     session: Arc<bedrock::Session>,
     models: Vec<UpstreamModel>,
-    /// Models Bedrock refused `safeguards` for, which depends on its rollout.
-    /// Requests for them go without, as Claude Code expects of a model the
-    /// server doesn't review for.
-    no_safeguards: Mutex<HashSet<String>>,
+    safeguard_refusals: SafeguardRefusals,
 }
 
-/// Bedrock refused a request for its `safeguards` or their beta, the only one
-/// `bedrock_body` sends ("invalid beta flag" names neither).
+/// How long a model Bedrock refused `safeguards` for goes without them. Which
+/// models it takes them on depends on its rollout, so a refusal doesn't last.
+const SAFEGUARD_REFUSAL_TTL: Duration = Duration::from_secs(60 * 60);
+
+/// The models Bedrock recently refused `safeguards` for. Until a refusal runs
+/// out the gateway leaves the field off and new sessions don't ask (see
+/// [`crate::launch`]). A session that asked when the refusal came gets a reply
+/// with no `safeguard_results`, on which Claude Code warns once and makes its
+/// own, billed, classifier requests from then on.
+#[derive(Default)]
+struct SafeguardRefusals(Mutex<HashMap<String, Instant>>);
+
+impl SafeguardRefusals {
+    fn record(&self, model: &str, now: Instant) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(model.to_string(), now);
+    }
+
+    fn active(&self, model: &str, now: Instant) -> bool {
+        let mut refusals = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(at) = refusals.get(model) else {
+            return false;
+        };
+        let active = now.saturating_duration_since(*at) < SAFEGUARD_REFUSAL_TTL;
+        if !active {
+            tracing::info!("asking Bedrock again for safeguards on {model}");
+            refusals.remove(model);
+        }
+        active
+    }
+}
+
+/// Bedrock answered 400 and blamed `safeguards` or their beta. Reads what
+/// Bedrock said rather than the whole error, whose context names the model.
 fn rejects_safeguards(err: &anyhow::Error) -> bool {
-    let message = format!("{err:#}").to_ascii_lowercase();
-    status_of(err) == Some(400)
-        && ["safeguards", "dangerous-tool-use", "beta"]
-            .iter()
-            .any(|word| message.contains(word))
+    err.chain()
+        .filter_map(|cause| cause.downcast_ref::<bedrock::ServiceError>())
+        .any(|e| e.status == Some(400) && bedrock::refuses_safeguards(&e.message))
 }
 
-/// Calls `invoke`, whose argument says whether to send `safeguards` a request
-/// has (`asks`): again without them if Bedrock refuses them, and without them
-/// from the start for a model in `refused`. Bedrock answers
+/// Calls `invoke`, whose argument says whether to send `safeguards` (`sends`
+/// says whether there are any to send), and again without them if Bedrock
+/// blames them. A model counts as refusing them only once it answers without:
+/// if the retry fails too, they weren't the cause. Bedrock answers
 /// `ValidationException` before any of a stream, so there is never output to
 /// take back.
 async fn invoke_or_refuse_safeguards<T, F>(
-    refused: &Mutex<HashSet<String>>,
+    refusals: &SafeguardRefusals,
     model: &str,
-    asks: bool,
+    sends: bool,
     invoke: impl Fn(bool) -> F,
 ) -> Result<T>
 where
     F: Future<Output = Result<T>>,
 {
-    let lock = || refused.lock().unwrap_or_else(PoisonError::into_inner);
-    if !asks || lock().contains(model) {
+    if !sends {
         return invoke(false).await;
     }
     match invoke(true).await {
         Err(err) if rejects_safeguards(&err) => {
-            tracing::info!("Bedrock refused safeguards for {model}: {err:#}");
-            lock().insert(model.to_string());
-            invoke(false).await
+            let retried = invoke(false).await;
+            if retried.is_ok() {
+                tracing::info!("Bedrock refused safeguards for {model}: {err:#}");
+                refusals.record(model, Instant::now());
+            }
+            retried
         }
         result => result,
     }
@@ -153,7 +187,7 @@ impl BedrockUpstream {
                     ..UpstreamModel::new(&m.id, &[MESSAGES_PATH])
                 })
                 .collect(),
-            no_safeguards: Mutex::default(),
+            safeguard_refusals: SafeguardRefusals::default(),
         }
     }
 
@@ -162,14 +196,21 @@ impl BedrockUpstream {
         &self,
         req: Value,
         streaming: bool,
-        client_betas: Vec<String>,
+        safeguard_betas: Vec<String>,
     ) -> Result<UpstreamReply> {
         let model = req["model"].as_str().unwrap_or_default().to_string();
         let asks = req.get("safeguards").is_some();
-        invoke_or_refuse_safeguards(&self.no_safeguards, &model, asks, |with_safeguards| {
+        if asks && safeguard_betas.is_empty() {
+            tracing::warn!(
+                "a request for {model} has safeguards but not their beta, so they are dropped \
+                 and its session's classifier requests are billed"
+            );
+        }
+        let sends = asks && !safeguard_betas.is_empty();
+        invoke_or_refuse_safeguards(&self.safeguard_refusals, &model, sends, |with_safeguards| {
             // `bedrock_body` keeps `safeguards` only along with their beta.
             let betas = if with_safeguards {
-                client_betas.as_slice()
+                safeguard_betas.as_slice()
             } else {
                 &[]
             };
@@ -184,9 +225,9 @@ impl BedrockUpstream {
         model: &str,
         req: &Value,
         streaming: bool,
-        client_betas: &[String],
+        safeguard_betas: &[String],
     ) -> Result<UpstreamReply> {
-        let body = bedrock::bedrock_body(req, client_betas);
+        let body = bedrock::bedrock_body(req, safeguard_betas);
         if streaming {
             let events = self.session.invoke_stream(model, &body).await?;
             Ok(UpstreamReply::Sse(
@@ -240,12 +281,17 @@ impl Upstream for BedrockUpstream {
         path: &str,
         body: &Value,
         streaming: bool,
-        client_betas: &[String],
+        client_betas: ClientBetas<'_>,
     ) -> Option<BoxFuture<'_, Result<UpstreamReply>>> {
         (path == MESSAGES_PATH).then(|| {
-            Box::pin(self.messages(body.clone(), streaming, client_betas.to_vec()))
+            let betas = bedrock::safeguard_betas(client_betas.iter());
+            Box::pin(self.messages(body.clone(), streaming, betas))
                 as BoxFuture<'_, Result<UpstreamReply>>
         })
+    }
+
+    fn answers_safeguards(&self, model: &str) -> bool {
+        !self.safeguard_refusals.active(model, Instant::now())
     }
 }
 
@@ -376,24 +422,38 @@ mod tests {
         for message in [
             "safeguards: Extra inputs are not permitted",
             "invalid beta flag",
-            "Unexpected value(s) `dangerous-tool-use-2026-09-03` for the anthropic-beta header",
         ] {
             assert!(
                 rejects_safeguards(&service_error(400, message)),
                 "{message}"
             );
         }
-        assert!(!rejects_safeguards(&service_error(
-            400,
-            "Input is too long for requested model."
-        )));
-        assert!(!rejects_safeguards(&service_error(429, "beta quota")));
+        for (status, message) in [
+            (400, "Input is too long for requested model."),
+            (400, "context_management requires a beta flag"),
+            (429, "safeguards are throttled"),
+        ] {
+            assert!(!rejects_safeguards(&service_error(status, message)));
+        }
+        // The context around Bedrock's answer doesn't count, such as a model
+        // id that happens to contain the word.
+        let err = anyhow::Error::new(bedrock::ServiceError {
+            status: Some(400),
+            message: "Input is too long for requested model.".into(),
+        })
+        .context("Bedrock rejected a request for claude-safeguards-invalid-beta-flag");
+        assert!(!rejects_safeguards(&err));
     }
 
-    /// What each attempt sent, with Bedrock refusing `safeguards` in the first.
-    async fn attempts(refused: &Mutex<HashSet<String>>, asks: bool) -> (Result<u8>, Vec<bool>) {
+    /// What each attempt sent, with Bedrock blaming `safeguards` for the first
+    /// and answering the retry with `retry`.
+    async fn attempts(
+        refusals: &SafeguardRefusals,
+        sends: bool,
+        retry: fn() -> Result<u8>,
+    ) -> (Result<u8>, Vec<bool>) {
         let sent = Mutex::new(Vec::new());
-        let result = invoke_or_refuse_safeguards(refused, "m", asks, |with_safeguards| {
+        let result = invoke_or_refuse_safeguards(refusals, "m", sends, |with_safeguards| {
             sent.lock().unwrap().push(with_safeguards);
             async move {
                 if with_safeguards {
@@ -402,7 +462,7 @@ mod tests {
                         "safeguards: Extra inputs are not permitted",
                     ))
                 } else {
-                    Ok(1)
+                    retry()
                 }
             }
         })
@@ -411,38 +471,75 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retries_a_refusal_of_safeguards_once_and_remembers_the_model() {
-        let refused = Mutex::default();
-        let (result, sent) = attempts(&refused, true).await;
+    async fn retries_a_refusal_of_safeguards_once_and_records_it() {
+        let refusals = SafeguardRefusals::default();
+        let (result, sent) = attempts(&refusals, true, || Ok(1)).await;
         assert_eq!(result.unwrap(), 1);
         assert_eq!(sent, [true, false]);
-
-        let (result, sent) = attempts(&refused, true).await;
-        assert_eq!(result.unwrap(), 1);
-        assert_eq!(sent, [false], "the model is remembered");
+        assert!(refusals.active("m", Instant::now()));
     }
 
+    /// The same failure without them shows they weren't the cause.
     #[tokio::test]
-    async fn does_not_ask_for_a_request_without_safeguards() {
-        let refused = Mutex::default();
-        let (result, sent) = attempts(&refused, false).await;
-        assert_eq!(result.unwrap(), 1);
+    async fn a_retry_that_also_fails_records_nothing() {
+        let refusals = SafeguardRefusals::default();
+        let (result, sent) = attempts(&refusals, true, || {
+            Err(service_error(400, "safeguards: still wrong"))
+        })
+        .await;
+        assert!(result.is_err());
+        assert_eq!(sent, [true, false]);
+        assert!(!refusals.active("m", Instant::now()));
+    }
+
+    /// Nothing was sent to refuse: the field alone, without its beta, never
+    /// reaches Bedrock.
+    #[tokio::test]
+    async fn does_not_retry_a_request_not_sending_safeguards() {
+        let refusals = SafeguardRefusals::default();
+        let (result, sent) = attempts(&refusals, false, || {
+            Err(service_error(400, "safeguards: still wrong"))
+        })
+        .await;
+        assert!(result.is_err());
         assert_eq!(sent, [false]);
-        assert!(refused.lock().unwrap().is_empty());
+        assert!(!refusals.active("m", Instant::now()));
     }
 
     #[tokio::test]
     async fn other_failures_are_not_retried() {
-        let refused = Mutex::default();
+        let refusals = SafeguardRefusals::default();
         let calls = AtomicUsize::new(0);
-        let result: Result<u8> = invoke_or_refuse_safeguards(&refused, "m", true, |_| {
+        let result: Result<u8> = invoke_or_refuse_safeguards(&refusals, "m", true, |_| {
             calls.fetch_add(1, Ordering::SeqCst);
             async { Err(service_error(400, "Input is too long for requested model.")) }
         })
         .await;
         assert!(result.is_err());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert!(refused.lock().unwrap().is_empty());
+        assert!(!refusals.active("m", Instant::now()));
+    }
+
+    /// Bedrock's rollout can reach a model while the app runs.
+    #[test]
+    fn a_refusal_runs_out() {
+        let refusals = SafeguardRefusals::default();
+        let at = Instant::now();
+        refusals.record("m", at);
+        assert!(refusals.active("m", at + SAFEGUARD_REFUSAL_TTL - Duration::from_secs(1)));
+        assert!(!refusals.active("other", at));
+        assert!(!refusals.active("m", at + SAFEGUARD_REFUSAL_TTL));
+        assert!(!refusals.active("m", at), "the entry is gone");
+    }
+
+    #[test]
+    fn answers_safeguards_until_a_model_refuses_them() {
+        let session = Arc::new(bedrock::Session::new("p", "us-east-1"));
+        let upstream = BedrockUpstream::new(session, &[]);
+        assert!(upstream.answers_safeguards("m"));
+        upstream.safeguard_refusals.record("m", Instant::now());
+        assert!(!upstream.answers_safeguards("m"));
+        assert!(upstream.answers_safeguards("other"));
     }
 
     #[tokio::test]
@@ -508,12 +605,12 @@ mod tests {
         );
         assert!(
             upstream
-                .send("/v1/responses", &json!({}), true, &[])
+                .send("/v1/responses", &json!({}), true, ClientBetas::default())
                 .is_none()
         );
         assert!(
             upstream
-                .send(gateway::CHAT_PATH, &json!({}), true, &[])
+                .send(gateway::CHAT_PATH, &json!({}), true, ClientBetas::default())
                 .is_none()
         );
         assert!(upstream.serves_unlisted(MESSAGES_PATH));
