@@ -1,5 +1,6 @@
 use super::{
-    ActivitySignals, TicketActivity, resolve_activity, retry_merge_block_reason, review_activity,
+    ActionSignals, ActivitySignals, CardAction, TicketActivity, card_actions, resolve_activity,
+    retry_merge_block_reason, review_activity,
 };
 use crate::{
     kanban::{Review, ReviewStatus, Stage, Ticket},
@@ -219,4 +220,226 @@ fn code_review_badges_follow_the_review(cx: &mut TestAppContext) {
     ticket.stage = Stage::Merge;
     set(&mut ticket, ReviewStatus::Running);
     assert_eq!(activity(&ticket, cx), None);
+}
+
+fn signals(stage: Stage) -> ActionSignals {
+    ActionSignals {
+        stage,
+        retry: false,
+        working: false,
+        setting_up: false,
+        setup_stalled: false,
+        setup_failed: false,
+        move_blocked: false,
+        skip_blocked: false,
+        retry_blocked: false,
+        retry_review: None,
+        review_status: None,
+        reviewer: false,
+        resumable: false,
+        deletion_pending: false,
+        teardown_failed: false,
+        processes_running: false,
+        waiting: false,
+        deleting: false,
+        delete_blocked: false,
+    }
+}
+
+#[test]
+fn every_stage_offers_its_moves_after_delete() {
+    use CardAction::*;
+    let delete = (Delete, false);
+    assert_eq!(
+        card_actions(&signals(Stage::Todo)),
+        [delete.clone(), (Move(Stage::Planning), false)]
+    );
+    assert_eq!(
+        card_actions(&signals(Stage::Planning)),
+        [delete.clone(), (Move(Stage::InProgress), false)]
+    );
+    // In Progress may skip the optional Code Review.
+    assert_eq!(
+        card_actions(&ActionSignals {
+            skip_blocked: true,
+            ..signals(Stage::InProgress)
+        }),
+        [
+            delete.clone(),
+            (Move(Stage::CodeReview), false),
+            (Move(Stage::Merge), true)
+        ]
+    );
+    assert_eq!(
+        card_actions(&signals(Stage::CodeReview)),
+        [delete.clone(), (Move(Stage::Merge), false)]
+    );
+    // A merge only retries, and a finished ticket only keeps its review.
+    assert_eq!(
+        card_actions(&ActionSignals {
+            retry: true,
+            retry_blocked: true,
+            ..signals(Stage::Merge)
+        }),
+        [delete.clone(), (RetryMerge, true)]
+    );
+    assert_eq!(
+        card_actions(&signals(Stage::Done)),
+        std::slice::from_ref(&delete)
+    );
+    assert_eq!(
+        card_actions(&ActionSignals {
+            reviewer: true,
+            ..signals(Stage::Done)
+        }),
+        [delete, (OpenReview, false)]
+    );
+}
+
+#[test]
+fn a_waiting_ticket_offers_answer_unless_it_is_recovering() {
+    use CardAction::*;
+    let waiting = |s: ActionSignals| ActionSignals { waiting: true, ..s };
+    let answers = |s: &ActionSignals| card_actions(s).iter().any(|(a, _)| *a == Answer);
+
+    assert_eq!(
+        card_actions(&waiting(signals(Stage::Planning))),
+        [
+            (Delete, false),
+            (Answer, false),
+            (Move(Stage::InProgress), false)
+        ]
+    );
+    assert!(!answers(&signals(Stage::Planning)), "only while waiting");
+    // Another ticket's deletion stops conversations from opening.
+    assert!(
+        card_actions(&waiting(ActionSignals {
+            deleting: true,
+            ..signals(Stage::Planning)
+        }))
+        .contains(&(Answer, true))
+    );
+    for recovering in [
+        ActionSignals {
+            setting_up: true,
+            ..signals(Stage::Planning)
+        },
+        ActionSignals {
+            setup_stalled: true,
+            ..signals(Stage::Planning)
+        },
+        ActionSignals {
+            retry: true,
+            ..signals(Stage::Planning)
+        },
+        ActionSignals {
+            deletion_pending: true,
+            ..signals(Stage::Planning)
+        },
+    ] {
+        assert!(!answers(&waiting(recovering.clone())), "{recovering:?}");
+    }
+    // A merge's agent may ask while its retry waits.
+    assert_eq!(
+        card_actions(&waiting(ActionSignals {
+            retry: true,
+            retry_blocked: true,
+            ..signals(Stage::Merge)
+        })),
+        [(Delete, false), (Answer, false), (RetryMerge, true)]
+    );
+    // A review opens its own conversation, even when that's gone.
+    for reviewer in [true, false] {
+        let review = waiting(ActionSignals {
+            review_status: Some(ReviewStatus::Findings),
+            reviewer,
+            ..signals(Stage::CodeReview)
+        });
+        assert!(!answers(&review));
+        assert!(card_actions(&review).contains(&(OpenReview, !reviewer)));
+    }
+}
+
+#[test]
+fn recovery_actions_follow_their_state() {
+    use CardAction::*;
+    assert_eq!(
+        card_actions(&ActionSignals {
+            setting_up: true,
+            ..signals(Stage::Planning)
+        }),
+        [(Delete, false), (StopSetup, false)]
+    );
+    assert_eq!(
+        card_actions(&ActionSignals {
+            setup_stalled: true,
+            setup_failed: true,
+            working: true,
+            ..signals(Stage::Planning)
+        }),
+        [
+            (Delete, false),
+            (RetrySetup, true),
+            (ContinueWithoutSetup, true)
+        ]
+    );
+    assert_eq!(
+        card_actions(&ActionSignals {
+            retry: true,
+            ..signals(Stage::Planning)
+        }),
+        [(Delete, false), (Prepare, false)]
+    );
+    assert_eq!(
+        card_actions(&ActionSignals {
+            retry_review: Some(true),
+            review_status: Some(ReviewStatus::Failed),
+            ..signals(Stage::CodeReview)
+        }),
+        [
+            (Delete, false),
+            (Move(Stage::Merge), false),
+            (RetryReview, true)
+        ]
+    );
+    assert_eq!(
+        card_actions(&ActionSignals {
+            resumable: true,
+            ..signals(Stage::InProgress)
+        })
+        .last(),
+        Some(&(ResumeImplementation, false))
+    );
+    assert_eq!(
+        card_actions(&ActionSignals {
+            resumable: true,
+            ..signals(Stage::Planning)
+        })
+        .last(),
+        Some(&(ResumePlanning, false))
+    );
+    // A pending deletion replaces the workflow, but not what stopped it.
+    assert_eq!(
+        card_actions(&ActionSignals {
+            deletion_pending: true,
+            teardown_failed: true,
+            processes_running: true,
+            ..signals(Stage::InProgress)
+        }),
+        [
+            (RetryDeletion, false),
+            (RemoveWithoutTeardown, false),
+            (ShowProcesses, false)
+        ]
+    );
+    assert_eq!(
+        card_actions(&ActionSignals {
+            deletion_pending: true,
+            teardown_failed: true,
+            processes_running: true,
+            working: true,
+            ..signals(Stage::InProgress)
+        }),
+        [(RetryDeletion, false)]
+    );
 }
