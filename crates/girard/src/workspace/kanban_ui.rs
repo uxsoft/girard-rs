@@ -149,6 +149,117 @@ fn review_activity(
     })
 }
 
+/// What decides the workflow actions a ticket's card offers.
+#[derive(Clone, Debug)]
+struct ActionSignals {
+    stage: Stage,
+    /// Its session must be prepared again, or its merge retried.
+    retry: bool,
+    /// A ticket operation runs.
+    working: bool,
+    setting_up: bool,
+    /// Its started worktree waits for a setup that isn't running.
+    setup_stalled: bool,
+    setup_failed: bool,
+    move_blocked: bool,
+    skip_blocked: bool,
+    retry_blocked: bool,
+    /// The review can run again, and whether that's blocked for now.
+    retry_review: Option<bool>,
+    review_status: Option<ReviewStatus>,
+    /// Its reviewer's conversation exists.
+    reviewer: bool,
+    /// Its agent stopped before finishing planning or starting to implement.
+    resumable: bool,
+    deletion_pending: bool,
+    teardown_failed: bool,
+    processes_running: bool,
+    /// Its agent or review waits for the user.
+    waiting: bool,
+    /// A ticket of its project is being deleted, which stops conversations
+    /// from opening.
+    deleting: bool,
+    delete_blocked: bool,
+}
+
+/// The card's actions in menu order, each with whether it's disabled. Its
+/// status band picks one with [`CardPresentation::step`].
+fn card_actions(s: &ActionSignals) -> Vec<(CardAction, bool)> {
+    let mut actions = Vec::new();
+    if s.setting_up {
+        actions.push((CardAction::StopSetup, false));
+    } else if s.setup_stalled {
+        actions.push((CardAction::RetrySetup, s.working));
+        if s.setup_failed {
+            actions.push((CardAction::ContinueWithoutSetup, s.working));
+        }
+    } else if s.retry {
+        actions.push(if s.stage == Stage::Merge {
+            (CardAction::RetryMerge, s.retry_blocked)
+        } else {
+            (CardAction::Prepare, s.working)
+        });
+    } else if let Some(next) = s.stage.next() {
+        actions.push((CardAction::Move(next), s.move_blocked));
+        if s.stage == Stage::InProgress {
+            actions.push((CardAction::Move(Stage::Merge), s.skip_blocked));
+        }
+    }
+    if s.stage == Stage::CodeReview && !s.retry {
+        match (s.retry_review, s.review_status) {
+            (Some(blocked), _) => actions.push((CardAction::RetryReview, blocked)),
+            (None, Some(ReviewStatus::Running | ReviewStatus::Findings)) => {
+                actions.push((CardAction::OpenReview, !s.reviewer))
+            }
+            _ => {}
+        }
+    }
+    // A finished ticket keeps its reviewer's conversation to read.
+    if s.stage == Stage::Done && s.reviewer {
+        actions.push((CardAction::OpenReview, false));
+    }
+    if s.resumable {
+        actions.push((
+            if s.stage == Stage::Planning {
+                CardAction::ResumePlanning
+            } else {
+                CardAction::ResumeImplementation
+            },
+            false,
+        ));
+    }
+    if s.deletion_pending {
+        actions.clear();
+    }
+    // A merge's retry waits for the merge's agent, which may be asking.
+    let recovering = s.setting_up || s.setup_stalled || (s.retry && s.stage != Stage::Merge);
+    if s.waiting
+        && !s.deletion_pending
+        && !recovering
+        && !actions.iter().any(|(a, _)| *a == CardAction::OpenReview)
+    {
+        actions.insert(0, (CardAction::Answer, s.deleting));
+    }
+    if !s.working && s.teardown_failed {
+        actions.push((CardAction::RemoveWithoutTeardown, false));
+    }
+    if !s.working && s.processes_running {
+        actions.push((CardAction::ShowProcesses, false));
+    }
+    actions.insert(
+        0,
+        (
+            if s.deletion_pending {
+                CardAction::RetryDeletion
+            } else {
+                CardAction::Delete
+            },
+            s.delete_blocked,
+        ),
+    );
+    actions
+}
+
 /// Why Retry merge cannot run now, if anything is still running.
 fn retry_merge_block_reason(
     working: bool,
@@ -175,11 +286,11 @@ struct ActivityPresentation {
 }
 
 impl ActivityPresentation {
-    fn render(&self, id: &str, cx: &App) -> AnyElement {
-        let self_tooltip = self.tooltip.clone();
+    /// The activity's text colour and soft fill.
+    fn colors(&self, cx: &App) -> (Hsla, Hsla) {
         let theme = cx.theme();
         let brand = design::brand(cx);
-        let (foreground, background) = match self.activity {
+        match self.activity {
             TicketActivity::Idle => (theme.muted_foreground, theme.secondary),
             TicketActivity::Waiting => (brand.accent_text, brand.accent_soft),
             TicketActivity::Working => {
@@ -190,7 +301,12 @@ impl ActivityPresentation {
                 (theme.success, theme.success.opacity(0.08))
             }
             TicketActivity::Error => (theme.danger, theme.danger.opacity(0.08)),
-        };
+        }
+    }
+
+    fn render(&self, id: &str, cx: &App) -> AnyElement {
+        let self_tooltip = self.tooltip.clone();
+        let (foreground, background) = self.colors(cx);
         div()
             .id(SharedString::from(format!("ticket-activity-{}", id)))
             .flex_shrink_0()
@@ -208,6 +324,69 @@ impl ActivityPresentation {
             .child(self.activity.label())
             .test_support()
             .into_any_element()
+    }
+
+    /// The card's status band: the mark and word, whose tooltip adds why the
+    /// ticket can't move on (`blocked`), then the card's next `step`.
+    fn band(&self, id: &str, blocked: Option<&str>, step: Option<AnyElement>, cx: &App) -> Div {
+        let theme = cx.theme();
+        let (foreground, background) = self.colors(cx);
+        let background = if self.activity == TicketActivity::Idle {
+            theme.muted
+        } else {
+            background
+        };
+        let tooltip = match blocked.filter(|blocked| *blocked != self.tooltip) {
+            Some(blocked) => format!("{}\n{blocked}", self.tooltip),
+            None => self.tooltip.clone(),
+        };
+        let dot = div().size(px(7.)).rounded_full();
+        let mark = match self.activity {
+            TicketActivity::Idle => Icon::new(Lucide::Minus).xsmall().into_any_element(),
+            TicketActivity::Waiting => dot
+                .border_1()
+                .border_color(design::brand(cx).accent)
+                .into_any_element(),
+            // Still: the board is cached, and only redraws when a card changes.
+            TicketActivity::Working => Icon::new(Lucide::Loader).xsmall().into_any_element(),
+            TicketActivity::Ready | TicketActivity::Done => {
+                Icon::new(Lucide::Check).xsmall().into_any_element()
+            }
+            TicketActivity::Error => dot.bg(theme.danger).into_any_element(),
+        };
+        h_flex()
+            .h(px(design::CONTROL))
+            .flex_shrink_0()
+            .gap_1p5()
+            .pl_3()
+            .pr_1()
+            // Inside the card's corners, which are outside its 1px border.
+            .rounded_tl(theme.radius_lg - px(1.))
+            .rounded_tr(theme.radius_lg - px(1.))
+            .bg(background)
+            .text_xs()
+            .font_semibold()
+            .text_color(foreground)
+            .child(
+                h_flex()
+                    .id(SharedString::from(format!("ticket-activity-{id}")))
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .size(px(12.))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(mark),
+                    )
+                    .child(div().min_w_0().truncate().child(self.activity.label()))
+                    .tooltip(design::multiline_tooltip(tooltip)),
+            )
+            .children(step.map(|step| div().flex_shrink_0().child(step)))
     }
 }
 
@@ -492,7 +671,6 @@ impl Workspace {
                     self.move_block_reason(ticket, Stage::Merge, session, merge_busy, deleting, cx)
                 })
                 .flatten();
-            let mut actions = Vec::new();
             if ticket.remote {
                 // Another computer runs it; only its issue is here.
                 cards.insert(
@@ -516,7 +694,7 @@ impl Workspace {
                         skip_blocked: Some(REMOTE_TICKET.into()),
                         review_blocked: None,
                         retry_blocked: None,
-                        actions,
+                        actions: Vec::new(),
                         flagged: ticket.flagged,
                         usage: None,
                         pull_request: None,
@@ -532,29 +710,6 @@ impl Workspace {
             let retry_blocked = (ticket.stage == Stage::Merge)
                 .then(|| retry_merge_block_reason(working, session, merge_blocked))
                 .flatten();
-            if setting_up {
-                actions.push((CardAction::StopSetup, false));
-            } else if worktree_setup::setup_stalled(ticket) && ticket.stage != Stage::Todo {
-                actions.push((CardAction::RetrySetup, working));
-                if ticket
-                    .worktree_setup
-                    .as_ref()
-                    .is_some_and(|s| s.status == store::SetupStatus::Failed)
-                {
-                    actions.push((CardAction::ContinueWithoutSetup, working));
-                }
-            } else if retry {
-                actions.push(if ticket.stage == Stage::Merge {
-                    (CardAction::RetryMerge, retry_blocked.is_some())
-                } else {
-                    (CardAction::Prepare, working)
-                });
-            } else if let Some(next) = ticket.stage.next() {
-                actions.push((CardAction::Move(next), move_blocked.is_some()));
-                if ticket.stage == Stage::InProgress {
-                    actions.push((CardAction::Move(Stage::Merge), skip_blocked.is_some()));
-                }
-            }
             let review_status = ticket.review.as_ref().map(|r| r.status);
             let review_blocked = (ticket.stage == Stage::CodeReview
                 && (matches!(review_status, None | Some(ReviewStatus::Failed))
@@ -569,65 +724,44 @@ impl Workspace {
                 }
             })
             .map(|reason| reason.map(str::to_owned));
-            if ticket.stage == Stage::CodeReview && !retry {
-                match (&review_blocked, review_status) {
-                    (Some(blocked), _) => {
-                        actions.push((CardAction::RetryReview, blocked.is_some()))
-                    }
-                    (None, Some(ReviewStatus::Running | ReviewStatus::Findings)) => {
-                        actions.push((CardAction::OpenReview, reviewer.is_none()))
-                    }
-                    _ => {}
-                }
-            }
-            // A finished ticket keeps its reviewer's conversation to read.
-            if ticket.stage == Stage::Done && reviewer.is_some() {
-                actions.push((CardAction::OpenReview, false));
-            }
-            if !working
-                && ticket.prepared
-                && let Some(session) = session
-                && !session.has_process()
-                && !session.is_busy()
-                && ((ticket.stage == Stage::Planning && !session.plan_ready())
-                    || (ticket.stage == Stage::InProgress
-                        && Some(session.record.setup.mode.clone())
-                            == harnesses::get(ticket.setup.harness).plan_mode()))
-            {
-                actions.push((
-                    if ticket.stage == Stage::Planning {
-                        CardAction::ResumePlanning
-                    } else {
-                        CardAction::ResumeImplementation
-                    },
-                    false,
-                ));
-            }
-            if ticket.deletion_pending {
-                actions.clear();
-            }
-            if !working && worktree_setup::teardown_failed(ticket) {
-                actions.push((CardAction::RemoveWithoutTeardown, false));
-            }
-            if !working && worktree_setup::processes_running(ticket) {
-                actions.push((CardAction::ShowProcesses, false));
-            }
             let delete_blocked = if setting_up {
                 Some(SETUP_RUNNING.to_owned())
             } else {
                 self.render_ticket_delete_reason(ticket).map(str::to_owned)
             };
-            actions.insert(
-                0,
-                (
-                    if ticket.deletion_pending {
-                        CardAction::RetryDeletion
-                    } else {
-                        CardAction::Delete
-                    },
-                    delete_blocked.is_some(),
-                ),
-            );
+            let actions = card_actions(&ActionSignals {
+                stage: ticket.stage,
+                retry,
+                working,
+                setting_up,
+                setup_stalled: worktree_setup::setup_stalled(ticket) && ticket.stage != Stage::Todo,
+                setup_failed: ticket
+                    .worktree_setup
+                    .as_ref()
+                    .is_some_and(|s| s.status == store::SetupStatus::Failed),
+                move_blocked: move_blocked.is_some(),
+                skip_blocked: skip_blocked.is_some(),
+                retry_blocked: retry_blocked.is_some(),
+                retry_review: review_blocked.as_ref().map(Option::is_some),
+                review_status,
+                reviewer: reviewer.is_some(),
+                resumable: !working
+                    && ticket.prepared
+                    && session.is_some_and(|session| {
+                        !session.has_process()
+                            && !session.is_busy()
+                            && ((ticket.stage == Stage::Planning && !session.plan_ready())
+                                || (ticket.stage == Stage::InProgress
+                                    && Some(session.record.setup.mode.clone())
+                                        == harnesses::get(ticket.setup.harness).plan_mode()))
+                    }),
+                deletion_pending: ticket.deletion_pending,
+                teardown_failed: worktree_setup::teardown_failed(ticket),
+                processes_running: worktree_setup::processes_running(ticket),
+                waiting: activity.activity == TicketActivity::Waiting,
+                deleting,
+                delete_blocked: delete_blocked.is_some(),
+            });
             cards.insert(
                 ticket.id.clone(),
                 Arc::new(CardPresentation {

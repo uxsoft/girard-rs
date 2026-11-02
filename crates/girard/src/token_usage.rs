@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use agent_core::HarnessKind;
-use gpui_kit::component::{ActiveTheme as _, tooltip::Tooltip, v_flex};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 use providers::api_cost::{self, Prices, Tally, TokenCount};
 use serde::{Deserialize, Serialize};
@@ -292,25 +292,29 @@ pub struct UsageLine {
 impl UsageLine {
     /// The line as a small muted label, its details in a tooltip.
     pub fn label(&self, id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+        self.label_of(self.text.clone(), id, cx)
+    }
+
+    /// The line without its units, `412k · ~$1.84`, for tight rows: the
+    /// tooltip still has them.
+    pub fn compact_text(&self) -> String {
+        self.text.replace(" tokens", "").replace(" est.", "")
+    }
+
+    /// [`Self::label`] of [`Self::compact_text`].
+    pub fn compact_label(&self, id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+        self.label_of(self.compact_text(), id, cx)
+    }
+
+    fn label_of(&self, text: String, id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
         let tooltip = self.tooltip.clone();
         div()
             .id(id)
             .text_xs()
             .text_color(cx.theme().muted_foreground)
             .truncate()
-            .child(self.text.clone())
-            .tooltip(move |window, cx| {
-                let lines: Vec<SharedString> =
-                    tooltip.lines().map(|l| l.to_string().into()).collect();
-                Tooltip::element(move |_, _| {
-                    v_flex().max_w(px(360.)).children(
-                        lines
-                            .iter()
-                            .map(|line| div().min_h(px(8.)).child(line.clone())),
-                    )
-                })
-                .build(window, cx)
-            })
+            .child(text)
+            .tooltip(crate::design::multiline_tooltip(tooltip))
     }
 }
 
@@ -465,6 +469,21 @@ mod tests {
 
     fn prices() -> Prices {
         Prices::parse(PRICES.as_bytes()).unwrap()
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_compact_line_drops_units_and_keeps_qualifiers() {
+        let compact = |text: &str| {
+            UsageLine {
+                text: text.into(),
+                tooltip: String::new(),
+            }
+            .compact_text()
+        };
+        assert_eq!(compact("412k tokens · ~$1.84 est."), "412k · ~$1.84");
+        assert_eq!(compact("≥4.2M tokens · ~$3.18 est."), "≥4.2M · ~$3.18");
+        assert_eq!(compact("96k tokens · cost unknown"), "96k · cost unknown");
+        assert_eq!(compact("Usage not reported"), "Usage not reported");
     }
 
     fn footer(input: u64, output: u64, cached: u64, model: Option<&str>) -> ChatItem {
