@@ -10,9 +10,10 @@ where. Tools:
 - `cargo run --release --example browser -- URL [--popover]
   [--click X,Y]`: a minimal browser; `--click` clicks through GPUI's input
   path after five seconds.
-- `cargo test -p girard browser_preview -- --ignored` and
-  `cargo test -p girard browser_agent_tools -- --ignored` (after
-  `cargo build -p girard`), one at a time.
+- `cargo test -p girard browser_preview -- --ignored`,
+  `cargo test -p girard browser_agent_tools -- --ignored` and
+  `cargo test -p girard browser_popups -- --ignored` (after
+  `cargo build -p girard`; Linux only), one at a time.
 - A physical-resolution capture of the outputs (ext-image-copy-capture) for
   pixel checks; `cosmic-screenshot` and most portals save logical-size
   images, which can't show resampling.
@@ -38,6 +39,7 @@ Chromium on the AMD iGPU (see `docs/webview-spikes.md` in `gpui_web`).
 | No memory growth | ✅ 2 minutes of continuous scroll + animation: 1088 → 1097 MB across 8 processes, flat after the first minute. ☐ 30 minutes of navigation | ☐ | ☐ | ☐ |
 | Clean shutdown, no orphaned processes | ✅ none left after the example exits | ☐ | ☐ | ☐ |
 | Agents drive only their own pages | ✅ `browser_agent_tools` (chrome-devtools-mcp: new_page opens a canvas tab, list_pages hides the user's page, snapshot, click, evaluate) | | | |
+| Sign-in popups (`window.open`, `postMessage` to the opener, `window.close`), with and without an agent connected; an agent sees its own pages' popups | ☐ `browser_popups` | | | ☐ (by hand: SSO login on sso.contoso.com, a Backstage popup) |
 
 Not runnable here and left to a person with the hardware: everything in the
 Windows and macOS columns (start with spikes S2, `spike_windows_hole`, and S3,
