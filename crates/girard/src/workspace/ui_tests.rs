@@ -2130,8 +2130,7 @@ fn browser_agent_tools() {
     use crate::canvas::browser::Owner;
     use crate::{canvas::CanvasTool, session::Session, store};
     use agent_core::McpTransport;
-    use serde_json::{Value, json};
-    use std::io::{BufRead as _, Write as _};
+    use serde_json::json;
 
     let target_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
     let girard = target_dir.join("debug/girard");
@@ -2219,109 +2218,26 @@ fn browser_agent_tools() {
     let (done_tx, done) = std::sync::mpsc::channel::<Result<(), String>>();
     std::thread::spawn(move || {
         let result = std::panic::catch_unwind(move || {
-            let mut child = std::process::Command::new(command)
-                .args(args)
-                .envs(env)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::inherit())
-                .spawn()
-                .unwrap();
-            let mut stdin = child.stdin.take().unwrap();
-            let (lines_tx, lines) = std::sync::mpsc::channel::<String>();
-            let stdout = child.stdout.take().unwrap();
-            std::thread::spawn(move || {
-                for line in std::io::BufReader::new(stdout)
-                    .lines()
-                    .map_while(Result::ok)
-                {
-                    lines_tx.send(line).ok();
-                }
-            });
-            let mut next = 0;
-            let mut rpc = |method: &str, params: Value| -> Value {
-                if method.starts_with("notifications/") {
-                    writeln!(stdin, "{}", json!({ "jsonrpc": "2.0", "method": method })).unwrap();
-                    return Value::Null;
-                }
-                next += 1;
-                let id = next;
-                writeln!(
-                    stdin,
-                    "{}",
-                    json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
-                )
-                .unwrap();
-                loop {
-                    let line = lines
-                        .recv_timeout(Duration::from_secs(180))
-                        .expect("chrome-devtools-mcp answers");
-                    let Ok(message) = serde_json::from_str::<Value>(&line) else {
-                        continue;
-                    };
-                    if message["id"] == json!(id) {
-                        return message;
-                    }
-                }
-            };
-            let tool =
-                |rpc: &mut dyn FnMut(&str, Value) -> Value, name: &str, args: Value| -> String {
-                    let reply = rpc("tools/call", json!({ "name": name, "arguments": args }));
-                    assert!(reply["result"]["isError"] != json!(true), "{name}: {reply}");
-                    reply["result"]["content"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .filter_map(|c| c["text"].as_str())
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                };
-            rpc(
-                "initialize",
-                json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "girard-test", "version": "0" } }),
-            );
-            rpc("notifications/initialized", Value::Null);
-            tool(
-                &mut rpc,
+            let mut mcp = BrowserMcp::start(command, args, env);
+            mcp.tool(
                 "new_page",
                 json!({ "url": "data:text/html,<title>Agent page</title><button onclick=\"document.title='clicked'\">Press</button>" }),
             );
-            let pages = tool(&mut rpc, "list_pages", json!({}));
+            let pages = mcp.tool("list_pages", json!({}));
             eprintln!("{pages}");
             assert!(pages.contains("Agent page"), "{pages}");
             assert!(!pages.contains("User page"), "{pages}");
-            let page_id: u64 = pages
-                .lines()
-                .find(|l| l.contains("Agent page"))
-                .and_then(|l| l.trim().split(':').next())
-                .and_then(|n| n.trim().parse().ok())
-                .unwrap_or_else(|| panic!("a page id in {pages}"));
-            let snapshot = tool(&mut rpc, "take_snapshot", json!({ "pageId": page_id }));
-            let uid = snapshot
-                .lines()
-                .find(|l| l.contains("button \"Press\""))
-                .and_then(|l| l.split_whitespace().find_map(|w| w.strip_prefix("uid=")))
-                .unwrap_or_else(|| panic!("a button in {snapshot}"))
-                .to_string();
-            tool(&mut rpc, "click", json!({ "uid": uid, "pageId": page_id }));
-            let title = tool(
-                &mut rpc,
+            let page_id = page_id(&pages, "Agent page");
+            let snapshot = mcp.tool("take_snapshot", json!({ "pageId": page_id }));
+            let uid = button_uid(&snapshot, "Press");
+            mcp.tool("click", json!({ "uid": uid, "pageId": page_id }));
+            let title = mcp.tool(
                 "evaluate_script",
                 json!({ "function": "() => document.title", "pageId": page_id }),
             );
             assert!(title.contains("clicked"), "{title}");
-            drop(rpc);
-            child.kill().ok();
-            child.wait().ok();
         });
-        done_tx
-            .send(result.map_err(|e| {
-                e.downcast_ref::<String>()
-                    .cloned()
-                    .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
-                    .unwrap_or_default()
-            }))
-            .ok();
+        done_tx.send(result.map_err(panic_message)).ok();
     });
     let deadline = std::time::Instant::now() + Duration::from_secs(400);
     let result = loop {
@@ -2353,6 +2269,394 @@ fn browser_agent_tools() {
     result.unwrap();
     // The blank page the agent got on connecting, and the one it opened.
     assert_eq!(agent_tabs, 2, "{tabs:?}");
+}
+
+/// Sign-in popups, the way OAuth logins (Backstage, for one) open them: a
+/// `window.open` popup that posts a message to its opener and closes. The
+/// user's popups work with or without an agent's browser tools connected,
+/// and an agent sees and drives the popups of its own pages. Needs Vulkan,
+/// Node.js and the girard binary built.
+#[test]
+#[ignore = "requires Vulkan, npx and a built girard binary"]
+fn browser_popups() {
+    use crate::canvas::browser::Owner;
+    use crate::{canvas::CanvasTool, session::Session, store};
+    use agent_core::McpTransport;
+    use serde_json::json;
+
+    let target_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    let girard = target_dir.join("debug/girard");
+    let Some(npx) = crate::canvas::browser::npx() else {
+        eprintln!("no npx");
+        return;
+    };
+    if !girard.exists() {
+        eprintln!("build the girard binary first: {}", girard.display());
+        return;
+    }
+    let site = popup_site();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Browser popups".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+        crate::canvas::browser::init(cx);
+        gpui_web::init(
+            gpui_web::RuntimeOptions {
+                root_cache_dir: crate::canvas::browser::cef_dir(),
+                download_dir: None,
+                // Tests can't reserve fds 3 and 4.
+                remote_debugging: gpui_web::RemoteDebugging::Port,
+                log_level: gpui_web::LogLevel::Warning,
+                log_file: None,
+                user_agent_product: None,
+                system_dns: true,
+                allow_local_network: true,
+                subprocess_path: Some(girard.clone()),
+            },
+            cx,
+        );
+    });
+    let mut workspace = None;
+    let mut user_page = None;
+    let mut session_id = String::new();
+    let handle = cx
+        .open_window(size(px(1240.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            view.update(cx, |w, cx| {
+                let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
+                record.project_orchestrator = true;
+                record.title = "Orchestrator".into();
+                session_id = record.id.clone();
+                let session = cx.new(|cx| Session::new(record, cx));
+                w.sessions.push(session.clone());
+                w.active = Some(session);
+                w.settings.active_board = None;
+                w.settings.canvas_tabs.clear();
+                w.settings.canvas_open = true;
+                let url = format!("{site}/opener");
+                let page = w.open_page(&project.id, &url, Owner::User, cx);
+                w.add_browser_tab(project.id.clone(), page.clone(), url, None, cx);
+                user_page = Some(page);
+                cx.notify();
+            });
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    let workspace = workspace.unwrap();
+    let user_page = user_page.unwrap();
+    // The browser runs on real threads: give it wall-clock time.
+    let pump = |cx: &mut HeadlessAppContext| {
+        std::thread::sleep(Duration::from_millis(50));
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.advance_clock(Duration::from_millis(50));
+    };
+    let user_tabs = |cx: &mut HeadlessAppContext| {
+        cx.update(|cx| {
+            workspace.read(cx).settings.canvas_tabs[&project.id]
+                .tabs
+                .iter()
+                .filter(|t| t.tool == CanvasTool::Browser && t.owner.is_none())
+                .count()
+        })
+    };
+    let title = |cx: &mut HeadlessAppContext| cx.update(|cx| user_page.read(cx).title());
+    let wait = |cx: &mut HeadlessAppContext,
+                what: &str,
+                done: &dyn Fn(&mut HeadlessAppContext) -> bool| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !done(cx) {
+            assert!(std::time::Instant::now() < deadline, "{what}");
+            pump(cx);
+        }
+    };
+    // The user logs in on their own page: a popup opens in a tab of its own,
+    // tells the page it signed in and closes.
+    let user_popup = |cx: &mut HeadlessAppContext, when: &str| {
+        cx.update(|cx| {
+            user_page
+                .read(cx)
+                .execute_javascript("document.title = 'Opener'")
+        });
+        wait(cx, &format!("{when}: the page is ready"), &|cx| {
+            title(cx) == "Opener"
+        });
+        let tabs = user_tabs(cx);
+        cx.update(|cx| {
+            user_page
+                .read(cx)
+                .devtools_call(
+                    "Runtime.evaluate",
+                    json!({ "expression": "document.getElementById('login').click()", "userGesture": true }),
+                    cx,
+                )
+                .detach()
+        });
+        let popup_tab = std::cell::Cell::new(false);
+        wait(
+            cx,
+            &format!("{when}: the page got the popup's message"),
+            &|cx| {
+                popup_tab.set(popup_tab.get() || user_tabs(cx) > tabs);
+                title(cx) == "got signed-in"
+            },
+        );
+        wait(cx, &format!("{when}: the popup closed"), &|cx| {
+            popup_tab.set(popup_tab.get() || user_tabs(cx) > tabs);
+            user_tabs(cx) == tabs
+        });
+        assert!(popup_tab.get(), "{when}: the popup showed in a tab");
+    };
+
+    wait(&mut cx, "the user's page loads", &|cx| {
+        title(cx) == "Opener"
+    });
+    user_popup(&mut cx, "without an agent");
+
+    let server = cx.update(|cx| {
+        workspace
+            .read(cx)
+            .peers
+            .as_ref()
+            .expect("the peer server runs")
+            .browser_mcp_server(&session_id, &npx)
+    });
+    let McpTransport::Stdio { command, args, env } = server.transport else {
+        panic!("chrome-devtools-mcp runs as a process")
+    };
+    // The agent's side runs on a thread while the app runs here: it connects,
+    // waits while the user logs in, then logs in on a page of its own.
+    let (connected_tx, connected) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go) = std::sync::mpsc::channel::<()>();
+    let (done_tx, done) = std::sync::mpsc::channel::<Result<(), String>>();
+    let opener = format!("{site}/opener?stay");
+    std::thread::spawn(move || {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let mut mcp = BrowserMcp::start(command, args, env);
+            mcp.tool("list_pages", json!({}));
+            connected_tx.send(()).unwrap();
+            go.recv().unwrap();
+            mcp.tool("new_page", json!({ "url": opener }));
+            let pages = mcp.tool("list_pages", json!({}));
+            let page_id = page_id(&pages, "Opener");
+            let snapshot = mcp.tool("take_snapshot", json!({ "pageId": page_id }));
+            let uid = button_uid(&snapshot, "Log in");
+            mcp.tool("click", json!({ "uid": uid, "pageId": page_id }));
+            let mut pages = String::new();
+            for _ in 0..40 {
+                pages = mcp.tool("list_pages", json!({}));
+                if pages.contains("Popup") {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            eprintln!("{pages}");
+            assert!(pages.contains("Popup"), "the agent sees its popup: {pages}");
+            let title = mcp.tool(
+                "evaluate_script",
+                json!({ "function": "() => document.title", "pageId": page_id }),
+            );
+            assert!(title.contains("got signed-in"), "{title}");
+        }));
+        done_tx.send(result.map_err(panic_message)).ok();
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(400);
+    let mut asked = false;
+    let result = loop {
+        if let Ok(result) = done.try_recv() {
+            break result;
+        }
+        if !asked && connected.try_recv().is_ok() {
+            user_popup(&mut cx, "with an agent connected");
+            go_tx.send(()).unwrap();
+            asked = true;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the agent finished in time"
+        );
+        pump(&mut cx);
+    };
+    cx.update(|cx| {
+        crate::canvas::browser::hub::hub(cx)
+            .update(cx, |hub, _| hub.shutdown(Duration::from_secs(3)))
+    });
+    result.unwrap();
+}
+
+/// Serves a sign-in popup's pages on localhost and returns the site's URL:
+/// `/opener` opens `/popup` (with its own query), which posts `signed-in`
+/// to its opener and closes, unless the query asks it to `stay`.
+fn popup_site() -> String {
+    use std::io::{Read as _, Write as _};
+    const OPENER: &str = "<title>Opener</title>\
+<script>addEventListener('message', e => document.title = 'got ' + e.data)</script>\
+<button id=login onclick=\"window.open('/popup' + location.search, 'login', 'popup,width=480,height=600')\">Log in</button>";
+    const POPUP: &str = "<title>Popup</title>\
+<script>opener.postMessage('signed-in', '*');\
+if (!location.search.includes('stay')) setTimeout(() => window.close(), 500)</script>";
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let site = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            // Chromium opens connections ahead of requests: one thread each.
+            std::thread::spawn(move || {
+                let mut request = [0; 4096];
+                let n = stream.read(&mut request).unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..n]);
+                let path = request.split_whitespace().nth(1).unwrap_or("/");
+                let body = if path.starts_with("/popup") {
+                    POPUP
+                } else {
+                    OPENER
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .ok();
+            });
+        }
+    });
+    site
+}
+
+/// chrome-devtools-mcp as an agent runs it, driven over stdio.
+struct BrowserMcp {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    lines: std::sync::mpsc::Receiver<String>,
+    next: u64,
+}
+
+impl BrowserMcp {
+    /// Starts the server and opens its MCP session.
+    fn start(command: String, args: Vec<String>, env: Vec<(String, String)>) -> Self {
+        use std::io::BufRead as _;
+        let mut child = std::process::Command::new(command)
+            .args(args)
+            .envs(env)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::inherit())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (lines_tx, lines) = std::sync::mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stdout)
+                .lines()
+                .map_while(Result::ok)
+            {
+                lines_tx.send(line).ok();
+            }
+        });
+        let mut mcp = Self {
+            child,
+            stdin,
+            lines,
+            next: 0,
+        };
+        mcp.call(
+            "initialize",
+            serde_json::json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "girard-test", "version": "0" } }),
+        );
+        mcp.send(serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        mcp
+    }
+
+    fn send(&mut self, message: serde_json::Value) {
+        use std::io::Write as _;
+        writeln!(self.stdin, "{message}").unwrap();
+    }
+
+    fn call(&mut self, method: &str, params: serde_json::Value) -> serde_json::Value {
+        self.next += 1;
+        let id = serde_json::json!(self.next);
+        self.send(
+            serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }),
+        );
+        loop {
+            let line = self
+                .lines
+                .recv_timeout(Duration::from_secs(180))
+                .expect("chrome-devtools-mcp answers");
+            let Ok(message) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
+            if message["id"] == id {
+                return message;
+            }
+        }
+    }
+
+    /// Calls tool `name`, failing on a tool error; returns its text.
+    fn tool(&mut self, name: &str, args: serde_json::Value) -> String {
+        let reply = self.call(
+            "tools/call",
+            serde_json::json!({ "name": name, "arguments": args }),
+        );
+        assert!(
+            reply["result"]["isError"] != serde_json::json!(true),
+            "{name}: {reply}"
+        );
+        reply["result"]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+impl Drop for BrowserMcp {
+    fn drop(&mut self) {
+        self.child.kill().ok();
+        self.child.wait().ok();
+    }
+}
+
+/// The id `list_pages` gives the page titled `title`.
+fn page_id(pages: &str, title: &str) -> u64 {
+    pages
+        .lines()
+        .find(|l| l.contains(title))
+        .and_then(|l| l.trim().split(':').next())
+        .and_then(|n| n.trim().parse().ok())
+        .unwrap_or_else(|| panic!("a page id for {title} in {pages}"))
+}
+
+/// The uid of the button labelled `label` in a `take_snapshot`.
+fn button_uid(snapshot: &str, label: &str) -> String {
+    snapshot
+        .lines()
+        .find(|l| l.contains(&format!("button \"{label}\"")))
+        .and_then(|l| l.split_whitespace().find_map(|w| w.strip_prefix("uid=")))
+        .unwrap_or_else(|| panic!("a {label} button in {snapshot}"))
+        .to_string()
+}
+
+/// What a test thread panicked with.
+fn panic_message(panic: Box<dyn std::any::Any + Send>) -> String {
+    panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+        .unwrap_or_default()
 }
 
 /// A Markdown file shown in the canvas, in both appearances, before and after
