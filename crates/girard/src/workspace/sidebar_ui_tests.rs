@@ -1723,3 +1723,49 @@ fn code_reviews_sit_under_their_ticket() {
     );
     shoot(&mut cx, handle, "code-review-menu");
 }
+
+/// Collapsing slides the sidebar to the rail over the normal duration, and
+/// expanding slides it back, its edge riding along.
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/sidebar-ui-test"]
+fn sidebar_slides_ui_preview() {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Slide".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let (mut cx, handle, workspace) = open(ThemeMode::Light, 1240., 820.);
+    cx.update(|cx| cx.set_reduce_motion(false));
+    settle(&mut cx, handle);
+    // As the next animation frame would.
+    let frame = |cx: &mut HeadlessAppContext, by: u64| {
+        cx.advance_clock(Duration::from_millis(by));
+        cx.update(|cx| workspace.update(cx, |_, cx| cx.notify()));
+        settle(cx, handle);
+    };
+    let edge = |cx: &mut HeadlessAppContext| band_at(cx, handle, "sidebar-resize", 300.).x;
+    let full = edge(&mut cx);
+    assert_eq!(full, px(design::SIDEBAR_WIDTH - 1.));
+    let rail = px(design::SIDEBAR_RAIL - 1.);
+
+    cx.update(|cx| workspace.update(cx, |w, cx| w.toggle_sidebar(cx)));
+    frame(&mut cx, 0);
+    frame(&mut cx, 60);
+    let mid = edge(&mut cx);
+    assert!(rail < mid && mid < full, "mid-slide at {mid:?}");
+    shoot(&mut cx, handle, "slide-collapsing");
+    frame(&mut cx, 400);
+    assert_eq!(edge(&mut cx), rail);
+    assert_eq!(
+        cx.update(|cx| workspace.read(cx).sidebar_drawn),
+        design::SIDEBAR_RAIL
+    );
+
+    cx.update(|cx| workspace.update(cx, |w, cx| w.toggle_sidebar(cx)));
+    frame(&mut cx, 0);
+    frame(&mut cx, 60);
+    let mid = edge(&mut cx);
+    assert!(rail < mid && mid < full, "mid-slide at {mid:?}");
+    shoot(&mut cx, handle, "slide-expanding");
+    frame(&mut cx, 400);
+    assert_eq!(edge(&mut cx), full);
+}

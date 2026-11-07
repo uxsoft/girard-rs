@@ -16,6 +16,7 @@ pub(super) fn render(
     session: &Entity<Session>,
     ix: usize,
     row: ToolRow,
+    window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let s = session.read(cx);
@@ -93,14 +94,7 @@ pub(super) fn render(
                         .text_color(theme.muted_foreground)
                         .child(summary),
                 )
-                .child(
-                    Icon::new(if expanded {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronRight
-                    })
-                    .xsmall(),
-                )
+                .child(crate::motion::chevron(("tool", ix), expanded, window, cx).xsmall())
                 .on_click(toggle),
         )
         .when(!images.is_empty(), |d| {
@@ -113,8 +107,12 @@ pub(super) fn render(
                 ),
             )
         })
-        .when(expanded, |d| {
-            d.child(
+        .children(crate::motion::reveal(
+            ("tool-body", ix),
+            expanded,
+            window,
+            cx,
+            |_, cx| {
                 v_flex()
                     .gap_1()
                     .pl_2()
@@ -129,8 +127,9 @@ pub(super) fn render(
                                 .child(TextView::new(&view).selectable(true))
                                 .when(is_error, |d| d.text_color(theme.danger))
                         }),
-                    ),
-            )
-        })
+                    )
+                    .into_any_element()
+            },
+        ))
         .into_any_element()
 }

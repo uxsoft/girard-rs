@@ -187,6 +187,7 @@ impl Workspace {
         if let Some(drag) = self.panel_drag.take()
             && drag.pending
         {
+            self.canvas_closing_from = self.settings.canvas_width;
             self.settings.canvas_open = false;
             self.settings.canvas_width = drag.width_before;
         }
@@ -1331,7 +1332,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !self.settings.canvas_open {
+        let policy = if self.panel_drag.is_some() {
+            crate::motion::snap()
+        } else {
+            crate::motion::normal(cx)
+        };
+        let open = self.settings.canvas_open;
+        let t = crate::motion::progress("canvas-open", open, policy, window, cx);
+        if open || t <= 0. {
+            self.canvas_closing_from = None;
+        }
+        if !open && t <= 0. {
             return None;
         }
         let scope = self.canvas_scope(cx)?;
@@ -1518,6 +1529,15 @@ impl Workspace {
             .child(div().flex_1())
             .child(self.canvas_toggle(cx));
 
+        // Switching tabs fades the new one in; tools are cached views, so
+        // under a fading overlay rather than faded themselves.
+        let fade = active.as_ref().map(|tab| {
+            crate::motion::surface_fade(
+                SharedString::from(format!("canvas-tab-fade-{}", tab.id)),
+                theme.background,
+                cx,
+            )
+        });
         let body =
             match active {
                 Some(tab) => self.canvas_body(&tab, window, cx),
@@ -1550,20 +1570,42 @@ impl Workspace {
                     .into_any_element(),
             };
 
+        // The canvas slides in and out at its own width, clipped, so its
+        // tools don't rewrap on the way.
+        let full = self
+            .canvas_closing_from
+            .unwrap_or_else(|| self.canvas_width(window));
+        let canvas = v_flex()
+            .relative()
+            .w(px(full))
+            .h_full()
+            .flex_shrink_0()
+            .when(self.canvas_hide_pending(), |d| {
+                d.opacity(resize_band::PENDING_OPACITY)
+            })
+            // No background: the window's (HoleBackground) shows here,
+            // except where a page shows through.
+            .child(header)
+            .child(
+                v_flex()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(body)
+                    .children(fade),
+            )
+            .child(self.canvas_resize_handle(cx));
+        if t >= 1. {
+            return Some(canvas.into_any_element());
+        }
         Some(
-            v_flex()
-                .relative()
-                .w(px(self.canvas_width(window)))
+            h_flex()
+                .w(px(full * t))
                 .h_full()
                 .flex_shrink_0()
-                .when(self.canvas_hide_pending(), |d| {
-                    d.opacity(resize_band::PENDING_OPACITY)
-                })
-                // No background: the window's (HoleBackground) shows here,
-                // except where a page shows through.
-                .child(header)
-                .child(body)
-                .child(self.canvas_resize_handle(cx))
+                .overflow_hidden()
+                .child(canvas)
                 .into_any_element(),
         )
     }

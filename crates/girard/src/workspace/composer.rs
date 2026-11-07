@@ -456,15 +456,34 @@ impl Workspace {
 
     pub(super) fn render_queue(
         &self,
+        session: &Entity<Session>,
         queue: &[QueuedMessage],
         theme: &Theme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        // When each card was queued, while it's still arriving. Cards come
+        // in at the end and leave from the front, mostly; the first draw of
+        // a conversation's queue arrives as it is.
+        let arrivals = window.use_keyed_state(
+            SharedString::from(format!("queue-arrivals-{}", session.read(cx).id())),
+            cx,
+            |_, _| vec![None; queue.len()],
+        );
+        let born: Vec<Option<std::time::Instant>> = arrivals.update(cx, |born, cx| {
+            let now = crate::motion::now(cx);
+            if born.len() > queue.len() {
+                born.drain(..born.len() - queue.len());
+            }
+            born.resize(queue.len(), Some(now));
+            born.clone()
+        });
         queue
             .iter()
             .enumerate()
             .map(|(ix, text)| {
-                v_flex()
+                let t = born[ix].map_or(1., |born| crate::motion::arrival(born, window, cx));
+                crate::motion::arrive(v_flex(), t)
                     .id(SharedString::from(format!("queued-{ix}")))
                     .gap_1()
                     .px_3()
@@ -608,6 +627,7 @@ impl Workspace {
         &self,
         session: &Entity<Session>,
         theme: &Theme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         use crate::todos::TodoStatus;
@@ -622,6 +642,7 @@ impl Workspace {
             return None;
         }
         let id = s.id().to_string();
+        let key = SharedString::from(format!("todos-{id}"));
         let expanded = self.todos_expanded.contains(&id);
         let current = todos
             .iter()
@@ -655,13 +676,12 @@ impl Workspace {
             )
             .child(div().flex_1().min_w_0().truncate().child(current))
             .child(
-                Icon::new(if expanded {
-                    Lucide::ChevronDown
-                } else {
-                    Lucide::ChevronUp
-                })
-                .xsmall()
-                .text_color(theme.muted_foreground),
+                Icon::new(Lucide::ChevronUp)
+                    .xsmall()
+                    .text_color(theme.muted_foreground)
+                    .rotate(percentage(
+                        0.5 * crate::motion::turn(key.clone(), expanded, window, cx),
+                    )),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !this.todos_expanded.remove(&id) {
@@ -670,8 +690,12 @@ impl Workspace {
                 cx.notify();
             }));
 
-        let list =
-            expanded.then(|| {
+        let list = crate::motion::reveal(
+            (ElementId::from(key), "list"),
+            expanded,
+            window,
+            cx,
+            |_, _| {
                 v_flex()
                     .id("todos-list")
                     .max_h(px(200.))
@@ -680,7 +704,9 @@ impl Workspace {
                     .children(todos.iter().map(|todo| {
                         crate::canvas::todo_panel::todo_row(todo, false, theme, accent)
                     }))
-            });
+                    .into_any_element()
+            },
+        );
 
         Some(
             v_flex()

@@ -224,7 +224,7 @@ impl SidebarView {
 }
 
 impl Render for SidebarView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::perf::count(crate::perf::Counter::SidebarRender);
         let _span = crate::perf::span("render_sidebar");
         let Some(workspace) = self.workspace.upgrade() else {
@@ -232,7 +232,7 @@ impl Render for SidebarView {
         };
         let (sidebar, spinning) = workspace.update(cx, |this, cx| {
             this.sidebar_spinning = false;
-            let sidebar = this.render_sidebar(cx);
+            let sidebar = this.render_sidebar(window, cx);
             (sidebar, this.sidebar_spinning)
         });
         if !spinning {
@@ -249,6 +249,17 @@ impl Render for SidebarView {
         }
         sidebar
     }
+}
+
+/// A row's hover fill, fading in and out.
+fn row_hover(
+    row: Stateful<Div>,
+    id: impl Into<ElementId>,
+    theme: &Theme,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    crate::motion::hover_fill(row, id, None, theme.sidebar_accent.opacity(0.5), window, cx)
 }
 
 /// Where a sidebar drag to `pointer` px lands.
@@ -959,6 +970,29 @@ impl Workspace {
         }
     }
 
+    /// How wide to draw the sidebar now: sliding between the rail and its
+    /// width as it collapses or expands, following a drag at once.
+    pub(super) fn slide_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
+        let policy = if self.panel_drag.is_some() {
+            crate::motion::snap()
+        } else {
+            crate::motion::normal(cx)
+        };
+        let open = !self.settings.sidebar_collapsed;
+        let t = crate::motion::progress("sidebar-open", open, policy, window, cx);
+        if open || t <= 0. {
+            self.sidebar_closing_from = None;
+        }
+        let full = self.sidebar_closing_from.unwrap_or(self.sidebar_width());
+        self.sidebar_drawn = design::SIDEBAR_RAIL + (full - design::SIDEBAR_RAIL) * t;
+        self.sidebar_drawn
+    }
+
+    /// The panel's width beside the rail, which holds while it slides.
+    fn panel_width(&self) -> f32 {
+        self.sidebar_closing_from.unwrap_or(self.sidebar_width()) - design::SIDEBAR_RAIL
+    }
+
     pub(super) fn sidebar_width(&self) -> f32 {
         self.settings
             .sidebar_width
@@ -1013,6 +1047,7 @@ impl Workspace {
         if let Some(drag) = self.panel_drag.take()
             && drag.pending
         {
+            self.sidebar_closing_from = Some(self.sidebar_width());
             self.settings.sidebar_collapsed = true;
             self.settings.sidebar_width = drag.width_before;
         }
@@ -1039,11 +1074,8 @@ impl Workspace {
     pub(super) fn sidebar_resize_handle(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let workspace = cx.entity().downgrade();
         let collapsed = self.settings.sidebar_collapsed;
-        let width = if collapsed {
-            design::SIDEBAR_RAIL
-        } else {
-            self.sidebar_width()
-        };
+        // It rides the edge as the sidebar slides.
+        let width = self.sidebar_drawn;
         resize_band::resize_band(
             "sidebar-resize",
             px(width - 1.),
@@ -1239,10 +1271,13 @@ impl Workspace {
     /// Whether the sidebar shows Done `row`: while its project's Done
     /// tickets are unfolded, or while it or its code review is open.
     fn done_shown(&self, project_id: &str, row: &ProjectRow) -> bool {
-        self.done_expanded.contains(project_id)
-            || row
-                .listed()
-                .any(|listed| self.active.as_ref() == Some(&listed.session))
+        self.done_expanded.contains(project_id) || self.done_shown_folded(row)
+    }
+
+    /// Whether Done `row` shows while its project's Done tickets are folded.
+    fn done_shown_folded(&self, row: &ProjectRow) -> bool {
+        row.listed()
+            .any(|listed| self.active.as_ref() == Some(&listed.session))
     }
 
     /// Every session the panel lists, top to bottom, which is what keyboard
@@ -1338,14 +1373,28 @@ impl Workspace {
     }
 
     /// The rail, and beside it the panel unless collapsed.
-    pub(super) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_sidebar(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
-        let panel = (!self.settings.sidebar_collapsed).then(|| self.render_panel(&theme, cx));
+        // A collapsing panel stays until the slide is over, at its width,
+        // so it slides under the clip rather than rewrapping.
+        let shown = !self.settings.sidebar_collapsed || self.sidebar_drawn > design::SIDEBAR_RAIL;
+        let panel = shown.then(|| {
+            h_flex()
+                .w(px(self.panel_width()))
+                .h_full()
+                .flex_shrink_0()
+                .child(self.render_panel(&theme, window, cx))
+        });
         h_flex()
             .size_full()
+            .overflow_hidden()
             .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
-            .child(self.render_rail(&theme, cx))
+            .child(self.render_rail(&theme, window, cx))
             .children(panel)
             .into_any_element()
     }
@@ -1389,27 +1438,33 @@ impl Workspace {
 
     /// The rail: every project and Automations as tiles, names in tooltips,
     /// and the appearance and Settings buttons.
-    fn render_rail(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_rail(
+        &mut self,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let brand = design::brand(cx);
-        let tile = |id: SharedString, tooltip: String, active: bool| {
-            div()
-                .id(id)
-                .relative()
-                .size(px(design::CONTROL + 4.))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(theme.radius)
-                .cursor_pointer()
-                .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
-                })
-                .when(active, |d| d.bg(theme.sidebar_accent))
-                .when(!active, |d| {
-                    d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
-                })
-        };
+        let tile =
+            |id: SharedString, tooltip: String, active: bool, window: &mut Window, cx: &mut App| {
+                let fill = id.clone();
+                div()
+                    .id(id)
+                    .relative()
+                    .size(px(design::CONTROL + 4.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(theme.radius)
+                    .cursor_pointer()
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
+                            .build(window, cx)
+                    })
+                    .when(active, |d| d.bg(theme.sidebar_accent))
+                    .when(!active, |d| row_hover(d, fill, theme, window, cx))
+            };
 
         // A corner badge for a tile's status: a filled dot while working, a
         // ring while waiting for you, a danger dot on error.
@@ -1442,7 +1497,7 @@ impl Workspace {
         if self.settings.sidebar_collapsed {
             list = list
                 .child(
-                    tile("rail-search".into(), "Search".into(), false)
+                    tile("rail-search".into(), "Search".into(), false, window, cx)
                         .child(
                             Icon::new(Lucide::Search)
                                 .size(px(18.))
@@ -1497,7 +1552,7 @@ impl Workspace {
                     .context_menu(self.project_menu(project, cx))
                     .into_any_element()
             } else {
-                tile(tile_id, tooltip, active)
+                tile(tile_id, tooltip, active, window, cx)
                     .child(picture)
                     .children(badge(summary.status))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1549,6 +1604,8 @@ impl Workspace {
                 "rail-automations".into(),
                 automations.tooltip("Automations"),
                 automations_shown,
+                window,
+                cx,
             )
             .child(automations_icon)
             .children(badge(automations.status))
@@ -1596,7 +1653,12 @@ impl Workspace {
     }
 
     /// The panel beside the rail: one project, or Automations.
-    fn render_panel(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_panel(
+        &mut self,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let shown = self.sidebar_panel(cx);
         let project = match &shown {
             Some(SidebarPanel::Project(id)) => self.project(id).cloned(),
@@ -1638,11 +1700,11 @@ impl Workspace {
         };
         let query = self.sidebar_query(cx);
         let list = match (&shown, &project) {
-            (Some(SidebarPanel::Automations), _) => self.render_automations_list(theme, cx),
+            (Some(SidebarPanel::Automations), _) => self.render_automations_list(theme, window, cx),
             (_, Some(project)) if !query.is_empty() => {
-                self.render_search_results(project, &query, theme, cx)
+                self.render_search_results(project, &query, theme, window, cx)
             }
-            (_, Some(project)) => self.render_project_list(&project.id, theme, cx),
+            (_, Some(project)) => self.render_project_list(&project.id, theme, window, cx),
             _ => self.render_first_run(theme, cx),
         };
         let search = shown
@@ -1776,6 +1838,7 @@ impl Workspace {
         project: &ProjectRecord,
         query: &str,
         theme: &Theme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let hint = |text: String| {
@@ -1813,7 +1876,7 @@ impl Workspace {
                 list = list.child(group_label(found_in.name.clone(), rows.len(), false, cx));
             }
             for row in rows {
-                list = list.child(self.render_listed_row(row, true, theme, cx));
+                list = list.child(self.render_listed_row(row, true, theme, window, cx));
             }
         }
         list.child(hint(format!(
@@ -1828,6 +1891,7 @@ impl Workspace {
         &mut self,
         project_id: &str,
         theme: &Theme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let board_id = project_id.to_string();
@@ -1859,7 +1923,7 @@ impl Workspace {
                 session: orchestrator.clone(),
                 nested: false,
             };
-            list = list.child(self.render_listed_row(&row, true, theme, cx));
+            list = list.child(self.render_listed_row(&row, true, theme, window, cx));
         }
         if groups.needs_you.is_empty()
             && groups.working.is_empty()
@@ -1885,7 +1949,7 @@ impl Workspace {
             }
             list = list.child(group_label(label, rows.len(), hot, cx));
             for row in listed(rows) {
-                list = list.child(self.render_listed_row(&row, !hot, theme, cx));
+                list = list.child(self.render_listed_row(&row, !hot, theme, window, cx));
             }
         }
         let rows: Vec<AutomationRow> = self
@@ -1900,31 +1964,80 @@ impl Workspace {
                 .count();
             list = list
                 .child(div().h_1())
-                .child(self.render_automations_toggle(project_id, rows.len(), waiting, open, cx));
+                .child(self.render_automations_toggle(
+                    project_id,
+                    rows.len(),
+                    waiting,
+                    open,
+                    window,
+                    cx,
+                ));
             // Folded, it still shows the one that's open, as Done does.
-            for row in rows.into_iter().filter(|row| open || row.active) {
+            let t = crate::motion::progress(
+                SharedString::from(format!("automations-fold-{project_id}")),
+                open,
+                crate::motion::normal(cx),
+                window,
+                cx,
+            );
+            for row in rows.into_iter().filter(|row| t > 0. || row.active) {
                 self.sidebar_spinning |= row.status == Status::Working;
-                list = list.child(self.render_automation_row(row, false, theme, cx));
+                let folds = !row.active;
+                let id = SharedString::from(format!("automation-unfold-{}", row.id));
+                let row = self.render_automation_row(row, false, theme, window, cx);
+                list = list.child(if folds {
+                    crate::motion::unfold(id, t, row)
+                } else {
+                    row
+                });
             }
         }
         if !groups.done.is_empty() {
             let open = self.done_expanded.contains(project_id);
-            list = list.child(self.render_done_toggle(project_id, groups.done.len(), open, cx));
-            let shown: Vec<ListedRow> = groups
+            list = list.child(self.render_done_toggle(
+                project_id,
+                groups.done.len(),
+                open,
+                window,
+                cx,
+            ));
+            let t = crate::motion::progress(
+                SharedString::from(format!("done-fold-{project_id}")),
+                open,
+                crate::motion::normal(cx),
+                window,
+                cx,
+            );
+            // What shows folded stays put; the rest unfolds.
+            let shown: Vec<(ListedRow, bool)> = groups
                 .done
                 .iter()
-                .filter(|row| self.done_shown(project_id, row))
-                .flat_map(ProjectRow::listed)
+                .filter_map(|row| {
+                    let stays = self.done_shown_folded(row);
+                    (t > 0. || stays).then(|| row.listed().map(move |listed| (listed, !stays)))
+                })
+                .flatten()
                 .collect();
-            for row in &shown {
-                list = list.child(self.render_listed_row(row, true, theme, cx));
+            for (row, folds) in &shown {
+                let id = ("done-unfold", row.session.entity_id().as_u64() as usize);
+                let element = self.render_listed_row(row, true, theme, window, cx);
+                list = list.child(if *folds {
+                    crate::motion::unfold(id, t, element)
+                } else {
+                    element
+                });
             }
         }
         list
     }
 
     /// Every automation by what it's up to, and the skills sync chat.
-    fn render_automations_list(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn render_automations_list(
+        &mut self,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let mut list = v_flex().gap_0p5().p_2();
         let groups = self.automation_groups(None, cx);
         let skills_sync = self.listed_skills_sync(cx);
@@ -1971,7 +2084,7 @@ impl Workspace {
             }
             list = list.child(group_label(label, rows.len(), hot, cx));
             for row in rows {
-                list = list.child(self.render_automation_row(row, true, theme, cx));
+                list = list.child(self.render_automation_row(row, true, theme, window, cx));
             }
         }
         if let Some(session) = skills_sync {
@@ -2326,6 +2439,7 @@ impl Workspace {
         row: AutomationRow,
         tagged: bool,
         theme: &Theme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tooltip = row.tooltip();
@@ -2374,9 +2488,7 @@ impl Workspace {
             .rounded(theme.radius)
             .cursor_pointer()
             .when(active, |d| d.bg(theme.sidebar_accent))
-            .when(!active, |d| {
-                d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
-            })
+            .when(!active, |d| row_hover(d, group.clone(), theme, window, cx))
             .child(
                 div()
                     .w(px(design::ROW_ICON))
@@ -2573,8 +2685,11 @@ impl Workspace {
         label: &'static str,
         open: bool,
         trailing: AnyElement,
-        cx: &App,
+        window: &mut Window,
+        cx: &mut App,
     ) -> Button {
+        let chevron =
+            crate::motion::chevron(SharedString::from(format!("{id}-fold")), open, window, cx);
         crate::design::button(SharedString::from(id))
             .ghost()
             .small()
@@ -2586,14 +2701,7 @@ impl Workspace {
                     .w_full()
                     .gap_2()
                     .text_color(cx.theme().muted_foreground)
-                    .child(
-                        Icon::new(if open {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .size(px(design::ROW_ICON)),
-                    )
+                    .child(chevron.size(px(design::ROW_ICON)))
                     .child(div().flex_1().min_w_0().truncate().child(label))
                     .child(trailing),
             )
@@ -2605,6 +2713,7 @@ impl Workspace {
         project_id: &str,
         count: usize,
         open: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = project_id.to_owned();
@@ -2613,6 +2722,7 @@ impl Workspace {
             "Done",
             open,
             div().text_xs().child(count.to_string()).into_any_element(),
+            window,
             cx,
         )
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -2632,6 +2742,7 @@ impl Workspace {
         count: usize,
         waiting: usize,
         open: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = project_id.to_owned();
@@ -2644,6 +2755,7 @@ impl Workspace {
             "Automations",
             open,
             trailing,
+            window,
             cx,
         )
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -2662,10 +2774,11 @@ impl Workspace {
         row: &ListedRow,
         badge: bool,
         theme: &Theme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.sidebar_spinning |= row.session.read(cx).status() == Status::Working;
-        self.render_session_row(&row.session, badge, row.nested, theme, cx)
+        self.render_session_row(&row.session, badge, row.nested, theme, window, cx)
     }
 
     /// A session's row. `badge` says it waits for you with a Review badge in
@@ -2677,6 +2790,7 @@ impl Workspace {
         badge: bool,
         nested: bool,
         theme: &Theme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let s = session.read(cx);
@@ -2730,6 +2844,7 @@ impl Workspace {
             ))
         });
         let group = SharedString::from(format!("session-{key}"));
+        let hover = group.clone();
         h_flex()
             .id(group.clone())
             .group(group.clone())
@@ -2744,9 +2859,6 @@ impl Workspace {
             .when(active, |d| {
                 d.bg(theme.sidebar_accent)
                     .text_color(theme.sidebar_accent_foreground)
-            })
-            .when(!active, |d| {
-                d.hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
             })
             .child(if let Some(indicator) = indicator {
                 div()
@@ -2858,6 +2970,7 @@ impl Workspace {
                 let session = session.clone();
                 move |this, _, window, cx| this.activate(session.clone(), window, cx)
             }))
+            .when(!active, |d| row_hover(d, hover, theme, window, cx))
             .context_menu(menu)
             .into_any_element()
     }

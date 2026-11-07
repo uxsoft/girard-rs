@@ -784,6 +784,8 @@ pub(crate) struct Board {
     /// The repository's remotes and their branches, for the settings'
     /// pickers; loaded each time the popover opens.
     remote_branches: Rc<RefCell<Option<RepoBranches>>>,
+    /// Cards that just landed in their column, and when: they fade in.
+    arrived: HashMap<String, std::time::Instant>,
     _theme: Subscription,
 }
 
@@ -806,12 +808,15 @@ impl Board {
             scrolling: false,
             drag_generation: 0,
             remote_branches: Rc::default(),
+            arrived: HashMap::new(),
             _theme: cx.observe_global::<Theme>(|_, cx| cx.notify()),
         };
         for column in &mut board.model.columns {
             column.clear();
         }
         board.set_model(model, cx);
+        // The board's first cards are just there.
+        board.arrived.clear();
         board
     }
 
@@ -819,6 +824,9 @@ impl Board {
         if self.model == model {
             return;
         }
+        let now = crate::motion::now(cx);
+        self.arrived
+            .retain(|_, born| !crate::motion::settled(*born, cx));
         for (index, cards) in model.columns.iter().enumerate() {
             let previous = &self.model.columns[index];
             if previous == cards {
@@ -828,6 +836,9 @@ impl Board {
                 self.focus
                     .entry(card.id.clone())
                     .or_insert_with(|| cx.focus_handle());
+                if !previous.iter().any(|before| before.id == card.id) {
+                    self.arrived.insert(card.id.clone(), now);
+                }
             }
             // Keep unchanged rows measured; preserve the visible ticket as anchor.
             let top = self.lists[index].logical_scroll_top();
@@ -1040,9 +1051,13 @@ impl Board {
     fn render_card(
         &self,
         card: Arc<CardPresentation>,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let arrival = self
+            .arrived
+            .get(&card.id)
+            .map_or(1., |born| crate::motion::arrival(*born, window, cx));
         let focus = self.focus[&card.id].clone();
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let bounds_capture = bounds.clone();
@@ -1118,7 +1133,7 @@ impl Board {
         });
         #[cfg(test)]
         let surface = surface.test_support().track_focus(&self.focus[&card.id]);
-        div()
+        crate::motion::arrive(div(), arrival)
             .relative()
             .pb_2()
             .child(surface.context_menu(card_menu(&card, self.workspace.clone())))
@@ -2360,6 +2375,47 @@ mod tests {
                 model.drop_blocked(&drag, stage).as_deref(),
                 Some("Started on another computer")
             );
+        }
+    }
+
+    // A separate module: the glob import above shadows `#[test]`.
+    mod arrivals {
+        use super::super::Board;
+        use super::{card, model};
+        use crate::kanban::Stage;
+        use gpui_kit::{AppContext as _, WeakEntity};
+        use std::time::Duration;
+
+        /// A card fades in where it lands, but not the board's first cards.
+        #[gpui_kit::test]
+        fn cards_arrive_in_the_column_they_move_to(cx: &mut gpui_kit::TestAppContext) {
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                crate::design::init(cx);
+            });
+            let (model, _) = model(Stage::Todo);
+            let board = cx.new(|cx| Board::new(model.clone(), WeakEntity::new_invalid(), cx));
+            board.read_with(cx, |board, _| assert!(board.arrived.is_empty()));
+
+            let mut moved = model.clone();
+            moved.columns[Stage::Todo.index()].clear();
+            moved.columns[Stage::Planning.index()] = vec![card("ticket", Stage::Planning)];
+            board.update(cx, |board, cx| board.set_model(moved.clone(), cx));
+            board.read_with(cx, |board, _| {
+                assert_eq!(board.arrived.keys().collect::<Vec<_>>(), ["ticket"]);
+            });
+
+            cx.executor().advance_clock(Duration::from_millis(500));
+            let mut added = moved;
+            added.columns[Stage::Todo.index()] = vec![card("other", Stage::Todo)];
+            board.update(cx, |board, cx| board.set_model(added, cx));
+            board.read_with(cx, |board, _| {
+                assert_eq!(
+                    board.arrived.keys().collect::<Vec<_>>(),
+                    ["other"],
+                    "a settled card is let go"
+                );
+            });
         }
     }
 

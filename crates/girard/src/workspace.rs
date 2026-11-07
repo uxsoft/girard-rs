@@ -130,6 +130,12 @@ pub struct Workspace {
     sidebar_search_stale: bool,
     /// The drag under way on a side panel's edge.
     panel_drag: Option<resize_band::PanelDrag>,
+    /// How wide the sidebar was last drawn, mid-slide included.
+    sidebar_drawn: f32,
+    /// The width a sidebar or canvas let go past its snap point slides
+    /// away from, rather than the saved width it returns to.
+    sidebar_closing_from: Option<f32>,
+    canvas_closing_from: Option<f32>,
     /// Counts the workspace's notifications; derived state built in render
     /// remembers the revision it was built at.
     revision: u64,
@@ -476,6 +482,9 @@ impl Workspace {
             sidebar_search_all: false,
             sidebar_search_stale: false,
             panel_drag: None,
+            sidebar_drawn: 0.,
+            sidebar_closing_from: None,
+            canvas_closing_from: None,
             revision: 0,
             delete_reasons_revision: None,
             active,
@@ -834,6 +843,7 @@ impl Render for Workspace {
             self.refresh_ticket_delete_reasons(cx);
             self.delete_reasons_revision = Some(self.revision);
         }
+        let sidebar_width = self.slide_sidebar(window, cx);
         let theme = cx.theme().clone();
         // The background leaves holes where web pages show through from
         // under the window.
@@ -906,16 +916,12 @@ impl Render for Workspace {
                     .child(
                         self.sidebar.clone().cached(
                             StyleRefinement::default()
-                                .w(px(if self.settings.sidebar_collapsed {
-                                    design::SIDEBAR_RAIL
-                                } else {
-                                    self.sidebar_width()
-                                }))
+                                .w(px(sidebar_width))
                                 .h_full()
                                 .flex_shrink_0(),
                         ),
                     )
-                    .child(self.render_main(cx))
+                    .child(self.render_main(window, cx))
                     .children(self.render_canvas(window, cx))
                     .child(self.sidebar_resize_handle(cx))
                     .children(self.panel_drag.as_ref().map(|drag| drag.overlay(cx))),

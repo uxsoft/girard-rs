@@ -195,7 +195,7 @@ tint, is too faint to tell on from off.
   - **Panel edges.** The sidebar and canvas share one handle.
     - It's a 9px grab area across the edge, drawn over both sides so the scrollbar stays free: a 1px `border` hairline at rest, a full-height 2px `foreground` line at 40% on hover, and 2px `brand.accent` while dragging. A tooltip names what it does.
     - While dragging, a readout beside the pointer gives the width and says when it reaches a limit ("276px, minimum").
-    - The sidebar resizes between 276px and 536px, and double-clicking the edge restores the default. Past the snap point the panel holds its minimum width at 35% opacity, the line follows the pointer and the readout says "Release to collapse"; it only collapses on release. The rail's edge drags open too. The canvas does the same with "Release to hide". Widths persist.
+    - The sidebar resizes between 276px and 536px, and double-clicking the edge restores the default. Past the snap point the panel holds its minimum width at 35% opacity, the line follows the pointer and the readout says "Release to collapse"; it only collapses on release, sliding to the rail. The rail's edge drags open too. The canvas does the same with "Release to hide". Collapsing, expanding, showing and hiding slide (see Motion). Widths persist.
 - **Canvas.**
   - A right-hand panel of tool tabs (Diff, Files, Markdown, Browser, Terminal), hidden by default. The
     toggle (panel-right icon) is the last button in the session and Kanban headers;
@@ -425,8 +425,52 @@ headers, and use `muted.foreground` unless they show status. The app logo
 
 ## Motion
 
-Keep it minimal: hover and active fills change instantly, the busy ring on Send pulses
-(1.4s, ease-out), and spinners mark running work. Nothing slides or bounces.
+Motion is quiet and quick. It shows where something came from or went, and then stops. The
+helpers are in [`crates/girard/src/motion.rs`](crates/girard/src/motion.rs). They're timed by
+the theme's motion tokens: 120ms (`duration_fast`) and 180ms (`duration_normal`), on
+`easing_move`, with `easing_enter` for arrivals.
+
+- **Panels slide.** The sidebar collapses to the rail and expands again over 180ms. The canvas
+  slides in and out the same way. A panel keeps its own width while it slides, clipped, so
+  its contents don't rewrap. During a drag the edge follows the pointer exactly. Letting go
+  past the snap point slides the panel away from where it was dropped.
+- **Disclosures unfold.** These open to their height and fade in over 180ms, and the chevron
+  turns as they do:
+  - tool rows, Thinking and "Implementation requested";
+  - the sidebar's Done and Automations folds;
+  - the todos strip.
+- **Arrivals rise in.** These fade in while rising the last 4px, over 180ms:
+  - a transcript row added while you watch: your message, a tool call, the first words of a
+    reply, a card, the working row;
+  - a card's summary once it's decided;
+  - a queued message;
+  - a Kanban card that lands in a new column.
+
+  Rows read back from disk are just there.
+- **Switches fade.**
+  - A canvas tab fades in over 120ms when chosen.
+  - A Settings page fades in over 150ms.
+  - The find bar and slash-command popup fade in as they open, as gpui-kit's menus and
+    dialogs do.
+- **Hover fills fade.** Sidebar rows and rail tiles fade their hover fill over 120ms. Swaps
+  that hover reveals, such as age → delete and time → Run, stay instant. So do pressed and
+  selected fills.
+- **Loading pulses.** A conversation still being read back shows a skeleton of one.
+
+Never animate:
+- streaming text;
+- startup or first draw (a value's first state is just taken);
+- anything that repeats, beyond the busy ring on Send (1.4s, ease-out) and the spinners.
+
+Every animation is one-shot and snaps when the system asks for reduced motion (macOS,
+Windows, and the XDG portal on Linux).
+
+Two GPUI traits shape this:
+- **Cached views.** A `.cached(..)` view replays its last paint while its bounds hold, and a
+  parent's opacity doesn't reach that replay. Fade over one with `motion::surface_fade`, an
+  overlay in the surface color, rather than fading it.
+- **Element state.** It goes once an element misses a frame, so a list row that scrolls away
+  forgets it. Things that arrive keep their start time in the model.
 
 ## Accessibility
 

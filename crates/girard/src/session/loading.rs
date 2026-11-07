@@ -86,6 +86,8 @@ impl Session {
         self.plan_ui = self.plan_ui_state();
         self.saved_rev.set(self.record.items.rev());
         let rows = self.record.items.len() + self.indicator_shown as usize;
+        // Rows read back are just there.
+        self.fresh.clear();
         self.scroller.update(cx, |s, cx| s.reset(rows, cx));
         cx.notify();
     }
@@ -137,6 +139,7 @@ impl Session {
             Transcript::unloaded_from(digest, &store::session_path(&self.record.id));
         self.tool_index.clear();
         self.expanded.clear();
+        self.fresh.clear();
         self.streaming_text = None;
         self.streaming_thinking = None;
         self.turn_start = None;
@@ -234,6 +237,31 @@ mod tests {
         });
         let after = session.read_with(cx, |s, _| serde_json::to_value(&s.record.items).unwrap());
         assert_eq!(after, before);
+    }
+
+    #[gpui_kit::test]
+    fn live_rows_arrive_and_read_back_rows_do_not(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = TestDataDir::new(temp.path().join("data"));
+        let session = cx.new(|cx| Session::new(record(temp.path()), cx));
+        session.update(cx, |s, cx| {
+            s.ensure_transcript(cx);
+            assert!(s.fresh.is_empty(), "read back rows are just there");
+            s.info("A notice".into(), cx);
+            assert_eq!(s.fresh.keys().copied().collect::<Vec<_>>(), [2]);
+        });
+        cx.executor().advance_clock(Duration::from_millis(500));
+        session.update(cx, |s, cx| {
+            s.info("Another".into(), cx);
+            assert_eq!(
+                s.fresh.keys().copied().collect::<Vec<_>>(),
+                [3],
+                "a settled row is let go"
+            );
+            s.unload_transcript(cx);
+            s.ensure_transcript(cx);
+            assert!(s.fresh.is_empty());
+        });
     }
 
     #[gpui_kit::test]

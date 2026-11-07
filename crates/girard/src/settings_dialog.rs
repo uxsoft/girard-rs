@@ -494,7 +494,8 @@ impl Render for SettingsDialog {
             .child(self.render_page_header(&theme, cx))
             // Fills a dialog resized taller or shorter; otherwise as tall as
             // its content's starting height.
-            .child(
+            // Each page fades in as it's picked.
+            .child(crate::motion::enter(
                 div()
                     .id("settings-content")
                     .h((window.viewport_size().height - px(280.))
@@ -506,7 +507,8 @@ impl Render for SettingsDialog {
                     .overflow_y_scroll()
                     .pr_1()
                     .child(content),
-            )
+                SharedString::from(format!("settings-page-{}", self.tab)),
+            ))
             .into_any_element()
     }
 }
