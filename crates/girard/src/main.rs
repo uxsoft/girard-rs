@@ -258,6 +258,18 @@ fn on_workspace_action<A: Action + Clone>(
     });
 }
 
+/// The app's Ctrl chords a focused terminal lets through to its program
+/// outside macOS: shells and TUIs use them.
+pub(crate) const TERMINAL_APP_KEYS: &[&str] = &[
+    TOGGLE_SIDEBAR_KEY,
+    FIND_KEY,
+    FIND_NEXT_KEY,
+    COMMAND_PALETTE_KEY,
+    NEW_TICKET_KEY,
+    FOCUS_COMPOSER_KEY,
+    MOVE_TICKET_KEY,
+];
+
 /// The app's own shortcuts, outside session navigation.
 pub(crate) fn app_bindings() -> Vec<KeyBinding> {
     vec![
@@ -267,7 +279,8 @@ pub(crate) fn app_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(NEW_TICKET_KEY, NewTicket, None),
         // Only acts in a project conversation.
         KeyBinding::new(OPEN_KANBAN_KEY, OpenKanban, None),
-        // Only acts in a ticket's conversation.
+        // Only acts in a ticket's conversation; the terminal and web pages
+        // keep it (`TERMINAL_APP_KEYS`, `canvas::browser::init`).
         KeyBinding::new(MOVE_TICKET_KEY, MoveTicketToNextStage, None),
         KeyBinding::new(COMMAND_PALETTE_KEY, OpenCommandPalette, None),
         KeyBinding::new(TOGGLE_SIDEBAR_KEY, ToggleSidebar, None),
@@ -427,17 +440,7 @@ fn main() {
             cx.bind_keys(navigation_bindings());
             // After the app's keys: a context-free binding ties with the
             // terminal's context, and the later binding wins.
-            canvas::terminal::init(
-                cx,
-                &[
-                    TOGGLE_SIDEBAR_KEY,
-                    FIND_KEY,
-                    FIND_NEXT_KEY,
-                    COMMAND_PALETTE_KEY,
-                    NEW_TICKET_KEY,
-                    FOCUS_COMPOSER_KEY,
-                ],
-            );
+            canvas::terminal::init(cx, TERMINAL_APP_KEYS);
             canvas::browser::init(cx);
             canvas::browser::hub::remove_forgotten_profiles();
             shell_env::refresh_in_background();

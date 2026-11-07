@@ -4161,6 +4161,47 @@ fn app_shortcuts_reach_the_workspace() {
     assert_eq!(shown(&mut cx, "settings-content"), (false, false));
 }
 
+/// Cmd/Ctrl+Shift+Enter moves the conversation's ticket, except in a focused
+/// terminal or web page, whose programs and pages use it themselves.
+#[test]
+fn the_terminal_and_web_pages_keep_the_move_key() {
+    use crate::canvas::{browser, terminal};
+    use gpui_kit::{KeyContext, Keystroke};
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        // In the app's order: the tools after the app's own keys.
+        cx.bind_keys(crate::app_bindings());
+        terminal::init(cx, crate::TERMINAL_APP_KEYS);
+        browser::init(cx);
+        let moves = |contexts: &[&str]| {
+            let stack: Vec<KeyContext> = contexts
+                .iter()
+                .map(|c| KeyContext::parse(c).unwrap())
+                .collect();
+            let key = Keystroke::parse(crate::MOVE_TICKET_KEY).unwrap();
+            let (bindings, _) = cx
+                .key_bindings()
+                .borrow()
+                .bindings_for_input(&[key], &stack);
+            bindings
+                .first()
+                .is_some_and(|b| b.action().partial_eq(&crate::MoveTicketToNextStage))
+        };
+        assert!(moves(&["Root"]));
+        assert!(moves(&["Root", "Input"]), "from the composer");
+        assert!(!moves(&["Root", browser::CONTEXT, browser::PAGE_CONTEXT]));
+        // Outside macOS the shell gets Ctrl chords; Cmd never reaches it.
+        assert_eq!(
+            moves(&["Root", terminal::CONTEXT]),
+            cfg!(target_os = "macos")
+        );
+    });
+}
+
 /// The strip under a ticket conversation's header, in both appearances: an
 /// implementation ready to move on, a plan waiting for approval, and a review
 /// with findings to fix.
@@ -4303,14 +4344,13 @@ fn the_ticket_strip_moves_its_ticket() {
     });
     cx.run_until_parked();
     let open = |cx: &mut HeadlessAppContext, session_id: &str| {
-        cx.update(|cx| {
+        cx.update_window(handle.into(), |_, window, cx| {
             workspace.update(cx, |w, cx| {
                 let session = w.session_by_id(session_id, cx).unwrap();
-                w.active = Some(session);
-                w.settings.active_board = None;
-                cx.notify();
+                w.activate(session, window, cx);
             })
-        });
+        })
+        .unwrap();
         cx.run_until_parked();
     };
     let press = |cx: &mut HeadlessAppContext, key: &str| {
@@ -4450,6 +4490,8 @@ fn the_ticket_strip_moves_its_ticket() {
     cx.run_until_parked();
     assert_eq!(stage(&mut cx, &backlog.id), Stage::Backlog);
     set_background(&mut cx, &backlog.id);
+    // An unstarted ticket's conversation is read-only, with nothing to
+    // focus, and the key still moves it.
     press(&mut cx, crate::MOVE_TICKET_KEY);
     assert_eq!(stage(&mut cx, &backlog.id), Stage::Todo);
     assert!(

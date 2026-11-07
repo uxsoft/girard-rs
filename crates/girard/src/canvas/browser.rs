@@ -60,6 +60,8 @@ pub fn init(cx: &mut App) {
         // The page moves focus within itself; the window's Tab would leave it.
         KeyBinding::new("tab", NoAction, Some(PAGE_CONTEXT)),
         KeyBinding::new("shift-tab", NoAction, Some(PAGE_CONTEXT)),
+        // Web apps submit with it; the page keeps it from moving the ticket.
+        KeyBinding::new(crate::MOVE_TICKET_KEY, NoAction, Some(PAGE_CONTEXT)),
     ];
     bindings.extend(
         RELOAD_KEYS
