@@ -4369,6 +4369,9 @@ fn the_ticket_strip_moves_its_ticket() {
                     .try_find(id)
                     .map(|b| b.label().unwrap_or_default().to_owned())
             };
+            if let Some(strip) = window.try_find("ticket-strip") {
+                assert_eq!(strip.bounds().size.height, px(design::TICKET_STRIP_HEIGHT));
+            }
             (
                 window.try_find("ticket-strip").is_some(),
                 button("ticket-strip-next"),

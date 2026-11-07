@@ -72,7 +72,7 @@ impl Workspace {
         let theme = cx.theme();
         let mut row = h_flex()
             .id("ticket-strip")
-            .h(design::layout_px(36.))
+            .h(px(design::TICKET_STRIP_HEIGHT))
             .flex_shrink_0()
             .gap_2()
             .pl_4()

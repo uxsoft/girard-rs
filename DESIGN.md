@@ -262,7 +262,8 @@ tint, is too faint to tell on from off.
   - The ticket is autopilot's focus: the most finished one started, the rightmost column's top
     card.
   - Without a ticket, it says "Waiting for tickets: move them from Backlog to To Do".
-- **Ticket strip.** A ticket's own conversation (not its code review's) has a 40px strip on
+- **Ticket strip.** A ticket's own conversation (not its code review's) has a 40px strip
+  (`design::TICKET_STRIP_HEIGHT`) on
   `background` with a hairline under it, under the header band, so the ticket moves on without
   the board.
   - At the left are autopilot's steps, drawn the same way: Plan, Implement, Review, Fix n

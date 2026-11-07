@@ -31,6 +31,8 @@ pub const HEADER_LOGO: f32 = 20.;
 /// Height of the header band: the sidebar, session, board and canvas
 /// headers, side by side, read as one toolbar with one hairline.
 pub const HEADER_HEIGHT: f32 = 44.;
+/// Height of the strip under a ticket conversation's header.
+pub const TICKET_STRIP_HEIGHT: f32 = 40.;
 pub const FOOTER_ICON: f32 = 20.;
 pub const ROW_ICON: f32 = 16.;
 pub const CONTENT_WIDTH: f32 = 948.;
