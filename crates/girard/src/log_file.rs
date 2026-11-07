@@ -29,7 +29,12 @@ struct State {
     path: PathBuf,
     file: File,
     len: u64,
+    /// Writes since the file was last checked for.
+    unchecked: u32,
 }
+
+/// How many writes go by between checks that the file is still there.
+const CHECK_EVERY: u32 = 1000;
 
 impl LogFile {
     pub fn open(path: &Path) -> io::Result<Self> {
@@ -43,6 +48,7 @@ impl LogFile {
                 path: path.to_path_buf(),
                 file,
                 len,
+                unchecked: 0,
             }),
         })
     }
@@ -63,6 +69,7 @@ fn rotated(path: &Path, n: usize) -> PathBuf {
 
 impl State {
     /// Moves `girard.log` to `girard.log.1` (and so on) and starts afresh.
+    /// A log removed meanwhile is just started again.
     fn rotate(&mut self) -> io::Result<()> {
         for n in (1..KEEP).rev() {
             let from = rotated(&self.path, n);
@@ -70,10 +77,36 @@ impl State {
                 std::fs::rename(&from, rotated(&self.path, n + 1))?;
             }
         }
-        std::fs::rename(&self.path, rotated(&self.path, 1))?;
+        match std::fs::rename(&self.path, rotated(&self.path, 1)) {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
+            _ => {}
+        }
+        self.reopen()
+    }
+
+    fn reopen(&mut self) -> io::Result<()> {
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
         self.file = append(&self.path)?;
         self.len = 0;
+        self.unchecked = 0;
         Ok(())
+    }
+
+    /// Starts the file again when it was deleted or moved away, now and
+    /// then, so the log doesn't go on into a file no one can see.
+    fn check_present(&mut self) {
+        self.unchecked += 1;
+        if self.unchecked < CHECK_EVERY {
+            return;
+        }
+        self.unchecked = 0;
+        if !self.path.exists()
+            && let Err(err) = self.reopen()
+        {
+            eprintln!("could not reopen the log: {err}");
+        }
     }
 }
 
@@ -86,6 +119,7 @@ impl Write for &LogFile {
             eprintln!("could not rotate the log: {err}");
             state.len = 0;
         }
+        state.check_present();
         let n = state.file.write(buf)?;
         state.len += n as u64;
         Ok(n)
@@ -131,5 +165,24 @@ mod tests {
         }
         assert!(rotated(&path, KEEP).exists());
         assert!(!rotated(&path, KEEP + 1).exists());
+    }
+
+    #[test]
+    fn starts_again_when_the_log_is_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("logs").join("girard.log");
+        let log = LogFile::open(&path).unwrap();
+        (&log).write_all(b"first\n").unwrap();
+        std::fs::remove_dir_all(dir.path().join("logs")).unwrap();
+        // Found missing at the next check.
+        log.state.lock().unwrap().unchecked = CHECK_EVERY;
+        (&log).write_all(b"second\n").unwrap();
+        (&log).write_all(b"third\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "second\nthird\n");
+        // And when rotating.
+        std::fs::remove_file(&path).unwrap();
+        log.state.lock().unwrap().len = MAX_BYTES + 1;
+        (&log).write_all(b"fourth\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "fourth\n");
     }
 }

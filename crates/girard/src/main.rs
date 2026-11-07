@@ -553,19 +553,21 @@ fn main() {
         });
 }
 
-/// Logs to stderr and to [`log_file::path`].
+/// Logs to stderr and to [`log_file::path`]. Debug logs can hold the
+/// conversation (CLIs' stderr, say), so the file keeps them only when
+/// `RUST_LOG` asks for them.
 fn init_tracing() {
     use tracing_subscriber::{
         EnvFilter, Layer as _, layer::SubscriberExt as _, util::SubscriberInitExt as _,
     };
     let filter =
-        || EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,girard=debug".into());
+        |default: &str| EnvFilter::try_from_default_env().unwrap_or_else(|_| default.into());
     let file = match log_file::LogFile::open(&log_file::path()) {
         Ok(file) => Some(
             tracing_subscriber::fmt::layer()
                 .with_ansi(false)
                 .with_writer(file)
-                .with_filter(filter()),
+                .with_filter(filter("info")),
         ),
         Err(err) => {
             eprintln!("could not open {}: {err}", log_file::path().display());
@@ -573,7 +575,7 @@ fn init_tracing() {
         }
     };
     tracing_subscriber::registry()
-        .with(tracing_subscriber::fmt::layer().with_filter(filter()))
+        .with(tracing_subscriber::fmt::layer().with_filter(filter("info,girard=debug")))
         .with(file)
         .init();
 }

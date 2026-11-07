@@ -141,13 +141,20 @@ pub struct ClaudeProcess {
 struct Turn {
     running: bool,
     steered: HashSet<String>,
+    /// Whether the CLI says which messages a turn took in, so a steered
+    /// message's turn can be told apart; known from its `init`.
+    reports_consumed: bool,
 }
+
+/// The first Claude Code known to list `user_message_uuids` on `result`.
+const REPORTS_CONSUMED_SINCE: (u32, u32, u32) = (2, 1, 291);
 
 impl Turn {
     /// A message steered into the running turn: its id, or `None` when no
-    /// turn runs.
+    /// turn runs or the CLI wouldn't say when it took it in (the message
+    /// then waits for the turn to end).
     fn steer(&mut self) -> Option<String> {
-        if !self.running {
+        if !self.running || !self.reports_consumed {
             return None;
         }
         let id = uuid::Uuid::new_v4().to_string();
@@ -158,9 +165,9 @@ impl Turn {
     /// A turn ended, having taken in messages `consumed`: whether that ends
     /// the turn for Girard. A steered message it didn't take in (it arrived
     /// as the turn ended) runs as a turn of its own right after, which
-    /// continues this one. `None`: the CLI doesn't say what it took in (a
-    /// release without `user_message_uuids`), so the turn ends rather than
-    /// waiting for a result that may never come.
+    /// continues this one. `None`: the result doesn't say what it took in,
+    /// though steering is only offered on CLIs that do; the turn ends
+    /// rather than waiting for a result that may never come.
     fn finished(&mut self, consumed: Option<&[String]>) -> bool {
         match consumed {
             Some(ids) => {
@@ -168,7 +175,12 @@ impl Turn {
                     self.steered.remove(id);
                 }
             }
-            None => self.steered.clear(),
+            None => {
+                if !self.steered.is_empty() {
+                    tracing::warn!("Claude Code's result doesn't list the messages it took in");
+                }
+                self.steered.clear();
+            }
         }
         self.running = !self.steered.is_empty();
         !self.running
@@ -369,6 +381,14 @@ impl ClaudeProcess {
                     }
                 }
                 Some(Parsed::Event(ev)) => {
+                    if matches!(ev, Event::Init { .. }) {
+                        let version = cli_version(line);
+                        reader_turn
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .reports_consumed =
+                            version.is_some_and(|v| v >= REPORTS_CONSUMED_SINCE);
+                    }
                     let _ = out_tx.unbounded_send(ev);
                 }
                 Some(Parsed::ControlResponse {
@@ -632,6 +652,20 @@ fn consumed_messages(line: &str) -> Option<Vec<String>> {
     )
 }
 
+/// The `claude_code_version` an `init` line reports.
+fn cli_version(line: &str) -> Option<(u32, u32, u32)> {
+    let v = serde_json::from_str::<Value>(line).ok()?;
+    let mut parts = v["claude_code_version"]
+        .as_str()?
+        .split(['.', '-'])
+        .map(str::parse::<u32>);
+    Some((
+        parts.next()?.ok()?,
+        parts.next()?.ok()?,
+        parts.next()?.ok()?,
+    ))
+}
+
 /// The error reply to a control request Girard doesn't handle.
 fn unsupported_reply(request_id: &str, subtype: &str) -> Value {
     json!({
@@ -713,6 +747,10 @@ mod tests {
     fn steered_messages_continue_the_turn_until_taken_in() {
         use super::{Turn, consumed_messages};
         let mut turn = Turn::default();
+        turn.running = true;
+        assert_eq!(turn.steer(), None, "the CLI wouldn't say it took it in");
+        turn.running = false;
+        turn.reports_consumed = true;
         assert_eq!(turn.steer(), None, "no turn to steer into");
         turn.running = true;
         let id = turn.steer().unwrap();
@@ -725,7 +763,7 @@ mod tests {
         assert!(!turn.finished(Some(&[])));
         assert!(turn.running);
         assert!(turn.finished(Some(&[late])));
-        // A Claude Code that doesn't say: the turn ends.
+        // A result that doesn't say: the turn ends.
         turn.running = true;
         turn.steer().unwrap();
         assert!(turn.finished(None));
@@ -739,6 +777,15 @@ mod tests {
             Some(vec![])
         );
         assert_eq!(consumed_messages(r#"{"type":"result"}"#), None);
+        let version =
+            |line| super::cli_version(line).is_some_and(|v| v >= super::REPORTS_CONSUMED_SINCE);
+        assert!(version(
+            r#"{"type":"system","subtype":"init","claude_code_version":"2.1.291"}"#
+        ));
+        assert!(version(r#"{"claude_code_version":"2.10.0"}"#));
+        assert!(!version(r#"{"claude_code_version":"2.1.290"}"#));
+        assert!(!version(r#"{"claude_code_version":"next"}"#));
+        assert!(!version(r#"{"type":"system","subtype":"init"}"#));
     }
 
     #[test]
