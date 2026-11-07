@@ -785,7 +785,7 @@ impl Workspace {
             .project_automations(project_id, cx)
             .into_iter()
             .collect();
-        let sessions = self
+        let mut sessions: Vec<SessionInput> = self
             .sessions
             .iter()
             .filter_map(|s| {
@@ -805,6 +805,26 @@ impl Workspace {
                 })
             })
             .collect();
+        // A Done ticket keeps its deleted reviewer's turns.
+        sessions.extend(
+            project_tickets
+                .iter()
+                .filter(|t| !t.remote)
+                .filter_map(|t| {
+                    let here = self.reviewer_session(t, cx).is_some();
+                    let turns: Vec<_> = crate::archive::kept_review_days(t, here)
+                        .iter()
+                        .filter(|d| d.day >= since)
+                        .map(crate::archive::Day::turn)
+                        .collect();
+                    (!turns.is_empty()).then(|| SessionInput {
+                        source: None,
+                        usage: None,
+                        turns,
+                        active_at: self.ticket_active_at(t, cx),
+                    })
+                }),
+        );
         // A ticket another computer runs has no usage here.
         let tickets = project_tickets
             .iter()

@@ -157,7 +157,7 @@ impl Workspace {
             }
         }
         if ticket.stage == Stage::Done {
-            self.finish_done_session(&ticket, cx);
+            self.finish_done_session(&ticket, window, cx);
             cx.notify();
             return;
         }
@@ -257,11 +257,13 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Closes a finished ticket's conversations, keeping them read-only so
-    /// what the ticket cost and how long it took stay in view.
+    /// Closes a finished ticket's conversation, keeping it read-only so what
+    /// the ticket cost and how long it took stay in view; its reviewer's is
+    /// deleted, its turns kept on the ticket.
     pub(in crate::workspace) fn finish_done_session(
         &mut self,
         ticket: &Ticket,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.final_ticket_usage(&ticket.session_id, cx);
@@ -277,7 +279,7 @@ impl Workspace {
             self.forget_wakeups(&ticket.session_id, cx);
             self.forget_draft(&ticket.session_id);
         }
-        self.close_review_session(ticket, cx);
+        self.retire_reviewer(&ticket.id, window, cx);
         self.workflow.merge_assisting.remove(&ticket.id);
         self.workflow.background_tickets.remove(&ticket.id);
     }

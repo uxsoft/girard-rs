@@ -1071,6 +1071,8 @@ fn code_review_moves_and_findings() {
             let reviewer_id = reviewer.id.clone();
             let reviewer = cx.new(|cx| Session::new(reviewer, cx));
             w.sessions.push(reviewer.clone());
+            // The reviewer stays out of `project_sessions`; the sidebar nests
+            // it under its ticket.
             assert!(!w.project_sessions(&project.id, cx).contains(&reviewer));
 
             let t = w.ticket_mut(&id).unwrap();
@@ -1730,4 +1732,103 @@ fn resetting_the_orchestrator_replaces_it_unless_merging() {
         store::load_projects()[0].orchestrator_session_id.as_deref(),
         Some(new.as_str())
     );
+}
+
+/// Reaching Done deletes the ticket's reviewer and keeps its turns on the
+/// ticket, for the archive to count once the conversation is gone.
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan"]
+fn done_deletes_the_reviewer_and_keeps_its_days() {
+    use crate::kanban::Review;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Girard".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let mut ticket = Ticket::new(
+        &project,
+        "Review me".into(),
+        "Do it".into(),
+        AgentSetup::default(),
+    );
+    ticket.stage = Stage::Merge;
+    ticket.prepared = true;
+    ticket.initial_sent = true;
+    let mut record = SessionRecord::new(&project, AgentSetup::default());
+    record.id = ticket.session_id.clone();
+    store::save_session(&record).unwrap();
+    let footer = store::ChatItem::Result {
+        is_error: false,
+        duration_ms: 1000,
+        num_turns: 1,
+        input_tokens: 10,
+        output_tokens: 5,
+        cached_tokens: 0,
+        at: Some(chrono::Utc::now()),
+        model: Some("m".into()),
+        harness: None,
+        timing: None,
+    };
+    let mut reviewer = SessionRecord::new(&project, AgentSetup::default());
+    reviewer.title = "Review: Review me".into();
+    reviewer.review_of = Some(ticket.id.clone());
+    reviewer.items = crate::transcript::Transcript::from(vec![footer.clone(), footer]);
+    store::save_session(&reviewer).unwrap();
+    ticket.review = Some(Review::running(reviewer.id.clone()));
+    ticket.save().unwrap();
+
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(crate::assets::Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::design::init(cx);
+    });
+    let mut workspace = None;
+    let handle = cx
+        .open_window(size(px(1100.), px(700.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let workspace = workspace.unwrap();
+    let (id, reviewer_id) = (ticket.id.clone(), reviewer.id.clone());
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            let reviewer = w.session_by_id(&reviewer_id, cx).expect("kept until Done");
+            w.activate(reviewer, window, cx);
+            let t = w.ticket_mut(&id).unwrap();
+            t.set_stage(Stage::Done);
+            t.save().unwrap();
+            let ticket = t.clone();
+            w.finish_done_session(&ticket, window, cx);
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let w = workspace.read(cx);
+        assert!(
+            w.session_by_id(&reviewer_id, cx).is_none(),
+            "gone from the app"
+        );
+        assert!(
+            !store::load_sessions().iter().any(|r| r.id == reviewer_id),
+            "and from disk"
+        );
+        let active = w.active.as_ref().expect("its ticket opens in its place");
+        assert_eq!(active.read(cx).id(), ticket.session_id);
+        let t = w.workflow.tickets.iter().find(|t| t.id == id).unwrap();
+        let review = t.review.as_ref().unwrap();
+        assert_eq!(review.days.iter().map(|d| d.turns).sum::<u32>(), 2);
+        // Archived again without the reviewer, its turns still count.
+        let entry = w.ticket_archive_entry(t, cx);
+        assert_eq!(entry.days, review.days);
+    });
+    let saved = crate::kanban::load().unwrap().tickets;
+    let saved = saved.iter().find(|t| t.id == id).unwrap();
+    assert_eq!(saved.review.as_ref().unwrap().days.len(), 1);
 }

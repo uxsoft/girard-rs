@@ -33,6 +33,8 @@ impl Workspace {
         self.projects.iter().find(|p| p.id == id)
     }
 
+    /// The project's sessions, newest first, without its automations and
+    /// code reviewers (see `project_reviewers`).
     pub(super) fn project_sessions(&self, project_id: &str, cx: &App) -> Vec<Entity<Session>> {
         let mut sessions: Vec<_> = self
             .sessions
@@ -47,6 +49,41 @@ impl Workspace {
             .collect();
         sessions.sort_by_key(|s| std::cmp::Reverse(s.read(cx).record.updated_at));
         sessions
+    }
+
+    /// The project's code reviewers, newest first, each with the session of
+    /// the ticket it reviews while that is still there.
+    pub(super) fn project_reviewers(
+        &self,
+        project_id: &str,
+        cx: &App,
+    ) -> Vec<(Entity<Session>, Option<Entity<Session>>)> {
+        let mut reviewers: Vec<_> = self
+            .sessions
+            .iter()
+            .filter(|s| {
+                let r = &s.read(cx).record;
+                r.project_id.as_deref() == Some(project_id)
+                    && r.automation_id.is_none()
+                    && r.review_of.is_some()
+            })
+            .cloned()
+            .collect();
+        reviewers.sort_by_key(|s| std::cmp::Reverse(s.read(cx).record.updated_at));
+        reviewers
+            .into_iter()
+            .map(|reviewer| {
+                let r = &reviewer.read(cx).record;
+                let ticket = self.workflow.tickets.iter().find(|t| {
+                    Some(&t.id) == r.review_of.as_ref()
+                        && t.review
+                            .as_ref()
+                            .is_some_and(|review| review.session_id == r.id)
+                });
+                let session = ticket.and_then(|t| self.ticket_session(t, cx));
+                (reviewer, session)
+            })
+            .collect()
     }
 
     pub(super) fn new_project_from_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -257,7 +294,8 @@ impl Workspace {
             self.delete_automation_now(&automation, window, cx);
         }
         let mut failures = Vec::new();
-        // Its reviewers too, which `project_sessions` leaves out.
+        // Its reviewers too (`project_reviewers`), which `project_sessions`
+        // leaves out.
         let sessions: Vec<_> = self
             .sessions
             .iter()
@@ -675,6 +713,10 @@ impl Workspace {
             window.push_notification("Orchestrator cannot be deleted", cx);
             return;
         }
+        if session.read(cx).record.review_of.is_some() {
+            window.push_notification("A code review goes with its ticket.", cx);
+            return;
+        }
         if let Some(ticket) = self
             .workflow
             .tickets
@@ -720,6 +762,7 @@ impl Workspace {
             return;
         }
         if self.session_is_orchestrator(session.read(cx))
+            || session.read(cx).record.review_of.is_some()
             || !session.read(cx).deletion_idle()
             || self
                 .workflow
@@ -762,7 +805,7 @@ impl Workspace {
 
     /// Drops a deleted session and what Girard keeps for it. Returns whether
     /// it was the active one, which leaves nothing active.
-    fn forget_session(
+    pub(super) fn forget_session(
         &mut self,
         session: &Entity<Session>,
         id: &str,

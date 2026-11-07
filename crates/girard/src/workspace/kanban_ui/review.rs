@@ -458,27 +458,102 @@ impl Workspace {
         }
     }
 
-    /// Stops a finished ticket's reviewer, keeping its conversation
-    /// read-only.
-    pub(in crate::workspace) fn close_review_session(
+    /// Deletes Done ticket `ticket_id`'s reviewer once its final count is on
+    /// the ticket, keeping its turns by day there for the usage archive.
+    pub(in crate::workspace) fn retire_reviewer(
         &mut self,
-        ticket: &Ticket,
+        ticket_id: &str,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(review) = &ticket.review else {
+        let Some(reviewer) = self
+            .workflow
+            .tickets
+            .iter()
+            .find(|t| t.id == ticket_id)
+            .and_then(|t| self.reviewer_session(t, cx))
+        else {
             return;
         };
-        self.final_ticket_usage(&review.session_id, cx);
-        if let Some(session) = self.session_by_id(&review.session_id, cx) {
-            session.update(cx, |s, cx| {
-                s.stop(cx);
-                s.record.review_done = true;
-                s.save();
-                cx.notify();
-            });
-            self.forget_wakeups(&review.session_id, cx);
-            self.forget_draft(&review.session_id);
+        let reviewer_id = reviewer.read(cx).id().to_string();
+        reviewer.update(cx, |s, cx| s.detach_for_deletion(cx));
+        self.forget_wakeups(&reviewer_id, cx);
+        self.forget_draft(&reviewer_id);
+        let counting = self.final_usage(&reviewer_id, cx);
+        let ticket_id = ticket_id.to_string();
+        cx.spawn_in(window, async move |this, cx| {
+            let usage = match counting {
+                Some(counting) => Some(counting.await),
+                None => None,
+            };
+            this.update_in(cx, |this, window, cx| {
+                this.delete_retired_reviewer(&ticket_id, &reviewer_id, usage, window, cx)
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn delete_retired_reviewer(
+        &mut self,
+        ticket_id: &str,
+        reviewer_id: &str,
+        usage: Option<crate::token_usage::UsageTotal>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.session_by_id(reviewer_id, cx) else {
+            return;
+        };
+        // A ticket being deleted takes its reviewer along, and saving it here
+        // would bring its file back.
+        let done = self
+            .workflow
+            .tickets
+            .iter()
+            .any(|t| t.id == ticket_id && t.stage == Stage::Done && !t.deletion_pending);
+        if !done {
+            return;
         }
+        if let Some(usage) = &usage {
+            self.store_ticket_usage(reviewer_id, Some(ticket_id), usage, cx);
+        }
+        let days = crate::archive::session_days(&session.read(cx).record);
+        let Some(ticket) = self.ticket_mut(ticket_id) else {
+            return;
+        };
+        if let Some(review) = ticket
+            .review
+            .as_mut()
+            .filter(|r| r.session_id == reviewer_id)
+        {
+            review.days = days;
+        }
+        if let Err(e) = ticket.save() {
+            // It goes on the next start instead.
+            tracing::warn!("Cannot keep the code review's turns: {e:#}");
+            return;
+        }
+        let active = self.forget_session(&session, reviewer_id, cx);
+        self.archive_done_ticket(ticket_id, cx);
+        if let Err(e) = store::delete_session(reviewer_id) {
+            // Its turns are on the ticket: the next start deletes it.
+            tracing::warn!("Cannot delete reviewer {reviewer_id}: {e:#}");
+        }
+        if active {
+            let ticket_session = self
+                .workflow
+                .tickets
+                .iter()
+                .find(|t| t.id == ticket_id)
+                .and_then(|t| self.ticket_session(t, cx));
+            match ticket_session {
+                Some(session) => self.activate(session, window, cx),
+                None => self.open_after_deleting(window, cx),
+            }
+        }
+        self.save_settings();
+        cx.notify();
     }
 }
 
