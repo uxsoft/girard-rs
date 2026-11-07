@@ -1476,6 +1476,103 @@ fn canvas_ui_preview() {
         assert_eq!(state.active_tab().unwrap().tool, CanvasTool::Diff);
         shot(&mut cx, "closed");
 
+        // A tab's own menu: right-click on it, beside its ×.
+        let press = |cx: &mut HeadlessAppContext, tab: &str, button: gpui_kit::MouseButton| {
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                let close = window
+                    .find(gpui_kit::ElementId::Name(
+                        format!("canvas-close-{tab}").into(),
+                    ))
+                    .bounds();
+                let position = gpui_kit::point(close.left() - px(24.), close.center().y);
+                let modifiers = gpui_kit::Modifiers::default();
+                for input in [
+                    gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                        position,
+                        pressed_button: None,
+                        modifiers,
+                    }),
+                    gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                        button,
+                        position,
+                        modifiers,
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                        button,
+                        position,
+                        modifiers,
+                        click_count: 1,
+                    }),
+                ] {
+                    window.dispatch_event(input, cx);
+                }
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        // Menu rows by index, separators included.
+        let choose = |cx: &mut HeadlessAppContext, row: usize| {
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.within("popup-menu").click(row, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        const DUPLICATE: usize = 5;
+        const CLOSE_OTHERS: usize = 1;
+        const CLOSE_ALL: usize = 3;
+        let reopen = |cx: &mut HeadlessAppContext| {
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.click("canvas-add-tab", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            // After the tools and a separator.
+            choose(cx, CanvasTool::ALL.len() + 1);
+        };
+
+        let diff = state.tabs[0].id.clone();
+        press(&mut cx, &diff, gpui_kit::MouseButton::Right);
+        shot(&mut cx, "tab-menu");
+        assert_eq!(tabs(&mut cx).tabs.len(), 1, "the menu opens without acting");
+        choose(&mut cx, DUPLICATE);
+        let state = tabs(&mut cx);
+        assert_eq!(state.tabs.len(), 2);
+        assert_eq!(state.tabs[0].id, diff);
+        assert_eq!(state.tabs[1].tool, CanvasTool::Diff);
+        assert_eq!(state.tabs[1].path, state.tabs[0].path);
+        assert_eq!(state.active_tab().unwrap().id, state.tabs[1].id);
+
+        press(&mut cx, &diff, gpui_kit::MouseButton::Right);
+        choose(&mut cx, CLOSE_OTHERS);
+        let state = tabs(&mut cx);
+        assert_eq!(state.tabs.len(), 1);
+        assert_eq!(state.active_tab().unwrap().id, diff);
+
+        // The copy closed last, so it reopens first.
+        reopen(&mut cx);
+        let state = tabs(&mut cx);
+        assert_eq!(state.tabs.len(), 2);
+        assert_eq!(state.tabs[1].tool, CanvasTool::Diff);
+        let copy = state.tabs[1].id.clone();
+
+        press(&mut cx, &copy, gpui_kit::MouseButton::Middle);
+        assert_eq!(tabs(&mut cx).tabs.len(), 1, "a middle-click closes a tab");
+
+        press(&mut cx, &diff, gpui_kit::MouseButton::Right);
+        choose(&mut cx, CLOSE_ALL);
+        assert!(tabs(&mut cx).tabs.is_empty());
+        shot(&mut cx, "closed-all");
+        reopen(&mut cx);
+        let state = tabs(&mut cx);
+        assert_eq!(state.tabs.len(), 1);
+        assert_eq!(state.tabs[0].tool, CanvasTool::Diff);
+
         cx.update(|cx| {
             workspace.update(cx, |w, cx| w.open_board(&project.id, cx));
         });

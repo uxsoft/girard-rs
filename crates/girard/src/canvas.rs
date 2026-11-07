@@ -67,6 +67,16 @@ impl CanvasTool {
         }
     }
 
+    /// Whether a second tab may show what one of this tool's tabs shows. A
+    /// task list, process list and findings list are one per scope; two
+    /// views of one file would each keep their own unsaved edits.
+    pub fn duplicable(self) -> bool {
+        matches!(
+            self,
+            Self::Diff | Self::Files | Self::Browser | Self::Terminal
+        )
+    }
+
     pub fn icon(self) -> Icon {
         Icon::new(match self {
             Self::Diff => Lucide::GitCompare,
@@ -232,12 +242,101 @@ impl CanvasTabs {
         }
     }
 
+    /// Opens a copy of tab `id` right after it and activates it, when its
+    /// tool allows copies. A copied page is the user's, whoever opened the
+    /// original; a copied terminal starts where the original did.
+    pub fn duplicate(&mut self, id: &str) -> Option<String> {
+        let ix = self.tabs.iter().position(|t| t.id == id)?;
+        let original = &self.tabs[ix];
+        if !original.tool.duplicable() {
+            return None;
+        }
+        let mut copy = original.clone();
+        copy.id = uuid::Uuid::new_v4().to_string();
+        if copy.tool == CanvasTool::Browser {
+            copy.owner = None;
+        }
+        let copy_id = copy.id.clone();
+        self.tabs.insert(ix + 1, copy);
+        self.active = Some(copy_id.clone());
+        Some(copy_id)
+    }
+
+    /// The tabs a bulk close asked on tab `id` takes.
+    pub fn closing(&self, id: &str, which: Closing) -> Vec<String> {
+        let Some(ix) = self.tabs.iter().position(|t| t.id == id) else {
+            return Vec::new();
+        };
+        self.tabs
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| match which {
+                Closing::Others => *i != ix,
+                Closing::Right => *i > ix,
+                Closing::All => true,
+            })
+            .map(|(_, t)| t.id.clone())
+            .collect()
+    }
+
+    /// Closes tabs `ids`. When the active tab goes, `anchor` takes over if it
+    /// stays open.
+    pub fn close_tabs(&mut self, ids: &[String], anchor: &str) {
+        let active_closed = self
+            .active
+            .as_ref()
+            .is_some_and(|active| ids.contains(active));
+        for id in ids {
+            self.close(id);
+        }
+        if active_closed {
+            self.select(anchor);
+        }
+    }
+
     /// The active tab, or the first when the stored one is gone.
     pub fn active_tab(&self) -> Option<&CanvasTab> {
         self.active
             .as_deref()
             .and_then(|id| self.tabs.iter().find(|t| t.id == id))
             .or(self.tabs.first())
+    }
+}
+
+/// Which tabs a bulk close takes, besides or including the one it was asked
+/// on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Closing {
+    /// All but that tab.
+    Others,
+    /// Those after it.
+    Right,
+    /// Every tab.
+    All,
+}
+
+/// The tabs a scope closed lately, newest last, so they can be reopened.
+/// Kept only while the app runs.
+#[derive(Clone, Debug, Default)]
+pub struct ClosedTabs(Vec<CanvasTab>);
+
+impl ClosedTabs {
+    /// How many closed tabs are remembered.
+    const CAP: usize = 20;
+
+    pub fn push(&mut self, tab: CanvasTab) {
+        if self.0.len() == Self::CAP {
+            self.0.remove(0);
+        }
+        self.0.push(tab);
+    }
+
+    pub fn pop(&mut self) -> Option<CanvasTab> {
+        self.0.pop()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 }
 
@@ -358,6 +457,105 @@ mod tests {
         tabs.close(&ids[0]);
         assert_eq!(tabs.active.as_deref(), Some(ids[2].as_str()));
         assert_eq!(tabs.tabs.len(), 2);
+    }
+
+    #[::core::prelude::v1::test]
+    fn duplicating_inserts_an_active_copy_after_the_original() {
+        let (mut tabs, ids) = tabs(3);
+        let copy = tabs.duplicate(&ids[0]).unwrap();
+        assert_ne!(copy, ids[0]);
+        assert_eq!(tabs.tabs.len(), 4);
+        assert_eq!(tabs.tabs[1].id, copy);
+        assert_eq!(tabs.tabs[1].tool, CanvasTool::Diff);
+        assert_eq!(tabs.active.as_deref(), Some(copy.as_str()));
+        assert_eq!(tabs.duplicate("missing"), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn duplicated_pages_are_the_users_and_terminals_keep_their_owner() {
+        let mut tabs = CanvasTabs::default();
+        let page = tabs.add_browser("https://a.test/".into(), Some("s1".into()), true);
+        let copy = tabs.duplicate(&page).unwrap();
+        let copy = tabs.tabs.iter().find(|t| t.id == copy).unwrap();
+        assert_eq!(copy.url.as_deref(), Some("https://a.test/"));
+        assert_eq!(copy.owner, None);
+
+        let shell = tabs.add_terminal(PathBuf::from("/r"));
+        tabs.tabs.last_mut().unwrap().owner = Some("s1".into());
+        let copy = tabs.duplicate(&shell).unwrap();
+        let copy = tabs.tabs.iter().find(|t| t.id == copy).unwrap();
+        assert_eq!(copy.path.as_deref(), Some(Path::new("/r")));
+        assert_eq!(copy.owner.as_deref(), Some("s1"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn single_and_file_tabs_are_not_duplicated() {
+        let mut tabs = CanvasTabs::default();
+        let todos = tabs.add(CanvasTool::Todos);
+        let file = tabs.open_file(CanvasTool::Editor, PathBuf::from("/r/a.rs"));
+        assert_eq!(tabs.duplicate(&todos), None);
+        assert_eq!(tabs.duplicate(&file), None);
+        assert_eq!(tabs.tabs.len(), 2);
+        assert!(!CanvasTool::Markdown.duplicable());
+        assert!(!CanvasTool::Processes.duplicable());
+        assert!(!CanvasTool::Findings.duplicable());
+    }
+
+    #[::core::prelude::v1::test]
+    fn bulk_closes_pick_their_tabs() {
+        let (tabs, ids) = tabs(3);
+        let pick = |id: &str, which| tabs.closing(id, which);
+        assert_eq!(
+            pick(&ids[0], Closing::Others),
+            [ids[1].clone(), ids[2].clone()]
+        );
+        assert_eq!(
+            pick(&ids[1], Closing::Others),
+            [ids[0].clone(), ids[2].clone()]
+        );
+        assert_eq!(
+            pick(&ids[0], Closing::Right),
+            [ids[1].clone(), ids[2].clone()]
+        );
+        assert_eq!(pick(&ids[1], Closing::Right), [ids[2].clone()]);
+        assert!(pick(&ids[2], Closing::Right).is_empty());
+        assert_eq!(pick(&ids[2], Closing::All), ids);
+        assert!(pick("missing", Closing::All).is_empty());
+    }
+
+    #[::core::prelude::v1::test]
+    fn bulk_closing_the_active_tab_activates_the_anchor() {
+        // The last tab is active; closing those right of the first leaves it.
+        let (mut right, ids) = tabs(3);
+        let closing = right.closing(&ids[0], Closing::Right);
+        right.close_tabs(&closing, &ids[0]);
+        assert_eq!(right.tabs.len(), 1);
+        assert_eq!(right.active.as_deref(), Some(ids[0].as_str()));
+
+        // An active tab that stays open stays active.
+        let (mut some, ids) = tabs(3);
+        some.close_tabs(&ids[1..2], &ids[0]);
+        assert_eq!(some.active.as_deref(), Some(ids[2].as_str()));
+
+        let all = some.closing(&ids[0], Closing::All);
+        some.close_tabs(&all, &ids[0]);
+        assert!(some.tabs.is_empty());
+        assert!(some.active.is_none());
+    }
+
+    #[::core::prelude::v1::test]
+    fn closed_tabs_reopen_newest_first_and_are_capped() {
+        let (tabs, _) = tabs(ClosedTabs::CAP + 2);
+        let mut closed = ClosedTabs::default();
+        assert!(closed.is_empty());
+        for tab in &tabs.tabs {
+            closed.push(tab.clone());
+        }
+        let reopened: Vec<_> = std::iter::from_fn(|| closed.pop()).collect();
+        assert_eq!(reopened.len(), ClosedTabs::CAP);
+        assert_eq!(reopened[0].id, tabs.tabs.last().unwrap().id);
+        assert_eq!(reopened.last().unwrap().id, tabs.tabs[2].id);
+        assert!(closed.is_empty());
     }
 
     #[::core::prelude::v1::test]

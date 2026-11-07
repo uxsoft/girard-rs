@@ -6,7 +6,7 @@ use std::path::Path;
 
 use super::*;
 use crate::canvas::{
-    self, CanvasTab, CanvasTabs, CanvasTool,
+    self, CanvasTab, CanvasTabs, CanvasTool, ClosedTabs, Closing,
     browser::{
         Owner,
         hub::HubEvent,
@@ -351,6 +351,12 @@ impl Workspace {
             return;
         };
         if let Some(tabs) = self.settings.canvas_tabs.get_mut(&scope) {
+            if let Some(tab) = tabs.tabs.iter().find(|tab| tab.id == id) {
+                self.closed_canvas_tabs
+                    .entry(scope.clone())
+                    .or_default()
+                    .push(tab.clone());
+            }
             tabs.close(id);
             if tabs.tabs.is_empty() {
                 self.settings.canvas_tabs.remove(&scope);
@@ -359,6 +365,148 @@ impl Workspace {
         self.drop_closed_viewers(cx);
         self.save_settings();
         cx.notify();
+    }
+
+    /// Closes the tabs a bulk close asked on tab `anchor` takes, after asking
+    /// once about those with unsaved edits.
+    fn request_close_canvas_tabs(
+        &mut self,
+        anchor: &str,
+        which: Closing,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tabs) = self
+            .canvas_scope(cx)
+            .and_then(|scope| self.settings.canvas_tabs.get(&scope))
+        else {
+            return;
+        };
+        let ids = tabs.closing(anchor, which);
+        let unsaved: Vec<_> = tabs
+            .tabs
+            .iter()
+            .filter(|tab| ids.contains(&tab.id) && self.canvas_tab_dirty(&tab.id, cx))
+            .map(|tab| tab.label())
+            .collect();
+        if unsaved.is_empty() {
+            self.close_canvas_tabs(&ids, anchor, cx);
+            return;
+        }
+        let workspace = cx.entity().downgrade();
+        let anchor = anchor.to_string();
+        unsaved
+            .into_iter()
+            .fold(
+                crate::confirm::Confirm::new("Discard unsaved changes?", "Discard")
+                    .cancel("Keep editing"),
+                |confirm, label| confirm.item(Lucide::FileText, label.to_string()),
+            )
+            .open(window, cx, move |_, cx| {
+                workspace
+                    .update(cx, |this, cx| this.close_canvas_tabs(&ids, &anchor, cx))
+                    .ok();
+                true
+            });
+    }
+
+    /// Closes tabs `ids` of the current scope, unsaved edits and all; when
+    /// the active one goes, `anchor` takes over.
+    fn close_canvas_tabs(&mut self, ids: &[String], anchor: &str, cx: &mut Context<Self>) {
+        let Some(scope) = self.canvas_scope(cx) else {
+            return;
+        };
+        if let Some(tabs) = self.settings.canvas_tabs.get(&scope) {
+            // In strip order, so the rightmost reopens first.
+            let closed = self.closed_canvas_tabs.entry(scope).or_default();
+            for tab in tabs.tabs.iter().filter(|tab| ids.contains(&tab.id)) {
+                closed.push(tab.clone());
+            }
+        }
+        self.update_canvas_tabs(cx, |tabs| tabs.close_tabs(ids, anchor));
+    }
+
+    /// Opens a copy of tab `id` beside it; a copied terminal takes focus.
+    fn duplicate_canvas_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let mut copy = None;
+        self.update_canvas_tabs(cx, |tabs| {
+            copy = tabs
+                .duplicate(id)
+                .and_then(|copy| tabs.tabs.iter().find(|tab| tab.id == copy).cloned());
+        });
+        if let Some(copy) = copy.filter(|copy| copy.tool == CanvasTool::Terminal) {
+            let view = self.terminal_view(&copy.id, copy.path.as_deref(), cx);
+            window.focus(&view.focus_handle(cx), cx);
+        }
+    }
+
+    /// Whether the current scope has a closed tab to reopen.
+    fn can_reopen_canvas_tab(&self, cx: &App) -> bool {
+        self.canvas_scope(cx)
+            .and_then(|scope| self.closed_canvas_tabs.get(&scope))
+            .is_some_and(|closed| !closed.is_empty())
+    }
+
+    /// Reopens the tab the current scope closed last. A file, task list,
+    /// process list or findings list shows in its open tab when it has one;
+    /// a page reopens as the user's, and a terminal with a new shell that
+    /// takes focus.
+    pub(super) fn reopen_canvas_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self
+            .canvas_scope(cx)
+            .and_then(|scope| self.closed_canvas_tabs.get_mut(&scope))
+            .and_then(ClosedTabs::pop)
+        else {
+            return;
+        };
+        let mut reopened = None;
+        self.update_canvas_tabs(cx, |tabs| {
+            reopened = match (tab.tool, tab.path.clone()) {
+                (CanvasTool::Markdown | CanvasTool::Editor, Some(path)) => {
+                    Some(tabs.open_file(tab.tool, path))
+                }
+                (CanvasTool::Todos | CanvasTool::Processes | CanvasTool::Findings, _) => {
+                    tabs.ensure(tab.tool);
+                    let id = tabs
+                        .tabs
+                        .iter()
+                        .find(|t| t.tool == tab.tool)
+                        .map(|t| t.id.clone());
+                    if let Some(id) = &id {
+                        tabs.select(id);
+                    }
+                    id
+                }
+                (CanvasTool::Browser, _) => Some(tabs.add_browser(
+                    tab.url.clone().unwrap_or_else(|| "about:blank".into()),
+                    None,
+                    true,
+                )),
+                (tool, path) => {
+                    let id = tabs.add(tool);
+                    if let Some(t) = tabs.tabs.last_mut() {
+                        t.path = path;
+                        t.owner = tab.owner.clone();
+                    }
+                    Some(id)
+                }
+            };
+        });
+        if tab.tool == CanvasTool::Terminal
+            && let Some(id) = reopened
+        {
+            let view = self.terminal_view(&id, tab.path.as_deref(), cx);
+            window.focus(&view.focus_handle(cx), cx);
+        }
+    }
+
+    /// Reloads the page of browser tab `id`, drawn or not.
+    fn reload_browser_tab(&self, id: &str, cx: &mut App) {
+        if let Some(browser) = self.browsers.get(id) {
+            browser.view.update(cx, |view, cx| view.reload(cx));
+        } else if let Some((_, page)) = self.browser_targets.get(id) {
+            page.read(cx).reload();
+        }
     }
 
     /// The shell of terminal tab `id`, started in `cwd` (else the home
@@ -688,6 +836,7 @@ impl Workspace {
             self.drop_closed_viewers(cx);
             self.save_settings();
         }
+        self.closed_canvas_tabs.remove(scope);
         crate::canvas::browser::hub::hub(cx).update(cx, |hub, cx| hub.forget(scope, cx));
     }
 
@@ -780,11 +929,7 @@ impl Workspace {
             return;
         };
         if reload {
-            if let Some(browser) = self.browsers.get(&tab) {
-                browser.view.update(cx, |view, cx| view.reload(cx));
-            } else if let Some((_, page)) = self.browser_targets.get(&tab) {
-                page.read(cx).reload();
-            }
+            self.reload_browser_tab(&tab, cx);
         }
         if focus {
             if let Some(tabs) = self.settings.canvas_tabs.get_mut(&scope) {
@@ -1060,7 +1205,7 @@ impl Workspace {
             .ghost()
             .accessibility_label("Add tab")
             .tooltip("Add tab")
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, cx| {
                 for tool in CanvasTool::ALL {
                     let workspace = workspace.clone();
                     menu = menu.item(PopupMenuItem::new(tool.label()).icon(tool.icon()).on_click(
@@ -1071,8 +1216,107 @@ impl Workspace {
                         },
                     ));
                 }
-                menu
+                menu.separator().item(reopen_item(&workspace, cx))
             })
+    }
+
+    /// The menu a right-click on tab `id` opens, made from the tabs as they
+    /// are when it opens.
+    fn canvas_tab_menu(
+        &self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let workspace = cx.entity().downgrade();
+        let id = id.to_string();
+        move |menu, _, cx| {
+            let Some(entity) = workspace.upgrade() else {
+                return menu;
+            };
+            let this = entity.read(cx);
+            let Some(tabs) = this
+                .canvas_scope(cx)
+                .and_then(|scope| this.settings.canvas_tabs.get(&scope))
+            else {
+                return menu;
+            };
+            let Some(ix) = tabs.tabs.iter().position(|tab| tab.id == id) else {
+                return menu;
+            };
+            let tab = &tabs.tabs[ix];
+            let action = |f: fn(&mut Workspace, &str, &mut Window, &mut Context<Workspace>)| {
+                let (workspace, id) = (workspace.clone(), id.clone());
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    workspace
+                        .update(cx, |this, cx| f(this, &id, window, cx))
+                        .ok();
+                }
+            };
+            let copy = match tab.tool {
+                CanvasTool::Browser => tab
+                    .url
+                    .clone()
+                    .filter(|url| url != "about:blank")
+                    .map(|url| ("Copy URL", url)),
+                _ => tab
+                    .path
+                    .as_ref()
+                    .map(|path| ("Copy path", path.to_string_lossy().into_owned())),
+            };
+            let mut menu = menu
+                .item(
+                    PopupMenuItem::new("Close")
+                        .icon(Icon::new(Lucide::X))
+                        .on_click(action(|this, id, _, cx| {
+                            this.request_close_canvas_tab(id, cx)
+                        })),
+                )
+                .item(
+                    PopupMenuItem::new("Close others")
+                        .disabled(tabs.tabs.len() < 2)
+                        .on_click(action(|this, id, window, cx| {
+                            this.request_close_canvas_tabs(id, Closing::Others, window, cx)
+                        })),
+                )
+                .item(
+                    PopupMenuItem::new("Close tabs to the right")
+                        .disabled(ix + 1 == tabs.tabs.len())
+                        .on_click(action(|this, id, window, cx| {
+                            this.request_close_canvas_tabs(id, Closing::Right, window, cx)
+                        })),
+                )
+                .item(
+                    PopupMenuItem::new("Close all").on_click(action(|this, id, window, cx| {
+                        this.request_close_canvas_tabs(id, Closing::All, window, cx)
+                    })),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new("Duplicate")
+                        .icon(Icon::new(Lucide::CopyPlus))
+                        .disabled(!tab.tool.duplicable())
+                        .on_click(action(|this, id, window, cx| {
+                            this.duplicate_canvas_tab(id, window, cx)
+                        })),
+                );
+            if tab.tool == CanvasTool::Browser {
+                menu = menu.item(
+                    PopupMenuItem::new("Reload")
+                        .icon(Icon::new(Lucide::RotateCw))
+                        .on_click(action(|this, id, _, cx| this.reload_browser_tab(id, cx))),
+                );
+            }
+            if let Some((label, text)) = copy {
+                menu = menu.item(
+                    PopupMenuItem::new(label)
+                        .icon(Icon::new(Lucide::Copy))
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
+                        }),
+                );
+            }
+            menu.separator().item(reopen_item(&workspace, cx))
+        }
     }
 
     pub(super) fn render_canvas(
@@ -1174,6 +1418,7 @@ impl Workspace {
                 }
                 None => label.into_any_element(),
             };
+            let menu = self.canvas_tab_menu(&id, cx);
             let group = SharedString::from(format!("canvas-tab-{id}"));
             let close = Button::new(SharedString::from(format!("canvas-close-{id}")))
                 .icon(Icon::new(Lucide::X).size(px(12.)))
@@ -1210,6 +1455,16 @@ impl Workspace {
                                 .hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
                         }
                     })
+                    .on_mouse_up(
+                        MouseButton::Middle,
+                        cx.listener({
+                            let id = id.clone();
+                            move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.request_close_canvas_tab(&id, cx);
+                            }
+                        }),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.update_canvas_tabs(cx, |tabs| tabs.select(&id));
                     }))
@@ -1222,7 +1477,8 @@ impl Workspace {
                                 d.opacity(0.).group_hover(group, |d| d.opacity(1.))
                             })
                             .child(close),
-                    ),
+                    )
+                    .context_menu(menu),
             );
         }
         let header = design::header_bar(cx)
@@ -1282,6 +1538,23 @@ impl Workspace {
                 .into_any_element(),
         )
     }
+}
+
+/// Reopen closed tab, offered by the add menu and a tab's menu; disabled
+/// while the current scope has none.
+fn reopen_item(workspace: &WeakEntity<Workspace>, cx: &App) -> PopupMenuItem {
+    let can_reopen = workspace
+        .upgrade()
+        .is_some_and(|this| this.read(cx).can_reopen_canvas_tab(cx));
+    let workspace = workspace.clone();
+    PopupMenuItem::new("Reopen closed tab")
+        .icon(Icon::new(Lucide::RotateCcw))
+        .disabled(!can_reopen)
+        .on_click(move |_, window, cx| {
+            workspace
+                .update(cx, |this, cx| this.reopen_canvas_tab(window, cx))
+                .ok();
+        })
 }
 
 /// The cache bounds of a canvas tool: the whole body.
