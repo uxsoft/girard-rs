@@ -1905,8 +1905,8 @@ fn autopilot_runs_one_ticket_at_a_time() {
     use crate::kanban::{Review, ReviewStatus};
     let temp = tempfile::tempdir().unwrap();
     let _data = store::TestDataDir::new(temp.path().join("data"));
-    let mut project = ProjectRecord::new("Girard".into(), temp.path().into());
-    project.autopilot = true;
+    // Off at startup: switched on below, without counting idle agents done.
+    let project = ProjectRecord::new("Girard".into(), temp.path().into());
     store::save_projects(std::slice::from_ref(&project)).unwrap();
     // No harness here can run, so starting a ticket fails.
     let setup = AgentSetup {
@@ -1970,6 +1970,7 @@ fn autopilot_runs_one_ticket_at_a_time() {
             // "First" on top of To Do.
             w.store_board_order(&project.id, Some((&first, Stage::Todo, Some(&second))), cx)
                 .unwrap();
+            w.projects[0].autopilot = true;
             // One ticket is started, so none of the queue is; and after a
             // restart, In Progress waits for a turn of its agent.
             w.run_autopilot(&project.id, window, cx);
@@ -1996,13 +1997,23 @@ fn autopilot_runs_one_ticket_at_a_time() {
                 .clone();
             assert_eq!(super::autopilot::step(&ticket), 1);
 
-            // A finished turn moves it on; without a reviewer, review is
-            // skipped, and Merging waits for the Orchestrator it lacks.
+            // At startup, as on turning autopilot on, an idle agent's step
+            // counts as done; so does a finished turn.
+            w.note_idle_turns(&project.id, cx);
+            let snapshot = w.autopilot_snapshot(&project.id, cx);
+            assert!(
+                snapshot
+                    .tickets
+                    .iter()
+                    .any(|t| t.id == id && t.finished_here)
+            );
+            w.workflow.autopilot_turns.clear();
+            // Without a reviewer, review is skipped.
             w.note_ticket_turn(&ticket);
             let actions = super::autopilot::decide(&w.autopilot_snapshot(&project.id, cx));
             assert_eq!(
                 actions,
-                [super::autopilot::Action::Move(id.clone(), Stage::Merge)]
+                Some(super::autopilot::Action::Move(id.clone(), Stage::Merge))
             );
 
             // In Code Review, found findings go to the agent, and none at all
@@ -2014,7 +2025,7 @@ fn autopilot_runs_one_ticket_at_a_time() {
             let actions = super::autopilot::decide(&w.autopilot_snapshot(&project.id, cx));
             assert_eq!(
                 actions,
-                [super::autopilot::Action::Move(id.clone(), Stage::Merge)]
+                Some(super::autopilot::Action::Move(id.clone(), Stage::Merge))
             );
 
             // Done: the top of To Do starts next, the Backlog never. Starting
@@ -2027,13 +2038,34 @@ fn autopilot_runs_one_ticket_at_a_time() {
             assert_eq!(stage(w, &backlog.id), Stage::Backlog);
             assert!(!w.project(&project.id).unwrap().autopilot);
             assert!(!store::load_projects()[0].autopilot);
-            assert!(super::autopilot::decide(&w.autopilot_snapshot(&project.id, cx)).is_empty());
+            assert!(super::autopilot::decide(&w.autopilot_snapshot(&project.id, cx)).is_none());
 
-            // Queueing and unqueueing need no harness.
+            // Only a ticket that can plan joins the queue; leaving it needs
+            // nothing.
+            let ticket = w
+                .workflow
+                .tickets
+                .iter()
+                .find(|t| t.id == backlog.id)
+                .unwrap()
+                .clone();
+            assert_eq!(
+                w.move_block_reason(&ticket, Stage::Todo, None, false, false, cx)
+                    .as_deref(),
+                Some("Choose an installed harness and a connected provider/model before queueing")
+            );
             w.transition_ticket(&backlog.id, Stage::Todo, window, cx);
-            assert_eq!(stage(w, &backlog.id), Stage::Todo);
-            w.transition_ticket(&backlog.id, Stage::Backlog, window, cx);
             assert_eq!(stage(w, &backlog.id), Stage::Backlog);
+            w.transition_ticket(&first, Stage::Backlog, window, cx);
+            assert_eq!(stage(w, &first), Stage::Backlog);
+
+            // A Backlog ticket starting without queueing holds the queue
+            // while it prepares there.
+            w.set_autopilot(&project.id, true, window, cx);
+            w.workflow.ticket_operations.insert(first.clone());
+            assert_eq!(w.autopilot_focus(&project.id).unwrap().id, first);
+            assert!(super::autopilot::decide(&w.autopilot_snapshot(&project.id, cx)).is_none());
+            w.workflow.ticket_operations.remove(&first);
         })
     })
     .unwrap();

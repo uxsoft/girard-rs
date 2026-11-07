@@ -584,36 +584,41 @@ const STAGES_VERSION: u32 = 2;
 #[derive(Serialize, Deserialize)]
 struct StagesMarker {
     version: u32,
+    /// Tickets whose move couldn't be saved, to move on the next load; only
+    /// they, so tickets queued since stay queued.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending: Vec<String>,
 }
 
 /// Moves this computer's To Do tickets to the Backlog, once.
 fn migrate_to_backlog(tickets: &mut [Ticket], marker: &Path) {
-    let done = std::fs::read(marker)
+    let recorded = std::fs::read(marker)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<StagesMarker>(&bytes).ok())
-        .is_some_and(|m| m.version >= STAGES_VERSION);
-    if done {
+        .filter(|m| m.version >= STAGES_VERSION);
+    if recorded.as_ref().is_some_and(|m| m.pending.is_empty()) {
         return;
     }
-    let mut saved = true;
-    for ticket in tickets
-        .iter_mut()
-        .filter(|t| t.stage == Stage::Todo && !t.remote)
-    {
+    let due = |ticket: &Ticket| {
+        ticket.stage == Stage::Todo
+            && !ticket.remote
+            && recorded
+                .as_ref()
+                .is_none_or(|m| m.pending.contains(&ticket.id))
+    };
+    let mut pending = Vec::new();
+    for ticket in tickets.iter_mut().filter(|t| due(t)) {
         ticket.set_stage(Stage::Backlog);
         if let Err(error) = ticket.save() {
             tracing::warn!("Cannot move ticket {} to the Backlog: {error:#}", ticket.id);
-            saved = false;
+            pending.push(ticket.id.clone());
         }
     }
-    if saved
-        && let Err(error) = store::write_json(
-            marker,
-            &StagesMarker {
-                version: STAGES_VERSION,
-            },
-        )
-    {
+    let marker_value = StagesMarker {
+        version: STAGES_VERSION,
+        pending,
+    };
+    if let Err(error) = store::write_json(marker, &marker_value) {
         tracing::warn!("Cannot record the Backlog migration: {error:#}");
     }
 }

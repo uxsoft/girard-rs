@@ -179,8 +179,8 @@ fn mirror(plan: &mut Plan, ticket: &Ticket, open: Option<&Issue>) {
 }
 
 /// A ticket of this computer: it owns the stage; title and description
-/// follow whichever side changed until it starts, and so does whether it is
-/// queued (To Do) or not (Backlog).
+/// follow whichever side changed until it starts. Whether it is queued (To
+/// Do) or not (Backlog) stays here: that is this computer's queue.
 fn own(plan: &mut Plan, ticket: &Ticket, link: &IssueLink, seen: Option<Option<&Issue>>) {
     let Some(seen) = seen else {
         // Done tickets aren't looked up: not open with the label is enough.
@@ -277,21 +277,13 @@ fn own(plan: &mut Plan, ticket: &Ticket, link: &IssueLink, seen: Option<Option<&
                     changed.prompt = issue.body.clone();
                 }
             }
-            let theirs = issue.stage();
-            if theirs != stage {
-                if theirs.is_unstarted() && stage == link.stage {
-                    // Queued or taken out of the queue elsewhere.
-                    changed.set_stage(theirs);
-                } else {
-                    // Ours changed, or our own claim from a planning start
-                    // that failed.
-                    change.labels = Some(labels_for(&issue.labels, stage));
-                }
+            // Our own claim, from a planning start that failed.
+            if !issue.stage().is_unstarted() {
+                change.labels = Some(labels_for(&issue.labels, stage));
             }
             changed.issue = Some(issue.link());
             if changed.title != ticket.title
                 || changed.prompt != ticket.prompt
-                || changed.stage != ticket.stage
                 || changed.issue != ticket.issue
             {
                 plan.changed.push(changed);
@@ -414,7 +406,7 @@ mod tests {
     }
 
     #[test]
-    fn new_issues_are_imported_as_to_do_or_mirrors() {
+    fn new_issues_are_imported_to_the_backlog_or_as_mirrors() {
         let p = project();
         let todo = issue(1, "Idea", "Do it", Stage::Todo);
         let started = issue(2, "Elsewhere", "", Stage::Merge);
@@ -426,7 +418,7 @@ mod tests {
             (idea.title.as_str(), idea.prompt.as_str()),
             ("Idea", "Do it")
         );
-        assert!(!idea.remote && idea.stage == Stage::Todo);
+        assert!(!idea.remote && idea.stage == Stage::Backlog);
         assert_eq!(idea.issue.as_ref().unwrap().number, 1);
         assert!(elsewhere.remote && elsewhere.stage == Stage::Merge);
         assert_eq!(idea.project_id, p.id);
@@ -451,7 +443,7 @@ mod tests {
 
         let released = issue(1, "A", "body", Stage::Todo);
         let plan = run(&p, std::slice::from_ref(&mirror), &open(&[&released]));
-        assert!(!plan.changed[0].remote && plan.changed[0].stage == Stage::Todo);
+        assert!(!plan.changed[0].remote && plan.changed[0].stage == Stage::Backlog);
 
         let plan = run(&p, std::slice::from_ref(&mirror), &Remote::default());
         assert_eq!(plan.removed, [mirror.id]);
@@ -496,38 +488,21 @@ mod tests {
     }
 
     #[test]
-    fn queueing_follows_the_side_that_changed() {
+    fn the_queue_stays_on_this_computer() {
         let p = project();
-        let seen = issue(1, "T", "body", Stage::Backlog);
-        let base = linked(ticket(&p, "T", Stage::Backlog), &seen);
-        // Queued on another computer: followed here.
-        let queued = issue(1, "T", "body", Stage::Todo);
-        let plan = run(&p, std::slice::from_ref(&base), &open(&[&queued]));
-        assert!(!plan.changed[0].remote && plan.changed[0].stage == Stage::Todo);
-        assert!(plan.writes.is_empty());
-        // Queued here: written, even when the other side changed too.
-        let mut mine = base.clone();
-        mine.stage = Stage::Todo;
-        let plan = run(&p, std::slice::from_ref(&mine), &open(&[&seen]));
-        assert!(plan.changed.is_empty());
-        assert_eq!(
-            update(&plan).labels,
-            Some(vec![
-                "bug".to_string(),
-                "girard".into(),
-                "girard:todo".into()
-            ])
-        );
-        let mut unqueued = linked(ticket(&p, "T", Stage::Todo), &queued);
-        unqueued.stage = Stage::Backlog;
-        let plan = run(&p, &[unqueued], &open(&[&queued]));
-        assert!(plan.changed.is_empty());
-        assert!(
-            update(&plan)
-                .labels
-                .as_ref()
-                .is_some_and(|l| l.contains(&"girard:backlog".to_string()))
-        );
+        let unstarted = issue(1, "T", "body", Stage::Todo);
+        assert_eq!(unstarted.stage(), Stage::Backlog);
+        // Queued here: GitHub doesn't hear of it, and nothing changes back.
+        let queued = linked(ticket(&p, "T", Stage::Todo), &unstarted);
+        let plan = run(&p, std::slice::from_ref(&queued), &open(&[&unstarted]));
+        assert!(plan.writes.is_empty() && plan.changed.is_empty());
+        let waiting = linked(ticket(&p, "T", Stage::Backlog), &unstarted);
+        let plan = run(&p, &[waiting], &open(&[&unstarted]));
+        assert!(plan.writes.is_empty() && plan.changed.is_empty());
+        // Issues from before the Backlog, whose label said only "not
+        // started", arrive unqueued.
+        let plan = run(&p, &[], &open(&[&unstarted]));
+        assert_eq!(plan.imported[0].stage, Stage::Backlog);
     }
 
     #[test]

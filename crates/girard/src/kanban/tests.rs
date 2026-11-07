@@ -238,6 +238,35 @@ fn to_do_tickets_move_to_the_backlog_once() {
 }
 
 #[test]
+fn a_failed_backlog_move_retries_only_that_ticket() {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().to_path_buf());
+    let marker = temp.path().join(STAGES_MARKER);
+    let project = ProjectRecord::new("Project".into(), "/project".into());
+    let mut tickets: Vec<Ticket> = (0..2)
+        .map(|_| {
+            let mut ticket = Ticket::new(&project, "T".into(), "".into(), AgentSetup::default());
+            ticket.stage = Stage::Todo;
+            ticket
+        })
+        .collect();
+    // The first one's move wasn't saved; the second was queued since.
+    store::write_json(
+        &marker,
+        &StagesMarker {
+            version: STAGES_VERSION,
+            pending: vec![tickets[0].id.clone()],
+        },
+    )
+    .unwrap();
+    migrate_to_backlog(&mut tickets, &marker);
+    assert_eq!(tickets[0].stage, Stage::Backlog);
+    assert_eq!(tickets[1].stage, Stage::Todo);
+    let recorded: StagesMarker = serde_json::from_slice(&std::fs::read(&marker).unwrap()).unwrap();
+    assert!(recorded.pending.is_empty());
+}
+
+#[test]
 fn code_review_is_optional_and_forward_only() {
     use Stage::*;
     assert_eq!(InProgress.next(), Some(CodeReview));

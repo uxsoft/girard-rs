@@ -428,6 +428,13 @@ impl Workspace {
                 {
                     "Choose an installed harness and a connected provider/model before planning"
                 }
+                // Queued tickets are autopilot's to start: they must be able to.
+                (Stage::Backlog, Stage::Todo)
+                    if ticket.setup.model.is_none()
+                        || !self.hub.read(cx).harness_usable(ticket.setup.harness) =>
+                {
+                    "Choose an installed harness and a connected provider/model before queueing"
+                }
                 (Stage::Planning, _) if !session.is_some_and(|s| s.plan_ready()) => {
                     "A final plan and answers to all questions are required"
                 }

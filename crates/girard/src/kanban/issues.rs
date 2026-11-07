@@ -9,9 +9,8 @@ use serde_json::Value;
 pub const LABEL: &str = "girard";
 const STAGE_PREFIX: &str = "girard:";
 /// Label names and colors Girard creates.
-const LABELS: [(&str, &str); 7] = [
+const LABELS: [(&str, &str); 6] = [
     (LABEL, "e8590c"),
-    ("girard:backlog", "f6f8fa"),
     ("girard:todo", "ededed"),
     ("girard:planning", "c5def5"),
     ("girard:in-progress", "fbca04"),
@@ -19,11 +18,12 @@ const LABELS: [(&str, &str); 7] = [
     ("girard:merge", "0e8a16"),
 ];
 
-/// A stage's label; Done closes the issue instead.
+/// A stage's label; Done closes the issue instead. Whether a ticket waits
+/// in the Backlog or To Do is each computer's own queue, so both are
+/// `girard:todo`: not started.
 pub fn stage_label(stage: Stage) -> Option<&'static str> {
     Some(match stage {
-        Stage::Backlog => "girard:backlog",
-        Stage::Todo => "girard:todo",
+        Stage::Backlog | Stage::Todo => "girard:todo",
         Stage::Planning => "girard:planning",
         Stage::InProgress => "girard:in-progress",
         Stage::CodeReview => "girard:code-review",
@@ -32,7 +32,8 @@ pub fn stage_label(stage: Stage) -> Option<&'static str> {
     })
 }
 
-/// The furthest stage `labels` name; the Backlog without one.
+/// The furthest stage `labels` name; the Backlog when it hasn't started,
+/// as nobody queued it here.
 pub fn stage_of(labels: &[String]) -> Stage {
     labels
         .iter()
@@ -267,7 +268,11 @@ mod tests {
     #[test]
     fn stages_come_from_labels() {
         assert_eq!(stage_of(&labels(&["bug", "girard"])), Stage::Backlog);
-        assert_eq!(stage_of(&labels(&["girard", "girard:todo"])), Stage::Todo);
+        assert_eq!(
+            stage_of(&labels(&["girard", "girard:todo"])),
+            Stage::Backlog
+        );
+        assert_eq!(stage_label(Stage::Backlog), stage_label(Stage::Todo));
         assert_eq!(
             stage_of(&labels(&["girard", "girard:planning"])),
             Stage::Planning
@@ -283,7 +288,12 @@ mod tests {
         );
         for stage in Stage::ALL {
             if let Some(label) = stage_label(stage) {
-                assert_eq!(stage_of(&labels(&[label])), stage);
+                let expected = if stage.is_unstarted() {
+                    Stage::Backlog
+                } else {
+                    stage
+                };
+                assert_eq!(stage_of(&labels(&[label])), expected);
             }
         }
     }

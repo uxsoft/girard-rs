@@ -343,7 +343,10 @@ impl Workspace {
                     .filter(|p| p.autopilot)
                     .map(|p| p.id.clone())
                     .collect();
+                // No turn ended since they last ran: count the idle agents'
+                // steps as done, as turning autopilot on does.
                 for project in projects {
+                    this.note_idle_turns(&project, cx);
                     this.schedule_autopilot(&project, window, cx);
                 }
             })
