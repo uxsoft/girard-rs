@@ -1,5 +1,5 @@
 //! Answers the Kanban ticket tools: agents see every ticket of their
-//! project, add tickets to To Do and edit them while they stay there.
+//! project, add tickets to the Backlog and edit them until they start.
 //! Moving tickets through the board is left to the user.
 
 use serde_json::{Value, json};
@@ -136,7 +136,7 @@ fn ticket_entry(ticket: &Ticket, editable: bool) -> Value {
     if ticket.remote {
         entry["description"] = crate::text::excerpt(&ticket.prompt, 1000).into();
         entry["started_elsewhere"] = true.into();
-    } else if ticket.stage == Stage::Todo {
+    } else if ticket.stage.is_unstarted() {
         entry["description"] = ticket.prompt.clone().into();
     } else {
         entry["description"] = crate::text::excerpt(&ticket.prompt, 1000).into();
@@ -154,10 +154,10 @@ fn edit_refusal(ticket: &Ticket, busy: bool) -> Option<String> {
             ticket.title
         ));
     }
-    if ticket.stage != Stage::Todo {
+    if !ticket.stage.is_unstarted() {
         return Some(format!(
-            "Ticket \"{}\" is {}; agents can only edit To Do tickets. Moving tickets through the \
-board is up to the user.",
+            "Ticket \"{}\" is {}; agents can only edit Backlog and To Do tickets. Moving tickets \
+through the board is up to the user.",
             ticket.title,
             ticket.stage.label()
         ));
@@ -230,7 +230,9 @@ mod tests {
             Stage::Done,
         ] {
             let refusal = edit_refusal(&ticket(stage, ""), false).unwrap();
-            assert!(refusal.contains(stage.label()) && refusal.contains("only edit To Do"));
+            assert!(
+                refusal.contains(stage.label()) && refusal.contains("only edit Backlog and To Do")
+            );
         }
     }
 }

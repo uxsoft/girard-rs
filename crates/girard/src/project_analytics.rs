@@ -295,8 +295,8 @@ fn stage_times(tickets: &[TicketInput], now: DateTime<Utc>) -> (Vec<StageTime>, 
                 }
             }
         }
-        // Only a log that starts in To Do saw the whole way.
-        if let Some(start) = log.first().filter(|e| e.stage == Stage::Todo)
+        // Only a log that starts unstarted saw the whole way.
+        if let Some(start) = log.first().filter(|e| e.stage.is_unstarted())
             && let Some(done) = log.iter().find(|e| e.stage == Stage::Done)
         {
             leads.push((done.at - start.at).num_milliseconds().max(0) as u64);
@@ -557,7 +557,7 @@ mod tests {
         let none = ticket("Unlogged", Stage::Merge, &[]);
         let a = compute(&input(vec![done, open, legacy, none], Vec::new()));
         let time = |stage| a.stages.iter().find(|s| s.stage == stage).unwrap();
-        assert_eq!(a.stages.len(), 5);
+        assert_eq!(a.stages.len(), 6);
         assert_eq!(time(Stage::Todo).total_ms, 4 * hour);
         assert_eq!(time(Stage::Todo).tickets, 2);
         assert_eq!(time(Stage::InProgress).total_ms, 5 * hour);

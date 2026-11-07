@@ -15,7 +15,7 @@ use gpui_kit::component::{
 use gpui_kit::component::{Disableable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 use crate::{
     chat::{card, decided, icon_tile},
@@ -574,7 +574,7 @@ impl Render for ElicitationCard {
 /// The schema a test form uses.
 #[cfg(test)]
 pub(crate) fn sample_schema() -> Value {
-    json!({
+    serde_json::json!({
         "type": "object",
         "properties": {
             "project": {"type": "string", "title": "Project", "description": "Its key, like GIR"},
@@ -590,6 +590,7 @@ pub(crate) fn sample_schema() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::prelude::v1::test;
 
     #[test]
