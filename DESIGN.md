@@ -19,6 +19,9 @@ The sidebar has a canvas of its own, with the option chosen and its states and m
 The ticket card's options are on their own canvas (variant C · Status band):
 https://claude.ai/artifact/TaTWriXWKLj172DcihVGkN
 
+The Kanban autopilot's directions are on another (variant E · toggle and progress strip, which
+combines C and D): https://claude.ai/artifact/Cs7NRpYEqEg4J5CU8rbwVJ
+
 ## Principles
 
 1. **Flat.** No gradients, inner highlights, bevels or drop shadows on controls. Depth comes
@@ -150,6 +153,15 @@ Rules:
   the agent works. The ring is an overlay: all three states keep the same 32px bounds, aligned
   with the composer pickers. Pickers wrap on narrow windows while Send/Stop stays at the right.
 
+## Segmented choices
+
+A choice between two or three modes, such as the board's Manual | Autopilot, is a
+`design::segmented` track (28px, `sidebar.accent.background`, 8px corners, 2px inset) of
+`design::segment`s (24px, 6px corners, `text_xs` 600). The chosen segment is lifted on
+`background` in `foreground`, the others are `muted.foreground`. A mode that means live work
+marks itself chosen with `accent_text` and a 7px `brand.accent` dot. Each segment has a tooltip
+saying what it does. Use a switch for a plain on/off setting.
+
 ## Switches
 
 Use `design::switch`, never `Switch::new`. Off is a neutral gray track (`switch.background`,
@@ -163,16 +175,18 @@ tint, is too faint to tell on from off.
   - **Rail.**
     - Its header holds the 20px logo, or the expand toggle while the panel is collapsed.
     - Project tiles by name show the project's icon, or their initial without one, then **+** (Open Folder…, Clone from GitHub…, New Project…), a divider and the Automations tile. A collapsed rail starts with a search tile. The list scrolls when it overflows; Theme and Settings stay at the bottom.
-    - Corner badges keep the status shapes: a filled orange dot while working, an orange ring while waiting for you, a danger dot on error. A project's badge counts the sessions it lists and its automations; the Automations tile counts every automation and the skills sync chat.
+    - Corner badges keep the status shapes: a filled orange dot while working, an orange ring while waiting for you, a danger dot on error. A project's badge counts the sessions it lists, code reviews included, and its automations; the Automations tile counts every automation and the skills sync chat.
     - A tile's tooltip says what it's up to ("infra: 1 Review, 1 working"), and right-clicking a project opens its menu.
     - Expanded, choosing a project reopens the session it last showed, or its board, and choosing Automations leaves the main pane alone, since it has no screen of its own.
-    - Collapsed, a click opens a 288px menu beside the tile, and nothing switches until a row is chosen: the name, Kanban and Orchestrator, then Needs you, Working and Idle, with submenus for the project's automations and its Done tickets. What's on screen is marked with `sidebar.accent.background`, and so is the view another project would reopen, labelled "Last view". The Automations tile lists every automation the same way, by status. Choosing a row keeps the rail collapsed. Cmd/Ctrl+K still switches without a menu: a project reopens its last view and stays collapsed, and Automations opens the panel.
+    - Collapsed, a click opens a 288px menu beside the tile, and nothing switches until a row is chosen: the name, Kanban and Orchestrator, then Needs you, Working and Idle, each code review indented under its ticket's row, with submenus for the project's automations and its Done tickets. What's on screen is marked with `sidebar.accent.background`, and so is the view another project would reopen, labelled "Last view". The Automations tile lists every automation the same way, by status. Choosing a row keeps the rail collapsed. Cmd/Ctrl+K still switches without a menu: a project reopens its last view and stays collapsed, and Automations opens the panel.
   - **Panel header.** The name (600), then `⋯` for a project (Open Kanban, Rename, Project settings…, Analytics…, Reveal, Remove project…) or **+** for Automations, then the collapse toggle. Rename happens in place here.
   - **Project panel.** Kanban and Orchestrator, then Needs you (waiting and failed, with an accent count badge), Working and Idle (each by most recent), a folded Automations row ("n Review" while one waits) and a folded Done row of idle Done tickets; a Done ticket with something going on is listed by its status instead. A folded row still shows the session that's open. Empty groups disappear, and a session moves between groups as its status changes.
+    - A ticket's code review is an indented row right under its ticket, and the ticket is grouped by the more urgent of the two, so a working review lists its idle ticket under Working; a Done ticket folds away only while both are idle. The review is deleted when the ticket reaches Done, keeping only its usage. A review whose ticket session is gone is listed on its own, with its full title. The rail counts a ticket and its review once, by the more urgent status, as the groups do.
   - **Automations panel.** Needs you, Running, Scheduled (soonest first), Paused and Background (skills sync). Each row has a 14px tag of its project. Hovering swaps the trailing slot for Run now and settings; the context menu has Run now, Pause or Resume, Flag and settings.
-  - **Search.** A 32px `muted` field under the header filters the panel by title, ignoring case and including Done, and marks what it finds with `sidebar.accent` and 600. In a project, This project / All projects sets what it covers, and All projects groups results by project. Esc or changing panel ends it, except that opening a hit from All projects keeps the search going for the next hit. Emptying the field returns the scope to This project. The command palette is the fuzzy search.
+  - **Search.** A 32px `muted` field under the header filters the panel by title, ignoring case and including Done, and marks what it finds with `sidebar.accent` and 600. In a project, This project / All projects sets what it covers, and All projects groups results by project. A hit on a ticket brings its code review along; a review found on its own shows its full title. Esc or changing panel ends it, except that opening a hit from All projects keeps the search going for the next hit. Emptying the field returns the scope to This project. The command palette is the fuzzy search.
   - **Rows.** Single-line 32px on `sidebar.background`, with 7px corners. The selected row uses `sidebar.accent.background`, and hover uses the same at 50%.
-    - One 16px slot holds the status or the icon. Working: orange spinner. Needs you: 7px orange ring. Error: danger dot. Idle: the icon (Orchestrator: house; sessions: their agent or harness logo).
+    - One 16px slot holds the status or the icon. Working: orange spinner. Needs you: 7px orange ring. Error: danger dot. Idle: the icon (Orchestrator: house; sessions: their agent or harness logo; a code review: a muted corner-down-right arrow).
+    - A code review's row is indented 12px more and titled **Code review**. It has no delete button, since it goes with its ticket, and its context menu offers Flag, **Open ticket conversation** and **Show on Kanban**. A review left without its ticket folds into Done and can be deleted like a session.
     - The trailing slot holds the age, swapped for a delete button on hover. A session waiting for you outside the Needs you group shows a **Review** badge (`accent_soft` / `accent_text`) instead of the age.
     - Group labels are 28px and `text_xs`, muted with their count, except Needs you in `foreground` (600).
   - **Flags** mark sessions to come back to: a 12px Lucide flag in `accent_text` after the title (tooltip "Flagged") on session, Orchestrator and automation rows, and in a Kanban card's title row. Flagging leaves the row where it is. Right-click a row or card for **Flag** / **Unflag**, then its own action: Delete for sessions and cards, settings for automations. A card's ⋯ button opens the same menu. A ticket keeps the flag, so it shows on the card and its session alike.
@@ -209,6 +223,8 @@ tint, is too faint to tell on from off.
     mark, follows the title.
   - Actions are 28px ghost buttons (`design::compact_button`) at the right; the canvas toggle
     ends the main header while the canvas is closed and the canvas's own header while open.
+  - The board's Manual | Autopilot segmented choice leads its actions, followed by an 18px
+    `border` divider.
   - With no session, an empty stretch of the band keeps it unbroken.
 - **User message.** Right-aligned `muted.background` bubble with 11px corners and no border.
 - **Assistant message.** Plain prose with no container.
@@ -224,8 +240,31 @@ tint, is too faint to tell on from off.
   - A `background` fill with a 1px border, 11px corners and `p_3` padding.
   - The border is `ACCENT` at 55% while the card waits for the user, and `border` once decided.
   - The header is a 24px icon tile (`accent_soft` fill, `accent_text` icon) plus a 600 title.
+- **Board columns.** 272px wide, scrolling sideways together. The **Backlog** comes first,
+  on a `sidebar.background` fill outset 6px with 11px corners, an Inbox icon before its title,
+  and a wider gap after it, set apart from the columns autopilot works through. Its title row
+  holds **New**. Empty columns say what to do ("Add a ticket to prepare work", "Move tickets here
+  to queue them").
+- **Autopilot strip.** While a board is on autopilot, a 44px strip on `background` with a
+  hairline under it sits under the header band: a 24px `accent_soft` tile with a Bot icon in
+  `accent_text`, "Autopilot" (600), a muted dot and the ticket's title (500, truncated at 280px),
+  then the steps Plan, Implement, Review, Fix n findings, Merge, Done joined by 18px lines.
+  - Done steps get a `success` check.
+  - The current step is a 24px `accent_soft` chip in `accent_text` (600) with a still loader. While
+    the ticket waits for you, the chip has the orange ring and "· waiting for you"; on an error, a
+    danger dot and "· needs you".
+  - Later steps are muted.
+  - At the right: "n queued in To Do" (`text_xs`, muted) and **Open conversation**, secondary,
+    or primary while the ticket waits for you or is stuck on an error.
+  - The ticket is autopilot's focus: the most finished one started, the rightmost column's top
+    card.
+  - Without a ticket, it says "Waiting for tickets: move them from Backlog to To Do".
 - **Ticket cards.** A `background` card with a 1px `border` and 11px corners, led by a status band.
-  - The band is 32px, tinted by the ticket's activity: Idle `muted` with a minus, Waiting for input `accent_soft` / `accent_text` with the orange ring, In progress `progress.soft` / `progress.text` with a still loader (the board is cached, so nothing on it spins), Ready and Done `success` at 8% with a check, Error `danger` at 8% with a dot. Its tooltip gives the activity's reason and, when no step is offered, what blocks it.
+  - The band is 32px, tinted by the ticket's activity: Idle `muted` with a minus, Waiting for input `accent_soft` / `accent_text` with the orange ring, In progress `progress.soft` / `progress.text` with a turning loader (the stepped spinner, which a view over the cached board turns every 80ms while one shows, so the board itself isn't redrawn), Ready and Done `success` at 8% with a check, Error `danger` at 8% with a dot. Its tooltip gives the activity's reason and, when no step is offered, what blocks it.
+  - While autopilot is on, an idle To Do card's band shows its place in the queue in an 18px
+    mono badge on `background` instead of the minus, reading "Up next" for the first and
+    "Queued" after. It offers no move, which stays in `⋯`. The ticket autopilot is on has the
+    waiting card's border, `ACCENT` at 55%.
   - At most one step button ends the band, a 24px `design::band_button` (`background` fill, 6px corners, 600), and only when there is something to do now. A waiting ticket offers Open review, or Answer, which opens its conversation. Then come recoveries (retrying a review, merge, setup or deletion, resuming a stopped agent), then the next move: a stuck ticket never offers only to move past what's wrong, even while its recovery is blocked. Moves read `Planning →`. Done offers none, and neither Delete nor Remove anyway, which skips a teardown, is ever the step.
   - Everything else is in the `⋯` menu (20px, ghost), which right-click also opens: the other workflow actions, a disabled one with its reason under it, then Flag and Delete.
 - **Question options.** 1px `border` rows. A selected option gets an `ACCENT` border, an
@@ -372,6 +411,10 @@ tint, is too faint to tell on from off.
   use is worth at API prices (or the plan's price) and any pay-as-you-go spend as muted lines
   with icons; their details live in the tooltip.
 - **Popovers and menus.** `popover.background`, a 1px border, 11px corners and one soft shadow.
+- **Jump to latest.** While the reader is scrolled away from the newest message, a 32px round
+  ↓ icon button floats at the bottom center of the transcript: `secondary` fill, an `input`
+  border and one soft shadow, so it stands out over the text (the popover fill would vanish
+  into the transcript's own background). It fades in and out.
 - **Notices.** Tinted with the status color (8% fill, 50% border), with 7px corners.
 
 ## Iconography

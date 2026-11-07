@@ -252,7 +252,20 @@ fn every_stage_offers_its_moves_after_delete() {
     let delete = (Delete, false);
     assert_eq!(
         card_actions(&signals(Stage::Todo)),
-        [delete.clone(), (Move(Stage::Planning), false)]
+        [
+            delete.clone(),
+            (Move(Stage::Planning), false),
+            (Move(Stage::Backlog), false)
+        ]
+    );
+    // A Backlog ticket may start without queueing.
+    assert_eq!(
+        card_actions(&signals(Stage::Backlog)),
+        [
+            delete.clone(),
+            (Move(Stage::Todo), false),
+            (Move(Stage::Planning), false)
+        ]
     );
     assert_eq!(
         card_actions(&signals(Stage::Planning)),
@@ -287,12 +300,14 @@ fn every_stage_offers_its_moves_after_delete() {
         card_actions(&signals(Stage::Done)),
         std::slice::from_ref(&delete)
     );
+    // The reviewer goes when the ticket is Done; until then there's nothing
+    // to open.
     assert_eq!(
         card_actions(&ActionSignals {
             reviewer: true,
             ..signals(Stage::Done)
         }),
-        [delete, (OpenReview, false)]
+        [delete]
     );
 }
 

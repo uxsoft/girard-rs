@@ -8,7 +8,20 @@ use crate::{
 /// Whether the card's picker may change the ticket's agent: like the ticket
 /// form, only in To Do, and not while an operation runs.
 fn ticket_agent_editable(ticket: &Ticket, working: bool) -> bool {
-    ticket.stage == Stage::Todo && !ticket.remote && !ticket.deletion_pending && !working
+    ticket.stage.is_unstarted() && !ticket.remote && !ticket.deletion_pending && !working
+}
+
+/// Whether `ticket`'s agent stopped before its stage's work began, so it
+/// must be resumed: planning without a plan, or implementing still in the
+/// planning mode.
+fn resumable(ticket: &Ticket, session: &Session) -> bool {
+    ticket.prepared
+        && !session.has_process()
+        && !session.is_busy()
+        && ((ticket.stage == Stage::Planning && !session.plan_ready())
+            || (ticket.stage == Stage::InProgress
+                && Some(session.record.setup.mode.clone())
+                    == harnesses::get(ticket.setup.harness).plan_mode()))
 }
 
 /// What a ticket card's picker chose.
@@ -201,8 +214,11 @@ fn card_actions(s: &ActionSignals) -> Vec<(CardAction, bool)> {
         });
     } else if let Some(next) = s.stage.next() {
         actions.push((CardAction::Move(next), s.move_blocked));
-        if s.stage == Stage::InProgress {
-            actions.push((CardAction::Move(Stage::Merge), s.skip_blocked));
+        match s.stage {
+            Stage::InProgress => actions.push((CardAction::Move(Stage::Merge), s.skip_blocked)),
+            Stage::Backlog => actions.push((CardAction::Move(Stage::Planning), s.skip_blocked)),
+            Stage::Todo => actions.push((CardAction::Move(Stage::Backlog), s.working)),
+            _ => {}
         }
     }
     if s.stage == Stage::CodeReview && !s.retry {
@@ -213,10 +229,6 @@ fn card_actions(s: &ActionSignals) -> Vec<(CardAction, bool)> {
             }
             _ => {}
         }
-    }
-    // A finished ticket keeps its reviewer's conversation to read.
-    if s.stage == Stage::Done && s.reviewer {
-        actions.push((CardAction::OpenReview, false));
     }
     if s.resumable {
         actions.push((
@@ -328,7 +340,18 @@ impl ActivityPresentation {
 
     /// The card's status band: the mark and word, whose tooltip adds why the
     /// ticket can't move on (`blocked`), then the card's next `step`.
-    fn band(&self, id: &str, blocked: Option<&str>, step: Option<AnyElement>, cx: &App) -> Div {
+    /// A queued ticket (`queue`) shows its place in autopilot's queue. On the
+    /// board, an In progress spinner leaves its place to the board's
+    /// `spinners`; elsewhere it stays still.
+    fn band(
+        &self,
+        id: &str,
+        queue: Option<usize>,
+        blocked: Option<&str>,
+        step: Option<AnyElement>,
+        spinners: Option<&board::SpinnerSlots>,
+        cx: &App,
+    ) -> Div {
         let theme = cx.theme();
         let (foreground, background) = self.colors(cx);
         let background = if self.activity == TicketActivity::Idle {
@@ -342,13 +365,30 @@ impl ActivityPresentation {
         };
         let dot = div().size(px(7.)).rounded_full();
         let mark = match self.activity {
+            TicketActivity::Idle if queue.is_some() => div()
+                .min_w(px(18.))
+                .h(px(18.))
+                .px_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(5.))
+                .bg(theme.background)
+                .text_color(theme.foreground)
+                .font_family(theme.mono_font_family.clone())
+                .font_medium()
+                .child(queue.unwrap_or_default().to_string())
+                .into_any_element(),
             TicketActivity::Idle => Icon::new(Lucide::Minus).xsmall().into_any_element(),
             TicketActivity::Waiting => dot
                 .border_1()
                 .border_color(design::brand(cx).accent)
                 .into_any_element(),
-            // Still: the board is cached, and only redraws when a card changes.
-            TicketActivity::Working => Icon::new(Lucide::Loader).xsmall().into_any_element(),
+            // The board is cached: its spinners turn in a view over it.
+            TicketActivity::Working => match spinners {
+                Some(spinners) => spinners.slot(foreground).into_any_element(),
+                None => design::stepped_spinner(foreground).into_any_element(),
+            },
             TicketActivity::Ready | TicketActivity::Done => {
                 Icon::new(Lucide::Check).xsmall().into_any_element()
             }
@@ -376,14 +416,24 @@ impl ActivityPresentation {
                     .gap_1p5()
                     .child(
                         div()
-                            .size(px(12.))
+                            .min_w(px(12.))
+                            .h(px(12.))
                             .flex_shrink_0()
                             .flex()
                             .items_center()
                             .justify_center()
                             .child(mark),
                     )
-                    .child(div().min_w_0().truncate().child(self.activity.label()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(match (self.activity, queue) {
+                                (TicketActivity::Idle, Some(1)) => "Up next",
+                                (TicketActivity::Idle, Some(_)) => "Queued",
+                                (activity, _) => activity.label(),
+                            }),
+                    )
                     .tooltip(design::multiline_tooltip(tooltip)),
             )
             .children(step.map(|step| div().flex_shrink_0().child(step)))
@@ -523,7 +573,7 @@ impl Workspace {
             ),
             TicketActivity::Idle => (if ticket.remote {
                 REMOTE_TICKET
-            } else if ticket.stage == Stage::Todo {
+            } else if ticket.stage.is_unstarted() {
                 "Work has not started"
             } else if session.is_none() {
                 "Ticket session is unavailable"
@@ -594,10 +644,7 @@ impl Workspace {
         if self.workflow.board_revisions.get(project_id) == Some(&self.revision)
             && let Some(board) = self.workflow.board_views.get(project_id)
         {
-            return board
-                .clone()
-                .cached(StyleRefinement::default().size_full())
-                .into_any_element();
+            return Board::element(board, cx);
         }
         let mut model = BoardModel {
             project: project.id.clone(),
@@ -619,6 +666,7 @@ impl Workspace {
             },
             columns: Default::default(),
             canvas_open: self.settings.canvas_open,
+            autopilot: None,
         };
         let sessions: HashMap<_, _> = self
             .sessions
@@ -665,12 +713,16 @@ impl Workspace {
             let move_blocked = ticket.stage.next().and_then(|next| {
                 self.move_block_reason(ticket, next, session, merge_busy, deleting, cx)
             });
-            // In Progress may skip the optional Code Review.
-            let skip_blocked = (ticket.stage == Stage::InProgress)
-                .then(|| {
-                    self.move_block_reason(ticket, Stage::Merge, session, merge_busy, deleting, cx)
-                })
-                .flatten();
+            // In Progress may skip the optional Code Review, and a Backlog
+            // ticket start without queueing.
+            let skip = match ticket.stage {
+                Stage::InProgress => Some(Stage::Merge),
+                Stage::Backlog => Some(Stage::Planning),
+                _ => None,
+            };
+            let skip_blocked = skip.and_then(|skip| {
+                self.move_block_reason(ticket, skip, session, merge_busy, deleting, cx)
+            });
             if ticket.remote {
                 // Another computer runs it; only its issue is here.
                 cards.insert(
@@ -700,11 +752,14 @@ impl Workspace {
                         pull_request: None,
                         agent: None,
                         git: None,
+                        queue: None,
+                        autopilot: false,
+                        reorder_blocked: self.reorder_block_reason(ticket).map(str::to_owned),
                     }),
                 );
                 continue;
             }
-            let retry = (!ticket.prepared && ticket.stage != Stage::Todo)
+            let retry = (!ticket.prepared && !ticket.stage.is_unstarted())
                 || ticket.stage == Stage::Merge
                 || (ticket.stage == Stage::Planning && !ticket.initial_sent);
             let retry_blocked = (ticket.stage == Stage::Merge)
@@ -734,7 +789,8 @@ impl Workspace {
                 retry,
                 working,
                 setting_up,
-                setup_stalled: worktree_setup::setup_stalled(ticket) && ticket.stage != Stage::Todo,
+                setup_stalled: worktree_setup::setup_stalled(ticket)
+                    && !ticket.stage.is_unstarted(),
                 setup_failed: ticket
                     .worktree_setup
                     .as_ref()
@@ -745,16 +801,7 @@ impl Workspace {
                 retry_review: review_blocked.as_ref().map(Option::is_some),
                 review_status,
                 reviewer: reviewer.is_some(),
-                resumable: !working
-                    && ticket.prepared
-                    && session.is_some_and(|session| {
-                        !session.has_process()
-                            && !session.is_busy()
-                            && ((ticket.stage == Stage::Planning && !session.plan_ready())
-                                || (ticket.stage == Stage::InProgress
-                                    && Some(session.record.setup.mode.clone())
-                                        == harnesses::get(ticket.setup.harness).plan_mode()))
-                    }),
+                resumable: !working && session.is_some_and(|session| resumable(ticket, session)),
                 deletion_pending: ticket.deletion_pending,
                 teardown_failed: worktree_setup::teardown_failed(ticket),
                 processes_running: worktree_setup::processes_running(ticket),
@@ -796,8 +843,34 @@ impl Workspace {
                     git: git_status::git_status_due(ticket)
                         .then(|| self.workflow.git_status.get(&ticket.id).cloned())
                         .flatten(),
+                    queue: None,
+                    autopilot: false,
+                    reorder_blocked: self.reorder_block_reason(ticket).map(str::to_owned),
                 }),
             );
+        }
+        // Autopilot's ticket: the most finished one, which it advances.
+        let current = project
+            .autopilot
+            .then(|| self.autopilot_focus(project_id))
+            .flatten()
+            .map(|ticket| board::AutopilotTicket {
+                id: ticket.id.clone(),
+                title: ticket.title.clone(),
+                step: autopilot::step(ticket),
+                findings: self.sent_findings(ticket, cx),
+                activity: match cards.get(&ticket.id).map(|card| card.activity.activity) {
+                    // A ready plan waits for the user's approval.
+                    Some(TicketActivity::Ready) if ticket.stage == Stage::Planning => {
+                        TicketActivity::Waiting
+                    }
+                    activity => activity.unwrap_or(TicketActivity::Working),
+                },
+            });
+        if let Some(current) = &current
+            && let Some(card) = cards.get_mut(&current.id)
+        {
+            Arc::make_mut(card).autopilot = true;
         }
         let order = self
             .workflow
@@ -811,6 +884,19 @@ impl Workspace {
                 .iter()
                 .filter_map(|id| cards.remove(id))
                 .collect();
+        }
+        if project.autopilot {
+            let mut queued = 0;
+            for card in &mut model.columns[Stage::Todo.index()] {
+                if !card.autopilot && !card.remote {
+                    queued += 1;
+                    Arc::make_mut(card).queue = Some(queued);
+                }
+            }
+            model.autopilot = Some(board::AutopilotStrip {
+                ticket: current,
+                queued,
+            });
         }
         self.workflow
             .board_revisions
@@ -826,14 +912,13 @@ impl Workspace {
                 .insert(project_id.to_owned(), board.clone());
             board
         };
-        board
-            .cached(StyleRefinement::default().size_full())
-            .into_any_element()
+        Board::element(&board, cx)
     }
 }
 
 #[cfg(test)]
 mod activity_tests;
+pub(super) mod autopilot;
 mod deletion;
 mod git_status;
 mod navigation;
@@ -876,4 +961,6 @@ pub(super) struct WorkflowState {
     pub(super) git_status_runs: HashMap<String, bool>,
     /// Projects whose statuses were read since Girard started.
     pub(super) git_status_read: std::collections::HashSet<String>,
+    /// Where each ticket's agent last finished a turn, for autopilot.
+    pub(super) autopilot_turns: HashMap<String, autopilot::TurnMark>,
 }

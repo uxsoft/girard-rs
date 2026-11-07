@@ -44,10 +44,15 @@ pub(super) fn restore() -> Restored {
     if workflow_error.is_none() {
         crate::workspace::kanban_ui::usage::carry_usage(&mut tickets, &records);
     }
-    // A reviewer lives as long as its ticket's review, and stays with a
-    // finished ticket.
+    // A reviewer lives as long as its ticket's review, until the ticket is
+    // Done.
+    let retired = if workflow_error.is_none() {
+        retire_done_reviewers(&mut tickets, &records)
+    } else {
+        HashSet::new()
+    };
     records.retain(|r| {
-        let kept = reviewer_kept(r, &tickets, &skipped);
+        let kept = !retired.contains(&r.id) && reviewer_kept(r, &tickets, &skipped);
         if !kept && let Err(e) = store::delete_session(&r.id) {
             tracing::warn!("Cannot delete orphaned reviewer session: {e:#}");
         }
@@ -112,6 +117,36 @@ fn add_missing_orchestrators(
     if changed && let Err(e) = store::save_projects(projects) {
         tracing::warn!("{e:#}");
     }
+}
+
+/// Keeps the turns of the reviewers Done tickets still have on the ticket,
+/// for those from before reviewers went with Done or whose deletion didn't
+/// finish. Returns the reviewers to delete: those whose turns were saved.
+fn retire_done_reviewers(
+    tickets: &mut [crate::kanban::Ticket],
+    records: &[SessionRecord],
+) -> HashSet<String> {
+    let mut retired = HashSet::new();
+    for ticket in tickets
+        .iter_mut()
+        .filter(|t| t.stage == crate::kanban::Stage::Done)
+    {
+        let Some(review) = &mut ticket.review else {
+            continue;
+        };
+        let Some(record) = records.iter().find(|r| r.id == review.session_id) else {
+            continue;
+        };
+        review.days = crate::archive::session_days(record);
+        let id = record.id.clone();
+        match ticket.save() {
+            Ok(()) => {
+                retired.insert(id);
+            }
+            Err(e) => tracing::warn!("Cannot keep the code review's turns: {e:#}"),
+        }
+    }
+    retired
 }
 
 /// Whether `record` stays at startup: any session but a reviewer, and a
@@ -223,5 +258,50 @@ mod tests {
         assert!(reviewer_kept(&plain, &[], &[]));
         // A ticket that couldn't be read keeps its reviewer for when it can.
         assert!(reviewer_kept(&reviewer, &[], &[id]));
+    }
+
+    #[::core::prelude::v1::test]
+    fn done_tickets_drop_their_reviewer_and_keep_its_days() {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().to_path_buf());
+        let project = ProjectRecord::new("P".into(), "/tmp/p".into());
+        let footer = crate::store::ChatItem::Result {
+            is_error: false,
+            duration_ms: 1000,
+            num_turns: 1,
+            input_tokens: 10,
+            output_tokens: 5,
+            cached_tokens: 0,
+            at: Some(chrono::Utc::now()),
+            model: Some("m".into()),
+            harness: None,
+            timing: None,
+        };
+        let mut records = Vec::new();
+        let mut tickets = Vec::new();
+        for stage in [Stage::Done, Stage::CodeReview] {
+            let mut ticket = Ticket::new(&project, "T".into(), "".into(), AgentSetup::default());
+            ticket.set_stage(stage);
+            let mut reviewer = SessionRecord::new(&project, AgentSetup::default());
+            reviewer.review_of = Some(ticket.id.clone());
+            reviewer.items =
+                crate::transcript::Transcript::from(vec![footer.clone(), footer.clone()]);
+            ticket.review = Some(Review::running(reviewer.id.clone()));
+            records.push(reviewer);
+            tickets.push(ticket);
+        }
+
+        let retired = retire_done_reviewers(&mut tickets, &records);
+        assert_eq!(retired, HashSet::from([records[0].id.clone()]));
+        let days = &tickets[0].review.as_ref().unwrap().days;
+        assert_eq!(days.iter().map(|d| d.turns).sum::<u32>(), 2);
+        assert!(tickets[1].review.as_ref().unwrap().days.is_empty());
+        // The ticket file keeps them, and doing it again changes nothing.
+        let saved = crate::kanban::load().unwrap().tickets;
+        let done = saved.iter().find(|t| t.id == tickets[0].id).unwrap();
+        assert_eq!(done.review, tickets[0].review);
+        let before = tickets[0].review.clone();
+        retire_done_reviewers(&mut tickets, &records);
+        assert_eq!(tickets[0].review, before);
     }
 }

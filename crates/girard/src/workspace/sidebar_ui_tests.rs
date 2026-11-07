@@ -1464,3 +1464,262 @@ fn sidebar_keeps_its_place_and_its_story() {
     assert!(cx.update(|cx| workspace.read(cx).renaming_project.is_some()));
     shoot(&mut cx, handle, "review-rename-from-rail");
 }
+
+/// A ticket's code review sits under the ticket's row, in the panel, the keys,
+/// search and the collapsed tile's menu, and counts on the rail.
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/sidebar-ui-test"]
+fn code_reviews_sit_under_their_ticket() {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let (mut cx, handle, workspace) = open(ThemeMode::Light, 1240., 900.);
+    settle(&mut cx, handle);
+    let folder = temp.path().to_path_buf();
+    let reviewers = cx.update(|cx| {
+        workspace.update(cx, |w, cx| {
+            let ids = seed(w, &folder, cx);
+            let girard = w
+                .projects
+                .iter()
+                .find(|p| p.id == "girard")
+                .unwrap()
+                .clone();
+            let mut reviewers = std::collections::HashMap::new();
+            for (title, status) in [
+                ("Processes tool design", Status::Idle),
+                ("Sidebar redesign", Status::Working),
+                ("SQL migration for flags", Status::Idle),
+            ] {
+                let mut ticket = crate::kanban::Ticket::new(
+                    &girard,
+                    title.into(),
+                    "".into(),
+                    store::AgentSetup::default(),
+                );
+                ticket.session_id = ids[title].clone();
+                let mut record = store::SessionRecord::new(&girard, store::AgentSetup::default());
+                record.title = format!("Review: {title}");
+                record.review_of = Some(ticket.id.clone());
+                ticket.review = Some(crate::kanban::Review::running(record.id.clone()));
+                reviewers.insert(title, record.id.clone());
+                let session = cx.new(|cx| Session::new(record, cx));
+                session.update(cx, |s, _| s.preview_status(status));
+                w.sessions.push(session);
+                w.workflow.tickets.push(ticket);
+            }
+            w.settings.sidebar_panel = Some(SidebarPanel::Project("girard".into()));
+            let ticket = w.session_by_id(&ids["Sidebar redesign"], cx).unwrap();
+            w.active = Some(ticket);
+            cx.notify();
+            reviewers
+        })
+    });
+    settle(&mut cx, handle);
+    let after = |titles: &[String], title: &str| {
+        let ix = titles.iter().position(|t| t == title).unwrap();
+        titles.get(ix + 1).cloned()
+    };
+    let titles_now = titles(&workspace, &mut cx);
+    for title in ["Processes tool design", "Sidebar redesign"] {
+        assert_eq!(
+            after(&titles_now, title),
+            Some(format!("Review: {title}")),
+            "{titles_now:?}"
+        );
+    }
+    // The Done ticket folds away with its review.
+    assert!(
+        !titles_now.iter().any(|t| t.contains("SQL migration")),
+        "{titles_now:?}"
+    );
+    shoot(&mut cx, handle, "code-review-nested");
+
+    // A review waiting for you takes its ticket to Needs you, and the rail
+    // counts it.
+    let waiting = |cx: &mut HeadlessAppContext| {
+        cx.update(|cx| workspace.read(cx).project_summary("girard", cx).waiting)
+    };
+    let before = waiting(&mut cx);
+    cx.update(|cx| {
+        workspace.update(cx, |w, cx| {
+            let reviewer = w
+                .session_by_id(&reviewers["Processes tool design"], cx)
+                .unwrap();
+            reviewer.update(cx, |s, _| s.preview_status(Status::NeedsInput));
+            cx.notify();
+        })
+    });
+    settle(&mut cx, handle);
+    assert_eq!(waiting(&mut cx), before + 1);
+    let titles_now = titles(&workspace, &mut cx);
+    let at = |title: &str| titles_now.iter().position(|t| t == title).unwrap();
+    assert!(
+        at("Processes tool design") < at("Sidebar redesign"),
+        "{titles_now:?}"
+    );
+
+    // A ticket and its review count once on the rail, as in the panel.
+    let summary = |cx: &mut HeadlessAppContext| {
+        cx.update(|cx| workspace.read(cx).project_summary("girard", cx))
+    };
+    let set = |cx: &mut HeadlessAppContext, id: &str, status: Status| {
+        let id = id.to_string();
+        cx.update(|cx| {
+            workspace.update(cx, |w, cx| {
+                let session = w.session_by_id(&id, cx).unwrap();
+                session.update(cx, |s, _| s.preview_status(status));
+                cx.notify();
+            })
+        });
+        settle(cx, handle);
+    };
+    let ticket_id = cx.update(|cx| {
+        let w = workspace.read(cx);
+        w.workflow
+            .tickets
+            .iter()
+            .find(|t| t.title == "Processes tool design")
+            .unwrap()
+            .session_id
+            .clone()
+    });
+    let before = summary(&mut cx);
+    set(&mut cx, &ticket_id, Status::NeedsInput);
+    set(&mut cx, &reviewers["Processes tool design"], Status::Error);
+    let both = summary(&mut cx);
+    assert_eq!(both.waiting + both.failed, before.waiting + before.failed);
+    set(&mut cx, &ticket_id, Status::Idle);
+    set(
+        &mut cx,
+        &reviewers["Processes tool design"],
+        Status::NeedsInput,
+    );
+
+    // A review whose ticket is gone folds with Done and can be deleted.
+    let orphan = cx.update(|cx| {
+        workspace.update(cx, |w, cx| {
+            let girard = w
+                .projects
+                .iter()
+                .find(|p| p.id == "girard")
+                .unwrap()
+                .clone();
+            let mut record = store::SessionRecord::new(&girard, store::AgentSetup::default());
+            record.title = "Review: Removed ticket".into();
+            record.review_of = Some("gone".into());
+            let session = cx.new(|cx| Session::new(record, cx));
+            w.sessions.push(session.clone());
+            cx.notify();
+            session
+        })
+    });
+    settle(&mut cx, handle);
+    assert!(
+        !titles(&workspace, &mut cx).contains(&"Review: Removed ticket".to_string()),
+        "folded into Done"
+    );
+    cx.update(|cx| {
+        let w = workspace.read(cx);
+        assert!(w.review_ticket(&orphan.read(cx).record).is_none());
+    });
+    let in_done = |cx: &mut HeadlessAppContext, open: bool| {
+        cx.update(|cx| {
+            workspace.update(cx, |w, cx| {
+                if open {
+                    w.done_expanded.insert("girard".into());
+                } else {
+                    w.done_expanded.remove("girard");
+                }
+                cx.notify();
+            })
+        });
+        settle(cx, handle);
+        titles(&workspace, cx).contains(&"Review: Removed ticket".to_string())
+    };
+    assert!(in_done(&mut cx, true), "listed with Done");
+    assert!(!in_done(&mut cx, false));
+
+    // The keys step from a ticket to its review, and the project still
+    // reopens the ticket.
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            let ticket = w.active.clone().unwrap();
+            w.activate(ticket, window, cx);
+            w.step_session(1, window, cx);
+        })
+    })
+    .unwrap();
+    settle(&mut cx, handle);
+    cx.update(|cx| {
+        let w = workspace.read(cx);
+        let active = w.active.as_ref().unwrap().read(cx);
+        assert_eq!(active.record.title, "Review: Sidebar redesign");
+        assert_eq!(
+            w.sidebar_panel(cx),
+            Some(SidebarPanel::Project("girard".into()))
+        );
+        let last = w.settings.project_last_session.get("girard").unwrap();
+        let last = w.session_by_id(last, cx).unwrap();
+        assert_eq!(last.read(cx).record.title, "Sidebar redesign");
+    });
+
+    // Unfolded, Done lists its ticket with the review under it.
+    cx.update(|cx| {
+        workspace.update(cx, |w, cx| {
+            w.done_expanded.insert("girard".into());
+            cx.notify();
+        })
+    });
+    settle(&mut cx, handle);
+    let titles_now = titles(&workspace, &mut cx);
+    assert_eq!(
+        after(&titles_now, "SQL migration for flags"),
+        Some("Review: SQL migration for flags".into()),
+        "{titles_now:?}"
+    );
+
+    // A search brings a ticket's review along, and finds a review alone.
+    let search = |cx: &mut HeadlessAppContext, query: &str| {
+        cx.update_window(handle, |_, window, cx| {
+            workspace.update(cx, |w, cx| {
+                w.sidebar_search
+                    .update(cx, |input, cx| input.set_value(query, window, cx));
+                cx.notify();
+            });
+        })
+        .unwrap();
+        settle(cx, handle);
+    };
+    search(&mut cx, "processes");
+    assert_eq!(
+        titles(&workspace, &mut cx),
+        ["Processes tool design", "Review: Processes tool design"]
+    );
+    shoot(&mut cx, handle, "code-review-search");
+    search(&mut cx, "review: sidebar");
+    assert_eq!(titles(&workspace, &mut cx), ["Review: Sidebar redesign"]);
+    search(&mut cx, "");
+
+    // Collapsed, the tile's menu nests the reviews too.
+    cx.update(|cx| {
+        workspace.update(cx, |w, cx| {
+            w.settings.sidebar_collapsed = true;
+            cx.notify();
+        })
+    });
+    settle(&mut cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("rail-project-girard", cx)
+    })
+    .unwrap();
+    settle(&mut cx, handle);
+    cx.advance_clock(Duration::from_millis(300));
+    assert!(
+        cx.update_window(handle, |_, window, _| window
+            .try_find("popup-menu")
+            .is_some())
+            .unwrap(),
+        "the tile opens its menu"
+    );
+    shoot(&mut cx, handle, "code-review-menu");
+}
