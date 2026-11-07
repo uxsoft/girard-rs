@@ -100,6 +100,10 @@ pub(super) struct CardPresentation {
     pub queue: Option<usize>,
     /// Autopilot is working on it.
     pub autopilot: bool,
+    /// First or last in its column, so its menu leaves out Move to top or
+    /// Move to bottom.
+    pub first: bool,
+    pub last: bool,
 }
 
 /// What the card's agent picker shows.
@@ -530,13 +534,15 @@ fn menu_entries(card: &CardPresentation) -> MenuEntries {
 }
 
 /// A card's menu, from its ⋯ button or a right-click: the workflow actions the
-/// band doesn't offer, Flag or Unflag, then its delete action. A disabled item
-/// says why under it.
+/// band doesn't offer, Move to top or bottom of its column, Flag or Unflag,
+/// then its delete action. A disabled item says why under it.
 fn card_menu(
     card: &CardPresentation,
     workspace: WeakEntity<Workspace>,
 ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
     let (id, flagged) = (card.id.clone(), card.flagged);
+    // Another computer's ticket keeps its place.
+    let (to_top, to_bottom) = (!card.remote && !card.first, !card.remote && !card.last);
     // A finished ticket goes at once, without asking.
     let done = card.stage == Stage::Done;
     let MenuEntries { others, delete } = menu_entries(card);
@@ -562,6 +568,24 @@ fn card_menu(
         }
         if !others.is_empty() {
             menu = menu.separator();
+        }
+        for (top, shown, label, icon) in [
+            (true, to_top, "Move to top", Lucide::ArrowUpToLine),
+            (false, to_bottom, "Move to bottom", Lucide::ArrowDownToLine),
+        ] {
+            if !shown {
+                continue;
+            }
+            let (workspace, id) = (workspace.clone(), id.clone());
+            menu = menu.item(PopupMenuItem::new(label).icon(Icon::new(icon)).on_click(
+                move |_, window, cx| {
+                    workspace
+                        .update(cx, |workspace, cx| {
+                            workspace.move_ticket_to_edge(&id, top, window, cx)
+                        })
+                        .ok();
+                },
+            ));
         }
         let (flag_workspace, flag_id) = (workspace.clone(), id.clone());
         menu = menu.item(crate::workspace::flags::flag_menu_item(
@@ -1956,6 +1980,8 @@ mod tests {
             git: None,
             queue: None,
             autopilot: false,
+            first: false,
+            last: false,
         })
     }
 

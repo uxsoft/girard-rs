@@ -751,6 +751,8 @@ impl Workspace {
                         git: None,
                         queue: None,
                         autopilot: false,
+                        first: false,
+                        last: false,
                     }),
                 );
                 continue;
@@ -841,6 +843,8 @@ impl Workspace {
                         .flatten(),
                     queue: None,
                     autopilot: false,
+                    first: false,
+                    last: false,
                 }),
             );
         }
@@ -879,6 +883,14 @@ impl Workspace {
                 .iter()
                 .filter_map(|id| cards.remove(id))
                 .collect();
+        }
+        for column in &mut model.columns {
+            if let Some(card) = column.first_mut() {
+                Arc::make_mut(card).first = true;
+            }
+            if let Some(card) = column.last_mut() {
+                Arc::make_mut(card).last = true;
+            }
         }
         if project.autopilot {
             let mut queued = 0;
