@@ -754,6 +754,7 @@ impl Workspace {
                         git: None,
                         queue: None,
                         autopilot: false,
+                        reorder_blocked: self.reorder_block_reason(ticket).map(str::to_owned),
                     }),
                 );
                 continue;
@@ -844,6 +845,7 @@ impl Workspace {
                         .flatten(),
                     queue: None,
                     autopilot: false,
+                    reorder_blocked: self.reorder_block_reason(ticket).map(str::to_owned),
                 }),
             );
         }
