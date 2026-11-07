@@ -4337,6 +4337,16 @@ fn the_ticket_strip_moves_its_ticket() {
         })
         .unwrap()
     };
+    let set_background = |cx: &mut HeadlessAppContext, id: &str| {
+        cx.update(|cx| {
+            workspace.update(cx, |w, _| {
+                w.workflow.background_tickets.insert(id.to_owned());
+            })
+        })
+    };
+    let background = |cx: &mut HeadlessAppContext, id: &str| {
+        cx.update(|cx| workspace.read(cx).workflow.background_tickets.contains(id))
+    };
     let click = |cx: &mut HeadlessAppContext, id: &'static str| {
         cx.update_window(handle.into(), |_, window, cx| window.click(id, cx))
             .unwrap();
@@ -4370,9 +4380,12 @@ fn the_ticket_strip_moves_its_ticket() {
         strip(&mut cx),
         (true, Some("Move to In Progress".into()), None)
     );
+    // Work the board started in the background stays there.
+    set_background(&mut cx, &planning.id);
     click(&mut cx, "ticket-strip-next");
     press(&mut cx, crate::MOVE_TICKET_KEY);
     assert_eq!(stage(&mut cx, &planning.id), Stage::Planning);
+    assert!(background(&mut cx, &planning.id), "a blocked move keeps it");
 
     // Queueing needs a usable model; with one, the button and the key both
     // move the ticket, and its conversation stays in front.
@@ -4411,8 +4424,13 @@ fn the_ticket_strip_moves_its_ticket() {
     .unwrap();
     cx.run_until_parked();
     assert_eq!(stage(&mut cx, &backlog.id), Stage::Backlog);
+    set_background(&mut cx, &backlog.id);
     press(&mut cx, crate::MOVE_TICKET_KEY);
     assert_eq!(stage(&mut cx, &backlog.id), Stage::Todo);
+    assert!(
+        !background(&mut cx, &backlog.id),
+        "a move from here brings it forward"
+    );
     assert_eq!(
         active(&mut cx).as_deref(),
         Some(backlog.session_id.as_str())

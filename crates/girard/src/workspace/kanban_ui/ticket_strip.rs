@@ -125,7 +125,8 @@ impl Workspace {
     }
 
     /// Moves ticket `id` to `stage` from its conversation, which stays in
-    /// front.
+    /// front. A move that didn't run leaves the ticket as it was, including
+    /// work the board started for it in the background.
     pub(in crate::workspace) fn move_ticket_from_conversation(
         &mut self,
         id: &str,
@@ -133,8 +134,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.workflow.background_tickets.remove(id);
+        let state = |w: &Self| {
+            (
+                w.workflow
+                    .tickets
+                    .iter()
+                    .find(|t| t.id == id)
+                    .map(|t| t.stage),
+                w.workflow.ticket_operations.contains(id),
+            )
+        };
+        let before = state(self);
         self.transition_ticket(id, stage, window, cx);
+        // It moved, or started the operation that moves it.
+        let (stage_now, operating) = state(self);
+        if stage_now != before.0 || (operating && !before.1) {
+            self.workflow.background_tickets.remove(id);
+        }
     }
 
     /// The ticket of the conversation on screen, when it runs here and has a
