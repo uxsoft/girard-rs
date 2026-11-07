@@ -1,11 +1,14 @@
 //! Records panics to `crash.log` in the data directory, so a window that
 //! vanishes leaves something to diagnose, and tells the user on next launch.
+//! A `running` marker, cleared on a clean quit, also catches the runs that
+//! ended without a panic: killed for using too much memory, say.
 
 use std::{
     backtrace::Backtrace,
     io::Write as _,
     panic::PanicHookInfo,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use crate::store;
@@ -19,6 +22,75 @@ pub fn log_path() -> PathBuf {
 
 fn marker_path() -> PathBuf {
     store::data_dir().join("crash-pending")
+}
+
+fn running_path() -> PathBuf {
+    store::data_dir().join("running")
+}
+
+/// Whether the previous run ended without clearing its marker.
+static UNCLEAN: AtomicBool = AtomicBool::new(false);
+
+/// Marks this run as running, remembering whether the last one ended
+/// without a clean quit; call once at startup.
+pub fn mark_running() {
+    let unclean = mark(&running_path(), std::process::id());
+    UNCLEAN.store(unclean, Ordering::Relaxed);
+    if unclean {
+        tracing::warn!("the last run of Girard didn't quit cleanly");
+    }
+}
+
+/// Clears the marker [`mark_running`] wrote; call as the app quits.
+pub fn clear_running() {
+    let marker = running_path();
+    if marker.exists()
+        && let Err(err) = std::fs::remove_file(&marker)
+    {
+        tracing::warn!("clear running marker: {err}");
+    }
+}
+
+/// Whether the last run ended without a clean quit; clears the flag.
+pub fn take_unclean() -> bool {
+    UNCLEAN.swap(false, Ordering::Relaxed)
+}
+
+/// Writes `pid` to `marker`: whether a marker was there from a run that is
+/// gone (one still running shares the data folder and isn't a crash).
+fn mark(marker: &Path, pid: u32) -> bool {
+    let previous = std::fs::read_to_string(marker)
+        .ok()
+        .map(|text| text.trim().parse::<u32>().ok());
+    let unclean = match previous {
+        None => false,
+        Some(Some(other)) if other != pid => !alive(other),
+        Some(_) => true,
+    };
+    if let Some(dir) = marker.parent()
+        && let Err(err) =
+            std::fs::create_dir_all(dir).and_then(|()| std::fs::write(marker, pid.to_string()))
+    {
+        tracing::warn!("write running marker: {err}");
+    }
+    unclean
+}
+
+fn alive(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::path::Path::new(&format!("/proc/{pid}")).exists()
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        // SAFETY: signal 0 only checks the pid.
+        i32::try_from(pid).is_ok_and(|pid| unsafe { libc::kill(pid, 0) } == 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
 }
 
 /// Installs the panic hook; call before anything else can panic.
@@ -104,6 +176,22 @@ mod tests {
         assert!(log.contains("src/x.rs:1:2"));
         assert!(log.contains("frame 0"));
         assert!(dir.path().join("crash-pending").exists());
+    }
+
+    #[test]
+    fn running_marker_catches_runs_that_did_not_quit() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("running");
+        assert!(!mark(&marker, 1234));
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "1234");
+        // Left behind by a run that is gone.
+        std::fs::write(&marker, u32::MAX.to_string()).unwrap();
+        assert!(mark(&marker, 1234));
+        // Another Girard still running on the same data.
+        std::fs::write(&marker, std::process::id().to_string()).unwrap();
+        assert!(!mark(&marker, 1234));
+        std::fs::write(&marker, "garbage").unwrap();
+        assert!(mark(&marker, 1234));
     }
 
     #[test]

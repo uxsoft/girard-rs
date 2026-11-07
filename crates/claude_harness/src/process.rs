@@ -156,10 +156,17 @@ impl Turn {
     /// A turn ended, having taken in messages `consumed`: whether that ends
     /// the turn for Girard. A steered message it didn't take in (it arrived
     /// as the turn ended) runs as a turn of its own right after, which
-    /// continues this one.
-    fn finished(&mut self, consumed: &[String]) -> bool {
-        for id in consumed {
-            self.steered.remove(id);
+    /// continues this one. `None`: the CLI doesn't say what it took in (a
+    /// release without `user_message_uuids`), so the turn ends rather than
+    /// waiting for a result that may never come.
+    fn finished(&mut self, consumed: Option<&[String]>) -> bool {
+        match consumed {
+            Some(ids) => {
+                for id in ids {
+                    self.steered.remove(id);
+                }
+            }
+            None => self.steered.clear(),
         }
         self.running = !self.steered.is_empty();
         !self.running
@@ -309,7 +316,7 @@ impl ClaudeProcess {
                 (cmd, Some(guard))
             }
             None => {
-                let mut cmd = cmd;
+                let mut cmd = agent_core::process_tree::isolate(cmd);
                 agent_core::process_tree::own_group(&mut cmd);
                 (cmd, None)
             }
@@ -342,19 +349,37 @@ impl ClaudeProcess {
         let pending_context = context_requests.clone();
         let turn = Arc::new(Mutex::new(Turn::default()));
         let reader_turn = turn.clone();
+        // Weak, so the reader doesn't keep the writer task alive.
+        let reply_tx = tx.downgrade();
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            let mut stdout = BufReader::new(stdout);
+            let mut buf = Vec::new();
+            loop {
+                buf.clear();
+                match stdout.read_until(b'\n', &mut buf).await {
+                    Ok(0) => {
+                        tracing::debug!("claude stdout closed");
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        tracing::warn!("reading claude stdout failed: {err}");
+                        break;
+                    }
+                }
+                let line = decode_line(&buf);
+                let line = line.as_str();
                 if line.trim().is_empty() {
                     continue;
                 }
                 tracing::trace!(bytes = line.len(), "received Claude message");
-                match parse_line(&line) {
+                match parse_line(line) {
                     Some(Parsed::Event(ev @ Event::Result(_))) => {
+                        let consumed = consumed_messages(line);
                         let ends = reader_turn
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
-                            .finished(&consumed_messages(&line));
+                            .finished(consumed.as_deref());
                         if ends {
                             let _ = out_tx.unbounded_send(ev);
                         } else {
@@ -379,16 +404,42 @@ impl ClaudeProcess {
                             let _ = out_tx.unbounded_send(Event::ControlError { error });
                         }
                     }
+                    Some(Parsed::UnsupportedRequest {
+                        request_id,
+                        subtype,
+                    }) => {
+                        // Claude Code waits for every control request's reply.
+                        tracing::warn!("unsupported Claude control request {subtype:?}");
+                        if let Some(tx) = reply_tx.upgrade() {
+                            let reply = unsupported_reply(&request_id, &subtype);
+                            let _ = tx.send(Outgoing::Line(reply.to_string()));
+                        }
+                    }
                     Some(Parsed::Ignore) => {}
-                    None => tracing::debug!(bytes = line.len(), "unparsed Claude output"),
+                    None => tracing::warn!(
+                        bytes = line.len(),
+                        "unparsed Claude output: {}",
+                        preview(line)
+                    ),
                 }
             }
         });
 
         let err_tx = events_tx.clone();
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            let mut stderr = BufReader::new(stderr);
+            let mut buf = Vec::new();
+            loop {
+                buf.clear();
+                match stderr.read_until(b'\n', &mut buf).await {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(err) => {
+                        tracing::warn!("reading claude stderr failed: {err}");
+                        break;
+                    }
+                }
+                let line = decode_line(&buf);
                 tracing::debug!("claude stderr: {line}");
                 let _ = err_tx.unbounded_send(Event::Stderr(line));
             }
@@ -403,11 +454,14 @@ impl ClaudeProcess {
                     msg = rx.recv() => match msg {
                         Some(Outgoing::Line(line)) => {
                             tracing::trace!(bytes = line.len(), "sending Claude message");
-                            let ok = stdin.write_all(line.as_bytes()).await.is_ok()
-                                && stdin.write_all(b"\n").await.is_ok()
-                                && stdin.flush().await.is_ok();
-                            if !ok {
-                                tracing::warn!("failed writing to claude stdin");
+                            let written = async {
+                                stdin.write_all(line.as_bytes()).await?;
+                                stdin.write_all(b"\n").await?;
+                                stdin.flush().await
+                            }
+                            .await;
+                            if let Err(err) = written {
+                                tracing::warn!("failed writing to claude stdin: {err}");
                             }
                         }
                         Some(Outgoing::Kill) | None => {
@@ -427,9 +481,15 @@ impl ClaudeProcess {
             if let Some(path) = &mcp_path {
                 let _ = std::fs::remove_file(path);
             }
-            let code = status.ok().and_then(|s| s.code());
-            tracing::info!("claude exited with {code:?}");
-            let _ = events_tx.unbounded_send(Event::Exited { code });
+            let (code, signal) = match &status {
+                Ok(s) => (s.code(), agent_core::process_tree::exit_signal(s)),
+                Err(err) => {
+                    tracing::warn!("waiting for claude failed: {err}");
+                    (None, None)
+                }
+            };
+            tracing::info!("claude exited: code={code:?} signal={signal:?}");
+            let _ = events_tx.unbounded_send(Event::Exited { code, signal });
         });
 
         let process = Self {
@@ -592,19 +652,44 @@ fn user_message(text: &str, attachments: &[Attachment]) -> Value {
     })
 }
 
-/// The ids of the messages a `result` line says its turn took in.
-fn consumed_messages(line: &str) -> Vec<String> {
-    serde_json::from_str::<Value>(line)
-        .ok()
-        .and_then(|v| {
-            let ids = v["user_message_uuids"].as_array()?;
-            Some(
-                ids.iter()
-                    .filter_map(|id| Some(id.as_str()?.to_string()))
-                    .collect(),
-            )
-        })
-        .unwrap_or_default()
+/// The ids of the messages a `result` line says its turn took in; `None`
+/// when it doesn't say (Claude Code 2.1.291 and later always do).
+fn consumed_messages(line: &str) -> Option<Vec<String>> {
+    let v = serde_json::from_str::<Value>(line).ok()?;
+    let ids = v["user_message_uuids"].as_array()?;
+    Some(
+        ids.iter()
+            .filter_map(|id| Some(id.as_str()?.to_string()))
+            .collect(),
+    )
+}
+
+/// The error reply to a control request Girard doesn't handle.
+fn unsupported_reply(request_id: &str, subtype: &str) -> Value {
+    json!({
+        "type": "control_response",
+        "response": {
+            "subtype": "error",
+            "request_id": request_id,
+            "error": format!("Girard doesn't support {subtype}"),
+        },
+    })
+}
+
+/// One output line without its line ending. Invalid UTF-8 is replaced
+/// rather than ending the stream, so the rest of the line still parses.
+fn decode_line(buf: &[u8]) -> String {
+    String::from_utf8_lossy(buf)
+        .trim_end_matches(['\n', '\r'])
+        .to_string()
+}
+
+/// The start of `line`, for logs.
+fn preview(line: &str) -> &str {
+    match line.char_indices().nth(200) {
+        Some((end, _)) => &line[..end],
+        None => line,
+    }
 }
 
 /// The event for a `get_context_usage` reply.
@@ -636,19 +721,49 @@ mod tests {
         turn.running = true;
         let id = turn.steer().unwrap();
         // Taken into the running turn: its result ends it.
-        assert!(turn.finished(std::slice::from_ref(&id)));
+        assert!(turn.finished(Some(std::slice::from_ref(&id))));
         assert_eq!(turn.steer(), None);
         // Sent as the turn ended: the turn it runs in continues this one.
         turn.running = true;
         let late = turn.steer().unwrap();
-        assert!(!turn.finished(&[]));
+        assert!(!turn.finished(Some(&[])));
         assert!(turn.running);
-        assert!(turn.finished(&[late]));
+        assert!(turn.finished(Some(&[late])));
+        // A Claude Code that doesn't say: the turn ends.
+        turn.running = true;
+        turn.steer().unwrap();
+        assert!(turn.finished(None));
+        assert!(turn.steered.is_empty());
         assert_eq!(
-            consumed_messages(r#"{"type":"result","user_message_uuids":["a","b"]}"#),
+            consumed_messages(r#"{"type":"result","user_message_uuids":["a","b"]}"#).unwrap(),
             ["a", "b"]
         );
-        assert!(consumed_messages(r#"{"type":"result"}"#).is_empty());
+        assert_eq!(
+            consumed_messages(r#"{"type":"result","user_message_uuids":[]}"#),
+            Some(vec![])
+        );
+        assert_eq!(consumed_messages(r#"{"type":"result"}"#), None);
+    }
+
+    #[test]
+    fn unsupported_requests_get_an_error_reply() {
+        let reply = super::unsupported_reply("r7", "hook_callback");
+        assert_eq!(reply["response"]["subtype"], "error");
+        assert_eq!(reply["response"]["request_id"], "r7");
+        assert_eq!(
+            reply["response"]["error"],
+            "Girard doesn't support hook_callback"
+        );
+        assert_eq!(super::preview(&"é".repeat(300)).chars().count(), 200);
+        assert_eq!(super::preview("short"), "short");
+        let line =
+            super::decode_line(b"{\"type\":\"system\",\"subtype\":\"x\",\"text\":\"\xff\"}\r\n");
+        assert!(matches!(
+            crate::parse::parse_line(&line),
+            Some(crate::parse::Parsed::Event(
+                agent_core::Event::System { .. }
+            ))
+        ));
     }
 
     #[test]
