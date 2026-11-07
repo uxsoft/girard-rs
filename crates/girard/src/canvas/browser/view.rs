@@ -71,8 +71,8 @@ pub struct BrowserView {
     /// The page's DevTools, docked under it, and their name with
     /// [`super::devtools`].
     devtools: Option<(Entity<WebView>, String, Subscription)>,
-    /// DevTools are on their way.
-    devtools_pending: bool,
+    /// DevTools are on their way, to inspect this point once there.
+    devtools_opening: Option<Option<super::devtools::Point>>,
     devtools_bounds: Option<Bounds<Pixels>>,
     /// DevTools' height once the divider is dragged.
     devtools_height: Option<Pixels>,
@@ -82,14 +82,6 @@ pub struct BrowserView {
 }
 
 impl EventEmitter<BrowserViewEvent> for BrowserView {}
-
-impl Drop for BrowserView {
-    fn drop(&mut self) {
-        if let Some((_, token, _)) = &self.devtools {
-            super::devtools::unregister(token);
-        }
-    }
-}
 
 impl Focusable for BrowserView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -134,7 +126,7 @@ impl BrowserView {
             crashed: false,
             page_bounds: None,
             devtools: None,
-            devtools_pending: false,
+            devtools_opening: None,
             devtools_bounds: None,
             devtools_height: None,
             area_bounds: None,
@@ -152,6 +144,9 @@ impl BrowserView {
             ],
         };
         view.show_url(url, window, cx);
+        // The hub keeps the DevTools page; it goes with the tab, however the
+        // tab goes.
+        cx.on_release(|this, cx| this.close_devtools(cx)).detach();
         view
     }
 
@@ -169,6 +164,7 @@ impl BrowserView {
     }
 
     /// The page's DevTools, while they're docked.
+    #[cfg(test)]
     pub fn devtools(&self) -> Option<&Entity<WebView>> {
         self.devtools.as_ref().map(|(devtools, _, _)| devtools)
     }
@@ -229,10 +225,7 @@ impl BrowserView {
                     this.show_menu(menu, devtools.clone(), window, cx)
                 }
                 WebViewEvent::Closed => {
-                    if let Some((_, token, _)) = this.devtools.take() {
-                        super::devtools::unregister(&token);
-                    }
-                    this.devtools_bounds = None;
+                    this.close_devtools(cx);
                     window.focus(&this.page.focus_handle(cx), cx);
                 }
                 _ => {}
@@ -241,6 +234,15 @@ impl BrowserView {
         });
         window.focus(&devtools.focus_handle(cx), cx);
         self.devtools = Some((devtools, token, events));
+    }
+
+    /// Closes the docked DevTools, if any.
+    fn close_devtools(&mut self, cx: &App) {
+        if let Some((devtools, token, _)) = self.devtools.take() {
+            super::devtools::unregister(&token);
+            devtools.read(cx).close();
+        }
+        self.devtools_bounds = None;
     }
 
     /// Shows the page's DevTools, inspecting the element at `inspect_at`
@@ -256,31 +258,42 @@ impl BrowserView {
         let point = inspect_at.map(|p| (f64::from(f32::from(p.x)), f64::from(f32::from(p.y))));
         if let Some((devtools, token, _)) = &self.devtools {
             match point {
-                Some(point) => {
-                    super::devtools::inspect(token, point);
+                Some(point) if super::devtools::inspect(token, point) => {
                     window.focus(&devtools.focus_handle(cx), cx);
+                    return;
                 }
-                None => devtools.read(cx).close(),
+                // Its frontend lost the page: open DevTools afresh.
+                Some(_) => self.close_devtools(cx),
+                None => {
+                    devtools.read(cx).close();
+                    return;
+                }
+            }
+        }
+        if let Some(opening) = &mut self.devtools_opening {
+            if point.is_some() {
+                *opening = point;
             }
             return;
         }
-        if self.devtools_pending {
-            return;
-        }
-        self.devtools_pending = true;
+        self.devtools_opening = Some(point);
         let hub = super::hub::hub(cx);
         let (host, ready) = hub.update(cx, |hub, cx| (hub.host(cx), hub.ready(&self.page, cx)));
         cx.spawn_in(window, async move |this, cx| {
             let registered = async {
                 let host = host.await?;
                 let target = ready.await?;
-                super::devtools::register(host, target, point)
+                super::devtools::register(host, target)
             }
             .await;
-            this.update_in(cx, |this, window, cx| {
-                this.devtools_pending = false;
+            let token = registered.as_ref().ok().map(|(token, _)| token.clone());
+            let docked = this.update_in(cx, |this, window, cx| {
+                let point = this.devtools_opening.take().flatten();
                 match registered {
                     Ok((token, url)) => {
+                        if let Some(point) = point {
+                            super::devtools::inspect(&token, point);
+                        }
                         let devtools =
                             hub.update(cx, |hub, cx| hub.open(&this.scope, &url, Owner::User, cx));
                         this.dock_devtools(devtools, token, window, cx);
@@ -290,8 +303,13 @@ impl BrowserView {
                     }
                 }
                 cx.notify();
-            })
-            .ok();
+            });
+            // The tab closed meanwhile.
+            if docked.is_err()
+                && let Some(token) = token
+            {
+                super::devtools::unregister(&token);
+            }
         })
         .detach();
         cx.notify();
@@ -856,24 +874,10 @@ impl Render for BrowserView {
                     .child(page)
                     .child(
                         div()
-                            .relative()
                             .flex_shrink_0()
                             .w_full()
                             .h(px(1.))
-                            .bg(cx.theme().border)
-                            .child(
-                                gpui_kit::base::resize_handle(
-                                    "browser-devtools-divider",
-                                    Axis::Vertical,
-                                )
-                                .on_drag(
-                                    DevToolsDrag,
-                                    |drag, _, _, cx| {
-                                        cx.stop_propagation();
-                                        cx.new(|_| (*drag).clone())
-                                    },
-                                ),
-                            ),
+                            .bg(cx.theme().border),
                     )
                     .child(
                         self.page_area("browser-devtools-page", &devtools, cx, |view, bounds| {
@@ -882,6 +886,23 @@ impl Render for BrowserView {
                         .h(height)
                         .flex_shrink_0(),
                     )
+                    // After both panes, so neither covers the band's reach.
+                    .children(area.map(|area| {
+                        let view = cx.entity().downgrade();
+                        crate::workspace::resize_band::row_resize_band(
+                            "browser-devtools-divider",
+                            area - height - px(1.),
+                            DevToolsDrag,
+                            "Drag to resize DevTools, double-click to reset",
+                            move |cx| {
+                                view.update(cx, |view, cx| {
+                                    view.devtools_height = None;
+                                    cx.notify();
+                                })
+                                .ok();
+                            },
+                        )
+                    }))
                     .into_any_element()
             }
         };

@@ -8,6 +8,7 @@
 //! between the two.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -25,6 +26,7 @@ use futures::channel::mpsc;
 use futures::{SinkExt as _, StreamExt as _};
 use serde_json::{Value, json};
 
+use super::cdp::{Cdp, CdpError};
 use super::host::BrowserHost;
 
 /// How often, and how long apart, inspecting a point is tried while the
@@ -38,10 +40,21 @@ pub type Point = (f64, f64);
 struct Entry {
     host: Arc<BrowserHost>,
     target: String,
-    inspect_at: Option<Point>,
-    /// Inspect requests for the connected frontend.
-    live: Option<mpsc::UnboundedSender<Point>>,
+    frontend: Frontend,
 }
+
+/// Where a registered frontend is.
+enum Frontend {
+    /// Loading; it inspects this point once connected.
+    Waiting(Option<Point>),
+    /// Connection `id` takes inspect requests.
+    Connected(u64, mpsc::UnboundedSender<Point>),
+    /// It was connected, and isn't any more.
+    Gone,
+}
+
+/// Names each frontend connection, so a stale one can't unseat a newer.
+static CONNECTIONS: AtomicU64 = AtomicU64::new(1);
 
 type Entries = Arc<Mutex<HashMap<String, Entry>>>;
 
@@ -87,13 +100,9 @@ fn start() -> std::io::Result<Server> {
     Ok(Server { port, entries })
 }
 
-/// Lets a frontend attach to `target`, inspecting `inspect_at` once it can;
-/// returns the token naming it and the frontend's URL.
-pub fn register(
-    host: Arc<BrowserHost>,
-    target: String,
-    inspect_at: Option<Point>,
-) -> Result<(String, String), String> {
+/// Lets a frontend attach to `target`; returns the token naming it and the
+/// frontend's URL.
+pub fn register(host: Arc<BrowserHost>, target: String) -> Result<(String, String), String> {
     let server = server()?;
     let token = uuid::Uuid::new_v4().simple().to_string();
     server
@@ -105,8 +114,7 @@ pub fn register(
             Entry {
                 host,
                 target,
-                inspect_at,
-                live: None,
+                frontend: Frontend::Waiting(None),
             },
         );
     let url = format!(
@@ -127,32 +135,39 @@ pub fn unregister(token: &str) {
     }
 }
 
-/// Has `token`'s frontend inspect the element at `point`.
-pub fn inspect(token: &str, point: Point) {
-    let Ok(server) = server() else { return };
+/// Has `token`'s frontend inspect the element at `point`, now or once it
+/// connects; `false` when its frontend has disconnected and never will.
+pub fn inspect(token: &str, point: Point) -> bool {
+    let Ok(server) = server() else { return false };
     let mut entries = server.entries.lock().unwrap_or_else(|e| e.into_inner());
     let Some(entry) = entries.get_mut(token) else {
-        return;
+        return false;
     };
-    match &entry.live {
-        Some(live) => {
-            live.unbounded_send(point).ok();
+    match &mut entry.frontend {
+        Frontend::Waiting(at) => {
+            *at = Some(point);
+            true
         }
-        None => entry.inspect_at = Some(point),
+        Frontend::Connected(_, live) => live.unbounded_send(point).is_ok(),
+        Frontend::Gone => false,
     }
 }
 
 fn upgrade(entries: Entries, token: String, ws: WebSocketUpgrade) -> Response {
     let (inspect_tx, inspect_rx) = mpsc::unbounded();
+    let connection = CONNECTIONS.fetch_add(1, Ordering::Relaxed);
     let found = {
         let mut entries = entries.lock().unwrap_or_else(|e| e.into_inner());
         entries.get_mut(&token).map(|entry| {
-            entry.live = Some(inspect_tx);
-            (
-                entry.host.clone(),
-                entry.target.clone(),
-                entry.inspect_at.take(),
-            )
+            let frontend = std::mem::replace(
+                &mut entry.frontend,
+                Frontend::Connected(connection, inspect_tx),
+            );
+            let inspect_at = match frontend {
+                Frontend::Waiting(at) => at,
+                Frontend::Connected(..) | Frontend::Gone => None,
+            };
+            (entry.host.clone(), entry.target.clone(), inspect_at)
         })
     };
     let Some((host, target, inspect_at)) = found else {
@@ -160,12 +175,12 @@ fn upgrade(entries: Entries, token: String, ws: WebSocketUpgrade) -> Response {
     };
     ws.on_upgrade(move |socket| async move {
         run(socket, host, target, inspect_at, inspect_rx).await;
-        if let Some(entry) = entries
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_mut(&token)
+        let mut entries = entries.lock().unwrap_or_else(|e| e.into_inner());
+        // A reconnected frontend keeps its own place.
+        if let Some(entry) = entries.get_mut(&token)
+            && matches!(entry.frontend, Frontend::Connected(id, _) if id == connection)
         {
-            entry.live = None;
+            entry.frontend = Frontend::Gone;
         }
     })
 }
@@ -197,8 +212,13 @@ async fn run(
             return;
         }
     };
+    // Forwarded replies share the events' channel to stay in order with
+    // them, so `tx` keeps it open: the browser going away shows as `closed`.
     let (tx, mut from_browser) = mpsc::unbounded();
     cdp.subscribe_into(tx.clone());
+    let closed = cdp.closed();
+    tokio::pin!(closed);
+    let mut inspecting = true;
     let mut bridge = Bridge::new(session.clone());
     if let Some(point) = inspect_at {
         bridge.inspect(point);
@@ -257,12 +277,16 @@ async fn run(
                     None => {}
                 }
             }
-            point = inspect_rx.next() => {
-                let Some(point) = point else { continue };
-                if let Some(point) = bridge.inspect(point) {
-                    inspect_point(point);
+            point = inspect_rx.next(), if inspecting => match point {
+                Some(point) => {
+                    if let Some(point) = bridge.inspect(point) {
+                        inspect_point(point);
+                    }
                 }
-            }
+                // Unregistered, or replaced by a newer connection.
+                None => inspecting = false,
+            },
+            () = &mut closed => break,
         }
     }
     cdp.send(
@@ -275,7 +299,7 @@ async fn run(
 }
 
 /// The event that has the frontend reveal the element at `point`.
-async fn inspect_event(cdp: &super::cdp::Cdp, session: &str, point: Point) -> Option<Value> {
+async fn inspect_event(cdp: &Cdp, session: &str, point: Point) -> Option<Value> {
     let (x, y) = point;
     for _ in 0..INSPECT_TRIES {
         let found = cdp
@@ -298,11 +322,20 @@ async fn inspect_event(cdp: &super::cdp::Cdp, session: &str, point: Point) -> Op
                     "params": { "backendNodeId": node },
                 }));
             }
-            // The frontend hasn't enabled the DOM yet.
-            Err(_) => tokio::time::sleep(INSPECT_RETRY).await,
+            Err(err) if dom_not_ready(&err) => tokio::time::sleep(INSPECT_RETRY).await,
+            // Nothing there, or the page went away.
+            Err(_) => return None,
         }
     }
     None
+}
+
+/// Whether `err` only means the frontend hasn't enabled the DOM yet.
+fn dom_not_ready(err: &CdpError) -> bool {
+    let message = err.message.to_ascii_lowercase();
+    message.contains("not enabled")
+        || message.contains("hasn't been enabled")
+        || message.contains("document is not available")
 }
 
 #[derive(Debug, PartialEq)]
@@ -449,6 +482,18 @@ mod tests {
             })),
             Some(Out::Detached)
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn only_an_unready_dom_is_worth_another_try() {
+        let error = |message: &str| CdpError {
+            code: -32000,
+            message: message.into(),
+        };
+        assert!(dom_not_ready(&error("Document is not available")));
+        assert!(dom_not_ready(&error("DOM agent hasn't been enabled")));
+        assert!(!dom_not_ready(&error("No node found at given location")));
+        assert!(!dom_not_ready(&error("Session with given id not found.")));
     }
 
     #[::core::prelude::v1::test]
