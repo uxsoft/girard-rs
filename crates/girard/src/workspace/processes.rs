@@ -114,7 +114,8 @@ impl Workspace {
                         .map(|p| p.name.clone().into()),
                     agent,
                     working: s.is_busy(),
-                    sandboxed: s.in_container() || self.session_container(session, cx).is_some(),
+                    // Its process runs in the container, if it has one.
+                    sandboxed: s.in_container(),
                 })
             })
             .collect()

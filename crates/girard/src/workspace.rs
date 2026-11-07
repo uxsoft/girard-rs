@@ -454,7 +454,7 @@ impl Workspace {
         let resource_meter = {
             let workspace = cx.weak_entity();
             let agents = workspace.clone();
-            cx.new(|cx| {
+            cx.new(|_| {
                 kanban_ui::resource_meter::ResourceMeter::new(
                     Rc::new(move |cx| {
                         agents
@@ -462,7 +462,6 @@ impl Workspace {
                             .unwrap_or_default()
                     }),
                     workspace,
-                    cx,
                 )
             })
         };

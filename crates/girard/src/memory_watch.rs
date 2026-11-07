@@ -97,7 +97,7 @@ impl Usage {
 fn containers() -> Vec<String> {
     crate::containers::session_stats()
         .into_iter()
-        .map(|c| format!("container of session {} {}MB", c.session, c.memory >> 20))
+        .map(|c| format!("container of session {} {}", c.session, c.memory_text))
         .collect()
 }
 

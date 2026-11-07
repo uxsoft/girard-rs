@@ -1,9 +1,9 @@
 //! The board header's meter of the CPU and memory Girard's agents use,
 //! against the whole computer, and its popover listing each agent.
 //!
-//! One meter serves every board. It samples only while a board shows it,
-//! and redraws only when what it shows changes, since that redraws the
-//! board around it.
+//! One meter serves every board. It samples while the workspace shows a
+//! board, and redraws only when what it shows changes, since that redraws
+//! the board around it.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -16,8 +16,9 @@ use crate::processes::{Machine, Scanner, Usage, usage_by_session};
 
 /// How often a shown meter samples.
 const POLL: Duration = Duration::from_secs(2);
-/// How recently the meter must have been drawn to count as shown.
-const SHOWN: Duration = Duration::from_secs(3);
+/// When a board is shown, the wait between the sample that starts measuring
+/// CPU afresh and the first one shown: longer than sysinfo's minimum.
+const BASELINE: Duration = Duration::from_millis(500);
 /// Podman is slow to answer, so containers are asked every this many samples.
 const CONTAINERS_EVERY: u32 = 2;
 /// An idle row's opacity.
@@ -70,76 +71,117 @@ pub(in crate::workspace) type AgentSource = Rc<dyn Fn(&App) -> Vec<AgentRef>>;
 pub(in crate::workspace) struct Sample {
     pub machine: Machine,
     pub sessions: HashMap<String, Usage>,
-    /// Whether CPU was measured over an interval yet: the first scan's is 0.
+    /// Whether CPU was measured over an interval: the first scan's is 0.
     pub cpu_known: bool,
+    /// Sessions whose CPU isn't measured yet even so: containers podman has
+    /// reported only once, or can't report CPU for.
+    pub cpu_unknown: HashSet<String>,
+}
+
+/// A container's use at the last podman call.
+#[derive(Clone, Copy, Debug)]
+struct ContainerReading {
+    cpu_nanos: Option<u64>,
+    at: Instant,
+    usage: Usage,
+    cpu_known: bool,
 }
 
 /// The process table, and the containers' CPU time, kept between samples.
-#[derive(Default)]
 struct Sampler {
     scanner: Scanner,
-    /// Each container's CPU nanoseconds at the last podman call.
-    containers: HashMap<String, (u64, Instant)>,
-    /// What the containers used at the last podman call.
-    container_usage: HashMap<String, Usage>,
-    samples: u32,
+    containers: HashMap<String, ContainerReading>,
+    /// Samples since podman was last asked.
+    since_containers: u32,
+    scans: u32,
 }
 
-impl Sampler {
-    /// Blocking.
-    fn sample(&mut self) -> Sample {
-        let processes = self.scanner.scan();
-        // After the scan, which refreshed the CPU times.
-        let machine = self.scanner.machine();
-        let mut sessions = usage_by_session(&processes);
-        if self.samples.is_multiple_of(CONTAINERS_EVERY) {
-            let now = Instant::now();
-            let stats = crate::containers::session_stats();
-            self.container_usage = container_usage(&stats, &self.containers, now, machine.cores);
-            self.containers = stats
-                .into_iter()
-                .map(|s| (s.session, (s.cpu_nanos, now)))
-                .collect();
-        }
-        for (session, usage) in &self.container_usage {
-            *sessions.entry(session.clone()).or_default() += *usage;
-        }
-        self.samples += 1;
-        Sample {
-            machine,
-            sessions,
-            cpu_known: self.samples > 1,
+impl Default for Sampler {
+    fn default() -> Self {
+        Self {
+            scanner: Scanner::with_cpu(),
+            containers: HashMap::new(),
+            since_containers: 0,
+            scans: 0,
         }
     }
 }
 
-/// Each container's memory, and its share of the computer's CPU since the
-/// `previous` podman call (0 for a container new since then).
-fn container_usage(
+impl Sampler {
+    /// Blocking. Podman is asked when `containers` is set, and otherwise
+    /// every [`CONTAINERS_EVERY`] samples, since it's slow.
+    fn sample(&mut self, containers: bool) -> Sample {
+        let processes = self.scanner.scan();
+        self.scans += 1;
+        // After the scan, which refreshed the CPU times.
+        let machine = self.scanner.machine();
+        if containers || self.since_containers + 1 >= CONTAINERS_EVERY {
+            let now = Instant::now();
+            self.containers = container_readings(
+                &crate::containers::session_stats(),
+                &self.containers,
+                now,
+                machine.cores,
+            );
+            self.since_containers = 0;
+        } else {
+            self.since_containers += 1;
+        }
+        let mut sessions = usage_by_session(&processes);
+        let cpu_unknown = merge_containers(&mut sessions, &self.containers);
+        Sample {
+            machine,
+            sessions,
+            cpu_known: self.scans > 1,
+            cpu_unknown,
+        }
+    }
+}
+
+/// Puts each container's use in `sessions` in place of what the host's
+/// processes tagged with its session use: its processes may show on the host
+/// too, and the container's figures cover them all. Returns the sessions
+/// whose CPU isn't known.
+fn merge_containers(
+    sessions: &mut HashMap<String, Usage>,
+    containers: &HashMap<String, ContainerReading>,
+) -> HashSet<String> {
+    let mut cpu_unknown = HashSet::new();
+    for (session, container) in containers {
+        sessions.insert(session.clone(), container.usage);
+        if !container.cpu_known {
+            cpu_unknown.insert(session.clone());
+        }
+    }
+    cpu_unknown
+}
+
+/// Each container's use: its memory, and its share of the computer's CPU
+/// since the `previous` podman call, unknown for a container new since then.
+fn container_readings(
     stats: &[ContainerStats],
-    previous: &HashMap<String, (u64, Instant)>,
+    previous: &HashMap<String, ContainerReading>,
     now: Instant,
     cores: usize,
-) -> HashMap<String, Usage> {
+) -> HashMap<String, ContainerReading> {
     stats
         .iter()
         .map(|s| {
-            let cpu = previous
-                .get(&s.session)
-                .and_then(|&(nanos, at)| {
-                    let wall = now.checked_duration_since(at)?.as_nanos() as f64;
-                    (wall > 0.).then(|| {
-                        s.cpu_nanos.saturating_sub(nanos) as f64 / wall / cores.max(1) as f64 * 100.
-                    })
-                })
-                .unwrap_or(0.);
-            (
-                s.session.clone(),
-                Usage {
-                    cpu: cpu as f32,
-                    memory: s.memory,
+            let cpu = previous.get(&s.session).and_then(|last| {
+                let used = s.cpu_nanos?.checked_sub(last.cpu_nanos?)?;
+                let wall = now.checked_duration_since(last.at)?.as_nanos() as f64;
+                (wall > 0.).then(|| used as f64 / wall / cores.max(1) as f64 * 100.)
+            });
+            let reading = ContainerReading {
+                cpu_nanos: s.cpu_nanos,
+                at: now,
+                usage: Usage {
+                    cpu: cpu.unwrap_or(0.) as f32,
+                    memory: s.memory.unwrap_or(0),
                 },
-            )
+                cpu_known: cpu.is_some(),
+            };
+            (s.session.clone(), reading)
         })
         .collect()
 }
@@ -177,6 +219,7 @@ pub(in crate::workspace) struct AgentRow {
 impl Reading {
     pub(in crate::workspace) fn new(agents: &[AgentRef], sample: &Sample) -> Self {
         let known = |cpu: f32| sample.cpu_known.then(|| round_cpu(cpu));
+        let mut cpu_missing = false;
         let mut rows: Vec<AgentRow> = agents
             .iter()
             .filter_map(|agent| {
@@ -195,7 +238,12 @@ impl Reading {
                     title: agent.title.clone(),
                     detail: detail.join(" · ").into(),
                     working: agent.working,
-                    cpu: known(usage.cpu),
+                    cpu: if sample.cpu_unknown.contains(&agent.id) {
+                        cpu_missing = true;
+                        None
+                    } else {
+                        known(usage.cpu)
+                    },
                     memory: round_bytes(usage.memory),
                     cpu_share: 0.,
                     memory_share: 0.,
@@ -218,7 +266,8 @@ impl Reading {
         });
         Self {
             working: agents.iter().filter(|a| a.working).count(),
-            agents_cpu: known(total.cpu),
+            // A total without an agent's CPU would read low.
+            agents_cpu: known(total.cpu).filter(|_| !cpu_missing),
             machine_cpu: known(sample.machine.cpu),
             agents_memory: round_bytes(total.memory),
             memory_used: round_bytes(sample.machine.memory_used),
@@ -288,44 +337,24 @@ pub(in crate::workspace) struct ResourceMeter {
     sampler: Arc<Mutex<Sampler>>,
     reading: Reading,
     density: Density,
-    /// When the meter was last drawn; sampling pauses while it isn't.
-    drawn: Option<Instant>,
+    /// The project whose board shows the meter; it samples only meanwhile.
+    shown: Option<String>,
     panel: Option<Entity<ResourcePanel>>,
-    /// Samples while shown; `None` for a fixed reading.
+    /// Samples while a board is shown.
     _poll: Option<Task<()>>,
 }
 
 impl ResourceMeter {
-    pub(in crate::workspace) fn new(
-        agents: AgentSource,
-        workspace: WeakEntity<Workspace>,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let poll = cx.spawn(async move |this, cx| {
-            loop {
-                let Ok(shown) = this.read_with(cx, |this, _| {
-                    this.drawn.is_some_and(|at| at.elapsed() < SHOWN)
-                }) else {
-                    break;
-                };
-                if shown {
-                    let Ok(sample) = this.update(cx, |this, cx| this.sample(cx)) else {
-                        break;
-                    };
-                    sample.await;
-                }
-                cx.background_executor().timer(POLL).await;
-            }
-        });
+    pub(in crate::workspace) fn new(agents: AgentSource, workspace: WeakEntity<Workspace>) -> Self {
         Self {
             agents,
             workspace,
             sampler: Arc::default(),
             reading: Reading::default(),
             density: Density::default(),
-            drawn: None,
+            shown: None,
             panel: None,
-            _poll: Some(poll),
+            _poll: None,
         }
     }
 
@@ -333,14 +362,66 @@ impl ResourceMeter {
     #[cfg(test)]
     pub(in crate::workspace) fn fixed(reading: Reading) -> Self {
         Self {
-            agents: Rc::new(|_| Vec::new()),
-            workspace: WeakEntity::new_invalid(),
-            sampler: Arc::default(),
             reading,
-            density: Density::default(),
-            drawn: None,
-            panel: None,
-            _poll: None,
+            ..Self::new(Rc::new(|_| Vec::new()), WeakEntity::new_invalid())
+        }
+    }
+
+    /// Which project's board the workspace shows, if any. Sampling starts
+    /// afresh when a board appears, so its first CPU figures cover the last
+    /// moment rather than the time it was hidden, and stops when none shows.
+    pub(in crate::workspace) fn show(&mut self, project: Option<&str>, cx: &mut Context<Self>) {
+        let was_shown = self.shown.is_some();
+        self.shown = project.map(str::to_string);
+        match (was_shown, project.is_some()) {
+            (false, true) => self._poll = Some(self.poll(cx)),
+            (true, false) => self._poll = None,
+            _ => {}
+        }
+    }
+
+    fn poll(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            // A baseline for CPU, shown only when there is nothing better.
+            let Ok(baseline) = this.update(cx, |this, cx| this.sample(true, cx)) else {
+                return;
+            };
+            let baseline = baseline.await;
+            if this
+                .update(cx, |this, cx| {
+                    if this.reading == Reading::default() {
+                        this.set_reading(baseline, cx);
+                    }
+                })
+                .is_err()
+            {
+                return;
+            }
+            let mut wait = BASELINE;
+            loop {
+                // The first after the baseline asks podman again, so
+                // containers' CPU is measured from the start too.
+                let first = wait == BASELINE;
+                cx.background_executor().timer(wait).await;
+                wait = POLL;
+                let Ok(sample) = this.update(cx, |this, cx| this.sample(first, cx)) else {
+                    return;
+                };
+                let reading = sample.await;
+                if this
+                    .update(cx, |this, cx| this.set_reading(reading, cx))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        })
+    }
+
+    fn set_reading(&mut self, reading: Reading, cx: &mut Context<Self>) {
+        if self.reading != reading {
+            self.reading = reading;
+            cx.notify();
         }
     }
 
@@ -353,27 +434,17 @@ impl ResourceMeter {
         }
     }
 
-    fn sample(&mut self, cx: &mut Context<Self>) -> Task<()> {
+    /// Samples on the background executor, asking podman too when
+    /// `containers` is set.
+    fn sample(&mut self, containers: bool, cx: &mut Context<Self>) -> Task<Reading> {
         let agents = (self.agents)(cx);
         let sampler = self.sampler.clone();
-        cx.spawn(async move |this, cx| {
-            let sample = cx
-                .background_executor()
-                .spawn(async move {
-                    sampler
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .sample()
-                })
-                .await;
-            let reading = Reading::new(&agents, &sample);
-            this.update(cx, |this, cx| {
-                if this.reading != reading {
-                    this.reading = reading;
-                    cx.notify();
-                }
-            })
-            .ok();
+        cx.background_executor().spawn(async move {
+            let sample = sampler
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .sample(containers);
+            Reading::new(&agents, &sample)
         })
     }
 
@@ -391,12 +462,6 @@ impl ResourceMeter {
 
 impl Render for ResourceMeter {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let first = self.drawn.is_none();
-        self.drawn = Some(Instant::now());
-        if first && self._poll.is_some() {
-            // Sample at once rather than a poll later.
-            self.sample(cx).detach();
-        }
         let theme = cx.theme().clone();
         let brand = design::brand(cx);
         let reading = &self.reading;
@@ -549,14 +614,16 @@ impl ResourcePanel {
             .ok();
     }
 
+    /// Opens the Processes tab of the project whose board shows the meter.
     fn open_processes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let project = self.meter.read(cx).shown.clone();
         if let Some(popover) = self.popover.as_ref().and_then(WeakEntity::upgrade) {
             popover.update(cx, |p, cx| p.dismiss(window, cx));
         }
         self.workspace
             .update(cx, |w, cx| {
-                if let Some(project) = w.settings.active_board.clone() {
-                    w.show_processes(&project, None, cx);
+                if let Some(project) = &project {
+                    w.show_processes(project, None, cx);
                 }
             })
             .ok();
@@ -764,6 +831,7 @@ mod tests {
                 .map(|&(id, cpu, memory)| (id.to_string(), Usage { cpu, memory }))
                 .collect(),
             cpu_known: true,
+            cpu_unknown: HashSet::new(),
         }
     }
 
@@ -833,29 +901,93 @@ mod tests {
     #[::core::prelude::v1::test]
     fn container_cpu_is_its_time_over_the_wall_time() {
         let start = Instant::now();
-        let stats = [
-            ContainerStats {
-                session: "a".into(),
-                cpu_nanos: 3_000_000_000,
+        let stats = |session: &str, cpu_nanos| ContainerStats {
+            session: session.into(),
+            memory_text: "600MB / 8GB".into(),
+            memory: Some(600 * MB),
+            cpu_nanos,
+        };
+        let first = container_readings(
+            &[stats("a", Some(1_000_000_000)), stats("old", None)],
+            &HashMap::new(),
+            start,
+            4,
+        );
+        // Nothing to measure from yet.
+        assert!(!first["a"].cpu_known);
+        assert_eq!(first["a"].usage.memory, 600 * MB);
+        let second = container_readings(
+            &[
+                stats("a", Some(3_000_000_000)),
+                stats("old", None),
+                stats("new", Some(9_000_000_000)),
+            ],
+            &first,
+            start + Duration::from_secs(2),
+            4,
+        );
+        // 2s of CPU in 2s on 4 cores: a quarter of the computer.
+        assert!(second["a"].cpu_known);
+        assert_eq!(second["a"].usage.cpu, 25.);
+        // A podman without `.CPUNano`, and a container new since the last call.
+        assert!(!second["old"].cpu_known);
+        assert!(!second["new"].cpu_known);
+    }
+
+    #[::core::prelude::v1::test]
+    fn containers_replace_their_sessions_host_processes() {
+        let reading = |cpu_known| ContainerReading {
+            cpu_nanos: Some(1),
+            at: Instant::now(),
+            usage: Usage {
+                cpu: 25.,
                 memory: 600 * MB,
             },
-            ContainerStats {
-                session: "new".into(),
-                cpu_nanos: 9_000_000_000,
-                memory: 10 * MB,
-            },
-        ];
-        let previous = HashMap::from([("a".to_string(), (1_000_000_000, start))]);
-        let usage = container_usage(&stats, &previous, start + Duration::from_secs(2), 4);
-        // 2s of CPU in 2s on 4 cores: a quarter of the computer.
+            cpu_known,
+        };
+        let mut sessions = HashMap::from([
+            // The container's processes, seen on the host with its tag.
+            (
+                "a".to_string(),
+                Usage {
+                    cpu: 20.,
+                    memory: 500 * MB,
+                },
+            ),
+            (
+                "host".to_string(),
+                Usage {
+                    cpu: 1.,
+                    memory: 100 * MB,
+                },
+            ),
+        ]);
+        let unknown = merge_containers(
+            &mut sessions,
+            &HashMap::from([("a".into(), reading(true)), ("b".into(), reading(false))]),
+        );
         assert_eq!(
-            usage["a"],
+            sessions["a"],
             Usage {
                 cpu: 25.,
                 memory: 600 * MB
             }
         );
-        assert_eq!(usage["new"].cpu, 0.);
+        assert_eq!(sessions["host"].memory, 100 * MB);
+        assert_eq!(sessions["b"].memory, 600 * MB);
+        assert_eq!(unknown, HashSet::from(["b".to_string()]));
+    }
+
+    #[::core::prelude::v1::test]
+    fn an_agent_without_cpu_leaves_the_total_unknown() {
+        let mut sample = sample(&[("a", 4., 400 * MB), ("b", 0., 600 * MB)]);
+        sample.cpu_unknown.insert("b".into());
+        let reading = Reading::new(&[agent("a", true), agent("b", true)], &sample);
+        let b = reading.rows.iter().find(|r| r.id == "b").unwrap();
+        assert_eq!(b.cpu, None);
+        assert_eq!(cpu_text(b.cpu), "–");
+        assert_eq!(reading.agents_cpu, None);
+        assert_eq!(reading.machine_cpu, Some(38.));
     }
 
     #[::core::prelude::v1::test]
@@ -866,5 +998,58 @@ mod tests {
             crate::text::human_bytes(round_bytes(3 * GB + 60 * MB)),
             "3.1 GB"
         );
+    }
+
+    mod polling {
+        use super::super::{BASELINE, POLL, ResourceMeter};
+        use gpui_kit::{AppContext as _, WeakEntity};
+        use std::rc::Rc;
+
+        #[gpui_kit::test]
+        fn samples_only_while_a_board_shows(cx: &mut gpui_kit::TestAppContext) {
+            let samples = Rc::new(std::cell::Cell::new(0));
+            let counted = samples.clone();
+            let meter = cx.new(|_| {
+                ResourceMeter::new(
+                    Rc::new(move |_| {
+                        counted.set(counted.get() + 1);
+                        Vec::new()
+                    }),
+                    WeakEntity::new_invalid(),
+                )
+            });
+            let wait = |cx: &mut gpui_kit::TestAppContext, time| {
+                cx.executor().advance_clock(time);
+                cx.run_until_parked();
+            };
+            wait(cx, POLL * 3);
+            assert_eq!(samples.get(), 0);
+
+            meter.update(cx, |m, cx| m.show(Some("p"), cx));
+            cx.run_until_parked();
+            // The baseline, then the first sample shown soon after.
+            assert_eq!(samples.get(), 1);
+            wait(cx, BASELINE);
+            assert_eq!(samples.get(), 2);
+            // Readings that don't change, and nothing drawn, don't stop it.
+            wait(cx, POLL * 3);
+            assert_eq!(samples.get(), 5);
+            // Another board: still sampling, with no new baseline.
+            meter.update(cx, |m, cx| m.show(Some("q"), cx));
+            wait(cx, POLL);
+            assert_eq!(samples.get(), 6);
+            assert_eq!(
+                meter.read_with(cx, |m, _| m.shown.clone()),
+                Some("q".into())
+            );
+
+            meter.update(cx, |m, cx| m.show(None, cx));
+            wait(cx, POLL * 3);
+            assert_eq!(samples.get(), 6);
+            // Shown again: measured afresh at once.
+            meter.update(cx, |m, cx| m.show(Some("p"), cx));
+            cx.run_until_parked();
+            assert_eq!(samples.get(), 7);
+        }
     }
 }

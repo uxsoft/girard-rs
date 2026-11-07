@@ -35,7 +35,7 @@ pub struct ProcessInfo {
     /// Resident memory in bytes.
     pub memory: u64,
     /// Percent of the whole computer's CPU since the previous scan; 0 on
-    /// the first.
+    /// the first, and from a scanner that doesn't measure CPU.
     pub cpu: f32,
     pub session: Option<String>,
     pub ticket: Option<String>,
@@ -63,6 +63,8 @@ pub struct Scanner {
     /// The user namespace Girard runs in; processes in another are in a
     /// container (Linux).
     user_ns: Option<PathBuf>,
+    /// Whether scans measure each process's CPU.
+    cpu: bool,
 }
 
 impl Default for Scanner {
@@ -70,11 +72,21 @@ impl Default for Scanner {
         Self {
             system: System::new(),
             user_ns: user_namespace(std::process::id()),
+            cpu: false,
         }
     }
 }
 
 impl Scanner {
+    /// A scanner whose scans also measure each process's CPU, since the
+    /// previous scan.
+    pub fn with_cpu() -> Self {
+        Self {
+            cpu: true,
+            ..Self::default()
+        }
+    }
+
     /// The current user's processes, without Girard and its own helpers
     /// (the browser's) or anything in a container. Blocking.
     pub fn scan(&mut self) -> Vec<ProcessInfo> {
@@ -84,12 +96,12 @@ impl Scanner {
             .with_exe(UpdateKind::OnlyIfNotSet)
             .with_user(UpdateKind::OnlyIfNotSet)
             .with_cwd(UpdateKind::Always)
-            .with_memory()
-            .with_cpu();
+            .with_memory();
+        let kind = if self.cpu { kind.with_cpu() } else { kind };
         self.system
             .refresh_processes_specifics(ProcessesToUpdate::All, kind);
         // A process's CPU is a share of one core.
-        let cores = self.cores() as f32;
+        let cores = if self.cpu { self.cores() as f32 } else { 1. };
         let me = Pid::from_u32(std::process::id());
         let processes = self.system.processes();
         let user = processes.get(&me).and_then(|p| p.user_id()).cloned();
@@ -152,7 +164,8 @@ impl Scanner {
     }
 
     /// The computer's CPU and memory in use. Blocking. Its CPU, like each
-    /// process's, is measured since the previous call, so the first reads 0.
+    /// process's, is measured since the previous refresh (a scan with CPU
+    /// counts), so the first reads 0.
     pub fn machine(&mut self) -> Machine {
         self.system.refresh_cpu_usage();
         self.system.refresh_memory();

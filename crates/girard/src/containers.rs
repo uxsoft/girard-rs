@@ -418,14 +418,17 @@ pub fn container_name(session_id: &str) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContainerStats {
     pub session: String,
-    /// CPU time used since the container started, in nanoseconds.
-    pub cpu_nanos: u64,
-    /// Memory in use, in bytes.
-    pub memory: u64,
+    /// Memory as podman writes it: `12.5MB / 8.2GB`.
+    pub memory_text: String,
+    /// Memory in use, in bytes, when podman's text could be read.
+    pub memory: Option<u64>,
+    /// CPU time used since the container started, in nanoseconds; `None` when
+    /// this podman can't report it.
+    pub cpu_nanos: Option<u64>,
 }
 
 /// The use of each running session container: they run outside Girard's
-/// process tree. Blocking; runs podman twice.
+/// process tree. Blocking; runs podman two or three times.
 pub fn session_stats() -> Vec<ContainerStats> {
     let Some(podman) = podman_path() else {
         return Vec::new();
@@ -444,57 +447,62 @@ pub fn session_stats() -> Vec<ContainerStats> {
     if names.is_empty() {
         return Vec::new();
     }
-    let Ok(stats) = std::process::Command::new(&podman)
-        .args([
-            "stats",
-            "--no-stream",
-            "--format",
-            "{{.Name}}\t{{.CPUNano}}\t{{.MemUsage}}",
-        ])
-        .args(&names)
-        .output()
-    else {
-        return Vec::new();
+    let stats = |format: &str| {
+        let output = std::process::Command::new(&podman)
+            .args(["stats", "--no-stream", "--format", format])
+            .args(&names)
+            .output()
+            .ok()
+            .filter(|output| output.status.success())?;
+        Some(parse_stats(&String::from_utf8_lossy(&output.stdout)))
     };
-    parse_stats(&String::from_utf8_lossy(&stats.stdout))
+    // A podman too old to know `.CPUNano` refuses the whole template.
+    stats("{{.Name}}\t{{.MemUsage}}\t{{.CPUNano}}")
+        .or_else(|| stats("{{.Name}}\t{{.MemUsage}}"))
+        .unwrap_or_default()
 }
 
-/// `podman stats` lines of name, CPU nanoseconds and `used / limit` memory.
+/// `podman stats` lines of name, `used / limit` memory and, when asked,
+/// CPU nanoseconds.
 fn parse_stats(text: &str) -> Vec<ContainerStats> {
     text.lines()
         .filter_map(|line| {
             let mut fields = line.split('\t');
             let name = fields.next()?.trim();
-            let cpu_nanos = fields.next()?.trim().parse().ok()?;
-            let memory = parse_size(fields.next()?.split('/').next()?)?;
+            let memory_text = fields.next()?.trim();
+            if name.is_empty() {
+                return None;
+            }
             Some(ContainerStats {
                 session: name.strip_prefix("girard-").unwrap_or(name).to_string(),
-                cpu_nanos,
-                memory,
+                memory: memory_text.split('/').next().and_then(parse_size),
+                memory_text: memory_text.to_string(),
+                cpu_nanos: fields.next().and_then(|cpu| cpu.trim().parse().ok()),
             })
         })
         .collect()
 }
 
-/// A size as podman prints it (`512kB`, `12.5MB`, `1.2GiB`), in bytes.
+/// A size as podman prints it, in bytes: `512kB`, `12.5MB`, `1.2GiB`, or
+/// with an exponent near a unit's limit, `1e+03MB`.
 fn parse_size(text: &str) -> Option<u64> {
+    const UNITS: [(&str, f64); 10] = [
+        ("KiB", 1024.),
+        ("MiB", 1048576.),
+        ("GiB", 1073741824.),
+        ("TiB", 1099511627776.),
+        ("kB", 1e3),
+        ("KB", 1e3),
+        ("MB", 1e6),
+        ("GB", 1e9),
+        ("TB", 1e12),
+        ("B", 1.),
+    ];
     let text = text.trim();
-    let split = text.find(|c: char| !(c.is_ascii_digit() || c == '.'))?;
-    let (number, unit) = text.split_at(split);
-    let number: f64 = number.parse().ok()?;
-    let scale = match unit.trim() {
-        "B" => 1.,
-        "kB" | "KB" => 1e3,
-        "MB" => 1e6,
-        "GB" => 1e9,
-        "TB" => 1e12,
-        "KiB" => 1024.,
-        "MiB" => 1024f64.powi(2),
-        "GiB" => 1024f64.powi(3),
-        "TiB" => 1024f64.powi(4),
-        _ => return None,
-    };
-    Some((number * scale) as u64)
+    UNITS.iter().find_map(|&(unit, scale)| {
+        let number: f64 = text.strip_suffix(unit)?.trim().parse().ok()?;
+        (number.is_finite() && number >= 0.).then_some((number * scale) as u64)
+    })
 }
 
 /// Where a container keeps the copies of the host's `gh` sign-ins: a
