@@ -161,12 +161,24 @@ impl Workspace {
                 }
                 self.start_merge_chat(id, window, cx);
             }
+            // Queueing or unqueueing: nothing has started yet.
+            Stage::Backlog | Stage::Todo => {
+                let mut changed = ticket;
+                changed.set_stage(destination);
+                if let Err(error) = changed.save() {
+                    window.push_notification(format!("Cannot save transition: {error:#}"), cx);
+                    return;
+                }
+                self.replace_ticket(changed);
+            }
             _ => {}
         }
         if !self.workflow.ticket_operations.contains(id) {
             self.finish_board_move(id, window, cx);
         }
         self.request_issue_sync(&project.id, cx);
+        // A ticket queued, or moved by hand, may be autopilot's next step.
+        self.schedule_autopilot(&project.id, window, cx);
         cx.notify();
     }
     pub(in crate::workspace) fn resume_ticket(
@@ -327,27 +339,36 @@ impl Workspace {
             .find(|t| t.session_id == session.read(cx).id())
             .cloned()
         else {
+            // An Orchestrator that went idle may let a ticket merge.
+            if let Some(project) = session.read(cx).record.project_id.clone() {
+                self.schedule_autopilot(&project, window, cx);
+            }
             return;
         };
         if ticket.deletion_pending {
             return;
         }
+        self.note_ticket_turn(&ticket);
         // The agent's turn may have committed or changed files.
         self.refresh_git_status(&ticket.project_id, cx);
         if ticket.stage == Stage::CodeReview {
             // Findings that arrived mid-turn join the chat once it ends.
-            let id = ticket.id;
+            let (id, project) = (ticket.id, ticket.project_id);
             cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(50))
                     .await;
-                this.update(cx, |this, cx| this.deliver_review(&id, cx))
-                    .ok();
+                this.update_in(cx, |this, window, cx| {
+                    this.deliver_review(&id, cx);
+                    this.run_autopilot(&project, window, cx);
+                })
+                .ok();
             })
             .detach();
             return;
         }
         if ticket.stage != Stage::Merge {
+            self.schedule_autopilot(&ticket.project_id, window, cx);
             return;
         }
         // TurnFinished is emitted before Session clears busy; defer to the next UI update.
@@ -400,9 +421,10 @@ impl Workspace {
             "Wait for the ticket operation to finish"
         } else {
             match (ticket.stage, destination) {
-                (Stage::Todo, _)
-                    if ticket.setup.model.is_none()
-                        || !self.hub.read(cx).harness_usable(ticket.setup.harness) =>
+                (stage, Stage::Planning)
+                    if stage.is_unstarted()
+                        && (ticket.setup.model.is_none()
+                            || !self.hub.read(cx).harness_usable(ticket.setup.harness)) =>
                 {
                     "Choose an installed harness and a connected provider/model before planning"
                 }

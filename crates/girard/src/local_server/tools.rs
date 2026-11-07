@@ -86,14 +86,14 @@ pub const TOOL_GROUPS: [ToolGroup; 8] = [
         id: "tickets",
         project_only: true,
         name: "Kanban Tickets",
-        description: "Let agents see their project's Kanban board and add or edit To Do tickets. \
-Moving tickets stays with you.",
+        description: "Let agents see their project's Kanban board and add or edit tickets that \
+haven't started. Moving tickets stays with you.",
         tools: &[
             Tool {
                 name: "list_tickets",
-                description: "List this project's Kanban tickets in board order: their id, title, stage (todo, \
-    planning, in_progress, merge, done), whether you may edit them, and their description. \
-    Tickets past To Do also show their session id and branch. Tickets synced with GitHub show \
+                description: "List this project's Kanban tickets in board order: their id, title, stage (backlog, \
+    todo, planning, in_progress, code_review, merge, done), whether you may edit them, and their \
+    description. Tickets past To Do also show their session id and branch. Tickets synced with GitHub show \
     their issue number; those started on another computer are read-only.",
                 schema: || {
                     json!({
@@ -111,7 +111,7 @@ Moving tickets stays with you.",
             },
             Tool {
                 name: "create_ticket",
-                description: "Add a ticket to the bottom of this project's To Do column, with a title and a \
+                description: "Add a ticket to the bottom of this project's Backlog column, with a title and a \
     description written as the prompt for the agent that will work on it. The user decides when \
     it moves on.",
                 schema: || {
@@ -139,8 +139,8 @@ Moving tickets stays with you.",
             },
             Tool {
                 name: "edit_ticket",
-                description: "Change the title or description of a ticket that is still in To Do. Tickets in \
-    later stages cannot be edited; moving tickets through the board is up to the user.",
+                description: "Change the title or description of a ticket that is still in Backlog or To Do. \
+    Tickets in later stages cannot be edited; moving tickets through the board is up to the user.",
                 schema: || {
                     json!({
                         "type": "object",
@@ -163,10 +163,10 @@ Moving tickets stays with you.",
                         "list_tickets",
                         "list_tickets to see this project's Kanban board",
                     ),
-                    ("create_ticket", "create_ticket to add To Do tickets"),
+                    ("create_ticket", "create_ticket to add Backlog tickets"),
                     (
                         "edit_ticket",
-                        "edit_ticket to change tickets still in To Do",
+                        "edit_ticket to change tickets still in Backlog or To Do",
                     ),
                 ],
             )?;

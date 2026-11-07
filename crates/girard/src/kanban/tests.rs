@@ -31,7 +31,7 @@ fn tickets_log_the_stages_they_enter() {
     ticket.set_stage(Stage::Planning);
     ticket.set_stage(Stage::InProgress);
     let logged: Vec<Stage> = ticket.stages.iter().map(|e| e.stage).collect();
-    assert_eq!(logged, [Stage::Todo, Stage::Planning, Stage::InProgress]);
+    assert_eq!(logged, [Stage::Backlog, Stage::Planning, Stage::InProgress]);
     assert!(ticket.stages.windows(2).all(|w| w[0].at <= w[1].at));
 
     let json = serde_json::to_value(&ticket).unwrap();
@@ -178,6 +178,63 @@ fn stage_ids_round_trip() {
     assert_eq!(Stage::InProgress.id(), "in_progress");
     assert_eq!(Stage::CodeReview.id(), "code_review");
     assert_eq!(Stage::from_id("In Progress"), None);
+}
+
+#[test]
+fn backlog_tickets_queue_and_unqueue_before_they_start() {
+    use Stage::*;
+    assert_eq!(Stage::ALL[0], Backlog);
+    assert_eq!(Backlog.next(), Some(Todo));
+    assert!(Backlog.can_move_to(Todo) && Todo.can_move_to(Backlog));
+    assert!(Backlog.can_move_to(Planning) && Todo.can_move_to(Planning));
+    assert!(!Planning.can_move_to(Backlog) && !Planning.can_move_to(Todo));
+    assert!(!Backlog.can_move_to(InProgress));
+    assert!(Backlog.is_unstarted() && Todo.is_unstarted() && !Planning.is_unstarted());
+    assert_eq!(Backlog.phase(), crate::session::TicketPhase::Planning);
+    let project = ProjectRecord::new("Project".into(), "/project".into());
+    let ticket = Ticket::new(&project, "T".into(), "".into(), AgentSetup::default());
+    assert_eq!(ticket.stage, Backlog);
+}
+
+#[test]
+fn to_do_tickets_move_to_the_backlog_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().to_path_buf());
+    let marker = temp.path().join(STAGES_MARKER);
+    let project = ProjectRecord::new("Project".into(), "/project".into());
+    let make = |stage: Stage, remote: bool| {
+        let mut ticket = Ticket::new(&project, "T".into(), "".into(), AgentSetup::default());
+        ticket.stage = stage;
+        ticket.remote = remote;
+        ticket
+    };
+    let mut tickets = vec![
+        make(Stage::Todo, false),
+        // Another computer's ticket follows its issue instead.
+        make(Stage::Todo, true),
+        make(Stage::Planning, false),
+    ];
+    let stages = |tickets: &[Ticket]| tickets.iter().map(|t| t.stage).collect::<Vec<_>>();
+    migrate_to_backlog(&mut tickets, &marker);
+    assert_eq!(
+        stages(&tickets),
+        [Stage::Backlog, Stage::Todo, Stage::Planning]
+    );
+    let saved = load().unwrap();
+    assert_eq!(
+        saved
+            .tickets
+            .iter()
+            .find(|t| t.id == tickets[0].id)
+            .unwrap()
+            .stage,
+        Stage::Backlog
+    );
+    assert!(marker.exists());
+    // Once: a ticket queued afterwards stays queued.
+    tickets[0].stage = Stage::Todo;
+    migrate_to_backlog(&mut tickets, &marker);
+    assert_eq!(tickets[0].stage, Stage::Todo);
 }
 
 #[test]

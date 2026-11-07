@@ -83,7 +83,7 @@ impl Workspace {
             if let Err(error) = result {
                 ticket.error = Some(format!("{error:#}"));
             }
-            if !merging && ticket.error.is_none() && ticket.stage == Stage::Todo {
+            if !merging && ticket.error.is_none() && ticket.stage.is_unstarted() {
                 ticket.set_stage(Stage::Planning);
             }
             (WorkflowFields::of(&ticket), needs_agent)
@@ -129,6 +129,7 @@ impl Workspace {
         }
         let ticket = live.clone();
         self.request_issue_sync(&ticket.project_id, cx);
+        self.schedule_autopilot(&ticket.project_id, window, cx);
         // A merge moves the target the project's other tickets compare with.
         self.refresh_git_status(&ticket.project_id, cx);
         self.finish_board_move(&ticket.id, window, cx);
@@ -163,7 +164,7 @@ impl Workspace {
         }
         let session = if let Some(session) = self.ticket_session(&ticket, cx) {
             Some(session)
-        } else if (ticket.prepared || kanban::setup_due(&ticket)) && ticket.stage != Stage::Todo {
+        } else if (ticket.prepared || kanban::setup_due(&ticket)) && !ticket.stage.is_unstarted() {
             let Some(project) = self.project(&ticket.project_id) else {
                 return;
             };

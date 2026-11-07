@@ -228,6 +228,42 @@ fn kanban_ui_preview() {
                 .unwrap()
                 .save(output.join(format!("kanban-{appearance}-{width}.png")))
                 .unwrap();
+            // On autopilot: the toggle, its strip and To Do's queue.
+            let set_autopilot = |cx: &mut HeadlessAppContext, on: bool| {
+                cx.update_window(handle.into(), |_, window, cx| {
+                    workspace.as_ref().unwrap().update(cx, |w, cx| {
+                        w.projects[0].autopilot = on;
+                        w.revision += 1;
+                        cx.notify();
+                    });
+                    window.render_frame(cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+            };
+            set_autopilot(&mut cx, true);
+            cx.update(|cx| {
+                let w = workspace.as_ref().unwrap().read(cx);
+                let board = w.workflow.board_views.values().next().unwrap().read(cx);
+                let strip = board
+                    .test_model()
+                    .autopilot
+                    .clone()
+                    .expect("the strip shows");
+                assert_eq!(strip.queued, 2);
+                let ticket = strip.ticket.expect("its ticket");
+                assert_eq!(ticket.title, "Search conversations across projects");
+                let todo = &board.test_model().columns[Stage::Todo.index()];
+                assert_eq!(
+                    todo.iter().map(|c| c.queue).collect::<Vec<_>>(),
+                    [Some(1), Some(2)]
+                );
+            });
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("autopilot-{appearance}-{width}.png")))
+                .unwrap();
+            set_autopilot(&mut cx, false);
             // The step button shows its shape on hover.
             if width == 1540. {
                 cx.update_window(handle.into(), |_, window, cx| {
@@ -284,13 +320,9 @@ fn kanban_ui_preview() {
                 .unwrap();
                 cx.run_until_parked();
             }
+            // Merging is off-screen right of the Backlog's extra column.
             let preview_stages = if width == 1540. {
-                vec![
-                    Stage::Todo,
-                    Stage::Planning,
-                    Stage::InProgress,
-                    Stage::Merge,
-                ]
+                vec![Stage::Todo, Stage::Planning, Stage::InProgress]
             } else {
                 vec![Stage::Todo]
             };
@@ -540,14 +572,18 @@ fn kanban_ui_preview() {
                             .unwrap()
                             .clone();
 
+                        // Seven columns overflow the window: bring Merging
+                        // into view.
+                        let board = workspace.read(cx).workflow.board_views[&project.id].clone();
+                        board.update(cx, |b, cx| b.test_scroll_board(px(560.), cx));
                         window.render_frame(cx);
                         let from = window
                             .find(SharedString::from(format!("ticket-{}", progress.id)))
                             .bounds()
                             .origin
                             + point(px(18.), px(64.));
-                        // Six columns overflow the window: drop on Merging's visible
-                        // part, clear of the edge that scrolls the board.
+                        // Drop on Merging's visible part, clear of the edge that
+                        // scrolls the board.
                         let to = window.find("column-Merging").bounds().origin
                             + point(px(40.), px(300.));
                         window.drag(from, to, cx);
@@ -1350,7 +1386,7 @@ fn only_idle_to_do_tickets_change_their_agent() {
     ticket.remote = true;
     assert!(!super::ticket_agent_editable(&ticket, false));
     ticket.remote = false;
-    for stage in Stage::ALL.into_iter().filter(|s| *s != Stage::Todo) {
+    for stage in Stage::ALL.into_iter().filter(|s| !s.is_unstarted()) {
         ticket.stage = stage;
         assert!(!super::ticket_agent_editable(&ticket, false), "{stage:?}");
     }
@@ -1859,4 +1895,135 @@ fn done_deletes_the_reviewer_and_keeps_its_days() {
     let saved = crate::kanban::load().unwrap().tickets;
     let saved = saved.iter().find(|t| t.id == id).unwrap();
     assert_eq!(saved.review.as_ref().unwrap().days.len(), 1);
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan"]
+fn autopilot_runs_one_ticket_at_a_time() {
+    use crate::code_review::CodeReviewPrefs;
+    use crate::kanban::{Review, ReviewStatus};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let mut project = ProjectRecord::new("Girard".into(), temp.path().into());
+    project.autopilot = true;
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    // No harness here can run, so starting a ticket fails.
+    let setup = AgentSetup {
+        agent: None,
+        effort: None,
+        harness: HarnessKind::Codex,
+        provider: "missing".into(),
+        model: None,
+        mode: "auto".into(),
+    };
+    let queued = |title: &str| {
+        let mut ticket = Ticket::new(&project, title.into(), "Do it".into(), setup.clone());
+        ticket.stage = Stage::Todo;
+        ticket.save().unwrap();
+        ticket.id
+    };
+    let (first, second) = (queued("First"), queued("Second"));
+    let backlog = Ticket::new(&project, "Later".into(), "".into(), setup.clone());
+    backlog.save().unwrap();
+    // The ticket autopilot is on: implemented, its agent idle.
+    let mut current = Ticket::new(&project, "Current".into(), "Do it".into(), setup.clone());
+    current.stage = Stage::InProgress;
+    current.prepared = true;
+    current.initial_sent = true;
+    let mut record = SessionRecord::new(&project, setup.clone());
+    record.id = current.session_id.clone();
+    record.ticket = Some(Stage::InProgress.phase());
+    store::save_session(&record).unwrap();
+    current.save().unwrap();
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(crate::assets::Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::design::init(cx);
+        cx.set_global(CodeReviewPrefs { agent: None });
+    });
+    let mut workspace = None;
+    let handle = cx
+        .open_window(size(px(1100.), px(700.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let workspace = workspace.unwrap();
+    let id = current.id.clone();
+    let stage = |w: &Workspace, id: &str| {
+        w.workflow
+            .tickets
+            .iter()
+            .find(|t| t.id == id)
+            .unwrap()
+            .stage
+    };
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            w.store_board_order(&project.id, None, cx).unwrap();
+            // One ticket is started, so none of the queue is; and after a
+            // restart, In Progress waits for a turn of its agent.
+            w.run_autopilot(&project.id, window, cx);
+            assert_eq!(stage(w, &id), Stage::InProgress);
+            assert_eq!(stage(w, &first), Stage::Todo);
+
+            // The strip and the queue.
+            let snapshot = w.autopilot_snapshot(&project.id, cx);
+            assert!(snapshot.on && !snapshot.reviewer);
+            let ticket = w
+                .workflow
+                .tickets
+                .iter()
+                .find(|t| t.id == id)
+                .unwrap()
+                .clone();
+            assert_eq!(super::autopilot::step(&ticket), 1);
+
+            // A finished turn moves it on; without a reviewer, review is
+            // skipped, and Merging waits for the Orchestrator it lacks.
+            w.note_ticket_turn(&ticket);
+            let actions = super::autopilot::decide(&w.autopilot_snapshot(&project.id, cx));
+            assert_eq!(
+                actions,
+                [super::autopilot::Action::Move(id.clone(), Stage::Merge)]
+            );
+
+            // In Code Review, found findings go to the agent, and none at all
+            // move it to Merging.
+            let t = w.ticket_mut(&id).unwrap();
+            t.stage = Stage::CodeReview;
+            t.review = Some(Review::running("reviewer".into()));
+            t.review.as_mut().unwrap().status = ReviewStatus::Dismissed;
+            let actions = super::autopilot::decide(&w.autopilot_snapshot(&project.id, cx));
+            assert_eq!(
+                actions,
+                [super::autopilot::Action::Move(id.clone(), Stage::Merge)]
+            );
+
+            // Done: the top of To Do starts next, the Backlog never. Starting
+            // fails without a usable model, which pauses autopilot.
+            let t = w.ticket_mut(&id).unwrap();
+            t.stage = Stage::Done;
+            w.run_autopilot(&project.id, window, cx);
+            assert_eq!(stage(w, &first), Stage::Todo);
+            assert_eq!(stage(w, &second), Stage::Todo);
+            assert_eq!(stage(w, &backlog.id), Stage::Backlog);
+            assert!(!w.project(&project.id).unwrap().autopilot);
+            assert!(!store::load_projects()[0].autopilot);
+            assert!(super::autopilot::decide(&w.autopilot_snapshot(&project.id, cx)).is_empty());
+
+            // Queueing and unqueueing need no harness.
+            w.transition_ticket(&backlog.id, Stage::Todo, window, cx);
+            assert_eq!(stage(w, &backlog.id), Stage::Todo);
+            w.transition_ticket(&backlog.id, Stage::Backlog, window, cx);
+            assert_eq!(stage(w, &backlog.id), Stage::Backlog);
+        })
+    })
+    .unwrap();
 }

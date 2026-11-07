@@ -124,6 +124,8 @@ pub fn implement_prefix(project: &ProjectRecord, ticket: &Ticket) -> String {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Stage {
+    /// Not queued yet; new tickets start here.
+    Backlog,
     #[default]
     Todo,
     Planning,
@@ -133,7 +135,8 @@ pub enum Stage {
     Done,
 }
 impl Stage {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
+        Self::Backlog,
         Self::Todo,
         Self::Planning,
         Self::InProgress,
@@ -146,6 +149,7 @@ impl Stage {
     }
     pub fn label(self) -> &'static str {
         match self {
+            Self::Backlog => "Backlog",
             Self::Todo => "To Do",
             Self::Planning => "Planning",
             Self::InProgress => "In Progress",
@@ -157,6 +161,7 @@ impl Stage {
     /// The stage's name in Girard's agent tools.
     pub fn id(self) -> &'static str {
         match self {
+            Self::Backlog => "backlog",
             Self::Todo => "todo",
             Self::Planning => "planning",
             Self::InProgress => "in_progress",
@@ -170,6 +175,7 @@ impl Stage {
     }
     pub fn next(self) -> Option<Self> {
         match self {
+            Self::Backlog => Some(Self::Todo),
             Self::Todo => Some(Self::Planning),
             Self::Planning => Some(Self::InProgress),
             Self::InProgress => Some(Self::CodeReview),
@@ -177,10 +183,21 @@ impl Stage {
             _ => None,
         }
     }
-    /// Stages are forward-only; Code Review is optional, so In Progress may
-    /// skip it.
+    /// Stages are forward-only, except that a queued ticket may go back to
+    /// the Backlog; a Backlog ticket may start without queueing, and Code
+    /// Review is optional, so In Progress may skip it.
     pub fn can_move_to(self, destination: Self) -> bool {
-        self.next() == Some(destination) || (self == Self::InProgress && destination == Self::Merge)
+        self.next() == Some(destination)
+            || matches!(
+                (self, destination),
+                (Self::InProgress, Self::Merge)
+                    | (Self::Todo, Self::Backlog)
+                    | (Self::Backlog, Self::Planning)
+            )
+    }
+    /// Whether the ticket hasn't started: no worktree, session or branch yet.
+    pub fn is_unstarted(self) -> bool {
+        matches!(self, Self::Backlog | Self::Todo)
     }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -379,7 +396,7 @@ impl Stage {
     pub fn phase(self) -> TicketPhase {
         match self {
             // A ticket has no session before it is planned.
-            Self::Todo | Self::Planning => TicketPhase::Planning,
+            Self::Backlog | Self::Todo | Self::Planning => TicketPhase::Planning,
             // The ticket's agent fixes review findings in the same chat.
             Self::InProgress | Self::CodeReview => TicketPhase::Implementing,
             Self::Merge => TicketPhase::Merging,
@@ -402,7 +419,7 @@ impl Ticket {
             title,
             prompt,
             setup,
-            stage: Stage::Todo,
+            stage: Stage::Backlog,
             session_id: uuid::Uuid::new_v4().to_string(),
             deletion_pending: false,
             base: None,
@@ -422,7 +439,7 @@ impl Ticket {
             worktree_setup: None,
             skip_teardown: false,
             stages: vec![StageEntry {
-                stage: Stage::Todo,
+                stage: Stage::Backlog,
                 at: Utc::now(),
             }],
         }
@@ -553,7 +570,52 @@ pub fn load() -> Result<Loaded> {
     }
     out.tickets.sort_by(|a, b| a.id.cmp(&b.id));
     out.skipped.sort();
+    // Tests set their tickets up in the stages they mean.
+    #[cfg(not(test))]
+    migrate_to_backlog(&mut out.tickets, &store::data_dir().join(STAGES_MARKER));
     Ok(out)
+}
+
+/// Written once To Do tickets from before the Backlog column have moved
+/// there, so To Do starts empty as autopilot's queue.
+const STAGES_MARKER: &str = "ticket-stages.json";
+const STAGES_VERSION: u32 = 2;
+
+#[derive(Serialize, Deserialize)]
+struct StagesMarker {
+    version: u32,
+}
+
+/// Moves this computer's To Do tickets to the Backlog, once.
+fn migrate_to_backlog(tickets: &mut [Ticket], marker: &Path) {
+    let done = std::fs::read(marker)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<StagesMarker>(&bytes).ok())
+        .is_some_and(|m| m.version >= STAGES_VERSION);
+    if done {
+        return;
+    }
+    let mut saved = true;
+    for ticket in tickets
+        .iter_mut()
+        .filter(|t| t.stage == Stage::Todo && !t.remote)
+    {
+        ticket.set_stage(Stage::Backlog);
+        if let Err(error) = ticket.save() {
+            tracing::warn!("Cannot move ticket {} to the Backlog: {error:#}", ticket.id);
+            saved = false;
+        }
+    }
+    if saved
+        && let Err(error) = store::write_json(
+            marker,
+            &StagesMarker {
+                version: STAGES_VERSION,
+            },
+        )
+    {
+        tracing::warn!("Cannot record the Backlog migration: {error:#}");
+    }
 }
 pub fn remove(id: &str) -> Result<()> {
     match std::fs::remove_file(ticket_path(id)) {

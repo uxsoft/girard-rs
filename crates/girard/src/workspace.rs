@@ -336,6 +336,16 @@ impl Workspace {
             this.update_in(cx, |this, window, cx| {
                 this.prepare_pending_tickets(window, cx);
                 this.backfill_archive(cx);
+                // Boards left on autopilot carry on with their queues.
+                let projects: Vec<String> = this
+                    .projects
+                    .iter()
+                    .filter(|p| p.autopilot)
+                    .map(|p| p.id.clone())
+                    .collect();
+                for project in projects {
+                    this.schedule_autopilot(&project, window, cx);
+                }
             })
             .ok();
         })

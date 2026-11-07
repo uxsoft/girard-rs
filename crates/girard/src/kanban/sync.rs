@@ -146,17 +146,17 @@ pub fn plan(
             defaults.clone(),
         );
         ticket.issue = Some(issue.link());
-        if issue.stage() != Stage::Todo {
+        if !issue.stage().is_unstarted() {
             ticket.remote = true;
-            ticket.set_stage(issue.stage());
         }
+        ticket.set_stage(issue.stage());
         plan.imported.push(ticket);
     }
     plan
 }
 
 /// A ticket another computer started follows its issue, and leaves the
-/// board with it. Back in To Do, it is free to start here.
+/// board with it. Back in Backlog or To Do, it is free to start here.
 fn mirror(plan: &mut Plan, ticket: &Ticket, open: Option<&Issue>) {
     let Some(issue) = open else {
         plan.removed.push(ticket.id.clone());
@@ -166,7 +166,7 @@ fn mirror(plan: &mut Plan, ticket: &Ticket, open: Option<&Issue>) {
     changed.title = issue.title.clone();
     changed.prompt = issue.body.clone();
     changed.set_stage(issue.stage());
-    changed.remote = changed.stage != Stage::Todo;
+    changed.remote = !changed.stage.is_unstarted();
     changed.issue = Some(issue.link());
     if changed.title != ticket.title
         || changed.prompt != ticket.prompt
@@ -179,7 +179,8 @@ fn mirror(plan: &mut Plan, ticket: &Ticket, open: Option<&Issue>) {
 }
 
 /// A ticket of this computer: it owns the stage; title and description
-/// follow whichever side changed while it is in To Do.
+/// follow whichever side changed until it starts, and so does whether it is
+/// queued (To Do) or not (Backlog).
 fn own(plan: &mut Plan, ticket: &Ticket, link: &IssueLink, seen: Option<Option<&Issue>>) {
     let Some(seen) = seen else {
         // Done tickets aren't looked up: not open with the label is enough.
@@ -196,10 +197,10 @@ fn own(plan: &mut Plan, ticket: &Ticket, link: &IssueLink, seen: Option<Option<&
     };
     // A planning start that failed may have left a worktree: such tickets
     // stay to be deleted here, and only stop following their issue.
-    let unstarted = ticket.stage == Stage::Todo && ticket.base.is_none();
+    let unstarted = ticket.stage.is_unstarted() && ticket.base.is_none();
     let issue = match seen {
         Some(issue) if !issue.closed && issue.labelled() => issue,
-        // Closed, unlabelled or gone: To Do tickets leave with it; started
+        // Closed, unlabelled or gone: unstarted tickets leave with it; started
         // ones carry on without it.
         _ if unstarted => {
             plan.removed.push(ticket.id.clone());
@@ -232,8 +233,11 @@ fn own(plan: &mut Plan, ticket: &Ticket, link: &IssueLink, seen: Option<Option<&
             ..Default::default()
         })),
         // Moved on since last seen, and not by us: another computer started it.
-        Stage::Todo
-            if issue.stage() != Stage::Todo && issue.stage() != link.stage && !unstarted =>
+        stage
+            if stage.is_unstarted()
+                && !issue.stage().is_unstarted()
+                && issue.stage() != link.stage
+                && !unstarted =>
         {
             plan.changed.push(with_link(
                 ticket,
@@ -243,7 +247,11 @@ fn own(plan: &mut Plan, ticket: &Ticket, link: &IssueLink, seen: Option<Option<&
                 },
             ));
         }
-        Stage::Todo if issue.stage() != Stage::Todo && issue.stage() != link.stage => {
+        stage
+            if stage.is_unstarted()
+                && !issue.stage().is_unstarted()
+                && issue.stage() != link.stage =>
+        {
             let mut changed = with_link(ticket, issue.link());
             changed.remote = true;
             changed.set_stage(issue.stage());
@@ -251,7 +259,7 @@ fn own(plan: &mut Plan, ticket: &Ticket, link: &IssueLink, seen: Option<Option<&
             changed.prompt = issue.body.clone();
             plan.changed.push(changed);
         }
-        Stage::Todo => {
+        stage if stage.is_unstarted() => {
             let mut change = Change::default();
             let mut changed = ticket.clone();
             // Each side's value since last seen: ours wins when both changed.
@@ -269,13 +277,21 @@ fn own(plan: &mut Plan, ticket: &Ticket, link: &IssueLink, seen: Option<Option<&
                     changed.prompt = issue.body.clone();
                 }
             }
-            // Our own claim, from a planning start that failed.
-            if issue.stage() != Stage::Todo {
-                change.labels = Some(labels_for(&issue.labels, Stage::Todo));
+            let theirs = issue.stage();
+            if theirs != stage {
+                if theirs.is_unstarted() && stage == link.stage {
+                    // Queued or taken out of the queue elsewhere.
+                    changed.set_stage(theirs);
+                } else {
+                    // Ours changed, or our own claim from a planning start
+                    // that failed.
+                    change.labels = Some(labels_for(&issue.labels, stage));
+                }
             }
             changed.issue = Some(issue.link());
             if changed.title != ticket.title
                 || changed.prompt != ticket.prompt
+                || changed.stage != ticket.stage
                 || changed.issue != ticket.issue
             {
                 plan.changed.push(changed);
@@ -477,6 +493,41 @@ mod tests {
         let plan = run(&p, &[base], &open(&[&claimed]));
         assert!(plan.changed[0].remote && plan.changed[0].stage == Stage::Planning);
         assert!(plan.writes.is_empty());
+    }
+
+    #[test]
+    fn queueing_follows_the_side_that_changed() {
+        let p = project();
+        let seen = issue(1, "T", "body", Stage::Backlog);
+        let base = linked(ticket(&p, "T", Stage::Backlog), &seen);
+        // Queued on another computer: followed here.
+        let queued = issue(1, "T", "body", Stage::Todo);
+        let plan = run(&p, std::slice::from_ref(&base), &open(&[&queued]));
+        assert!(!plan.changed[0].remote && plan.changed[0].stage == Stage::Todo);
+        assert!(plan.writes.is_empty());
+        // Queued here: written, even when the other side changed too.
+        let mut mine = base.clone();
+        mine.stage = Stage::Todo;
+        let plan = run(&p, std::slice::from_ref(&mine), &open(&[&seen]));
+        assert!(plan.changed.is_empty());
+        assert_eq!(
+            update(&plan).labels,
+            Some(vec![
+                "bug".to_string(),
+                "girard".into(),
+                "girard:todo".into()
+            ])
+        );
+        let mut unqueued = linked(ticket(&p, "T", Stage::Todo), &queued);
+        unqueued.stage = Stage::Backlog;
+        let plan = run(&p, &[unqueued], &open(&[&queued]));
+        assert!(plan.changed.is_empty());
+        assert!(
+            update(&plan)
+                .labels
+                .as_ref()
+                .is_some_and(|l| l.contains(&"girard:backlog".to_string()))
+        );
     }
 
     #[test]
