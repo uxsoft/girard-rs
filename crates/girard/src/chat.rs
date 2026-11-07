@@ -671,6 +671,10 @@ fn render_row(
                 window,
                 cx,
                 |_, cx| {
+                    // Nothing to show without text, as before it unfolded.
+                    let Some(body) = part_view(session, ix, TextPart::Body, cx) else {
+                        return Empty.into_any_element();
+                    };
                     v_flex()
                         .w_full()
                         .p_3()
@@ -678,10 +682,7 @@ fn render_row(
                         .rounded(theme.radius)
                         .bg(theme.muted)
                         .text_sm()
-                        .children(
-                            part_view(session, ix, TextPart::Body, cx)
-                                .map(|body| TextView::new(&body).selectable(true)),
-                        )
+                        .child(TextView::new(&body).selectable(true))
                         .child(
                             h_flex().child(
                                 Clipboard::new(SharedString::from(format!(
@@ -718,17 +719,20 @@ fn render_row(
 
         ChatItem::Thinking { text } => {
             let body = crate::motion::reveal(("think-body", ix), expanded, window, cx, |_, cx| {
+                let Some(body) = part_view(session, ix, TextPart::Body, cx) else {
+                    return Empty.into_any_element();
+                };
                 div()
                     .pl_4()
                     .text_xs()
                     .italic()
                     .text_color(theme.muted_foreground)
-                    .children(
-                        part_view(session, ix, TextPart::Body, cx)
-                            .map(|body| TextView::new(&body).selectable(true)),
-                    )
+                    .child(TextView::new(&body).selectable(true))
                     .into_any_element()
             });
+            // The one-line preview comes back once the body has folded away,
+            // so the text never shows twice.
+            let folded = body.is_none();
             v_flex()
                 .w_full()
                 .gap_1()
@@ -742,7 +746,7 @@ fn render_row(
                         .child(crate::motion::chevron(("think", ix), expanded, window, cx).xsmall())
                         .child("Thinking")
                         // `row_copy` keeps only this line.
-                        .when(!expanded, |d| d.child(div().italic().child(text)))
+                        .when(folded, |d| d.child(div().italic().child(text)))
                         .on_click(toggle),
                 )
                 .children(body)

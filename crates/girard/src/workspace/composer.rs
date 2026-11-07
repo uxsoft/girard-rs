@@ -462,21 +462,24 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        // When each card was queued, while it's still arriving. Cards come
-        // in at the end and leave from the front, mostly; the first draw of
-        // a conversation's queue arrives as it is.
+        // When each card was queued. Cards are matched to the last draw's by
+        // what they say, so removing one anywhere, or one going while another
+        // comes, keeps each card's own time; the first draw of a
+        // conversation's queue arrives as it is.
         let arrivals = window.use_keyed_state(
             SharedString::from(format!("queue-arrivals-{}", session.read(cx).id())),
             cx,
-            |_, _| vec![None; queue.len()],
+            |_, _| {
+                queue
+                    .iter()
+                    .map(|message| (message.clone(), None))
+                    .collect()
+            },
         );
-        let born: Vec<Option<std::time::Instant>> = arrivals.update(cx, |born, cx| {
+        let born = arrivals.update(cx, |drawn: &mut Vec<_>, cx| {
             let now = crate::motion::now(cx);
-            if born.len() > queue.len() {
-                born.drain(..born.len() - queue.len());
-            }
-            born.resize(queue.len(), Some(now));
-            born.clone()
+            *drawn = queue_arrivals(drawn, queue, now);
+            drawn.iter().map(|(_, born)| *born).collect::<Vec<_>>()
         });
         queue
             .iter()
@@ -823,6 +826,30 @@ impl Workspace {
     // MARK: Render
 }
 
+/// Each card of `queue` with when it arrived: the time of the first card
+/// left in `drawn` (the last draw's, in order) that says the same, or `now`
+/// for a new one.
+fn queue_arrivals(
+    drawn: &[(QueuedMessage, Option<std::time::Instant>)],
+    queue: &[QueuedMessage],
+    now: std::time::Instant,
+) -> Vec<(QueuedMessage, Option<std::time::Instant>)> {
+    let mut next = 0;
+    queue
+        .iter()
+        .map(|message| {
+            let born = match drawn[next..].iter().position(|(m, _)| m == message) {
+                Some(at) => {
+                    next += at + 1;
+                    drawn[next - 1].1
+                }
+                None => Some(now),
+            };
+            (message.clone(), born)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -999,5 +1026,21 @@ mod tests {
             previous_conversation(&items, None),
             "User: Build it\n\nTool: Bash cargo build\n\nTool: Edit src/a.rs (failed)\n\nAssistant: Done"
         );
+    }
+
+    #[test]
+    fn queued_cards_keep_their_own_arrival() {
+        use crate::session::QueuedMessage;
+        use std::time::{Duration, Instant};
+        let then = Instant::now();
+        let now = then + Duration::from_secs(1);
+        let msg = |text: &str| QueuedMessage::from(text);
+        let drawn = vec![(msg("A"), None), (msg("B"), Some(then))];
+        // C comes while B is steered away: A and C keep theirs, C is new.
+        let next = super::queue_arrivals(&drawn, &[msg("A"), msg("C")], now);
+        assert_eq!(next, [(msg("A"), None), (msg("C"), Some(now))]);
+        // The front goes as another comes, leaving the length as it was.
+        let next = super::queue_arrivals(&drawn, &[msg("B"), msg("D")], now);
+        assert_eq!(next, [(msg("B"), Some(then)), (msg("D"), Some(now))]);
     }
 }

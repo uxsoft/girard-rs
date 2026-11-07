@@ -127,12 +127,8 @@ impl Workspace {
     /// The widest the canvas gets in a row `row` px wide, beside the sidebar
     /// as it is.
     fn max_canvas_width(&self, row: f32) -> f32 {
-        let sidebar = if self.settings.sidebar_collapsed {
-            design::SIDEBAR_RAIL
-        } else {
-            self.sidebar_width()
-        };
-        max_canvas_width(row, sidebar)
+        // What the sidebar takes in the row now, which holds while it slides.
+        max_canvas_width(row, self.sidebar_slot.max(design::SIDEBAR_RAIL))
     }
 
     /// The saved width, narrowed when the window can't spare it.
@@ -1530,13 +1526,18 @@ impl Workspace {
             .child(self.canvas_toggle(cx));
 
         // Switching tabs fades the new one in; tools are cached views, so
-        // under a fading overlay rather than faded themselves.
-        let fade = active.as_ref().map(|tab| {
-            crate::motion::surface_fade(
-                SharedString::from(format!("canvas-tab-fade-{}", tab.id)),
-                theme.background,
-                cx,
-            )
+        // under a fading overlay rather than faded themselves. The first tab
+        // shown is just there.
+        let fade = active.as_ref().and_then(|tab| {
+            if self.canvas_tab_shown.as_ref().map(|(id, _)| id) != Some(&tab.id) {
+                let born = self
+                    .canvas_tab_shown
+                    .is_some()
+                    .then(|| crate::motion::now(cx));
+                self.canvas_tab_shown = Some((tab.id.clone(), born));
+            }
+            let born = self.canvas_tab_shown.as_ref()?.1?;
+            crate::motion::surface_fade(born, theme.background, window, cx)
         });
         let body =
             match active {
@@ -1580,9 +1581,10 @@ impl Workspace {
             .w(px(full))
             .h_full()
             .flex_shrink_0()
-            .when(self.canvas_hide_pending(), |d| {
-                d.opacity(resize_band::PENDING_OPACITY)
-            })
+            .when(
+                self.canvas_hide_pending() || self.canvas_closing_from.is_some(),
+                |d| d.opacity(resize_band::PENDING_OPACITY),
+            )
             // No background: the window's (HoleBackground) shows here,
             // except where a page shows through.
             .child(header)
@@ -1599,13 +1601,15 @@ impl Workspace {
         if t >= 1. {
             return Some(canvas.into_any_element());
         }
+        // It takes its width in the row at once as it shows, and keeps it
+        // until it has slid away, so the main pane lays out once per slide.
         Some(
-            h_flex()
-                .w(px(full * t))
+            div()
+                .w(px(full))
                 .h_full()
                 .flex_shrink_0()
                 .overflow_hidden()
-                .child(canvas)
+                .child(canvas.left(px(full * (1. - t))))
                 .into_any_element(),
         )
     }

@@ -1747,24 +1747,25 @@ fn sidebar_slides_ui_preview() {
     assert_eq!(full, px(design::SIDEBAR_WIDTH - 1.));
     let rail = px(design::SIDEBAR_RAIL - 1.);
 
+    // The row holds while the panel slides, so the main pane lays out once.
+    let slot = |cx: &mut HeadlessAppContext| cx.update(|cx| workspace.read(cx).sidebar_slot);
     cx.update(|cx| workspace.update(cx, |w, cx| w.toggle_sidebar(cx)));
     frame(&mut cx, 0);
     frame(&mut cx, 60);
     let mid = edge(&mut cx);
     assert!(rail < mid && mid < full, "mid-slide at {mid:?}");
+    assert_eq!(slot(&mut cx), design::SIDEBAR_WIDTH);
     shoot(&mut cx, handle, "slide-collapsing");
     frame(&mut cx, 400);
     assert_eq!(edge(&mut cx), rail);
-    assert_eq!(
-        cx.update(|cx| workspace.read(cx).sidebar_drawn),
-        design::SIDEBAR_RAIL
-    );
+    assert_eq!(slot(&mut cx), design::SIDEBAR_RAIL);
 
     cx.update(|cx| workspace.update(cx, |w, cx| w.toggle_sidebar(cx)));
     frame(&mut cx, 0);
     frame(&mut cx, 60);
     let mid = edge(&mut cx);
     assert!(rail < mid && mid < full, "mid-slide at {mid:?}");
+    assert_eq!(slot(&mut cx), design::SIDEBAR_WIDTH);
     shoot(&mut cx, handle, "slide-expanding");
     frame(&mut cx, 400);
     assert_eq!(edge(&mut cx), full);

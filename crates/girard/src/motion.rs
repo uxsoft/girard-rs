@@ -14,10 +14,9 @@
 
 use std::time::{Duration, Instant};
 
-use gpui_kit::base::animation::{Lerp as _, ease_out_cubic};
+use gpui_kit::base::animation::ease_out_cubic;
 use gpui_kit::base::motion::{MotionReveal, Transition, transition};
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 /// How far an arriving element rises into place.
@@ -28,13 +27,7 @@ const ENTER: Duration = Duration::from_millis(150);
 /// The theme's normal duration, for when there's no theme.
 const SETTLE: Duration = Duration::from_millis(180);
 
-/// Hover fills and view switches: the theme's fast duration.
-pub fn fast(cx: &App) -> Transition {
-    let tokens = cx.theme().motion_tokens();
-    Transition::new(tokens.duration_fast).easing(tokens.easing_move.clone())
-}
-
-/// Panels, disclosures and arrivals: the theme's normal duration.
+/// Panels and disclosures: the theme's normal duration.
 pub fn normal(cx: &App) -> Transition {
     let tokens = cx.theme().motion_tokens();
     Transition::new(tokens.duration_normal).easing(tokens.easing_move.clone())
@@ -162,51 +155,35 @@ pub fn enter<E: IntoElement + Styled + 'static>(
     )
 }
 
-/// An overlay in `surface` that fades away, revealing what's under it; a new
-/// `id` plays it again. Stack it over a cached view to fade one in.
-pub fn surface_fade(id: impl Into<ElementId>, surface: Hsla, cx: &App) -> AnyElement {
-    let tokens = cx.theme().motion_tokens();
-    let easing = tokens.easing_move.clone();
-    div()
-        .absolute()
-        .inset_0()
-        .bg(surface)
-        .with_animation(
-            id,
-            Animation::new(tokens.duration_fast).with_easing(move |t| easing.sample(t)),
-            |el, t| el.opacity(1. - t),
-        )
-        .into_any_element()
-}
-
-/// Gives `el` a background that fades from `rest` (none when `None`) to
-/// `hover` while the pointer is over it, in place of `.hover(|s| s.bg(..))`.
-/// It takes the element's hover listener.
-pub fn hover_fill(
-    el: Stateful<Div>,
-    id: impl Into<ElementId>,
-    rest: Option<Hsla>,
-    hover: Hsla,
+/// An overlay in `surface` that fades away over the fast duration from
+/// `born`, revealing what's under it, and is gone after. Stack it over a
+/// cached view to fade one in.
+pub fn surface_fade(
+    born: Instant,
+    surface: Hsla,
     window: &mut Window,
-    cx: &mut App,
-) -> Stateful<Div> {
-    let id = id.into();
-    let hovered = window.use_keyed_state((id.clone(), "hovered"), cx, |_, _| false);
-    let on = *hovered.read(cx);
-    let t = progress((id, "hover"), on, fast(cx), window, cx);
-    let fill = match rest {
-        Some(rest) => rest.lerp(&hover, t),
-        None => hover.opacity(t),
-    };
-    el.when(rest.is_some() || t > 0., |el| el.bg(fill))
-        .on_hover(move |over, _, cx| {
-            hovered.update(cx, |state, cx| {
-                if *state != *over {
-                    *state = *over;
-                    cx.notify();
-                }
-            })
-        })
+    cx: &App,
+) -> Option<AnyElement> {
+    if cx.reduce_motion() {
+        return None;
+    }
+    let tokens = cx.theme().motion_tokens();
+    let elapsed = now(cx).saturating_duration_since(born);
+    if elapsed >= tokens.duration_fast {
+        return None;
+    }
+    window.request_animation_frame();
+    let t = tokens
+        .easing_move
+        .sample(elapsed.as_secs_f32() / tokens.duration_fast.as_secs_f32());
+    Some(
+        div()
+            .absolute()
+            .inset_0()
+            .bg(surface)
+            .opacity(1. - t)
+            .into_any_element(),
+    )
 }
 
 #[cfg(test)]

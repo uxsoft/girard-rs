@@ -431,9 +431,14 @@ the theme's motion tokens: 120ms (`duration_fast`) and 180ms (`duration_normal`)
 `easing_move`, with `easing_enter` for arrivals.
 
 - **Panels slide.** The sidebar collapses to the rail and expands again over 180ms. The canvas
-  slides in and out the same way. A panel keeps its own width while it slides, clipped, so
-  its contents don't rewrap. During a drag the edge follows the pointer exactly. Letting go
-  past the snap point slides the panel away from where it was dropped.
+  slides in and out the same way.
+  - A panel keeps its own width while it slides, clipped, so its contents don't rewrap.
+  - Its place in the row changes once, not every frame. It takes its full width as it opens
+    and gives it back once it has slid away. The main pane's surface shows in the gap, and
+    the transcript lays out once per slide.
+  - During a drag the edge follows the pointer exactly.
+  - Letting go past the snap point slides the panel away from where it was dropped, still
+    at 35% opacity.
 - **Disclosures unfold.** These open to their height and fade in over 180ms, and the chevron
   turns as they do:
   - tool rows, Thinking and "Implementation requested";
@@ -452,18 +457,19 @@ the theme's motion tokens: 120ms (`duration_fast`) and 180ms (`duration_normal`)
   - A Settings page fades in over 150ms.
   - The find bar and slash-command popup fade in as they open, as gpui-kit's menus and
     dialogs do.
-- **Hover fills fade.** Sidebar rows and rail tiles fade their hover fill over 120ms. Swaps
-  that hover reveals, such as age → delete and time → Run, stay instant. So do pressed and
-  selected fills.
-- **Loading pulses.** A conversation still being read back shows a skeleton of one.
+- **Loading pulses.** A conversation still being read back shows a skeleton of one, which
+  pulses (gpui-kit's `Skeleton`) until it's read.
 
 Never animate:
 - streaming text;
 - startup or first draw (a value's first state is just taken);
-- anything that repeats, beyond the busy ring on Send (1.4s, ease-out) and the spinners.
+- hover, pressed and selected fills. A fade would rebuild the whole sidebar view each frame
+  of every fade, where an instant `.hover()` style costs no rebuild;
+- anything that repeats, except while the work it marks runs: the busy ring on Send (1.4s,
+  ease-out), the spinners and the loading skeleton's pulse.
 
-Every animation is one-shot and snaps when the system asks for reduced motion (macOS,
-Windows, and the XDG portal on Linux).
+Every other animation is one-shot. All of them snap when the system asks for reduced
+motion (macOS, Windows, and the XDG portal on Linux).
 
 Two GPUI traits shape this:
 - **Cached views.** A `.cached(..)` view replays its last paint while its bounds hold, and a
@@ -471,6 +477,9 @@ Two GPUI traits shape this:
   overlay in the surface color, rather than fading it.
 - **Element state.** It goes once an element misses a frame, so a list row that scrolls away
   forgets it. Things that arrive keep their start time in the model.
+- **Frames redraw ancestors.** An animation frame rebuilds its view and every view above it.
+  Keep each one short, and keep what it builds per frame small. For example, an unfolding
+  fold draws only its first rows until it settles.
 
 ## Accessibility
 

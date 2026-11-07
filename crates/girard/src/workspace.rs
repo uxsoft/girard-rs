@@ -130,12 +130,19 @@ pub struct Workspace {
     sidebar_search_stale: bool,
     /// The drag under way on a side panel's edge.
     panel_drag: Option<resize_band::PanelDrag>,
-    /// How wide the sidebar was last drawn, mid-slide included.
-    sidebar_drawn: f32,
+    /// How far out the sidebar's panel was last drawn, from 0 on the rail to
+    /// 1, mid-slide included.
+    sidebar_reveal: f32,
+    /// The width the sidebar takes in the row, which holds while it slides.
+    sidebar_slot: f32,
     /// The width a sidebar or canvas let go past its snap point slides
-    /// away from, rather than the saved width it returns to.
+    /// away from, rather than the saved width it returns to; dimmed, as it
+    /// was dropped.
     sidebar_closing_from: Option<f32>,
     canvas_closing_from: Option<f32>,
+    /// The canvas tab shown, and when it was switched to (`None` for the
+    /// first one shown), for its fade.
+    canvas_tab_shown: Option<(String, Option<std::time::Instant>)>,
     /// Counts the workspace's notifications; derived state built in render
     /// remembers the revision it was built at.
     revision: u64,
@@ -482,9 +489,11 @@ impl Workspace {
             sidebar_search_all: false,
             sidebar_search_stale: false,
             panel_drag: None,
-            sidebar_drawn: 0.,
+            sidebar_reveal: if settings.sidebar_collapsed { 0. } else { 1. },
+            sidebar_slot: 0.,
             sidebar_closing_from: None,
             canvas_closing_from: None,
+            canvas_tab_shown: None,
             revision: 0,
             delete_reasons_revision: None,
             active,
@@ -843,7 +852,7 @@ impl Render for Workspace {
             self.refresh_ticket_delete_reasons(cx);
             self.delete_reasons_revision = Some(self.revision);
         }
-        let sidebar_width = self.slide_sidebar(window, cx);
+        let sidebar_width = self.slot_sidebar();
         let theme = cx.theme().clone();
         // The background leaves holes where web pages show through from
         // under the window.
