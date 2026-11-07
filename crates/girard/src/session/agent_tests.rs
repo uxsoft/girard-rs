@@ -1040,7 +1040,13 @@ fn context_usage_follows_harness_reports(cx: &mut TestAppContext) {
         );
         assert_eq!(s.context, ContextState::Failed("nope".into()));
         s.context = ContextState::Loading;
-        s.handle_event(Event::Exited { code: Some(0) }, cx);
+        s.handle_event(
+            Event::Exited {
+                code: Some(0),
+                signal: None,
+            },
+            cx,
+        );
         assert_eq!(s.context, ContextState::Unavailable);
         s.handle_event(Event::ContextUsage(Default::default()), cx);
         s.handle_event(Event::ConversationReset, cx);
@@ -2581,4 +2587,60 @@ fn elicitations_and_question_previews_answer_the_harness(cx: &mut TestAppContext
         answered["annotations"],
         json!({"Which layout?": {"preview": "[A]"}})
     );
+}
+
+#[gpui_kit::test]
+fn system_kills_keep_the_conversation_to_resume(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Project".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let claude = fake_spawn(HarnessKind::ClaudeCode, &observed);
+    let mut record = SessionRecord::new(&project, AgentSetup::default());
+    record.harness_session_id = Some("existing-session".into());
+    let session = cx.new(|cx| Session::new(record, cx));
+    session.update(cx, |s, cx| {
+        // SIGKILLed while resuming, as the out-of-memory killer does.
+        s.send("Hello", &claude, cx);
+        s.handle_event(
+            Event::Exited {
+                code: None,
+                signal: Some(9),
+            },
+            cx,
+        );
+        assert_eq!(
+            s.record.harness_session_id.as_deref(),
+            Some("existing-session")
+        );
+        assert!(s.record.items.iter().any(|i| matches!(
+            i,
+            ChatItem::Notice { text, .. } if text.contains("ran out of memory")
+        )));
+        // A resume that fails on its own still starts over.
+        s.send("Again", &claude, cx);
+        s.handle_event(
+            Event::Exited {
+                code: Some(1),
+                signal: None,
+            },
+            cx,
+        );
+        assert!(s.record.harness_session_id.is_none());
+    });
+    assert!(crate::session::events::killed_by_system(
+        Some(137),
+        None,
+        true
+    ));
+    assert!(!crate::session::events::killed_by_system(
+        Some(137),
+        None,
+        false
+    ));
+    assert!(!crate::session::events::killed_by_system(
+        None,
+        Some(15),
+        false
+    ));
 }
