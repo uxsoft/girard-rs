@@ -2,7 +2,9 @@ use super::Workspace;
 use crate::{assets::Assets, design};
 use gpui_kit::component::{Theme, ThemeMode, WindowExt as _};
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, HeadlessAppContext, ParentElement as _, px, size};
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Entity, HeadlessAppContext, ParentElement as _, px, size,
+};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 #[test]
@@ -1899,31 +1901,13 @@ fn container_terminal_runs_a_queued_command() {
     assert!(text.contains(&expected), "{text}");
 }
 
-/// A browser tab in the canvas: a page loads, takes a click and typing, and
-/// shows in both appearances. Needs Vulkan, and the girard binary built (CEF
-/// runs its subprocesses from it): `cargo build -p girard` first.
-#[test]
-#[ignore = "requires Vulkan and a built girard binary; writes screenshots under target/browser-test"]
-fn browser_preview() {
-    use crate::{canvas::CanvasTool, session::Session, store};
-    use gpui_kit::{Keystroke, Modifiers};
-    let target_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
-    let girard = target_dir.join("debug/girard");
-    if !girard.exists() {
-        eprintln!("build the girard binary first: {}", girard.display());
-        return;
-    }
-    let output = target_dir.join("browser-test");
-    std::fs::create_dir_all(&output).unwrap();
-    let temp = tempfile::tempdir().unwrap();
-    let _data = store::TestDataDir::new(temp.path().join("data"));
-    let project = store::ProjectRecord::new("Browser preview".into(), temp.path().into());
-    store::save_projects(std::slice::from_ref(&project)).unwrap();
-    let page = "data:text/html,<title>Start</title><style>body{font:16px sans-serif}</style>\
-<button style='display:block;width:200px;height:60px' onclick=\"document.title='clicked'\">Press</button>\
-<input style='display:block;width:200px;height:30px' oninput=\"document.title='typed '+this.value\">\
-<p>Hello from the canvas browser.</p>";
-    // One app for both appearances: CEF starts once per process.
+/// A headless app with the browser engine started as the app starts it, or
+/// `None` when the girard binary its subprocesses run from isn't built.
+fn browser_test_app() -> Option<HeadlessAppContext> {
+    let Some(girard) = crate::canvas::browser::test_subprocess_binary() else {
+        eprintln!("build the girard binary first: cargo build -p girard");
+        return None;
+    };
     let mut cx = HeadlessAppContext::with_platform(
         Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
         Arc::new(Assets),
@@ -1933,21 +1917,98 @@ fn browser_preview() {
         gpui_kit::init(cx);
         design::init(cx);
         crate::canvas::browser::init(cx);
-        gpui_web::init(
-            gpui_web::RuntimeOptions {
-                root_cache_dir: crate::canvas::browser::cef_dir(),
-                download_dir: None,
-                remote_debugging: gpui_web::RemoteDebugging::Off,
-                log_level: gpui_web::LogLevel::Warning,
-                log_file: None,
-                user_agent_product: None,
-                system_dns: true,
-                allow_local_network: true,
-                subprocess_path: Some(girard.clone()),
-            },
-            cx,
-        );
+        crate::canvas::browser::init_test_runtime(girard, cx);
     });
+    Some(cx)
+}
+
+/// One turn of [`poll_until`].
+const BROWSER_TICK: Duration = Duration::from_millis(100);
+
+/// Runs the app until `done` holds, for up to `ticks` turns of
+/// [`BROWSER_TICK`], drawing `window`'s frames: the browser runs on real
+/// threads and needs wall-clock time. Returns whether `done` held.
+fn poll_until(
+    cx: &mut HeadlessAppContext,
+    window: Option<AnyWindowHandle>,
+    ticks: u32,
+    mut done: impl FnMut(&mut HeadlessAppContext) -> bool,
+) -> bool {
+    for _ in 0..ticks {
+        if done(cx) {
+            return true;
+        }
+        std::thread::sleep(BROWSER_TICK);
+        cx.run_until_parked();
+        if let Some(window) = window {
+            cx.update_window(window, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        }
+        cx.advance_clock(BROWSER_TICK);
+    }
+    done(cx)
+}
+
+/// Lets the browser run for `ticks` turns of [`BROWSER_TICK`].
+fn settle(cx: &mut HeadlessAppContext, window: Option<AnyWindowHandle>, ticks: u32) {
+    poll_until(cx, window, ticks, |_| false);
+}
+
+/// The value of `expression` in `page`, once settled when it's a promise.
+fn evaluate(
+    cx: &mut HeadlessAppContext,
+    window: Option<AnyWindowHandle>,
+    page: &Entity<gpui_web::WebView>,
+    expression: &str,
+) -> serde_json::Value {
+    let result = std::rc::Rc::new(std::cell::RefCell::new(None));
+    cx.update(|cx| {
+        let call = page.read(cx).evaluate(expression, cx);
+        let result = result.clone();
+        cx.spawn(async move |_| *result.borrow_mut() = Some(call.await))
+            .detach();
+    });
+    let answered = poll_until(cx, window, 300, |_| result.borrow().is_some());
+    assert!(answered, "no answer to {expression}");
+    let value = result.borrow_mut().take().unwrap();
+    value.unwrap_or_else(|e| panic!("{expression}: {e}"))
+}
+
+/// Waits for `page`'s title to be `want`.
+fn wait_for_title(
+    cx: &mut HeadlessAppContext,
+    window: Option<AnyWindowHandle>,
+    page: &Entity<gpui_web::WebView>,
+    want: &str,
+) {
+    let title = |cx: &mut HeadlessAppContext| cx.update(|cx| page.read(cx).title());
+    if !poll_until(cx, window, 300, |cx| title(cx) == want) {
+        panic!("title {:?}, wanted {want}", title(cx));
+    }
+}
+
+/// A browser tab in the canvas: a page loads, takes a click and typing, and
+/// shows in both appearances. Needs Vulkan, and the girard binary built (CEF
+/// runs its subprocesses from it): `cargo build -p girard` first.
+#[test]
+#[ignore = "requires Vulkan and a built girard binary; writes screenshots under target/browser-test"]
+fn browser_preview() {
+    use crate::{canvas::CanvasTool, session::Session, store};
+    use gpui_kit::{Keystroke, Modifiers};
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/browser-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Browser preview".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let start = "data:text/html,<title>Start</title><style>body{font:16px sans-serif}</style>\
+<button style='display:block;width:200px;height:60px' onclick=\"document.title='clicked'\">Press</button>\
+<input style='display:block;width:200px;height:30px' oninput=\"document.title='typed '+this.value\">\
+<p>Hello from the canvas browser.</p>";
+    // One app for both appearances: CEF starts once per process.
+    let Some(mut cx) = browser_test_app() else {
+        return;
+    };
     let mut workspace = None;
     let handle = cx
         .open_window(size(px(1240.), px(820.)), |window, cx| {
@@ -1970,58 +2031,34 @@ fn browser_preview() {
         })
         .unwrap();
     let workspace = workspace.unwrap();
-    // The browser runs on real threads: give it wall-clock time.
-    let settle = |cx: &mut HeadlessAppContext, rounds: usize| {
-        for _ in 0..rounds {
-            std::thread::sleep(Duration::from_millis(100));
-            cx.run_until_parked();
-            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                .unwrap();
-            cx.advance_clock(Duration::from_millis(100));
-        }
-    };
-    let view = |cx: &mut HeadlessAppContext| {
-        cx.update(|cx| {
-            workspace
-                .read(cx)
-                .browsers
-                .values()
-                .next()
-                .expect("a browser tab is open")
-                .view
-                .clone()
-        })
-    };
-    let title = |cx: &mut HeadlessAppContext| {
-        let view = view(cx);
-        cx.update(|cx| view.read(cx).title(cx))
-    };
-    let wait_for_title = |cx: &mut HeadlessAppContext, want: &str| {
-        for _ in 0..150 {
-            if title(cx).as_deref() == Some(want) {
-                return;
-            }
-            settle(cx, 1);
-        }
-        panic!("title {:?}, wanted {want}", title(cx));
-    };
+    let window = Some(handle.into());
 
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click("canvas-empty-Browser", cx);
     })
     .unwrap();
-    settle(&mut cx, 5);
+    settle(&mut cx, window, 5);
     let tabs = cx.update(|cx| workspace.read(cx).settings.canvas_tabs[&project.id].clone());
     assert_eq!(tabs.active_tab().unwrap().tool, CanvasTool::Browser);
 
-    let browser = view(&mut cx);
+    let browser = cx.update(|cx| {
+        workspace
+            .read(cx)
+            .browsers
+            .values()
+            .next()
+            .expect("a browser tab is open")
+            .view
+            .clone()
+    });
+    let page = cx.update(|cx| browser.read(cx).page().clone());
     cx.update_window(handle.into(), |_, window, cx| {
-        browser.update(cx, |view, cx| view.navigate(page.to_string(), window, cx))
+        browser.update(cx, |view, cx| view.navigate(start.to_string(), window, cx))
     })
     .unwrap();
-    wait_for_title(&mut cx, "Start");
-    settle(&mut cx, 20);
+    wait_for_title(&mut cx, window, &page, "Start");
+    settle(&mut cx, window, 20);
     let origin = cx
         .update(|cx| browser.read(cx).page_origin())
         .expect("the page is laid out");
@@ -2059,9 +2096,9 @@ fn browser_preview() {
         .unwrap();
     };
     click(&mut cx, 50., 30.);
-    wait_for_title(&mut cx, "clicked");
+    wait_for_title(&mut cx, window, &page, "clicked");
     click(&mut cx, 50., 80.);
-    settle(&mut cx, 3);
+    settle(&mut cx, window, 3);
     cx.update_window(handle.into(), |_, window, cx| {
         for key in ["h", "i"] {
             window.dispatch_keystroke(
@@ -2075,29 +2112,26 @@ fn browser_preview() {
         }
     })
     .unwrap();
-    wait_for_title(&mut cx, "typed hi");
+    wait_for_title(&mut cx, window, &page, "typed hi");
     // Copy and paste through the system clipboard.
-    let page = cx.update(|cx| browser.read(cx).page().clone());
     cx.update(|cx| {
         page.read(cx).select_all();
         page.update(cx, |page, cx| page.copy(cx));
     });
-    let mut copied = None;
-    for _ in 0..50 {
-        settle(&mut cx, 1);
-        copied = cx.update(|cx| cx.read_from_clipboard().and_then(|i| i.text()));
-        if copied.as_deref() == Some("hi") {
-            break;
-        }
-    }
-    assert_eq!(copied.as_deref(), Some("hi"));
+    let copied = |cx: &mut HeadlessAppContext| {
+        cx.update(|cx| cx.read_from_clipboard().and_then(|i| i.text()))
+    };
+    poll_until(&mut cx, window, 50, |cx| {
+        copied(cx).as_deref() == Some("hi")
+    });
+    assert_eq!(copied(&mut cx).as_deref(), Some("hi"));
     cx.update(|cx| {
         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("yo".into()));
         page.read(cx).select_all();
         page.update(cx, |page, cx| page.paste_from_clipboard(cx));
     });
-    wait_for_title(&mut cx, "typed yo");
-    settle(&mut cx, 10);
+    wait_for_title(&mut cx, window, &page, "typed yo");
+    settle(&mut cx, window, 10);
     let url = cx.update(|cx| {
         workspace.read(cx).settings.canvas_tabs[&project.id]
             .active_tab()
@@ -2108,7 +2142,7 @@ fn browser_preview() {
     assert!(url.unwrap().starts_with("data:text/html"));
     for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
         cx.update(|cx| Theme::change(mode, None, cx));
-        settle(&mut cx, 10);
+        settle(&mut cx, window, 10);
         cx.capture_screenshot(handle.into())
             .unwrap()
             .save(output.join(format!("browser-{appearance}.png")))
@@ -2120,171 +2154,140 @@ fn browser_preview() {
     });
 }
 
-/// With remote debugging on, the user's pages don't say they're automated
-/// (bot checks turn the user away when they do), and agents' pages do,
-/// across navigations. Needs a display (`xvfb-run -a`) and the girard binary
-/// built.
+/// With remote debugging on, as the app has it, the user's pages don't say
+/// they're automated (bot checks turn the user away when they do), and
+/// agents' pages do, from their first document's first script on, after
+/// navigating and in the popups they open. Needs a display (`xvfb-run -a`)
+/// and the girard binary built.
 #[test]
 #[ignore = "requires a display and a built girard binary"]
 fn browser_automation_flag() {
-    use crate::canvas::browser::{Owner, hub};
-    use crate::store;
-    let target_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
-    let girard = target_dir.join("debug/girard");
-    if !girard.exists() {
-        eprintln!("build the girard binary first: {}", girard.display());
-        return;
-    }
+    use crate::canvas::browser::{
+        Owner,
+        hub::{self, HubEvent},
+    };
+    use serde_json::json;
     let temp = tempfile::tempdir().unwrap();
-    let _data = store::TestDataDir::new(temp.path().join("data"));
-    let mut cx = HeadlessAppContext::with_platform(
-        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-        Arc::new(Assets),
-        gpui_kit::platform::current_headless_renderer,
-    );
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_web::init(
-            gpui_web::RuntimeOptions {
-                root_cache_dir: crate::canvas::browser::cef_dir(),
-                download_dir: None,
-                remote_debugging: gpui_web::RemoteDebugging::Port,
-                log_level: gpui_web::LogLevel::Warning,
-                log_file: None,
-                user_agent_product: None,
-                system_dns: true,
-                allow_local_network: true,
-                subprocess_path: Some(girard.clone()),
-            },
-            cx,
-        );
-    });
-    let settle = |cx: &mut HeadlessAppContext| {
-        std::thread::sleep(Duration::from_millis(50));
-        cx.run_until_parked();
-        cx.advance_clock(Duration::from_millis(50));
+    let _data = crate::store::TestDataDir::new(temp.path().join("data"));
+    let Some(mut cx) = browser_test_app() else {
+        return;
     };
-    let evaluate = |cx: &mut HeadlessAppContext,
-                    page: &gpui_kit::Entity<gpui_web::WebView>,
-                    expression: &str| {
-        let result = std::rc::Rc::new(std::cell::RefCell::new(None));
-        cx.update(|cx| {
-            let call = page.read(cx).evaluate(expression, cx);
-            let result = result.clone();
-            cx.spawn(async move |_| *result.borrow_mut() = Some(call.await))
-                .detach();
-        });
-        for _ in 0..200 {
-            if let Some(value) = result.borrow_mut().take() {
-                return value.unwrap();
-            }
-            settle(cx);
-        }
-        panic!("{expression} wasn't answered");
-    };
-    let wait_for_title =
-        |cx: &mut HeadlessAppContext, page: &gpui_kit::Entity<gpui_web::WebView>, want: &str| {
-            for _ in 0..300 {
-                if cx.update(|cx| page.read(cx).title()) == want {
-                    return;
-                }
-                settle(cx);
-            }
-            panic!(
-                "title {:?}, wanted {want}",
-                cx.update(|cx| page.read(cx).title())
+    // Each page puts what its first script saw into its title. They come
+    // from a server: pages can't open data: URLs at the top level.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        use std::io::{BufRead as _, Write as _};
+        for mut stream in server.incoming().map_while(Result::ok) {
+            let mut request = String::new();
+            std::io::BufReader::new(&stream)
+                .read_line(&mut request)
+                .ok();
+            let name = request.split(' ').nth(1).unwrap_or("/");
+            let body = format!(
+                "<title>{}</title><script>document.title += ' ' + navigator.webdriver</script>",
+                name.trim_start_matches('/')
             );
-        };
-    let open = |cx: &mut HeadlessAppContext, owner: Owner, title: &str| {
-        let url = format!("data:text/html,<title>{title}</title>");
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\n\
+                 content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .ok();
+        }
+    });
+    let url = |name: &str| format!("http://127.0.0.1:{port}/{name}");
+    let popups = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let _popups = cx.update(|cx| {
+        let popups = popups.clone();
+        let hub = hub::hub(cx);
+        cx.subscribe(&hub, move |_, event: &HubEvent, _| {
+            if let HubEvent::Opened { page, owner, .. } = event {
+                popups.borrow_mut().push((owner.clone(), page.clone()));
+            }
+        })
+    });
+    let check = |cx: &mut HeadlessAppContext, page: &Entity<gpui_web::WebView>, name: &str| {
+        let automated = name.starts_with("agent");
+        // When its first script ran, and now.
+        wait_for_title(cx, None, page, &format!("{name} {automated}"));
+        let now = evaluate(cx, None, page, "navigator.webdriver");
+        assert_eq!(now, json!(automated), "{name}");
+    };
+    let open = |cx: &mut HeadlessAppContext, owner: Owner, name: &str| {
+        let url = url(name);
         let page =
             cx.update(|cx| hub::hub(cx).update(cx, |hub, cx| hub.open("probe", &url, owner, cx)));
-        wait_for_title(cx, &page, title);
+        check(cx, &page, name);
         page
     };
     let user = open(&mut cx, Owner::User, "user");
     let agent = open(&mut cx, Owner::Session("s1".into()), "agent");
-    assert_eq!(
-        evaluate(&mut cx, &user, "navigator.webdriver"),
-        serde_json::json!(false)
-    );
-    assert_eq!(
-        evaluate(&mut cx, &agent, "navigator.webdriver"),
-        serde_json::json!(true)
-    );
-    // Still so in the agent's next document.
-    cx.update(|cx| {
-        agent.update(cx, |page, _| {
-            page.load_url("data:text/html,<title>agent 2</title>")
-        })
-    });
-    wait_for_title(&mut cx, &agent, "agent 2");
-    assert_eq!(
-        evaluate(&mut cx, &agent, "navigator.webdriver"),
-        serde_json::json!(true)
-    );
+    cx.update(|cx| agent.update(cx, |agent, _| agent.load_url(&url("agent-next"))));
+    check(&mut cx, &agent, "agent-next");
+    for (opener, name) in [(&user, "user-popup"), (&agent, "agent-popup")] {
+        // As if from a click: pages without one can't open popups.
+        let expression = format!("window.open('{}') !== null", url(name));
+        let open = cx.update(|cx| {
+            opener.read(cx).devtools_call(
+                "Runtime.evaluate",
+                json!({ "expression": expression, "userGesture": true, "returnByValue": true }),
+                cx,
+            )
+        });
+        cx.update(|cx| cx.background_spawn(open).detach());
+    }
+    let opened = poll_until(&mut cx, None, 300, |_| popups.borrow().len() == 2);
+    assert!(opened, "two popups opened");
+    let popups = popups.borrow().clone();
+    for (owner, popup) in popups {
+        let name = if owner.is_some() {
+            "agent-popup"
+        } else {
+            "user-popup"
+        };
+        check(&mut cx, &popup, name);
+    }
     cx.update(|cx| hub::hub(cx).update(cx, |hub, _| hub.shutdown(Duration::from_secs(3))));
 }
 
 /// A user's browser tab against a Cloudflare challenge: prints what the page
 /// sees of the browser, then opens the challenge and clicks its checkbox the
-/// way a person would. Needs Vulkan, an X display (`xvfb-run -a`), the
-/// network and the girard binary built. Screenshots go to
-/// target/cloudflare-probe. `GIRARD_PROBE_URL` picks the challenge,
-/// `GIRARD_PROBE_CLICK=x,y` where to click in the page (see before.png) and
-/// `GIRARD_PROBE_SCRIPT` a fingerprint script of your own.
+/// way a person would. Needs Vulkan, a display (`xvfb-run -a`), the network
+/// and the girard binary built. Screenshots go to target/cloudflare-probe.
+/// `GIRARD_PROBE_URL` picks the challenge, `GIRARD_PROBE_CLICK=x,y` where to
+/// click in the page (find it in before.png; without it the probe stops
+/// there) and `GIRARD_PROBE_SCRIPT` a fingerprint script of your own.
 #[test]
 #[ignore = "requires Vulkan, a display, the network and a built girard binary"]
 fn cloudflare_probe() {
     use crate::{canvas::CanvasTool, session::Session, store};
     use gpui_kit::Modifiers;
-    let target_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
-    let girard = target_dir.join("debug/girard");
-    if !girard.exists() {
-        eprintln!("build the girard binary first: {}", girard.display());
-        return;
-    }
-    let output = target_dir.join("cloudflare-probe");
+    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/cloudflare-probe");
     std::fs::create_dir_all(&output).unwrap();
     let challenge = std::env::var("GIRARD_PROBE_URL")
         .unwrap_or_else(|_| "https://nopecha.com/demo/cloudflare".into());
     let script = std::env::var("GIRARD_PROBE_SCRIPT")
         .map(|path| std::fs::read_to_string(path).unwrap())
         .unwrap_or_else(|_| {
-            "JSON.stringify({ webdriver: navigator.webdriver, ua: navigator.userAgent, \
+            "({ webdriver: navigator.webdriver, ua: navigator.userAgent, \
              screen: [screen.width, screen.height], inner: [innerWidth, innerHeight], \
              outer: [outerWidth, outerHeight] })"
                 .into()
         });
+    let click_at = std::env::var("GIRARD_PROBE_CLICK").ok().map(|at| {
+        at.split_once(',')
+            .and_then(|(x, y)| Some((x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?)))
+            .unwrap_or_else(|| panic!("GIRARD_PROBE_CLICK={at} isn't x,y"))
+    });
     let temp = tempfile::tempdir().unwrap();
     let _data = store::TestDataDir::new(temp.path().join("data"));
     let project = store::ProjectRecord::new("Cloudflare probe".into(), temp.path().into());
     store::save_projects(std::slice::from_ref(&project)).unwrap();
-    let mut cx = HeadlessAppContext::with_platform(
-        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-        Arc::new(Assets),
-        gpui_kit::platform::current_headless_renderer,
-    );
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        design::init(cx);
-        crate::canvas::browser::init(cx);
-        gpui_web::init(
-            gpui_web::RuntimeOptions {
-                root_cache_dir: crate::canvas::browser::cef_dir(),
-                download_dir: None,
-                // As the app has it; tests can't reserve the pipe's fds.
-                remote_debugging: gpui_web::RemoteDebugging::Port,
-                log_level: gpui_web::LogLevel::Warning,
-                log_file: None,
-                user_agent_product: None,
-                system_dns: true,
-                allow_local_network: true,
-                subprocess_path: Some(girard.clone()),
-            },
-            cx,
-        );
-    });
+    let Some(mut cx) = browser_test_app() else {
+        return;
+    };
     let mut workspace = None;
     let handle = cx
         .open_window(size(px(1240.), px(820.)), |window, cx| {
@@ -2306,22 +2309,14 @@ fn cloudflare_probe() {
             cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
         })
         .unwrap();
+    let window = Some(handle.into());
     let workspace = workspace.unwrap();
-    let settle = |cx: &mut HeadlessAppContext, rounds: usize| {
-        for _ in 0..rounds {
-            std::thread::sleep(Duration::from_millis(100));
-            cx.run_until_parked();
-            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-                .unwrap();
-            cx.advance_clock(Duration::from_millis(100));
-        }
-    };
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click("canvas-empty-Browser", cx);
     })
     .unwrap();
-    settle(&mut cx, 5);
+    settle(&mut cx, window, 5);
     let tabs = cx.update(|cx| workspace.read(cx).settings.canvas_tabs[&project.id].clone());
     assert_eq!(tabs.active_tab().unwrap().tool, CanvasTool::Browser);
     let browser = cx.update(|cx| {
@@ -2335,7 +2330,7 @@ fn cloudflare_probe() {
             .clone()
     });
     let page = cx.update(|cx| browser.read(cx).page().clone());
-    let title = |cx: &mut HeadlessAppContext| cx.update(|cx| browser.read(cx).title(cx));
+    let title = |cx: &mut HeadlessAppContext| cx.update(|cx| page.read(cx).title());
     let navigate = |cx: &mut HeadlessAppContext, url: &str| {
         cx.update_window(handle.into(), |_, window, cx| {
             browser.update(cx, |view, cx| view.navigate(url.to_string(), window, cx))
@@ -2348,115 +2343,82 @@ fn cloudflare_probe() {
             .save(output.join(name))
             .unwrap();
     };
-
+    // What a real site's page sees, not an error page's.
     navigate(&mut cx, "https://example.com/");
-    for _ in 0..150 {
-        if title(&mut cx).as_deref() == Some("Example Domain") {
-            break;
-        }
-        settle(&mut cx, 1);
-    }
-    let result = std::rc::Rc::new(std::cell::RefCell::new(None));
-    cx.update(|cx| {
-        let call = page.read(cx).devtools_call(
-            "Runtime.evaluate",
-            serde_json::json!({ "expression": script, "awaitPromise": true, "returnByValue": true }),
-            cx,
-        );
-        let result = result.clone();
-        cx.spawn(async move |_| *result.borrow_mut() = Some(call.await))
-            .detach();
-    });
-    for _ in 0..300 {
-        if result.borrow().is_some() {
-            break;
-        }
-        settle(&mut cx, 1);
-    }
-    let fingerprint = match result.borrow_mut().take() {
-        Some(Ok(result)) => result
-            .pointer("/result/value")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string(),
-        other => panic!("no fingerprint: {other:?}"),
+    wait_for_title(&mut cx, window, &page, "Example Domain");
+    let fingerprint = match evaluate(&mut cx, window, &page, &script) {
+        serde_json::Value::String(text) => text,
+        value => serde_json::to_string_pretty(&value).unwrap(),
     };
     std::fs::write(output.join("fingerprint.json"), &fingerprint).unwrap();
     eprintln!("fingerprint: {fingerprint}");
 
     navigate(&mut cx, &challenge);
-    settle(&mut cx, 120);
+    settle(&mut cx, window, 120);
     eprintln!("challenge title: {:?}", title(&mut cx));
     screenshot(&mut cx, "before.png");
-    let Some((x, y)) = std::env::var("GIRARD_PROBE_CLICK").ok().and_then(|at| {
-        let (x, y) = at.split_once(',')?;
-        Some((x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?))
-    }) else {
-        eprintln!("set GIRARD_PROBE_CLICK=x,y (page coordinates) to click the checkbox");
-        return;
-    };
-    let origin = cx
-        .update(|cx| browser.read(cx).page_origin())
-        .expect("the page is laid out");
-    // A person's pointer arrives before it clicks.
-    for (dx, dy) in [(-40., 25.), (-20., 12.), (-6., 4.), (0., 0.)] {
-        let position = origin + gpui_kit::point(px(x + dx), px(y + dy));
+    let passed = click_at.map(|(x, y)| {
+        let origin = cx
+            .update(|cx| browser.read(cx).page_origin())
+            .expect("the page is laid out");
+        // A person's pointer arrives before it clicks.
+        for (dx, dy) in [(-40., 25.), (-20., 12.), (-6., 4.), (0., 0.)] {
+            let position = origin + gpui_kit::point(px(x + dx), px(y + dy));
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.dispatch_event(
+                    gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                        position,
+                        pressed_button: None,
+                        modifiers: Modifiers::default(),
+                    }),
+                    cx,
+                );
+            })
+            .unwrap();
+            settle(&mut cx, window, 1);
+        }
+        let position = origin + gpui_kit::point(px(x), px(y));
         cx.update_window(handle.into(), |_, window, cx| {
             window.dispatch_event(
-                gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                    button: gpui_kit::MouseButton::Left,
                     position,
-                    pressed_button: None,
                     modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
                 }),
                 cx,
             );
         })
         .unwrap();
-        settle(&mut cx, 1);
-    }
-    let position = origin + gpui_kit::point(px(x), px(y));
-    cx.update_window(handle.into(), |_, window, cx| {
-        window.dispatch_event(
-            gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
-                button: gpui_kit::MouseButton::Left,
-                position,
-                modifiers: Modifiers::default(),
-                click_count: 1,
-                first_mouse: false,
-            }),
-            cx,
-        );
-    })
-    .unwrap();
-    settle(&mut cx, 1);
-    cx.update_window(handle.into(), |_, window, cx| {
-        window.dispatch_event(
-            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
-                button: gpui_kit::MouseButton::Left,
-                position,
-                modifiers: Modifiers::default(),
-                click_count: 1,
-            }),
-            cx,
-        );
-    })
-    .unwrap();
-    let mut passed = false;
-    for _ in 0..30 {
-        settle(&mut cx, 10);
-        let now = title(&mut cx);
-        eprintln!("after click: {now:?}");
-        if now.is_some_and(|t| !t.contains("Just a moment")) {
-            passed = true;
-            break;
-        }
-    }
-    screenshot(&mut cx, "after.png");
+        settle(&mut cx, window, 1);
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.dispatch_event(
+                gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                    button: gpui_kit::MouseButton::Left,
+                    position,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+        let passed = poll_until(&mut cx, window, 300, |cx| {
+            !title(cx).contains("Just a moment")
+        });
+        eprintln!("after click: {:?}", title(&mut cx));
+        screenshot(&mut cx, "after.png");
+        passed
+    });
     cx.update(|cx| {
         crate::canvas::browser::hub::hub(cx)
             .update(cx, |hub, _| hub.shutdown(Duration::from_secs(3)))
     });
-    assert!(passed, "the challenge didn't let the page through");
+    match passed {
+        Some(passed) => assert!(passed, "the challenge didn't let the page through"),
+        None => eprintln!("set GIRARD_PROBE_CLICK=x,y (page coordinates) to click the checkbox"),
+    }
 }
 
 /// The real chrome-devtools-mcp, through Girard's peer server and CDP proxy,
@@ -2472,45 +2434,17 @@ fn browser_agent_tools() {
     use serde_json::{Value, json};
     use std::io::{BufRead as _, Write as _};
 
-    let target_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
-    let girard = target_dir.join("debug/girard");
     let Some(npx) = crate::canvas::browser::npx() else {
         eprintln!("no npx");
         return;
     };
-    if !girard.exists() {
-        eprintln!("build the girard binary first: {}", girard.display());
-        return;
-    }
     let temp = tempfile::tempdir().unwrap();
     let _data = store::TestDataDir::new(temp.path().join("data"));
     let project = store::ProjectRecord::new("Agent browser".into(), temp.path().into());
     store::save_projects(std::slice::from_ref(&project)).unwrap();
-    let mut cx = HeadlessAppContext::with_platform(
-        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-        Arc::new(Assets),
-        gpui_kit::platform::current_headless_renderer,
-    );
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        design::init(cx);
-        crate::canvas::browser::init(cx);
-        gpui_web::init(
-            gpui_web::RuntimeOptions {
-                root_cache_dir: crate::canvas::browser::cef_dir(),
-                download_dir: None,
-                // Tests can't reserve fds 3 and 4.
-                remote_debugging: gpui_web::RemoteDebugging::Port,
-                log_level: gpui_web::LogLevel::Warning,
-                log_file: None,
-                user_agent_product: None,
-                system_dns: true,
-                allow_local_network: true,
-                subprocess_path: Some(girard.clone()),
-            },
-            cx,
-        );
-    });
+    let Some(mut cx) = browser_test_app() else {
+        return;
+    };
     let mut workspace = None;
     let mut session_id = String::new();
     let handle = cx
@@ -2662,21 +2596,12 @@ fn browser_agent_tools() {
             }))
             .ok();
     });
-    let deadline = std::time::Instant::now() + Duration::from_secs(400);
-    let result = loop {
-        if let Ok(result) = done.try_recv() {
-            break result;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the agent finished in time"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-        cx.run_until_parked();
-        cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
-            .unwrap();
-        cx.advance_clock(Duration::from_millis(50));
-    };
+    let mut result = None;
+    poll_until(&mut cx, Some(handle.into()), 4000, |_| {
+        result = result.take().or_else(|| done.try_recv().ok());
+        result.is_some()
+    });
+    let result = result.expect("the agent finished in time");
     let tabs = cx.update(|cx| workspace.read(cx).settings.canvas_tabs[&project.id].clone());
     let agent_tabs = tabs
         .tabs
