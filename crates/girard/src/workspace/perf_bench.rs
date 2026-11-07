@@ -166,6 +166,8 @@ impl Bench {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::design::init(cx);
+            // Measured as people see it.
+            cx.set_reduce_motion(false);
         });
         let mut workspace = None;
         let start = Instant::now();

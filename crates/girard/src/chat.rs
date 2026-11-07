@@ -49,15 +49,7 @@ impl Render for Session {
         // Read back if it was let go; large ones show this meanwhile.
         self.request_transcript(cx);
         if !self.transcript_loaded() {
-            return div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("Loading conversation…")
-                .into_any_element();
+            return loading_skeleton(cx);
         }
         if self.record.items.is_failed() {
             return div()
@@ -330,6 +322,64 @@ pub fn render_item(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let born = session.read(cx).fresh.get(&ix).copied();
+    let row = render_row(session, ix, window, cx);
+    let Some(born) = born else { return row };
+    let t = crate::motion::arrival(born, window, cx);
+    if t >= 1. {
+        return row;
+    }
+    crate::motion::arrive(div().w_full(), t)
+        .child(row)
+        .into_any_element()
+}
+
+/// A conversation still being read back: the shape of one, pulsing.
+fn loading_skeleton(cx: &App) -> AnyElement {
+    use gpui_kit::component::skeleton::Skeleton;
+    let theme = cx.theme();
+    // Each in a row of its own id, as each pulses by its own state.
+    let block = |ix: usize, width: f32, height: f32, radius: Pixels| {
+        div()
+            .id(("transcript-skeleton", ix))
+            .w(relative(width))
+            .child(Skeleton::new().h(px(height)).rounded(radius))
+    };
+    let line = |ix: usize, width: f32| block(ix, width, 12., theme.radius);
+    div()
+        .size_full()
+        .flex()
+        .justify_center()
+        .px_4()
+        .pt(px(36.))
+        .child(
+            v_flex()
+                .w_full()
+                .max_w(px(design::CONTENT_WIDTH))
+                .gap_2()
+                .child(
+                    h_flex()
+                        .justify_end()
+                        .child(block(0, 0.42, 44., theme.radius_lg)),
+                )
+                .child(div().h(px(18.)))
+                .child(line(1, 0.94))
+                .child(line(2, 0.86))
+                .child(line(3, 0.6))
+                .child(div().h(px(10.)))
+                .child(block(4, 0.5, 24., theme.radius))
+                .child(block(5, 0.38, 24., theme.radius)),
+        )
+        .into_any_element()
+}
+
+/// Row `ix` as it settles.
+fn render_row(
+    session: &Entity<Session>,
+    ix: usize,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     session.update(cx, |s, _| s.laid_out.insert(ix));
     let s = session.read(cx);
     // Rows draw on every frame the transcript does; copy only what they show,
@@ -361,7 +411,7 @@ pub fn render_item(
             nested: *nested,
         };
         let nested = *nested;
-        let row = tool::render(session, ix, row, cx);
+        let row = tool::render(session, ix, row, window, cx);
         let card = match (link, findings) {
             (Some(link), _) => artifact::render(session, ix, link, nested, cx),
             (None, Some(findings)) => findings::render(session, ix, findings, nested, cx),
@@ -615,9 +665,36 @@ pub fn render_item(
         }
 
         ChatItem::ImplementationRequest { text } => {
-            let body = expanded
-                .then(|| part_view(session, ix, TextPart::Body, cx))
-                .flatten();
+            let body = crate::motion::reveal(
+                ("implementation-body", ix),
+                expanded,
+                window,
+                cx,
+                |_, cx| {
+                    // Nothing to show without text, as before it unfolded.
+                    let Some(body) = part_view(session, ix, TextPart::Body, cx) else {
+                        return Empty.into_any_element();
+                    };
+                    v_flex()
+                        .w_full()
+                        .p_3()
+                        .gap_2()
+                        .rounded(theme.radius)
+                        .bg(theme.muted)
+                        .text_sm()
+                        .child(TextView::new(&body).selectable(true))
+                        .child(
+                            h_flex().child(
+                                Clipboard::new(SharedString::from(format!(
+                                    "implementation-copy-{sid}-{ix}"
+                                )))
+                                .tooltip("Copy message")
+                                .value(text),
+                            ),
+                        )
+                        .into_any_element()
+                },
+            );
             v_flex()
                 .w_full()
                 .gap_2()
@@ -626,43 +703,36 @@ pub fn render_item(
                         crate::design::button(("implementation-request", ix))
                             .ghost()
                             .small()
-                            .icon(if expanded {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            })
+                            .icon(crate::motion::chevron(
+                                ("implementation-request", ix),
+                                expanded,
+                                window,
+                                cx,
+                            ))
                             .label("Implementation requested")
                             .on_click(toggle),
                     ),
                 )
-                .when_some(body, |row, body| {
-                    row.child(
-                        v_flex()
-                            .w_full()
-                            .p_3()
-                            .gap_2()
-                            .rounded(theme.radius)
-                            .bg(theme.muted)
-                            .text_sm()
-                            .child(TextView::new(&body).selectable(true))
-                            .child(
-                                h_flex().child(
-                                    Clipboard::new(SharedString::from(format!(
-                                        "implementation-copy-{sid}-{ix}"
-                                    )))
-                                    .tooltip("Copy message")
-                                    .value(text),
-                                ),
-                            ),
-                    )
-                })
+                .children(body)
                 .into_any_element()
         }
 
         ChatItem::Thinking { text } => {
-            let body = expanded
-                .then(|| part_view(session, ix, TextPart::Body, cx))
-                .flatten();
+            let body = crate::motion::reveal(("think-body", ix), expanded, window, cx, |_, cx| {
+                let Some(body) = part_view(session, ix, TextPart::Body, cx) else {
+                    return Empty.into_any_element();
+                };
+                div()
+                    .pl_4()
+                    .text_xs()
+                    .italic()
+                    .text_color(theme.muted_foreground)
+                    .child(TextView::new(&body).selectable(true))
+                    .into_any_element()
+            });
+            // The one-line preview comes back once the body has folded away,
+            // so the text never shows twice.
+            let folded = body.is_none();
             v_flex()
                 .w_full()
                 .gap_1()
@@ -673,29 +743,13 @@ pub fn render_item(
                         .cursor_pointer()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(
-                            Icon::new(if expanded {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            })
-                            .xsmall(),
-                        )
+                        .child(crate::motion::chevron(("think", ix), expanded, window, cx).xsmall())
                         .child("Thinking")
                         // `row_copy` keeps only this line.
-                        .when(!expanded, |d| d.child(div().italic().child(text)))
+                        .when(folded, |d| d.child(div().italic().child(text)))
                         .on_click(toggle),
                 )
-                .when_some(body, |d, body| {
-                    d.child(
-                        div()
-                            .pl_4()
-                            .text_xs()
-                            .italic()
-                            .text_color(theme.muted_foreground)
-                            .child(TextView::new(&body).selectable(true)),
-                    )
-                })
+                .children(body)
                 .into_any_element()
         }
 

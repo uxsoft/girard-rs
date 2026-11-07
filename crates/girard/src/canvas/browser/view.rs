@@ -1,9 +1,12 @@
 //! The browser tab: a URL bar over the page, with the page's dialogs and
-//! context menu drawn by Girard.
+//! context menu drawn by Girard, and the page's DevTools docked under it.
+
+use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, StyledExt as _,
+    WindowExt as _,
     button::ButtonVariants as _,
     h_flex,
     input::{self, Input, InputEvent, InputState},
@@ -12,12 +15,19 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use gpui_web::{ContextMenu, DialogKind, FileChooser, JsDialog, WebView, WebViewEvent};
+use gpui_web::{ContextMenu, DialogKind, FileChooser, JsDialog, MediaKind, WebView, WebViewEvent};
 
 use super::{
     BrowserBack, BrowserCopy, BrowserCut, BrowserFocusUrl, BrowserForward, BrowserPaste,
-    BrowserReload, CONTEXT, Owner, PAGE_CONTEXT,
+    BrowserReload, BrowserToggleDevTools, CONTEXT, Owner, PAGE_CONTEXT,
 };
+
+/// The least either the page or its DevTools is squeezed to.
+const MIN_PANE: f32 = 120.;
+/// DevTools' share of the page area until the divider is dragged.
+const DEVTOOLS_SHARE: f32 = 0.4;
+/// How much of a selection the context menu's search item quotes.
+const SEARCH_LABEL_CHARS: usize = 30;
 
 pub enum BrowserViewEvent {
     /// The page's title or URL changed.
@@ -28,6 +38,16 @@ pub enum BrowserViewEvent {
 pub enum Open {
     Url(String),
     Page(Entity<WebView>),
+}
+
+/// The payload of a drag on the divider above DevTools.
+#[derive(Clone)]
+struct DevToolsDrag;
+
+impl Render for DevToolsDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
 }
 
 struct Dialog {
@@ -48,6 +68,16 @@ pub struct BrowserView {
     crashed: bool,
     /// Where the page area was last laid out.
     page_bounds: Option<Bounds<Pixels>>,
+    /// The page's DevTools, docked under it, and their name with
+    /// [`super::devtools`].
+    devtools: Option<(Entity<WebView>, String, Subscription)>,
+    /// DevTools are on their way, to inspect this point once there.
+    devtools_opening: Option<Option<super::devtools::Point>>,
+    devtools_bounds: Option<Bounds<Pixels>>,
+    /// DevTools' height once the divider is dragged.
+    devtools_height: Option<Pixels>,
+    /// Where the page and DevTools together were last laid out.
+    area_bounds: Option<Bounds<Pixels>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -95,6 +125,11 @@ impl BrowserView {
             menu: None,
             crashed: false,
             page_bounds: None,
+            devtools: None,
+            devtools_opening: None,
+            devtools_bounds: None,
+            devtools_height: None,
+            area_bounds: None,
             _subscriptions: vec![
                 cx.subscribe_in(
                     &url_input,
@@ -109,6 +144,9 @@ impl BrowserView {
             ],
         };
         view.show_url(url, window, cx);
+        // The hub keeps the DevTools page; it goes with the tab, however the
+        // tab goes.
+        cx.on_release(|this, cx| this.close_devtools(cx)).detach();
         view
     }
 
@@ -125,10 +163,22 @@ impl BrowserView {
         &self.page
     }
 
+    /// The page's DevTools, while they're docked.
+    #[cfg(test)]
+    pub fn devtools(&self) -> Option<&Entity<WebView>> {
+        self.devtools.as_ref().map(|(devtools, _, _)| devtools)
+    }
+
     /// Where the page's top-left corner is drawn in the window.
     #[cfg(test)]
     pub fn page_origin(&self) -> Option<Point<Pixels>> {
         self.page_bounds.map(|b| b.origin)
+    }
+
+    /// Whether the page's context menu is open.
+    #[cfg(test)]
+    pub fn menu_open(&self) -> bool {
+        self.menu.is_some()
     }
 
     pub fn focus_url(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -155,10 +205,113 @@ impl BrowserView {
             WebViewEvent::JsDialog(dialog) => self.show_dialog(dialog, window, cx),
             WebViewEvent::JsDialogClosed => self.dialog = None,
             WebViewEvent::FileChooser(chooser) => self.choose_files(chooser, cx),
-            WebViewEvent::ContextMenu(menu) => self.show_menu(menu, window, cx),
+            WebViewEvent::ContextMenu(menu) => self.show_menu(menu, page.clone(), window, cx),
             WebViewEvent::Crashed => self.crashed = true,
             _ => {}
         }
+        cx.notify();
+    }
+
+    fn dock_devtools(
+        &mut self,
+        devtools: Entity<WebView>,
+        token: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let events = cx.subscribe_in(&devtools, window, |this, devtools, event, window, cx| {
+            match event {
+                WebViewEvent::ContextMenu(menu) => {
+                    this.show_menu(menu, devtools.clone(), window, cx)
+                }
+                WebViewEvent::Closed => {
+                    this.close_devtools(cx);
+                    window.focus(&this.page.focus_handle(cx), cx);
+                }
+                _ => {}
+            }
+            cx.notify();
+        });
+        window.focus(&devtools.focus_handle(cx), cx);
+        self.devtools = Some((devtools, token, events));
+    }
+
+    /// Closes the docked DevTools, if any.
+    fn close_devtools(&mut self, cx: &App) {
+        if let Some((devtools, token, _)) = self.devtools.take() {
+            super::devtools::unregister(&token);
+            devtools.read(cx).close();
+        }
+        self.devtools_bounds = None;
+    }
+
+    /// Shows the page's DevTools, inspecting the element at `inspect_at`
+    /// (relative to the page) if given; without a point, hides them when
+    /// they're open.
+    pub fn toggle_devtools(
+        &mut self,
+        inspect_at: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The page's CSS pixels are logical pixels (gpui_web zooms them so).
+        let point = inspect_at.map(|p| (f64::from(f32::from(p.x)), f64::from(f32::from(p.y))));
+        if let Some((devtools, token, _)) = &self.devtools {
+            match point {
+                Some(point) if super::devtools::inspect(token, point) => {
+                    window.focus(&devtools.focus_handle(cx), cx);
+                    return;
+                }
+                // Its frontend lost the page: open DevTools afresh.
+                Some(_) => self.close_devtools(cx),
+                None => {
+                    devtools.read(cx).close();
+                    return;
+                }
+            }
+        }
+        if let Some(opening) = &mut self.devtools_opening {
+            if point.is_some() {
+                *opening = point;
+            }
+            return;
+        }
+        self.devtools_opening = Some(point);
+        let hub = super::hub::hub(cx);
+        let (host, ready) = hub.update(cx, |hub, cx| (hub.host(cx), hub.ready(&self.page, cx)));
+        cx.spawn_in(window, async move |this, cx| {
+            let registered = async {
+                let host = host.await?;
+                let target = ready.await?;
+                super::devtools::register(host, target)
+            }
+            .await;
+            let token = registered.as_ref().ok().map(|(token, _)| token.clone());
+            let docked = this.update_in(cx, |this, window, cx| {
+                let point = this.devtools_opening.take().flatten();
+                match registered {
+                    Ok((token, url)) => {
+                        if let Some(point) = point {
+                            super::devtools::inspect(&token, point);
+                        }
+                        let devtools =
+                            hub.update(cx, |hub, cx| hub.open(&this.scope, &url, Owner::User, cx));
+                        this.dock_devtools(devtools, token, window, cx);
+                    }
+                    Err(err) => {
+                        window.push_notification(format!("DevTools couldn't open: {err}"), cx)
+                    }
+                }
+                cx.notify();
+            });
+            // The tab closed meanwhile.
+            if docked.is_err()
+                && let Some(token) = token
+            {
+                super::devtools::unregister(&token);
+            }
+        })
+        .detach();
         cx.notify();
     }
 
@@ -245,15 +398,32 @@ impl BrowserView {
         .detach();
     }
 
-    fn show_menu(&mut self, menu: &ContextMenu, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(bounds) = self.page_bounds else {
+    /// Shows the context menu `menu` asked for in `target`: the page, or its
+    /// DevTools.
+    fn show_menu(
+        &mut self,
+        menu: &ContextMenu,
+        target: Entity<WebView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let in_page = target == self.page;
+        let bounds = if in_page {
+            self.page_bounds
+        } else {
+            self.devtools_bounds
+        };
+        let Some(bounds) = bounds else {
             return;
         };
         let position = bounds.origin + menu.position;
-        let page = self.page.downgrade();
+        let (can_go_back, can_go_forward, url) = {
+            let page = target.read(cx);
+            (page.can_go_back(), page.can_go_forward(), page.url())
+        };
+        let page = target.downgrade();
         let view = cx.entity().downgrade();
         let menu = menu.clone();
-        let page_url = self.url.clone();
         let popup = PopupMenu::build(window, cx, move |popup, _, _| {
             let act = |label: &'static str, enabled: bool, f: fn(&WebView, &mut App)| {
                 let page = page.clone();
@@ -263,19 +433,22 @@ impl BrowserView {
                         page.update(cx, |page, cx| f(page, cx)).ok();
                     })
             };
+            let open_tab = |label: SharedString, url: String| {
+                let view = view.clone();
+                PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    view.update(cx, |view, cx| view.open_in_new_tab(url.clone(), window, cx))
+                        .ok();
+                })
+            };
+            let copy_text = |label: &'static str, text: String| {
+                PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                })
+            };
             let mut popup = popup;
             if let Some(link) = menu.link_url.clone() {
-                let view = view.clone();
-                let open = link.clone();
                 popup = popup
-                    .item(PopupMenuItem::new("Open link in new tab").on_click(
-                        move |_, window, cx| {
-                            view.update(cx, |view, cx| {
-                                view.open_in_new_tab(open.clone(), window, cx)
-                            })
-                            .ok();
-                        },
-                    ))
+                    .item(open_tab("Open link in new tab".into(), link.clone()))
                     .when(super::opens_externally(&link), |popup| {
                         let link = link.clone();
                         popup.item(
@@ -283,11 +456,17 @@ impl BrowserView {
                                 .on_click(move |_, _, _| crate::launch::open_url(&link)),
                         )
                     })
-                    .item(
-                        PopupMenuItem::new("Copy link address").on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
-                        }),
-                    )
+                    .item(copy_text("Copy link address", link))
+                    .separator();
+            }
+            if let Some(image) = menu
+                .media_url
+                .clone()
+                .filter(|_| menu.media_kind == MediaKind::Image)
+            {
+                popup = popup
+                    .item(open_tab("Open image in new tab".into(), image.clone()))
+                    .item(copy_text("Copy image address", image))
                     .separator();
             }
             if menu.editable {
@@ -309,30 +488,60 @@ impl BrowserView {
                         |page: &WebView, _: &mut App| page.select_all(),
                     ));
             } else {
-                if !menu.selection_text.is_empty() {
-                    popup = popup.item(act("Copy", true, WebView::copy)).separator();
+                let selection = menu.selection_text.trim();
+                if !selection.is_empty() {
+                    popup = popup.item(act("Copy", true, WebView::copy));
+                    if in_page {
+                        popup = popup.item(open_tab(
+                            search_label(selection).into(),
+                            super::search_url(selection),
+                        ));
+                    }
+                    popup = popup.separator();
                 }
+                if in_page {
+                    popup = popup
+                        .item(act("Back", can_go_back, |page: &WebView, _: &mut App| {
+                            page.go_back()
+                        }))
+                        .item(act(
+                            "Forward",
+                            can_go_forward,
+                            |page: &WebView, _: &mut App| page.go_forward(),
+                        ))
+                        .item(act("Reload", true, |page: &WebView, _: &mut App| {
+                            page.reload()
+                        }))
+                        .when(super::opens_externally(&url), |popup| {
+                            let url = url.clone();
+                            popup.item(
+                                PopupMenuItem::new("Open page in default browser")
+                                    .on_click(move |_, _, _| crate::launch::open_url(&url)),
+                            )
+                        })
+                        .separator();
+                }
+                popup = popup.item(act("Select all", true, |page: &WebView, _: &mut App| {
+                    page.select_all()
+                }));
+                if in_page && !url.is_empty() && !url.starts_with("view-source:") {
+                    popup = popup.item(open_tab(
+                        "View page source".into(),
+                        format!("view-source:{url}"),
+                    ));
+                }
+            }
+            if in_page {
+                let view = view.clone();
+                let at = menu.position;
                 popup = popup
-                    .item(act("Back", true, |page: &WebView, _: &mut App| {
-                        page.go_back()
-                    }))
-                    .item(act("Forward", true, |page: &WebView, _: &mut App| {
-                        page.go_forward()
-                    }))
-                    .item(act("Reload", true, |page: &WebView, _: &mut App| {
-                        page.reload()
-                    }))
-                    .when(super::opens_externally(&page_url), |popup| {
-                        let page_url = page_url.clone();
-                        popup.item(
-                            PopupMenuItem::new("Open page in default browser")
-                                .on_click(move |_, _, _| crate::launch::open_url(&page_url)),
-                        )
-                    })
                     .separator()
-                    .item(act("Select all", true, |page: &WebView, _: &mut App| {
-                        page.select_all()
-                    }));
+                    .item(
+                        PopupMenuItem::new("Inspect").on_click(move |_, window, cx| {
+                            view.update(cx, |view, cx| view.toggle_devtools(Some(at), window, cx))
+                                .ok();
+                        }),
+                    );
             }
             popup
         });
@@ -395,6 +604,7 @@ impl BrowserView {
             page.is_loading(),
             page.error().is_none() && !page.is_closed(),
         );
+        let devtools = self.devtools.is_some();
         let theme = cx.theme();
         h_flex()
             .gap_1()
@@ -465,6 +675,18 @@ impl BrowserView {
                         }),
                 )
             })
+            .child(
+                crate::design::compact_button("browser-devtools")
+                    .icon(Lucide::SquareTerminal)
+                    .ghost()
+                    .selected(devtools)
+                    .disabled(!open && !devtools)
+                    .accessibility_label("Developer tools")
+                    .tooltip("Developer tools")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.toggle_devtools(None, window, cx)),
+                    ),
+            )
     }
 
     fn dialog_bar(&self, dialog: &Dialog, cx: &mut Context<Self>) -> impl IntoElement {
@@ -506,6 +728,49 @@ impl BrowserView {
                             .on_click(cx.listener(|this, _, _, cx| this.answer_dialog(true, cx))),
                     ),
             )
+    }
+
+    /// Where `page` shows, with the editing keys aimed at it; `laid_out`
+    /// learns where it was laid out.
+    fn page_area(
+        &self,
+        id: &'static str,
+        page: &Entity<WebView>,
+        cx: &mut Context<Self>,
+        laid_out: fn(&mut Self, Bounds<Pixels>),
+    ) -> Stateful<Div> {
+        let entity = cx.entity();
+        div()
+            .id(id)
+            .key_context(PAGE_CONTEXT)
+            .relative()
+            .min_h_0()
+            .overflow_hidden()
+            .on_action(to_page::<BrowserCopy>(page, |page, cx| page.copy(cx)))
+            .on_action(to_page::<BrowserCut>(page, |page, cx| page.cut(cx)))
+            .on_action(to_page::<BrowserPaste>(page, |page, cx| {
+                page.paste_from_clipboard(cx)
+            }))
+            // The Edit menu's items, which macOS sends for Cmd+C/X/V.
+            .on_action(to_page::<input::Copy>(page, |page, cx| page.copy(cx)))
+            .on_action(to_page::<input::Cut>(page, |page, cx| page.cut(cx)))
+            .on_action(to_page::<input::Paste>(page, |page, cx| {
+                page.paste_from_clipboard(cx)
+            }))
+            .on_action(to_page::<input::Undo>(page, |page, _| page.undo()))
+            .on_action(to_page::<input::Redo>(page, |page, _| page.redo()))
+            .on_action(to_page::<input::SelectAll>(page, |page, _| {
+                page.select_all()
+            }))
+            .child(
+                canvas(
+                    move |bounds, _, cx| entity.update(cx, |view, _| laid_out(view, bounds)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(page.clone())
     }
 
     /// The page area when the page can't be shown.
@@ -552,65 +817,117 @@ impl BrowserView {
     }
 }
 
+/// An action handler that runs `f` on `page`.
+fn to_page<A: Action>(
+    page: &Entity<WebView>,
+    f: fn(&mut WebView, &mut Context<WebView>),
+) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+    let page = page.downgrade();
+    move |_, _, cx| {
+        page.update(cx, f).ok();
+    }
+}
+
+/// The search item's label for `selection`, quoting its start.
+fn search_label(selection: &str) -> String {
+    let words = selection.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut quoted: String = words.chars().take(SEARCH_LABEL_CHARS).collect();
+    if words.chars().count() > SEARCH_LABEL_CHARS {
+        quoted = format!("{}…", quoted.trim_end());
+    }
+    format!("Search DuckDuckGo for \u{201c}{quoted}\u{201d}")
+}
+
 impl Render for BrowserView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::perf::count(crate::perf::Counter::CanvasRender);
-        let entity = cx.entity();
         // The page itself draws nothing here: Chromium's output shows
         // through the window's background (gpui_web::HoleBackground).
         let page = match self.notice(cx) {
             Some(notice) => notice,
-            None => div()
-                .id("browser-page")
-                .key_context(PAGE_CONTEXT)
-                .relative()
+            None => self
+                .page_area("browser-page", &self.page, cx, |view, bounds| {
+                    view.page_bounds = Some(bounds)
+                })
                 .flex_1()
-                .min_h_0()
-                .overflow_hidden()
-                .on_action(cx.listener(|this, _: &BrowserCopy, _, cx| {
-                    this.page.update(cx, |page, cx| page.copy(cx))
-                }))
-                .on_action(cx.listener(|this, _: &BrowserCut, _, cx| {
-                    this.page.update(cx, |page, cx| page.cut(cx))
-                }))
-                .on_action(cx.listener(|this, _: &BrowserPaste, _, cx| {
-                    this.page
-                        .update(cx, |page, cx| page.paste_from_clipboard(cx))
-                }))
-                // The Edit menu's items, which macOS sends for Cmd+C/X/V.
-                .on_action(cx.listener(|this, _: &input::Copy, _, cx| {
-                    this.page.update(cx, |page, cx| page.copy(cx))
-                }))
-                .on_action(cx.listener(|this, _: &input::Cut, _, cx| {
-                    this.page.update(cx, |page, cx| page.cut(cx))
-                }))
-                .on_action(cx.listener(|this, _: &input::Paste, _, cx| {
-                    this.page
-                        .update(cx, |page, cx| page.paste_from_clipboard(cx))
-                }))
-                .on_action(cx.listener(|this, _: &input::Undo, _, cx| this.page.read(cx).undo()))
-                .on_action(cx.listener(|this, _: &input::Redo, _, cx| this.page.read(cx).redo()))
-                .on_action(
-                    cx.listener(|this, _: &input::SelectAll, _, cx| {
-                        this.page.read(cx).select_all()
-                    }),
-                )
                 .on_action(cx.listener(|this, _: &BrowserBack, _, cx| this.page.read(cx).go_back()))
                 .on_action(
                     cx.listener(|this, _: &BrowserForward, _, cx| this.page.read(cx).go_forward()),
                 )
-                .child(
-                    canvas(
-                        move |bounds, _, cx| {
-                            entity.update(cx, |view, _| view.page_bounds = Some(bounds))
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .size_full(),
-                )
-                .child(self.page.clone())
                 .into_any_element(),
+        };
+        let page = match self
+            .devtools
+            .as_ref()
+            .map(|(devtools, _, _)| devtools.clone())
+        {
+            None => page,
+            Some(devtools) => {
+                let area = self.area_bounds.map(|b| b.size.height);
+                let height = self
+                    .devtools_height
+                    .or(area.map(|h| h * DEVTOOLS_SHARE))
+                    .unwrap_or(px(300.));
+                let height = match area {
+                    Some(area) => height.min(area - px(MIN_PANE)).max(px(MIN_PANE)),
+                    None => height,
+                };
+                let entity = cx.entity();
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .on_drag_move(cx.listener(
+                        |this, event: &DragMoveEvent<Rc<DevToolsDrag>>, _, cx| {
+                            this.devtools_height =
+                                Some(event.bounds.bottom() - event.event.position.y);
+                            cx.notify();
+                        },
+                    ))
+                    .child(
+                        canvas(
+                            move |bounds, _, cx| {
+                                entity.update(cx, |view, _| view.area_bounds = Some(bounds))
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .child(page)
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .w_full()
+                            .h(px(1.))
+                            .bg(cx.theme().border),
+                    )
+                    .child(
+                        self.page_area("browser-devtools-page", &devtools, cx, |view, bounds| {
+                            view.devtools_bounds = Some(bounds)
+                        })
+                        .h(height)
+                        .flex_shrink_0(),
+                    )
+                    // After both panes, so neither covers the band's reach.
+                    .children(area.map(|area| {
+                        let view = cx.entity().downgrade();
+                        crate::workspace::resize_band::row_resize_band(
+                            "browser-devtools-divider",
+                            area - height - px(1.),
+                            DevToolsDrag,
+                            "Drag to resize DevTools, double-click to reset",
+                            move |cx| {
+                                view.update(cx, |view, cx| {
+                                    view.devtools_height = None;
+                                    cx.notify();
+                                })
+                                .ok();
+                            },
+                        )
+                    }))
+                    .into_any_element()
+            }
         };
         let dialog = self
             .dialog
@@ -629,6 +946,9 @@ impl Render for BrowserView {
                 cx.listener(|this, _: &BrowserFocusUrl, window, cx| this.focus_url(window, cx)),
             )
             .on_action(cx.listener(|this, _: &BrowserReload, _, cx| this.reload(cx)))
+            .on_action(cx.listener(|this, _: &BrowserToggleDevTools, window, cx| {
+                this.toggle_devtools(None, window, cx)
+            }))
             .child(self.toolbar(cx))
             .children(dialog)
             .child(page)

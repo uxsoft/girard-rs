@@ -57,13 +57,20 @@ impl Workspace {
         Some(line)
     }
 
-    pub(super) fn render_main(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(id) = self
+    pub(super) fn render_main(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let board = self
             .settings
             .active_board
             .clone()
-            .filter(|id| self.project(id).is_some())
-        {
+            .filter(|id| self.project(id).is_some());
+        // The boards' meter samples only while one shows.
+        self.resource_meter
+            .update(cx, |meter, cx| meter.show(board.as_deref(), cx));
+        if let Some(id) = board {
             return self.render_board(&id, cx);
         }
         let theme = cx.theme().clone();
@@ -314,14 +321,17 @@ impl Workspace {
             .flex_col()
             .child(chat::transcript(&session))
             .when_some(search_box, |d, search_box| {
-                d.child(div().absolute().top_2().right_4().child(search_box))
+                d.child(crate::motion::enter(
+                    div().absolute().top_2().right_4().child(search_box),
+                    "chat-search-enter",
+                ))
             });
 
         let completion = self
             .completion(cx)
             .map(|c| self.render_completion(c, &theme, cx));
-        let todos = self.render_todos(&session, &theme, cx);
-        let queued = self.render_queue(&queue, &theme, cx);
+        let todos = self.render_todos(&session, &theme, window, cx);
+        let queued = self.render_queue(&session, &queue, &theme, window, cx);
         let has_draft = !self.composer.read(cx).value().trim().is_empty()
             || !self.composer_attachments.is_empty();
         let draft_attachments = self.render_draft_attachments(cx);
