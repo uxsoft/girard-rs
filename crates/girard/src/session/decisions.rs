@@ -415,6 +415,8 @@ impl Session {
     }
 
     pub(super) fn after_decision(&mut self, ix: usize, cx: &mut Context<Self>) {
+        // The card gives way to its summary, which fades in.
+        self.fresh.insert(ix, crate::motion::now(cx));
         self.touch(ix);
         self.changed(cx);
         self.save();
