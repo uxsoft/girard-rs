@@ -136,8 +136,8 @@ impl Session {
                 // Only shown if the process fails.
                 return;
             }
-            Event::Exited { code } => {
-                return self.process_exited(code, cx);
+            Event::Exited { code, signal } => {
+                return self.process_exited(code, signal, cx);
             }
             // Sub-agents' streaming and other status messages show nothing.
             _ => return,
@@ -636,12 +636,13 @@ in again; the session restarts to load it."
         self.changed(cx);
     }
 
-    fn process_exited(&mut self, code: Option<i32>, cx: &mut Context<Self>) {
+    fn process_exited(&mut self, code: Option<i32>, signal: Option<i32>, cx: &mut Context<Self>) {
         tracing::info!(
-            "session {} {} exited: {code:?}",
+            "session {} {} exited: code={code:?} signal={signal:?}",
             self.record.id,
             self.record.setup.harness.id()
         );
+        let in_container = self.process_in_container;
         self.process = None;
         self.turn_start = None;
         self._events = None;
@@ -660,7 +661,17 @@ in again; the session restarts to load it."
         self.steering = false;
         self.recovery = recovery::Recovery::Idle;
         self.cancel_pending();
-        if !self.killing && (was_busy || code.is_some_and(|c| c != 0)) {
+        // SIGKILL that Girard didn't send: almost always the system ending
+        // the process for memory (`podman exec` reports it as 137).
+        let killed = !self.killing && killed_by_system(code, signal, in_container);
+        if killed {
+            tracing::warn!(
+                "session {} {} was killed by the system, likely out of memory",
+                self.record.id,
+                self.record.setup.harness.id()
+            );
+        }
+        if !self.killing && (was_busy || killed || code.is_some_and(|c| c != 0)) {
             let tail = self
                 .stderr_tail
                 .iter()
@@ -668,7 +679,15 @@ in again; the session restarts to load it."
                 .collect::<Vec<_>>()
                 .join("\n");
             let label = self.harness_label();
-            if !self.got_init && self.record.harness_session_id.is_some() {
+            if killed {
+                // The conversation is intact: keep it to resume.
+                let msg = format!(
+                    "{label} was killed by the system (SIGKILL) — most likely it ran out of memory. Send a message to resume.\n\n{tail}"
+                );
+                self.last_error = Some(msg.clone());
+                self.notice(NoticeKind::Error, msg);
+            } else if !self.got_init && signal.is_none() && self.record.harness_session_id.is_some()
+            {
                 // Usually: the conversation to resume no longer exists.
                 self.record.harness_session_id = None;
                 self.notice(
@@ -678,10 +697,12 @@ in again; the session restarts to load it."
                     ),
                 );
             } else {
-                let msg = format!(
-                    "{label} exited unexpectedly (code {}).\n\n{tail}",
-                    code.map_or("?".into(), |c| c.to_string())
-                );
+                let how = match (code, signal) {
+                    (Some(code), _) => format!("code {code}"),
+                    (None, Some(signal)) => format!("signal {signal}"),
+                    (None, None) => "code ?".into(),
+                };
+                let msg = format!("{label} exited unexpectedly ({how}).\n\n{tail}");
                 self.last_error = Some(msg.clone());
                 self.notice(NoticeKind::Error, msg);
             }
@@ -720,4 +741,12 @@ in again; the session restarts to load it."
         }
         self.touch(ix);
     }
+}
+
+/// Whether an agent process was SIGKILLed by someone other than Girard,
+/// as the kernel's or systemd-oomd's out-of-memory killer does. In a
+/// container `podman exec` reports the signal as exit code 137.
+pub(crate) fn killed_by_system(code: Option<i32>, signal: Option<i32>, in_container: bool) -> bool {
+    const SIGKILL: i32 = 9;
+    signal == Some(SIGKILL) || (in_container && code == Some(128 + SIGKILL))
 }

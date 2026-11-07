@@ -253,7 +253,7 @@ impl StdioRpc {
                 None
             }
             Some(Incoming::Notification { .. }) => None,
-            Some(Incoming::Closed { code, stderr }) => Some(exited(code, &stderr)),
+            Some(Incoming::Closed { code, stderr, .. }) => Some(exited(code, &stderr)),
             None => Some(anyhow!("Exited")),
         }
     }

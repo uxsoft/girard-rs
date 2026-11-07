@@ -76,6 +76,43 @@ pub fn band_button(id: impl Into<ElementId>, cx: &App) -> Button {
         .bg(theme.background)
 }
 
+/// The gray track of a choice between a few modes; its children are
+/// [`segment`]s.
+pub fn segmented(cx: &App) -> Div {
+    gpui_kit::component::h_flex()
+        .h(px(COMPACT_CONTROL))
+        .flex_shrink_0()
+        .p(px(2.))
+        .gap(px(2.))
+        .rounded(px(8.))
+        .bg(cx.theme().sidebar_accent)
+}
+
+/// One mode of a [`segmented`] choice: the chosen one is lifted on the
+/// background.
+pub fn segment(id: impl Into<ElementId>, selected: bool, cx: &App) -> Button {
+    let theme = cx.theme();
+    let (foreground, fill) = if selected {
+        (theme.foreground, theme.background)
+    } else {
+        (theme.muted_foreground, theme.sidebar_accent)
+    };
+    Button::new(id)
+        .xsmall()
+        .h(px(24.))
+        .px_2p5()
+        .rounded(px(6.))
+        .font_semibold()
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .foreground(foreground)
+                .hover(theme.background.opacity(if selected { 1. } else { 0.5 }))
+                .active(theme.background),
+        )
+        // A custom variant's own colour comes out at 20%.
+        .bg(fill)
+}
+
 /// A tooltip of `text`'s lines, wrapped at a readable width. A blank line
 /// separates groups.
 pub fn multiline_tooltip(

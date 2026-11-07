@@ -33,6 +33,9 @@ pub struct DigestFlags {
     /// The user wrote at least once.
     #[serde(default)]
     pub has_user: bool,
+    /// Review findings wait for the user to send or dismiss them.
+    #[serde(default)]
+    pub pending_review: bool,
 }
 
 impl DigestFlags {
@@ -60,6 +63,9 @@ impl DigestFlags {
                 }
                 ChatItem::Plan { decision, .. } if *decision == Decision::Pending => {
                     flags.pending_plan = true;
+                }
+                ChatItem::ReviewFindings { decision, .. } if *decision == Decision::Pending => {
+                    flags.pending_review = true;
                 }
                 ChatItem::McpRequest { decision, .. } | ChatItem::Elicitation { decision, .. }
                     if *decision == Decision::Pending =>

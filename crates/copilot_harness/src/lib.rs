@@ -80,7 +80,7 @@ impl Harness for CopilotHarness {
             None => HarnessKind::CopilotCli.locate()?,
         };
         let (cmd, mcp_file, log_dir) = launch_command(binary, &req)?;
-        let spawned = RpcClient::spawn_in(cmd, req.container.as_ref());
+        let spawned = RpcClient::spawn_agent(cmd, req.container.as_ref());
         if spawned.is_err()
             && let Some(path) = &mcp_file
         {
