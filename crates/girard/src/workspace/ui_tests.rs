@@ -3915,11 +3915,7 @@ fn palette_ui_preview() {
             .unwrap();
         let workspace = parts.unwrap();
         cx.update(|cx| {
-            cx.bind_keys([gpui_kit::KeyBinding::new(
-                crate::COMMAND_PALETTE_KEY,
-                crate::OpenCommandPalette,
-                None,
-            )]);
+            cx.bind_keys(crate::app_bindings());
             crate::register_palette_action(handle.into(), &workspace.downgrade(), cx);
         });
         let shot = |cx: &mut HeadlessAppContext, name: &str| {
@@ -4035,6 +4031,134 @@ fn palette_ui_preview() {
         });
         shot(&mut cx, "palette-todo-form");
     }
+}
+
+/// The app's shortcuts reach the workspace from the composer: the sidebar and
+/// canvas, the board of the conversation's project, a new ticket on it and
+/// settings, also from the app menu. Needs no renderer, so it runs with the
+/// default tests.
+#[test]
+fn app_shortcuts_reach_the_workspace() {
+    use crate::{session::Session, store};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let girard = store::ProjectRecord::new("Girard".into(), temp.path().join("girard"));
+    let atlas = store::ProjectRecord::new("Atlas".into(), temp.path().join("atlas"));
+    store::save_projects(&[girard.clone(), atlas.clone()]).unwrap();
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+    });
+    let mut parts = None;
+    let handle = cx
+        .open_window(size(px(1100.), px(720.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            view.update(cx, |w, cx| {
+                let record = store::SessionRecord::new(&girard, store::AgentSetup::default());
+                let session = cx.new(|cx| Session::new(record, cx));
+                w._subscriptions
+                    .extend(Workspace::watch_session(&session, window, cx));
+                w.sessions.push(session.clone());
+                w.active = Some(session);
+                // Another project was opened last; the keys follow the conversation.
+                w.settings.recent_targets = vec![format!("project:{}", atlas.id)];
+                w.settings.active_board = None;
+                cx.notify();
+            });
+            parts = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    let workspace = parts.unwrap();
+    cx.update(|cx| {
+        cx.bind_keys(crate::app_bindings());
+        crate::register_workspace_actions(handle.into(), &workspace.downgrade(), cx);
+    });
+    cx.run_until_parked();
+    let press = |cx: &mut HeadlessAppContext, keys: &str| {
+        for key in keys.split(' ') {
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.dispatch_keystroke(gpui_kit::Keystroke::parse(key).unwrap(), cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+    };
+    let shown = |cx: &mut HeadlessAppContext, id: &'static str| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            (window.try_find(id).is_some(), window.has_active_dialog(cx))
+        })
+        .unwrap()
+    };
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            w.composer.update(cx, |c, cx| c.focus(window, cx))
+        })
+    })
+    .unwrap();
+    assert_eq!(shown(&mut cx, "column-To Do"), (false, false));
+
+    let panels = |cx: &mut HeadlessAppContext| {
+        cx.update(|cx| {
+            let settings = &workspace.read(cx).settings;
+            (settings.sidebar_collapsed, settings.canvas_open)
+        })
+    };
+    let (collapsed, open) = panels(&mut cx);
+    press(&mut cx, crate::TOGGLE_SIDEBAR_KEY);
+    press(&mut cx, crate::TOGGLE_CANVAS_KEY);
+    assert_eq!(panels(&mut cx), (!collapsed, !open));
+
+    press(&mut cx, crate::OPEN_KANBAN_KEY);
+    assert_eq!(
+        shown(&mut cx, "column-To Do"),
+        (true, false),
+        "the board is shown"
+    );
+    assert_eq!(
+        cx.update(|cx| workspace.read(cx).settings.active_board.clone()),
+        Some(girard.id.clone())
+    );
+
+    // The form it opens files the ticket on that board.
+    press(&mut cx, crate::NEW_TICKET_KEY);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("save-ticket").label(), Some("Add ticket"));
+        window.input("Ship it\n\nCut the release.", cx);
+        window.click("save-ticket", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(!shown(&mut cx, "column-To Do").1, "saving closed the form");
+    let filed = cx.update(|cx| {
+        workspace
+            .read(cx)
+            .workflow
+            .tickets
+            .iter()
+            .map(|t| (t.title.clone(), t.project_id.clone()))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(filed, [("Ship it".to_string(), girard.id.clone())]);
+
+    press(&mut cx, crate::OPEN_SETTINGS_KEY);
+    assert_eq!(shown(&mut cx, "settings-content"), (true, true));
+    press(&mut cx, "escape");
+    assert_eq!(shown(&mut cx, "settings-content"), (false, false));
+    // The app menu dispatches outside any window update. Unlike the
+    // platform's, the headless context's `update` leaves the effects queued.
+    cx.update(|cx| cx.dispatch_action(&crate::OpenSettings));
+    cx.update_window(handle.into(), |_, _, _| {}).unwrap();
+    cx.run_until_parked();
+    assert_eq!(shown(&mut cx, "settings-content"), (true, true));
+    press(&mut cx, "escape");
+    assert_eq!(shown(&mut cx, "settings-content"), (false, false));
 }
 
 /// Settings → Agents with agents in sandboxes, and Settings → Sandboxes: a
