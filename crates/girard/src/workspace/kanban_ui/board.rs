@@ -939,6 +939,8 @@ pub(crate) struct Board {
     /// The repository's remotes and their branches, for the settings'
     /// pickers; loaded each time the popover opens.
     remote_branches: Rc<RefCell<Option<RepoBranches>>>,
+    /// What the agents use, shared by every board.
+    meter: Entity<resource_meter::ResourceMeter>,
     /// Where its visible cards want a spinner, and the view that turns them.
     spinner_slots: SpinnerSlots,
     spinners: Entity<BoardSpinners>,
@@ -951,6 +953,7 @@ impl Board {
     pub(super) fn new(
         model: BoardModel,
         workspace: WeakEntity<Workspace>,
+        meter: Entity<resource_meter::ResourceMeter>,
         cx: &mut Context<Self>,
     ) -> Self {
         let spinner_slots = SpinnerSlots::default();
@@ -967,6 +970,7 @@ impl Board {
             scrolling: false,
             drag_generation: 0,
             remote_branches: Rc::default(),
+            meter,
             spinner_slots: spinner_slots.clone(),
             spinners: cx.new(|_| BoardSpinners {
                 slots: spinner_slots,
@@ -1668,7 +1672,21 @@ impl Render for Board {
         let header = crate::design::header_bar(cx)
             .pl_2()
             .pr_2()
+            .relative()
+            .child({
+                // The meter shows as much as the header has room for.
+                let meter = self.meter.clone();
+                canvas(
+                    move |bounds, _, cx| {
+                        meter.update(cx, |meter, cx| meter.fit(bounds.size.width, cx));
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full()
+            })
             .child(crumbs)
+            .child(self.meter.clone())
             .child(self.render_mode(cx))
             .child(
                 div()
@@ -2077,6 +2095,11 @@ fn git_row(card_id: &str, git: &crate::kanban::GitStatus, cx: &App) -> Option<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A meter showing nothing, which samples nothing.
+    fn test_meter(cx: &mut App) -> Entity<resource_meter::ResourceMeter> {
+        cx.new(|_| resource_meter::ResourceMeter::fixed(Default::default()))
+    }
 
     #[::core::prelude::v1::test]
     fn git_parts_leave_out_zeros_and_name_conflicts() {
@@ -2591,7 +2614,7 @@ mod tests {
     // A separate module: the glob import above shadows `#[test]`.
     mod scrolling {
         use super::super::{Board, TicketActivity};
-        use super::{card, model};
+        use super::{card, model, test_meter};
         use crate::kanban::Stage;
         use gpui_kit::test::TestWindowExt as _;
         use gpui_kit::{AppContext as _, ScrollDelta, WeakEntity, point, px, size};
@@ -2635,7 +2658,8 @@ mod tests {
             let working = with_card(Stage::InProgress, TicketActivity::Working);
             let mut shell = None;
             let (_, cx) = cx.add_window_view(|window, cx| {
-                let board = cx.new(|cx| Board::new(working, WeakEntity::new_invalid(), cx));
+                let board =
+                    cx.new(|cx| Board::new(working, WeakEntity::new_invalid(), test_meter(cx), cx));
                 let view = cx.new(|_| Shell { board, shown: true });
                 shell = Some(view.clone());
                 gpui_kit::base::Root::new(view, window, cx)
@@ -2737,7 +2761,8 @@ mod tests {
                 .collect();
             let mut board = None;
             let (_, cx) = cx.add_window_view(|window, cx| {
-                let view = cx.new(|cx| Board::new(model, WeakEntity::new_invalid(), cx));
+                let view =
+                    cx.new(|cx| Board::new(model, WeakEntity::new_invalid(), test_meter(cx), cx));
                 board = Some(view.clone());
                 gpui_kit::base::Root::new(view, window, cx)
             });
@@ -2804,7 +2829,8 @@ mod tests {
                 .collect();
             let mut board = None;
             let (_, cx) = cx.add_window_view(|window, cx| {
-                let view = cx.new(|cx| Board::new(model, WeakEntity::new_invalid(), cx));
+                let view =
+                    cx.new(|cx| Board::new(model, WeakEntity::new_invalid(), test_meter(cx), cx));
                 board = Some(view.clone());
                 gpui_kit::base::Root::new(view, window, cx)
             });
@@ -2826,6 +2852,124 @@ mod tests {
                 "{bar:?} vs {column:?}"
             );
             assert!(bar.right() - px(4.) <= next.left(), "{bar:?} vs {next:?}");
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    #[ignore = "requires Vulkan; writes isolated screenshots under target/resource-meter-ui-test"]
+    fn resource_meter_ui_preview() {
+        use super::super::resource_meter::{AgentRow, Reading, ResourceMeter};
+        use crate::assets::Assets;
+        use gpui_kit::component::{Theme, ThemeMode};
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AppContext as _, HeadlessAppContext, WeakEntity, px, size};
+        use std::sync::Arc;
+
+        const MB: u64 = 1 << 20;
+        let output = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/resource-meter-ui-test");
+        std::fs::create_dir_all(&output).unwrap();
+        let row =
+            |id: &str, title: &str, detail: &str, working, cpu, memory, shares: (f32, f32)| {
+                AgentRow {
+                    id: id.into(),
+                    title: title.to_string().into(),
+                    detail: detail.to_string().into(),
+                    working,
+                    cpu: Some(cpu),
+                    memory,
+                    cpu_share: shares.0,
+                    memory_share: shares.1,
+                }
+            };
+        let reading = Reading {
+            working: 3,
+            agents_cpu: Some(15.5),
+            machine_cpu: Some(38.),
+            agents_memory: 3 * 1024 * MB,
+            memory_used: 18 * 1024 * MB,
+            memory_total: 32 * 1024 * MB,
+            rows: vec![
+                row(
+                    "a",
+                    "Kanban resource meter",
+                    "Working · girard · Claude Code",
+                    true,
+                    9.4,
+                    1270 * MB,
+                    (1., 1.),
+                ),
+                row(
+                    "b",
+                    "Fix PR sync retries",
+                    "Working · girard · Codex",
+                    true,
+                    4.1,
+                    820 * MB,
+                    (0.44, 0.64),
+                ),
+                row(
+                    "c",
+                    "Migrate auth to OAuth",
+                    "Working · infra · Copilot CLI · container",
+                    true,
+                    2.,
+                    610 * MB,
+                    (0.22, 0.48),
+                ),
+                row(
+                    "d",
+                    "Release notes v0.1.13",
+                    "Idle · girard · Claude Code",
+                    false,
+                    0.,
+                    340 * MB,
+                    (0., 0.26),
+                ),
+            ],
+        };
+        for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+            let mut cx = HeadlessAppContext::with_platform(
+                Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+                Arc::new(Assets),
+                gpui_kit::platform::current_headless_renderer,
+            );
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                crate::design::init(cx);
+                Theme::change(mode, None, cx);
+            });
+            let (model, _) = model(Stage::Todo);
+            let reading = reading.clone();
+            let handle = cx
+                .open_window(size(px(1100.), px(460.)), |window, cx| {
+                    let meter = cx.new(|_| ResourceMeter::fixed(reading));
+                    let view = cx.new(|cx| Board::new(model, WeakEntity::new_invalid(), meter, cx));
+                    cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+                })
+                .unwrap();
+            let settle = |cx: &mut HeadlessAppContext| {
+                for _ in 0..4 {
+                    cx.run_until_parked();
+                    cx.advance_clock(std::time::Duration::from_millis(200));
+                    cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                        .unwrap();
+                }
+            };
+            settle(&mut cx);
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("header-{appearance}.png")))
+                .unwrap();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.click("board-resources", cx)
+            })
+            .unwrap();
+            settle(&mut cx);
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("popover-{appearance}.png")))
+                .unwrap();
         }
     }
 
@@ -2885,7 +3029,8 @@ mod tests {
             model.pull_requests = true;
             let handle = cx
                 .open_window(size(px(900.), px(420.)), |window, cx| {
-                    let view = cx.new(|cx| Board::new(model, WeakEntity::new_invalid(), cx));
+                    let view = cx
+                        .new(|cx| Board::new(model, WeakEntity::new_invalid(), test_meter(cx), cx));
                     cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
                 })
                 .unwrap();
@@ -2926,7 +3071,8 @@ mod tests {
             local.pull_requests = true;
             let handle = cx
                 .open_window(size(px(900.), px(420.)), |window, cx| {
-                    let view = cx.new(|cx| Board::new(local, WeakEntity::new_invalid(), cx));
+                    let view = cx
+                        .new(|cx| Board::new(local, WeakEntity::new_invalid(), test_meter(cx), cx));
                     cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
                 })
                 .unwrap();
@@ -2964,7 +3110,9 @@ mod tests {
             synced.sync.status = "Synced 2 min ago".into();
             let handle = cx
                 .open_window(size(px(900.), px(420.)), |window, cx| {
-                    let view = cx.new(|cx| Board::new(synced, WeakEntity::new_invalid(), cx));
+                    let view = cx.new(|cx| {
+                        Board::new(synced, WeakEntity::new_invalid(), test_meter(cx), cx)
+                    });
                     cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
                 })
                 .unwrap();
@@ -2992,7 +3140,7 @@ mod tests {
 
     mod header {
         use super::super::Board;
-        use super::model;
+        use super::{model, test_meter};
         use crate::kanban::Stage;
         use gpui_kit::test::TestWindowExt as _;
         use gpui_kit::{AppContext as _, WeakEntity, px, size};
@@ -3048,7 +3196,8 @@ mod tests {
             let (mut model, _) = model(Stage::Todo);
             model.sync.on = true;
             let (_, cx) = cx.add_window_view(|window, cx| {
-                let view = cx.new(|cx| Board::new(model, WeakEntity::new_invalid(), cx));
+                let view =
+                    cx.new(|cx| Board::new(model, WeakEntity::new_invalid(), test_meter(cx), cx));
                 gpui_kit::base::Root::new(view, window, cx)
             });
             cx.simulate_resize(size(px(1200.), px(500.)));
@@ -3056,6 +3205,7 @@ mod tests {
                 window.render_frame(cx);
                 let middle = px(crate::design::HEADER_HEIGHT / 2.);
                 for id in [
+                    "board-resources",
                     "board-settings",
                     "board-worktree-setup",
                     "board-sync",
