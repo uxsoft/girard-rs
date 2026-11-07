@@ -3651,12 +3651,17 @@ fn palette_ui_preview() {
             .unwrap();
         let workspace = parts.unwrap();
         cx.update(|cx| {
-            cx.bind_keys([gpui_kit::KeyBinding::new(
-                crate::COMMAND_PALETTE_KEY,
-                crate::OpenCommandPalette,
-                None,
-            )]);
+            cx.bind_keys([
+                gpui_kit::KeyBinding::new(
+                    crate::COMMAND_PALETTE_KEY,
+                    crate::OpenCommandPalette,
+                    None,
+                ),
+                gpui_kit::KeyBinding::new(crate::OPEN_KANBAN_KEY, crate::OpenKanban, None),
+                gpui_kit::KeyBinding::new(crate::NEW_TICKET_KEY, crate::NewTicket, None),
+            ]);
             crate::register_palette_action(handle.into(), &workspace.downgrade(), cx);
+            crate::register_workspace_actions(handle.into(), &workspace.downgrade(), cx);
         });
         let shot = |cx: &mut HeadlessAppContext, name: &str| {
             for _ in 0..6 {
@@ -3770,6 +3775,30 @@ fn palette_ui_preview() {
             );
         });
         shot(&mut cx, "palette-todo-form");
+
+        // The board's keys reach the workspace from the composer too.
+        press(&mut cx, "escape");
+        assert_eq!(open(&mut cx), (false, false));
+        cx.update_window(handle.into(), |_, window, cx| {
+            workspace.update(cx, |w, cx| {
+                w.active = w
+                    .sessions
+                    .iter()
+                    .find(|s| s.read(cx).record.project_orchestrator)
+                    .cloned();
+                w.settings.active_board = None;
+                w.composer.update(cx, |c, cx| c.focus(window, cx));
+            })
+        })
+        .unwrap();
+        press(&mut cx, crate::OPEN_KANBAN_KEY);
+        cx.update(|cx| {
+            let w = workspace.read(cx);
+            assert_eq!(w.settings.active_board.as_deref(), Some(girard.id.as_str()));
+            assert!(w.active.is_none());
+        });
+        press(&mut cx, crate::NEW_TICKET_KEY);
+        assert!(open(&mut cx).1, "the new-ticket form is open");
     }
 }
 

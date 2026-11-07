@@ -287,6 +287,23 @@ pub(crate) fn register_palette_action(
     );
 }
 
+/// The board, a new ticket and the settings dialog.
+pub(crate) fn register_workspace_actions(
+    window: AnyWindowHandle,
+    workspace: &WeakEntity<workspace::Workspace>,
+    cx: &mut App,
+) {
+    on_workspace_action(window, workspace, cx, |w, _: &NewTicket, window, cx| {
+        w.new_ticket(window, cx)
+    });
+    on_workspace_action(window, workspace, cx, |w, _: &OpenKanban, window, cx| {
+        w.open_active_kanban(window, cx)
+    });
+    on_workspace_action(window, workspace, cx, |w, _: &OpenSettings, window, cx| {
+        w.open_settings(window, cx)
+    });
+}
+
 /// Moving between sessions and to the composer.
 fn register_navigation_actions(
     window: AnyWindowHandle,
@@ -496,30 +513,6 @@ fn main() {
                     let workspace = workspace.downgrade();
                     cx.on_action({
                         let workspace = workspace.clone();
-                        move |_: &NewTicket, cx| {
-                            let workspace = workspace.clone();
-                            window
-                                .update(cx, |_, window, cx| {
-                                    workspace.update(cx, |w, cx| w.new_ticket(window, cx)).ok();
-                                })
-                                .ok();
-                        }
-                    });
-                    cx.on_action({
-                        let workspace = workspace.clone();
-                        move |_: &OpenKanban, cx| {
-                            let workspace = workspace.clone();
-                            window
-                                .update(cx, |_, window, cx| {
-                                    workspace
-                                        .update(cx, |w, cx| w.open_active_kanban(window, cx))
-                                        .ok();
-                                })
-                                .ok();
-                        }
-                    });
-                    cx.on_action({
-                        let workspace = workspace.clone();
                         move |_: &ToggleSidebar, cx| {
                             workspace.update(cx, |w, cx| w.toggle_sidebar(cx)).ok();
                         }
@@ -533,16 +526,7 @@ fn main() {
                     });
                     register_navigation_actions(window, &workspace, cx);
                     register_palette_action(window, &workspace, cx);
-                    cx.on_action(move |_: &OpenSettings, cx| {
-                        let workspace = workspace.clone();
-                        window
-                            .update(cx, |_, window, cx| {
-                                workspace
-                                    .update(cx, |w, cx| w.open_settings(window, cx))
-                                    .ok();
-                            })
-                            .ok();
-                    });
+                    register_workspace_actions(window, &workspace, cx);
                 }
                 Err(err) => {
                     tracing::error!("failed to open window: {err:#}");
