@@ -206,6 +206,14 @@ impl CardPresentation {
 }
 
 impl BoardModel {
+    /// A card's band says In progress, so its spinner turns.
+    fn spinning(&self) -> bool {
+        self.columns
+            .iter()
+            .flatten()
+            .any(|card| card.activity.activity == TicketActivity::Working)
+    }
+
     fn drop_blocked(&self, drag: &DragTicket, stage: Stage) -> Option<String> {
         let live = self
             .columns
@@ -735,6 +743,11 @@ pub(crate) struct Board {
     /// The repository's remotes and their branches, for the settings'
     /// pickers; loaded each time the popover opens.
     remote_branches: Rc<RefCell<Option<RepoBranches>>>,
+    /// Turns the In progress spinners while any card works, and stops once
+    /// the board isn't drawn: it keeps its view while another one shows.
+    ticker: Option<Task<()>>,
+    /// Drawn since the ticker last turned the spinners.
+    drawn: bool,
     _theme: Subscription,
 }
 
@@ -757,6 +770,8 @@ impl Board {
             scrolling: false,
             drag_generation: 0,
             remote_branches: Rc::default(),
+            ticker: None,
+            drawn: false,
             _theme: cx.observe_global::<Theme>(|_, cx| cx.notify()),
         };
         for column in &mut board.model.columns {
@@ -1197,6 +1212,30 @@ impl Render for Board {
             if cx.active_drag_cursor_style() != Some(cursor) {
                 cx.set_active_drag_cursor_style(cursor, window);
             }
+        }
+        self.drawn = true;
+        if !self.model.spinning() {
+            self.ticker = None;
+        } else if self.ticker.is_none() {
+            self.ticker = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(design::SPINNER_STEP).await;
+                    let turned = this
+                        .update(cx, |board, cx| {
+                            let drawn = std::mem::take(&mut board.drawn);
+                            if drawn {
+                                cx.notify();
+                            } else {
+                                board.ticker = None;
+                            }
+                            drawn
+                        })
+                        .unwrap_or(false);
+                    if !turned {
+                        break;
+                    }
+                }
+            }));
         }
         let theme = cx.theme().clone();
         // The project, then the board, as the session header's crumbs.
@@ -1985,6 +2024,24 @@ mod tests {
         assert_eq!(CardAction::RetryMerge.step_label(), "Retry merge");
     }
 
+    #[::core::prelude::v1::test]
+    fn only_working_cards_spin() {
+        for (activity, spins) in [
+            (TicketActivity::Idle, false),
+            (TicketActivity::Waiting, false),
+            (TicketActivity::Ready, false),
+            (TicketActivity::Error, false),
+            (TicketActivity::Done, false),
+            (TicketActivity::Working, true),
+        ] {
+            let (mut model, _) = model(Stage::InProgress);
+            let mut card = (*model.columns[Stage::InProgress.index()][0]).clone();
+            card.activity.activity = activity;
+            model.columns[Stage::InProgress.index()][0] = Arc::new(card);
+            assert_eq!(model.spinning(), spins, "{activity:?}");
+        }
+    }
+
     fn model(stage: Stage) -> (BoardModel, DragTicket) {
         let card = card("ticket", stage);
         let mut model = BoardModel {
@@ -2081,11 +2138,95 @@ mod tests {
 
     // A separate module: the glob import above shadows `#[test]`.
     mod scrolling {
-        use super::super::Board;
+        use super::super::{Board, TicketActivity};
         use super::{card, model};
         use crate::kanban::Stage;
         use gpui_kit::test::TestWindowExt as _;
         use gpui_kit::{AppContext as _, ScrollDelta, WeakEntity, point, px, size};
+        use std::{cell::Cell, rc::Rc, sync::Arc};
+
+        /// Shows the board, or another view in its place.
+        struct Shell {
+            board: gpui_kit::Entity<Board>,
+            shown: bool,
+        }
+
+        impl gpui_kit::Render for Shell {
+            fn render(
+                &mut self,
+                _: &mut gpui_kit::Window,
+                _: &mut gpui_kit::Context<Self>,
+            ) -> impl gpui_kit::IntoElement {
+                use gpui_kit::{ParentElement as _, Styled as _, prelude::FluentBuilder as _};
+                gpui_kit::div()
+                    .size_full()
+                    .when(self.shown, |d| d.child(self.board.clone()))
+            }
+        }
+
+        /// The board is cached, so it redraws itself to turn an In progress
+        /// card's spinner, and stops once no card works or it isn't drawn.
+        #[gpui_kit::test]
+        fn working_cards_turn_their_spinner_until_none_works(cx: &mut gpui_kit::TestAppContext) {
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                crate::design::init(cx);
+            });
+            let (idle, _) = model(Stage::InProgress);
+            let mut working = idle.clone();
+            let mut card = (*card("ticket", Stage::InProgress)).clone();
+            card.activity.activity = TicketActivity::Working;
+            working.columns[Stage::InProgress.index()] = vec![Arc::new(card)];
+            let mut shell = None;
+            let (_, cx) = cx.add_window_view(|window, cx| {
+                let board = cx.new(|cx| Board::new(working, WeakEntity::new_invalid(), cx));
+                let view = cx.new(|_| Shell { board, shown: true });
+                shell = Some(view.clone());
+                gpui_kit::base::Root::new(view, window, cx)
+            });
+            let shell = shell.unwrap();
+            let board = cx.update(|_, cx| shell.read(cx).board.clone());
+            cx.update(|window, cx| window.render_frame(cx));
+            assert!(cx.update(|_, cx| board.read(cx).ticker.is_some()));
+            let redraws = Rc::new(Cell::new(0));
+            let _observe = cx.update(|_, cx| {
+                let redraws = redraws.clone();
+                cx.observe(&board, move |_, _| redraws.set(redraws.get() + 1))
+            });
+            for _ in 0..3 {
+                cx.executor().advance_clock(crate::design::SPINNER_STEP);
+                cx.run_until_parked();
+                cx.update(|window, cx| window.render_frame(cx));
+            }
+            assert!(redraws.get() >= 3, "it turns: {}", redraws.get());
+
+            // Undrawn while another view shows, it stops until drawn again.
+            let show = |cx: &mut gpui_kit::VisualTestContext, shown| {
+                cx.update(|_, cx| {
+                    shell.update(cx, |shell, cx| {
+                        shell.shown = shown;
+                        cx.notify();
+                    })
+                });
+                cx.update(|window, cx| window.render_frame(cx));
+            };
+            show(cx, false);
+            for _ in 0..2 {
+                cx.executor().advance_clock(crate::design::SPINNER_STEP);
+                cx.run_until_parked();
+            }
+            assert!(cx.update(|_, cx| board.read(cx).ticker.is_none()));
+            show(cx, true);
+            assert!(cx.update(|_, cx| board.read(cx).ticker.is_some()));
+
+            cx.update(|_, cx| board.update(cx, |board, cx| board.set_model(idle, cx)));
+            cx.update(|window, cx| window.render_frame(cx));
+            assert!(cx.update(|_, cx| board.read(cx).ticker.is_none()));
+            let before = redraws.get();
+            cx.executor().advance_clock(crate::design::SPINNER_STEP * 3);
+            cx.run_until_parked();
+            assert_eq!(redraws.get(), before, "it stops");
+        }
 
         /// The regression: the columns row was stretched to the viewport, so the
         /// board never measured overflow and couldn't scroll sideways.

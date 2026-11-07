@@ -343,8 +343,9 @@ impl ActivityPresentation {
                 .border_1()
                 .border_color(design::brand(cx).accent)
                 .into_any_element(),
-            // Still: the board is cached, and only redraws when a card changes.
-            TicketActivity::Working => Icon::new(Lucide::Loader).xsmall().into_any_element(),
+            // The board is cached, so it redraws itself every
+            // `SPINNER_STEP` while a card works to turn this.
+            TicketActivity::Working => design::stepped_spinner(foreground).into_any_element(),
             TicketActivity::Ready | TicketActivity::Done => {
                 Icon::new(Lucide::Check).xsmall().into_any_element()
             }
