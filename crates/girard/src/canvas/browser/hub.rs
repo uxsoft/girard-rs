@@ -122,6 +122,10 @@ impl BrowserHub {
         owner: Owner,
         cx: &mut Context<Self>,
     ) {
+        // Agents drive their pages over DevTools; the user's pages aren't
+        // automated, and bot checks would turn the user away if they said so.
+        page.read(cx)
+            .set_automated(matches!(owner, Owner::Session(_)));
         let events = cx.subscribe(&page, Self::page_event);
         self.pages.push(Entry {
             page,

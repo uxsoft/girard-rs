@@ -2120,6 +2120,345 @@ fn browser_preview() {
     });
 }
 
+/// With remote debugging on, the user's pages don't say they're automated
+/// (bot checks turn the user away when they do), and agents' pages do,
+/// across navigations. Needs a display (`xvfb-run -a`) and the girard binary
+/// built.
+#[test]
+#[ignore = "requires a display and a built girard binary"]
+fn browser_automation_flag() {
+    use crate::canvas::browser::{Owner, hub};
+    use crate::store;
+    let target_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    let girard = target_dir.join("debug/girard");
+    if !girard.exists() {
+        eprintln!("build the girard binary first: {}", girard.display());
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gpui_web::init(
+            gpui_web::RuntimeOptions {
+                root_cache_dir: crate::canvas::browser::cef_dir(),
+                download_dir: None,
+                remote_debugging: gpui_web::RemoteDebugging::Port,
+                log_level: gpui_web::LogLevel::Warning,
+                log_file: None,
+                user_agent_product: None,
+                system_dns: true,
+                allow_local_network: true,
+                subprocess_path: Some(girard.clone()),
+            },
+            cx,
+        );
+    });
+    let settle = |cx: &mut HeadlessAppContext| {
+        std::thread::sleep(Duration::from_millis(50));
+        cx.run_until_parked();
+        cx.advance_clock(Duration::from_millis(50));
+    };
+    let evaluate = |cx: &mut HeadlessAppContext,
+                    page: &gpui_kit::Entity<gpui_web::WebView>,
+                    expression: &str| {
+        let result = std::rc::Rc::new(std::cell::RefCell::new(None));
+        cx.update(|cx| {
+            let call = page.read(cx).evaluate(expression, cx);
+            let result = result.clone();
+            cx.spawn(async move |_| *result.borrow_mut() = Some(call.await))
+                .detach();
+        });
+        for _ in 0..200 {
+            if let Some(value) = result.borrow_mut().take() {
+                return value.unwrap();
+            }
+            settle(cx);
+        }
+        panic!("{expression} wasn't answered");
+    };
+    let wait_for_title =
+        |cx: &mut HeadlessAppContext, page: &gpui_kit::Entity<gpui_web::WebView>, want: &str| {
+            for _ in 0..300 {
+                if cx.update(|cx| page.read(cx).title()) == want {
+                    return;
+                }
+                settle(cx);
+            }
+            panic!(
+                "title {:?}, wanted {want}",
+                cx.update(|cx| page.read(cx).title())
+            );
+        };
+    let open = |cx: &mut HeadlessAppContext, owner: Owner, title: &str| {
+        let url = format!("data:text/html,<title>{title}</title>");
+        let page =
+            cx.update(|cx| hub::hub(cx).update(cx, |hub, cx| hub.open("probe", &url, owner, cx)));
+        wait_for_title(cx, &page, title);
+        page
+    };
+    let user = open(&mut cx, Owner::User, "user");
+    let agent = open(&mut cx, Owner::Session("s1".into()), "agent");
+    assert_eq!(
+        evaluate(&mut cx, &user, "navigator.webdriver"),
+        serde_json::json!(false)
+    );
+    assert_eq!(
+        evaluate(&mut cx, &agent, "navigator.webdriver"),
+        serde_json::json!(true)
+    );
+    // Still so in the agent's next document.
+    cx.update(|cx| {
+        agent.update(cx, |page, _| {
+            page.load_url("data:text/html,<title>agent 2</title>")
+        })
+    });
+    wait_for_title(&mut cx, &agent, "agent 2");
+    assert_eq!(
+        evaluate(&mut cx, &agent, "navigator.webdriver"),
+        serde_json::json!(true)
+    );
+    cx.update(|cx| hub::hub(cx).update(cx, |hub, _| hub.shutdown(Duration::from_secs(3))));
+}
+
+/// A user's browser tab against a Cloudflare challenge: prints what the page
+/// sees of the browser, then opens the challenge and clicks its checkbox the
+/// way a person would. Needs Vulkan, an X display (`xvfb-run -a`), the
+/// network and the girard binary built. Screenshots go to
+/// target/cloudflare-probe. `GIRARD_PROBE_URL` picks the challenge,
+/// `GIRARD_PROBE_CLICK=x,y` where to click in the page (see before.png) and
+/// `GIRARD_PROBE_SCRIPT` a fingerprint script of your own.
+#[test]
+#[ignore = "requires Vulkan, a display, the network and a built girard binary"]
+fn cloudflare_probe() {
+    use crate::{canvas::CanvasTool, session::Session, store};
+    use gpui_kit::Modifiers;
+    let target_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    let girard = target_dir.join("debug/girard");
+    if !girard.exists() {
+        eprintln!("build the girard binary first: {}", girard.display());
+        return;
+    }
+    let output = target_dir.join("cloudflare-probe");
+    std::fs::create_dir_all(&output).unwrap();
+    let challenge = std::env::var("GIRARD_PROBE_URL")
+        .unwrap_or_else(|_| "https://nopecha.com/demo/cloudflare".into());
+    let script = std::env::var("GIRARD_PROBE_SCRIPT")
+        .map(|path| std::fs::read_to_string(path).unwrap())
+        .unwrap_or_else(|_| {
+            "JSON.stringify({ webdriver: navigator.webdriver, ua: navigator.userAgent, \
+             screen: [screen.width, screen.height], inner: [innerWidth, innerHeight], \
+             outer: [outerWidth, outerHeight] })"
+                .into()
+        });
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Cloudflare probe".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+        crate::canvas::browser::init(cx);
+        gpui_web::init(
+            gpui_web::RuntimeOptions {
+                root_cache_dir: crate::canvas::browser::cef_dir(),
+                download_dir: None,
+                // As the app has it; tests can't reserve the pipe's fds.
+                remote_debugging: gpui_web::RemoteDebugging::Port,
+                log_level: gpui_web::LogLevel::Warning,
+                log_file: None,
+                user_agent_product: None,
+                system_dns: true,
+                allow_local_network: true,
+                subprocess_path: Some(girard.clone()),
+            },
+            cx,
+        );
+    });
+    let mut workspace = None;
+    let handle = cx
+        .open_window(size(px(1240.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            view.update(cx, |w, cx| {
+                let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
+                record.project_orchestrator = true;
+                record.title = "Orchestrator".into();
+                let session = cx.new(|cx| Session::new(record, cx));
+                w.sessions.push(session.clone());
+                w.active = Some(session);
+                w.settings.active_board = None;
+                w.settings.canvas_tabs.clear();
+                w.settings.canvas_open = true;
+                w.settings.canvas_width = Some(760.);
+                cx.notify();
+            });
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    let workspace = workspace.unwrap();
+    let settle = |cx: &mut HeadlessAppContext, rounds: usize| {
+        for _ in 0..rounds {
+            std::thread::sleep(Duration::from_millis(100));
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.advance_clock(Duration::from_millis(100));
+        }
+    };
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("canvas-empty-Browser", cx);
+    })
+    .unwrap();
+    settle(&mut cx, 5);
+    let tabs = cx.update(|cx| workspace.read(cx).settings.canvas_tabs[&project.id].clone());
+    assert_eq!(tabs.active_tab().unwrap().tool, CanvasTool::Browser);
+    let browser = cx.update(|cx| {
+        workspace
+            .read(cx)
+            .browsers
+            .values()
+            .next()
+            .expect("a browser tab is open")
+            .view
+            .clone()
+    });
+    let page = cx.update(|cx| browser.read(cx).page().clone());
+    let title = |cx: &mut HeadlessAppContext| cx.update(|cx| browser.read(cx).title(cx));
+    let navigate = |cx: &mut HeadlessAppContext, url: &str| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            browser.update(cx, |view, cx| view.navigate(url.to_string(), window, cx))
+        })
+        .unwrap();
+    };
+    let screenshot = |cx: &mut HeadlessAppContext, name: &str| {
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(name))
+            .unwrap();
+    };
+
+    navigate(&mut cx, "https://example.com/");
+    for _ in 0..150 {
+        if title(&mut cx).as_deref() == Some("Example Domain") {
+            break;
+        }
+        settle(&mut cx, 1);
+    }
+    let result = std::rc::Rc::new(std::cell::RefCell::new(None));
+    cx.update(|cx| {
+        let call = page.read(cx).devtools_call(
+            "Runtime.evaluate",
+            serde_json::json!({ "expression": script, "awaitPromise": true, "returnByValue": true }),
+            cx,
+        );
+        let result = result.clone();
+        cx.spawn(async move |_| *result.borrow_mut() = Some(call.await))
+            .detach();
+    });
+    for _ in 0..300 {
+        if result.borrow().is_some() {
+            break;
+        }
+        settle(&mut cx, 1);
+    }
+    let fingerprint = match result.borrow_mut().take() {
+        Some(Ok(result)) => result
+            .pointer("/result/value")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string(),
+        other => panic!("no fingerprint: {other:?}"),
+    };
+    std::fs::write(output.join("fingerprint.json"), &fingerprint).unwrap();
+    eprintln!("fingerprint: {fingerprint}");
+
+    navigate(&mut cx, &challenge);
+    settle(&mut cx, 120);
+    eprintln!("challenge title: {:?}", title(&mut cx));
+    screenshot(&mut cx, "before.png");
+    let Some((x, y)) = std::env::var("GIRARD_PROBE_CLICK").ok().and_then(|at| {
+        let (x, y) = at.split_once(',')?;
+        Some((x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?))
+    }) else {
+        eprintln!("set GIRARD_PROBE_CLICK=x,y (page coordinates) to click the checkbox");
+        return;
+    };
+    let origin = cx
+        .update(|cx| browser.read(cx).page_origin())
+        .expect("the page is laid out");
+    // A person's pointer arrives before it clicks.
+    for (dx, dy) in [(-40., 25.), (-20., 12.), (-6., 4.), (0., 0.)] {
+        let position = origin + gpui_kit::point(px(x + dx), px(y + dy));
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.dispatch_event(
+                gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                    position,
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+        settle(&mut cx, 1);
+    }
+    let position = origin + gpui_kit::point(px(x), px(y));
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                button: gpui_kit::MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+    })
+    .unwrap();
+    settle(&mut cx, 1);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: gpui_kit::MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+    })
+    .unwrap();
+    let mut passed = false;
+    for _ in 0..30 {
+        settle(&mut cx, 10);
+        let now = title(&mut cx);
+        eprintln!("after click: {now:?}");
+        if now.is_some_and(|t| !t.contains("Just a moment")) {
+            passed = true;
+            break;
+        }
+    }
+    screenshot(&mut cx, "after.png");
+    cx.update(|cx| {
+        crate::canvas::browser::hub::hub(cx)
+            .update(cx, |hub, _| hub.shutdown(Duration::from_secs(3)))
+    });
+    assert!(passed, "the challenge didn't let the page through");
+}
+
 /// The real chrome-devtools-mcp, through Girard's peer server and CDP proxy,
 /// on the embedded browser: an agent sees and drives only its own pages,
 /// and the pages it opens become canvas tabs. Needs Vulkan, Node.js and the
