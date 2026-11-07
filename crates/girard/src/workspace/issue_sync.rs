@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use super::kanban_ui::SyncPresentation;
 use super::*;
 use crate::kanban::{
-    Stage, Ticket,
+    Ticket,
     issues::{self, Issue, Repo},
     sync::{self, Remote, Write},
 };
@@ -370,6 +370,6 @@ pub(super) fn issue_prefix(ticket: &Ticket) -> Option<String> {
 pub(super) fn claims_issue(project: &ProjectRecord, ticket: &Ticket) -> bool {
     project.sync_issues
         && !ticket.remote
-        && ticket.stage == Stage::Todo
+        && ticket.stage.is_unstarted()
         && ticket.issue.as_ref().is_some_and(|link| !link.closed)
 }

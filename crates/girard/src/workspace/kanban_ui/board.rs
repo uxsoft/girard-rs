@@ -79,7 +79,8 @@ pub(super) struct CardPresentation {
     pub delete_blocked: Option<String>,
     /// Why it can't move to the next stage.
     pub move_blocked: Option<String>,
-    /// Why In Progress can't skip Code Review and move to Merging.
+    /// Why In Progress can't skip Code Review and move to Merging, or a
+    /// Backlog ticket can't start planning without queueing.
     pub skip_blocked: Option<String>,
     /// Why Retry review can't run.
     pub review_blocked: Option<String>,
@@ -95,6 +96,10 @@ pub(super) struct CardPresentation {
     pub agent: Option<CardAgent>,
     /// Its worktree's git status next to its target, while it is started.
     pub git: Option<crate::kanban::GitStatus>,
+    /// Its place in autopilot's queue, from 1, while autopilot is on.
+    pub queue: Option<usize>,
+    /// Autopilot is working on it.
+    pub autopilot: bool,
 }
 
 /// What the card's agent picker shows.
@@ -130,9 +135,41 @@ pub(super) struct BoardModel {
     pub settings_blocked: Option<String>,
     pub error: Option<String>,
     pub sync: SyncPresentation,
-    pub columns: [Vec<Arc<CardPresentation>>; 6],
+    pub columns: [Vec<Arc<CardPresentation>>; Stage::ALL.len()],
     /// The canvas is shown, for the header's toggle.
     pub canvas_open: bool,
+    /// What autopilot is doing, while it is on.
+    pub autopilot: Option<AutopilotStrip>,
+}
+
+/// The steps autopilot takes a ticket through, as its strip lists them.
+const AUTOPILOT_STEPS: [&str; 6] = [
+    "Plan",
+    "Implement",
+    "Review",
+    "Fix findings",
+    "Merge",
+    "Done",
+];
+
+/// The strip under the header while autopilot is on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct AutopilotStrip {
+    /// The ticket it works on; `None` while it waits for To Do tickets.
+    pub ticket: Option<AutopilotTicket>,
+    /// To Do tickets waiting their turn.
+    pub queued: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct AutopilotTicket {
+    pub id: String,
+    pub title: String,
+    /// The step it is on, in [`AUTOPILOT_STEPS`].
+    pub step: usize,
+    /// How many findings went to the agent, once known.
+    pub findings: Option<usize>,
+    pub activity: TicketActivity,
 }
 
 impl CardPresentation {
@@ -166,11 +203,15 @@ impl CardPresentation {
             .actions
             .iter()
             .any(|(action, _)| rank(action).is_some_and(|rank| rank < 2));
+        // Autopilot starts queued tickets itself; the menu still can.
+        let queued = self.queue.is_some();
         self.actions
             .iter()
             .filter(|(action, disabled)| {
-                !disabled && !(held && matches!(action, CardAction::Move(_)))
+                !disabled && !((held || queued) && matches!(action, CardAction::Move(_)))
             })
+            // Back to the Backlog is never the next step.
+            .filter(|(action, _)| *action != CardAction::Move(Stage::Backlog))
             .filter_map(|(action, _)| Some((rank(action)?, action)))
             .min_by_key(|(rank, _)| *rank)
             .map(|(_, action)| action)
@@ -199,6 +240,9 @@ impl CardPresentation {
     fn blocked_to(&self, stage: Stage) -> Option<String> {
         if self.stage.next() == Some(stage) {
             self.move_blocked.clone()
+        } else if stage == Stage::Backlog {
+            self.working
+                .then(|| "Wait for the ticket operation to finish".into())
         } else {
             self.skip_blocked.clone()
         }
@@ -282,11 +326,14 @@ fn card_surface(
         .border_1()
         .border_color(if focused {
             design::brand(cx).accent
+        } else if card.autopilot {
+            design::brand(cx).accent.opacity(0.55)
         } else {
             theme.border
         })
         .child(card.activity.band(
             &card.id,
+            card.queue,
             card.blocked_note().as_deref(),
             step_button(card, workspace.clone(), cx),
             cx,
@@ -381,6 +428,8 @@ fn action_tooltip(card: &CardPresentation, action: &CardAction) -> Option<String
         CardAction::Move(stage) if card.stage.next() == Some(*stage) => {
             "Move ticket to the next stage".into()
         }
+        CardAction::Move(Stage::Backlog) => "Take the ticket out of the queue".into(),
+        CardAction::Move(Stage::Planning) => "Start planning without queueing".into(),
         CardAction::Move(_) => "Skip code review and merge".into(),
         CardAction::Answer => "Open the conversation to answer the agent".into(),
         CardAction::RetryReview => "Review the ticket's changes again".into(),
@@ -723,10 +772,10 @@ struct DropTarget {
 pub(crate) struct Board {
     model: BoardModel,
     workspace: WeakEntity<Workspace>,
-    lists: [ListState; 6],
+    lists: [ListState; Stage::ALL.len()],
     focus: HashMap<String, FocusHandle>,
-    column_bounds: [Rc<Cell<Bounds<Pixels>>>; 6],
-    list_bounds: [Rc<Cell<Bounds<Pixels>>>; 6],
+    column_bounds: [Rc<Cell<Bounds<Pixels>>>; Stage::ALL.len()],
+    list_bounds: [Rc<Cell<Bounds<Pixels>>>; Stage::ALL.len()],
     scroll: ScrollHandle,
     target: Option<DropTarget>,
     drag: Option<DragTicket>,
@@ -953,7 +1002,14 @@ impl Board {
     }
 
     #[cfg(test)]
-    pub(super) fn test_scroll_position(&self) -> (Point<Pixels>, [(usize, Pixels); 6]) {
+    pub(super) fn test_model(&self) -> &BoardModel {
+        &self.model
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_scroll_position(
+        &self,
+    ) -> (Point<Pixels>, [(usize, Pixels); Stage::ALL.len()]) {
         (
             self.scroll.offset(),
             std::array::from_fn(|index| {
@@ -961,6 +1017,12 @@ impl Board {
                 (top.item_ix, top.offset_in_item)
             }),
         )
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_scroll_board(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        self.scroll.set_offset(point(-x, px(0.)));
+        cx.notify();
     }
 
     #[cfg(test)]
@@ -1136,6 +1198,133 @@ impl Board {
             })
     }
 
+    /// Manual or Autopilot: who moves the board's tickets on.
+    fn render_mode(&self, cx: &mut Context<Self>) -> Div {
+        let on = self.model.autopilot.is_some();
+        let segment = |autopilot: bool, cx: &mut Context<Self>| {
+            let (workspace, project) = (self.workspace.clone(), self.model.project.clone());
+            design::segment(
+                if autopilot {
+                    "board-mode-autopilot"
+                } else {
+                    "board-mode-manual"
+                },
+                on == autopilot,
+                cx,
+            )
+            .tooltip(if autopilot {
+                "Works through To Do one ticket at a time"
+            } else {
+                "You move tickets between columns"
+            })
+            .on_click(move |_, window, cx| {
+                workspace
+                    .update(cx, |w, cx| w.set_autopilot(&project, autopilot, window, cx))
+                    .ok();
+            })
+        };
+        let brand = design::brand(cx);
+        let manual = segment(false, cx).label("Manual");
+        let autopilot = segment(true, cx)
+            .when(on, |b| {
+                b.text_color(brand.accent_text)
+                    .child(div().size(px(7.)).rounded_full().bg(brand.accent))
+            })
+            .label("Autopilot");
+        design::segmented(cx).child(manual).child(autopilot)
+    }
+
+    /// The strip under the header while autopilot is on: the ticket it works
+    /// on, where that ticket is, and how many wait their turn.
+    fn render_autopilot(&self, strip: &AutopilotStrip, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = cx.theme();
+        let brand = design::brand(cx);
+        let tile = div()
+            .size(px(24.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(theme.radius)
+            .bg(brand.accent_soft)
+            .child(
+                Icon::new(Lucide::Bot)
+                    .xsmall()
+                    .text_color(brand.accent_text),
+            );
+        let mut row = h_flex()
+            .id("autopilot-strip")
+            .h(px(design::HEADER_HEIGHT))
+            .flex_shrink_0()
+            .gap_2p5()
+            .pl_4()
+            .pr_3()
+            .overflow_hidden()
+            .bg(theme.background)
+            .border_b_1()
+            .border_color(theme.border)
+            .text_sm()
+            .child(tile)
+            .child(div().flex_shrink_0().font_semibold().child("Autopilot"));
+        match &strip.ticket {
+            Some(ticket) => {
+                row = row
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(theme.muted_foreground)
+                            .child("·"),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .max_w(px(280.))
+                            .truncate()
+                            .font_medium()
+                            .child(ticket.title.clone()),
+                    )
+                    .child(autopilot_steps(ticket, cx));
+            }
+            None => {
+                row = row.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.muted_foreground)
+                        .child("Waiting for tickets: move them from Backlog to To Do"),
+                );
+            }
+        }
+        row = row.child(div().flex_1()).child(
+            div()
+                .flex_shrink_0()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(format!("{} queued in To Do", strip.queued)),
+        );
+        if let Some(ticket) = &strip.ticket {
+            // Waiting for an answer, or stuck on an error: both need you.
+            let waiting = matches!(
+                ticket.activity,
+                TicketActivity::Waiting | TicketActivity::Error
+            );
+            let (workspace, id) = (self.workspace.clone(), ticket.id.clone());
+            let button = design::compact_button("autopilot-open")
+                .label("Open conversation")
+                .on_click(move |_, window, cx| {
+                    workspace
+                        .update(cx, |w, cx| w.open_ticket(&id, window, cx))
+                        .ok();
+                });
+            row = row.child(if waiting {
+                button.primary()
+            } else {
+                button.secondary()
+            });
+        }
+        row
+    }
+
     /// The sync button, whose cloud tells the GitHub issue sync's state, and
     /// its popover to turn the sync on or off.
     fn render_sync(&mut self, cx: &mut Context<Self>) -> Popover {
@@ -1163,6 +1352,59 @@ impl Board {
                 )
             })
     }
+}
+
+/// The strip's steps: done ones checked, the current one tinted with what the
+/// ticket is doing, the rest muted, joined by short lines.
+fn autopilot_steps(ticket: &AutopilotTicket, cx: &App) -> Div {
+    let theme = cx.theme();
+    let brand = design::brand(cx);
+    let mut steps = h_flex().flex_shrink_0().ml_2();
+    for (ix, name) in AUTOPILOT_STEPS.iter().enumerate() {
+        let label: SharedString = match (ix, ticket.findings) {
+            (3, Some(1)) => "Fix 1 finding".into(),
+            (3, Some(n)) if n > 0 => format!("Fix {n} findings").into(),
+            _ => (*name).into(),
+        };
+        if ix > 0 {
+            steps = steps.child(div().w(px(18.)).h(px(1.)).bg(if ix <= ticket.step {
+                theme.muted_foreground.opacity(0.5)
+            } else {
+                theme.border
+            }));
+        }
+        let chip = h_flex()
+            .h(px(24.))
+            .px_2()
+            .gap_1()
+            .rounded(theme.radius)
+            .text_xs()
+            .font_medium();
+        let chip = if ix < ticket.step {
+            chip.text_color(theme.foreground)
+                .child(Icon::new(Lucide::Check).xsmall().text_color(theme.success))
+                .child(label)
+        } else if ix == ticket.step {
+            let dot = div().size(px(7.)).rounded_full();
+            let (mark, suffix) = match ticket.activity {
+                TicketActivity::Waiting => (
+                    dot.border_1().border_color(brand.accent).into_any_element(),
+                    " · waiting for you",
+                ),
+                TicketActivity::Error => (dot.bg(theme.danger).into_any_element(), " · needs you"),
+                _ => (Icon::new(Lucide::Loader).xsmall().into_any_element(), ""),
+            };
+            chip.bg(brand.accent_soft)
+                .text_color(brand.accent_text)
+                .font_semibold()
+                .child(mark)
+                .child(format!("{label}{suffix}"))
+        } else {
+            chip.text_color(theme.muted_foreground).child(label)
+        };
+        steps = steps.child(chip);
+    }
+    steps
 }
 
 /// The issue sync's cloud and its color: checked when synced, alert when the
@@ -1240,6 +1482,15 @@ impl Render for Board {
             .pl_2()
             .pr_2()
             .child(crumbs)
+            .child(self.render_mode(cx))
+            .child(
+                div()
+                    .w(px(1.))
+                    .h(px(18.))
+                    .mx_1()
+                    .flex_shrink_0()
+                    .bg(theme.border),
+            )
             .child(self.render_settings(cx))
             .child({
                 let (workspace, project) = (self.workspace.clone(), self.model.project.clone());
@@ -1284,6 +1535,7 @@ impl Render for Board {
             let append = self.target.as_ref().is_some_and(|target| {
                 target.stage == stage && target.blocked.is_none() && target.before.is_none()
             });
+            let backlog = stage == Stage::Backlog;
             let mut column = v_flex()
                 .id(SharedString::from(format!("column-{}", stage.label())))
                 .relative()
@@ -1292,6 +1544,20 @@ impl Render for Board {
                 .h_full()
                 .flex_shrink_0()
                 .gap_3()
+                // Set apart from the columns autopilot works through: a fill
+                // outset like the drop highlight's, and a wider gap after it.
+                .when(backlog, |d| {
+                    d.mr_3().child(
+                        div()
+                            .absolute()
+                            .top(px(-6.))
+                            .bottom(px(-6.))
+                            .left(px(-6.))
+                            .right(px(-6.))
+                            .rounded_lg()
+                            .bg(theme.sidebar),
+                    )
+                })
                 // Outset into the column gap so the fill clears the title and cards,
                 // which stay aligned; painted first, behind them.
                 .when(highlight, |d| {
@@ -1319,6 +1585,13 @@ impl Render for Board {
                         .h(px(design::CONTROL))
                         .flex_shrink_0()
                         .gap_2()
+                        .when(backlog, |d| {
+                            d.child(
+                                Icon::new(Lucide::Inbox)
+                                    .xsmall()
+                                    .text_color(theme.muted_foreground),
+                            )
+                        })
                         .child(div().text_sm().font_semibold().child(stage.label()))
                         .child(
                             div()
@@ -1327,7 +1600,7 @@ impl Render for Board {
                                 .child(count.to_string()),
                         ),
                 );
-            if stage == Stage::Todo {
+            if backlog {
                 let workspace = self.workspace.clone();
                 let project = self.model.project.clone();
                 column = column.child(
@@ -1376,10 +1649,13 @@ impl Render for Board {
                             .p_3()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(if stage == Stage::Todo {
-                                "Add a ticket to prepare work"
-                            } else {
-                                "No tickets"
+                            .child(match stage {
+                                Stage::Backlog => "Add a ticket to prepare work",
+                                Stage::Todo if self.model.autopilot.is_some() => {
+                                    "Move tickets here for autopilot to work through"
+                                }
+                                Stage::Todo => "Move tickets here to queue them",
+                                _ => "No tickets",
                             }),
                     )
                 })
@@ -1449,6 +1725,7 @@ impl Render for Board {
                 }
             }))
             .child(header)
+            .when_some(self.model.autopilot.clone(), |d, strip| d.child(self.render_autopilot(&strip, cx)))
             // A notice: tinted with the status color, as in the transcript.
             .when_some(self.model.error.clone(), |d, error| d.child(div().mx_4().mt_3().px_3().py_2()
                 .rounded(theme.radius).border_1().border_color(theme.danger.opacity(0.5)).bg(theme.danger.opacity(0.08))
@@ -1677,6 +1954,8 @@ mod tests {
             pull_request: None,
             agent: None,
             git: None,
+            queue: None,
+            autopilot: false,
         })
     }
 
@@ -2006,6 +2285,7 @@ mod tests {
             sync: Default::default(),
             columns: Default::default(),
             canvas_open: false,
+            autopilot: None,
         };
         model.columns[stage.index()].push(card.clone());
         (
@@ -2054,18 +2334,18 @@ mod tests {
         Arc::make_mut(live).move_blocked = Some("Answer pending questions".into());
         assert!(model.drop_blocked(&drag, Stage::InProgress).is_some());
         assert!(model.drop_blocked(&drag, Stage::Planning).is_none());
-        Arc::make_mut(&mut model.columns[1][0]).working = true;
+        Arc::make_mut(&mut model.columns[Stage::Planning.index()][0]).working = true;
         assert!(model.drop_blocked(&drag, Stage::Planning).is_some());
-        Arc::make_mut(&mut model.columns[1][0]).working = false;
+        Arc::make_mut(&mut model.columns[Stage::Planning.index()][0]).working = false;
         model.error = Some("Locked".into());
         assert!(model.drop_blocked(&drag, Stage::Planning).is_some());
         model.error = None;
         drag.project = "another-project".into();
         assert!(model.drop_blocked(&drag, Stage::Planning).is_some());
         drag.project = model.project.clone();
-        Arc::make_mut(&mut model.columns[1][0]).stage = Stage::InProgress;
+        Arc::make_mut(&mut model.columns[Stage::Planning.index()][0]).stage = Stage::InProgress;
         assert!(model.drop_blocked(&drag, Stage::InProgress).is_some());
-        model.columns[1].clear();
+        model.columns[Stage::Planning.index()].clear();
         assert!(model.drop_blocked(&drag, Stage::Planning).is_some());
     }
 
@@ -2116,7 +2396,12 @@ mod tests {
             cx.update(|window, cx| window.render_frame(cx));
             cx.update(|window, cx| {
                 assert!(board.read(cx).scroll.max_offset().x > px(0.));
-                assert!(board.read(cx).lists[0].max_offset_for_scrollbar().y > px(0.));
+                assert!(
+                    board.read(cx).lists[Stage::Todo.index()]
+                        .max_offset_for_scrollbar()
+                        .y
+                        > px(0.)
+                );
                 // A vertical wheel scrolls only the column under the pointer.
                 let before = board.read(cx).test_scroll_position();
                 window.scroll(
@@ -2126,7 +2411,10 @@ mod tests {
                 );
                 window.render_frame(cx);
                 let after = board.read(cx).test_scroll_position();
-                assert!(after.1[0] > before.1[0], "{before:?} -> {after:?}");
+                assert!(
+                    after.1[Stage::Todo.index()] > before.1[Stage::Todo.index()],
+                    "{before:?} -> {after:?}"
+                );
                 assert_eq!(after.0.x, px(0.));
             });
             let bar = cx.debug_bounds("board-scrollbar").unwrap();
@@ -2134,7 +2422,7 @@ mod tests {
             cx.update(|window, cx| {
                 // A horizontal wheel scrolls the board.
                 window.scroll(
-                    "column-Planning",
+                    "column-Backlog",
                     ScrollDelta::Pixels(point(px(-200.), px(0.))),
                     cx,
                 );
@@ -2144,7 +2432,8 @@ mod tests {
             // The regression: the bar was a child of the scrolled row, so it slid
             // away with the columns.
             assert_eq!(cx.debug_bounds("board-scrollbar").unwrap(), bar);
-            cx.simulate_resize(size(px(1900.), px(500.)));
+            // Wide enough for all seven columns.
+            cx.simulate_resize(size(px(2100.), px(500.)));
             cx.update(|window, cx| {
                 window.render_frame(cx);
                 assert_eq!(board.read(cx).scroll.max_offset().x, px(0.));
@@ -2175,7 +2464,10 @@ mod tests {
             let bar = cx.debug_bounds("column-scrollbar-To Do").unwrap();
             let (column, next) = cx.update(|_, cx| {
                 let board = board.read(cx);
-                (board.column_bounds[0].get(), board.column_bounds[1].get())
+                (
+                    board.column_bounds[Stage::Todo.index()].get(),
+                    board.column_bounds[Stage::Planning.index()].get(),
+                )
             });
             // The thumb sits 4px in from the bar's end, 6-8px wide: past the
             // cards and short of the next column.
