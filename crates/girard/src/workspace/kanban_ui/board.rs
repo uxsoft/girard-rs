@@ -1454,10 +1454,9 @@ impl Render for Board {
                 .rounded(theme.radius).border_1().border_color(theme.danger.opacity(0.5)).bg(theme.danger.opacity(0.08))
                 .text_sm().text_color(theme.foreground)
                 .child(format!("{error}. Project sessions are locked to preserve existing data. Repair the metadata and restart Girard."))))
-            // A flex row, so the columns keep their content width. Vertical wheel
-            // stays with the column lists instead of sliding the board sideways.
-            .child(div().id("kanban-scroll").relative().flex().flex_1().min_h_0().overflow_x_scroll().restrict_scroll_to_axis()
-                .track_scroll(&self.scroll).horizontal_scrollbar(&self.scroll)
+            // A scrolling div offsets all its children, absolute ones too, so the
+            // bar and the blocked notice sit beside the scroll area, not in it.
+            .child(div().id("kanban-viewport").relative().flex().flex_1().min_h_0()
                 .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DragTicket>, window, cx| {
                     this.drag_moved(event.drag(cx).clone(), window, cx);
                 }))
@@ -1475,7 +1474,12 @@ impl Render for Board {
                         }).ok();
                     }
                 }))
-                .child(columns)
+                // A flex row, so the columns keep their content width. Vertical wheel
+                // stays with the column lists instead of sliding the board sideways.
+                .child(div().id("kanban-scroll").size_full().flex().overflow_x_scroll().restrict_scroll_to_axis()
+                    .track_scroll(&self.scroll).child(columns))
+                .child(div().debug_selector(|| "board-scrollbar".into()).absolute().inset_0()
+                    .horizontal_scrollbar(&self.scroll))
                 .when_some(self.target.as_ref().and_then(|t| t.blocked.clone()), |d, reason| {
                     d.cursor(CursorStyle::OperationNotAllowed).child(h_flex().absolute().bottom_3().left_4().gap_2().px_3().py_2()
                         .rounded(theme.radius_lg).border_1().border_color(theme.border).bg(theme.popover).shadow_md()
@@ -2124,6 +2128,10 @@ mod tests {
                 let after = board.read(cx).test_scroll_position();
                 assert!(after.1[0] > before.1[0], "{before:?} -> {after:?}");
                 assert_eq!(after.0.x, px(0.));
+            });
+            let bar = cx.debug_bounds("board-scrollbar").unwrap();
+            assert_eq!(bar, cx.update(|_, cx| board.read(cx).scroll.bounds()));
+            cx.update(|window, cx| {
                 // A horizontal wheel scrolls the board.
                 window.scroll(
                     "column-Planning",
@@ -2133,6 +2141,9 @@ mod tests {
                 window.render_frame(cx);
                 assert!(board.read(cx).test_scroll_position().0.x < px(0.));
             });
+            // The regression: the bar was a child of the scrolled row, so it slid
+            // away with the columns.
+            assert_eq!(cx.debug_bounds("board-scrollbar").unwrap(), bar);
             cx.simulate_resize(size(px(1900.), px(500.)));
             cx.update(|window, cx| {
                 window.render_frame(cx);
