@@ -263,9 +263,8 @@ tint, is too faint to tell on from off.
     card.
   - Without a ticket, it says "Waiting for tickets: move them from Backlog to To Do".
 - **Ticket strip.** A ticket's own conversation (not its code review's) has a 40px strip
-  (`design::TICKET_STRIP_HEIGHT`) on
-  `background` with a hairline under it, under the header band, so the ticket moves on without
-  the board.
+  (`design::TICKET_STRIP_HEIGHT`) on `background` with a hairline under it, under the header
+  band, so the ticket moves on without the board.
   - At the left are autopilot's steps, drawn the same way: Plan, Implement, Review, Fix n
     findings, Merge, Done. Before work starts every step is muted; a Done ticket checks them all.
     A plan ready for approval shows as waiting for you.
@@ -275,8 +274,9 @@ tint, is too faint to tell on from off.
     Progress, Start planning from the Backlog.
   - A move that can't run now is disabled, and its tooltip says why: the same reason the board
     gives. Merging and Done advance by themselves, so they show no button.
-  - The shortcut and the command palette's "Move ticket to …" make the same move. The
-    conversation stays in front.
+  - The shortcut and the command palette's "Move ticket to …", listed only while the move can
+    run, make the same move. The conversation stays in front. A focused terminal or web page
+    keeps the shortcut for its own program or page.
 - **Ticket cards.** A `background` card with a 1px `border` and 11px corners, led by a status band.
   - The band is 32px, tinted by the ticket's activity: Idle `muted` with a minus, Waiting for input `accent_soft` / `accent_text` with the orange ring, In progress `progress.soft` / `progress.text` with a turning loader (the stepped spinner, which a view over the cached board turns every 80ms while one shows, so the board itself isn't redrawn), Ready and Done `success` at 8% with a check, Error `danger` at 8% with a dot. Its tooltip gives the activity's reason and, when no step is offered, what blocks it.
   - While autopilot is on, an idle To Do card's band shows its place in the queue in an 18px
