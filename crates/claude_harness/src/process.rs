@@ -746,8 +746,10 @@ mod tests {
     #[test]
     fn steered_messages_continue_the_turn_until_taken_in() {
         use super::{Turn, consumed_messages};
-        let mut turn = Turn::default();
-        turn.running = true;
+        let mut turn = Turn {
+            running: true,
+            ..Default::default()
+        };
         assert_eq!(turn.steer(), None, "the CLI wouldn't say it took it in");
         turn.running = false;
         turn.reports_consumed = true;

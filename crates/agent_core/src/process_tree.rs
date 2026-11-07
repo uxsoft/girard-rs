@@ -16,6 +16,7 @@ pub enum Isolation {
 /// for an [`Isolation::Agent`] (Linux), and in a process group of its own
 /// (Unix), which [`kill_tree`] then ends as a whole.
 pub fn local(cmd: tokio::process::Command, isolation: Isolation) -> tokio::process::Command {
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut cmd = match isolation {
         Isolation::Agent => isolate(cmd),
         Isolation::Shared => cmd,
