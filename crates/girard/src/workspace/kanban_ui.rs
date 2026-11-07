@@ -340,13 +340,16 @@ impl ActivityPresentation {
 
     /// The card's status band: the mark and word, whose tooltip adds why the
     /// ticket can't move on (`blocked`), then the card's next `step`.
-    /// A queued ticket (`queue`) shows its place in autopilot's queue.
+    /// A queued ticket (`queue`) shows its place in autopilot's queue. On the
+    /// board, an In progress spinner leaves its place to the board's
+    /// `spinners`; elsewhere it stays still.
     fn band(
         &self,
         id: &str,
         queue: Option<usize>,
         blocked: Option<&str>,
         step: Option<AnyElement>,
+        spinners: Option<&board::SpinnerSlots>,
         cx: &App,
     ) -> Div {
         let theme = cx.theme();
@@ -381,8 +384,11 @@ impl ActivityPresentation {
                 .border_1()
                 .border_color(design::brand(cx).accent)
                 .into_any_element(),
-            // Still: the board is cached, and only redraws when a card changes.
-            TicketActivity::Working => Icon::new(Lucide::Loader).xsmall().into_any_element(),
+            // The board is cached: its spinners turn in a view over it.
+            TicketActivity::Working => match spinners {
+                Some(spinners) => spinners.slot(foreground).into_any_element(),
+                None => design::stepped_spinner(foreground).into_any_element(),
+            },
             TicketActivity::Ready | TicketActivity::Done => {
                 Icon::new(Lucide::Check).xsmall().into_any_element()
             }
@@ -638,10 +644,7 @@ impl Workspace {
         if self.workflow.board_revisions.get(project_id) == Some(&self.revision)
             && let Some(board) = self.workflow.board_views.get(project_id)
         {
-            return board
-                .clone()
-                .cached(StyleRefinement::default().size_full())
-                .into_any_element();
+            return Board::element(board, cx);
         }
         let mut model = BoardModel {
             project: project.id.clone(),
@@ -751,6 +754,7 @@ impl Workspace {
                         git: None,
                         queue: None,
                         autopilot: false,
+                        reorder_blocked: self.reorder_block_reason(ticket).map(str::to_owned),
                     }),
                 );
                 continue;
@@ -841,6 +845,7 @@ impl Workspace {
                         .flatten(),
                     queue: None,
                     autopilot: false,
+                    reorder_blocked: self.reorder_block_reason(ticket).map(str::to_owned),
                 }),
             );
         }
@@ -907,9 +912,7 @@ impl Workspace {
                 .insert(project_id.to_owned(), board.clone());
             board
         };
-        board
-            .cached(StyleRefinement::default().size_full())
-            .into_any_element()
+        Board::element(&board, cx)
     }
 }
 

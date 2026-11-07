@@ -231,8 +231,10 @@ pub enum Event {
         raw: Value,
     },
     Stderr(String),
+    /// The process ended: with `code`, or killed by `signal` (Unix).
     Exited {
         code: Option<i32>,
+        signal: Option<i32>,
     },
 }
 

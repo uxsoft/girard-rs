@@ -260,7 +260,7 @@ tint, is too faint to tell on from off.
     card.
   - Without a ticket, it says "Waiting for tickets: move them from Backlog to To Do".
 - **Ticket cards.** A `background` card with a 1px `border` and 11px corners, led by a status band.
-  - The band is 32px, tinted by the ticket's activity: Idle `muted` with a minus, Waiting for input `accent_soft` / `accent_text` with the orange ring, In progress `progress.soft` / `progress.text` with a still loader (the board is cached, so nothing on it spins), Ready and Done `success` at 8% with a check, Error `danger` at 8% with a dot. Its tooltip gives the activity's reason and, when no step is offered, what blocks it.
+  - The band is 32px, tinted by the ticket's activity: Idle `muted` with a minus, Waiting for input `accent_soft` / `accent_text` with the orange ring, In progress `progress.soft` / `progress.text` with a turning loader (the stepped spinner, which a view over the cached board turns every 80ms while one shows, so the board itself isn't redrawn), Ready and Done `success` at 8% with a check, Error `danger` at 8% with a dot. Its tooltip gives the activity's reason and, when no step is offered, what blocks it.
   - While autopilot is on, an idle To Do card's band shows its place in the queue in an 18px
     mono badge on `background` instead of the minus, reading "Up next" for the first and
     "Queued" after. It offers no move, which stays in `⋯`. The ticket autopilot is on has the
@@ -411,6 +411,10 @@ tint, is too faint to tell on from off.
   use is worth at API prices (or the plan's price) and any pay-as-you-go spend as muted lines
   with icons; their details live in the tooltip.
 - **Popovers and menus.** `popover.background`, a 1px border, 11px corners and one soft shadow.
+- **Jump to latest.** While the reader is scrolled away from the newest message, a 32px round
+  ↓ icon button floats at the bottom center of the transcript: `secondary` fill, an `input`
+  border and one soft shadow, so it stands out over the text (the popover fill would vanish
+  into the transcript's own background). It fades in and out.
 - **Notices.** Tinted with the status color (8% fill, 50% border), with 7px corners.
 
 ## Iconography

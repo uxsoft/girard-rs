@@ -40,7 +40,12 @@ pub const BUSY_RING: f32 = 40.;
 /// App-owned sizing: component presets depend on rem and do not match Girard's
 /// row grid. Explicit height/minimum width also work for icon-only controls.
 pub fn button(id: impl Into<ElementId>) -> Button {
-    Button::new(id).small().h(px(CONTROL)).min_w(px(CONTROL))
+    control_size(Button::new(id))
+}
+
+/// [`button`]'s sizing, for a button a component builds itself.
+pub fn control_size(button: Button) -> Button {
+    button.small().h(px(CONTROL)).min_w(px(CONTROL))
 }
 
 pub fn compact_button(id: impl Into<ElementId>) -> Button {
@@ -304,6 +309,67 @@ pub fn stepped_spinner(color: Hsla) -> gpui_kit::component::Icon {
         .xsmall()
         .text_color(color)
         .rotate(percentage(turn))
+}
+
+/// Redraws a view [`SPINNER_STEP`] after each drawing that shows a
+/// [`stepped_spinner`]. Only the view's render arms it, so it stops by itself
+/// once the view isn't drawn, and a slow frame only delays the next step,
+/// whose angle comes from the clock anyway.
+#[derive(Default)]
+pub struct SpinTicker {
+    step: Option<gpui_kit::Task<()>>,
+    /// A step is pending; cleared when it fires.
+    pending: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl SpinTicker {
+    /// Call from the view's render with whether it shows a spinner.
+    pub fn spin<V: 'static>(&mut self, spinning: bool, cx: &mut Context<V>) {
+        if !spinning {
+            self.step = None;
+            self.pending.set(false);
+        } else if !self.pending.replace(true) {
+            let pending = self.pending.clone();
+            self.step = Some(cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(SPINNER_STEP).await;
+                pending.set(false);
+                view.update(cx, |_, cx| cx.notify()).ok();
+            }));
+        }
+    }
+
+    /// A step is pending.
+    #[cfg(test)]
+    pub fn armed(&self) -> bool {
+        self.pending.get()
+    }
+}
+
+/// A headless app for screenshot previews: real text and GPU rendering, with
+/// Girard's themes in `mode`.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn preview_cx(mode: ThemeMode) -> HeadlessAppContext {
+    let mut cx = HeadlessAppContext::with_platform(
+        std::sync::Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        std::sync::Arc::new(crate::assets::Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        init(cx);
+        Theme::change(mode, None, cx);
+    });
+    cx
+}
+
+/// The directory a preview saves its screenshots to, `target/<name>`.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn preview_output(name: &str) -> std::path::PathBuf {
+    let output = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target")
+        .join(name);
+    std::fs::create_dir_all(&output).unwrap();
+    output
 }
 
 #[cfg(test)]

@@ -1348,6 +1348,7 @@ fn mcp_card_ui_preview() {
 #[test]
 #[ignore = "requires Vulkan; writes isolated screenshots under target/canvas-ui-test"]
 fn canvas_ui_preview() {
+    use super::canvas_panel::{MenuRow, add_menu_rows, tab_menu_rows};
     use crate::{canvas::CanvasTool, session::Session, store};
     let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/canvas-ui-test");
     std::fs::create_dir_all(&output).unwrap();
@@ -1477,6 +1478,132 @@ fn canvas_ui_preview() {
         assert_eq!(state.tabs.len(), 1);
         assert_eq!(state.active_tab().unwrap().tool, CanvasTool::Diff);
         shot(&mut cx, "closed");
+
+        // A tab's own menu: right-click on it, beside its ×.
+        let on_tab = |cx: &mut HeadlessAppContext, tab: &str| {
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                let close = window
+                    .find(gpui_kit::ElementId::Name(
+                        format!("canvas-close-{tab}").into(),
+                    ))
+                    .bounds();
+                gpui_kit::point(close.left() - px(24.), close.center().y)
+            })
+            .unwrap()
+        };
+        // Presses `button` at `down` and lets go at `up`.
+        let press_between = |cx: &mut HeadlessAppContext,
+                             down: gpui_kit::Point<gpui_kit::Pixels>,
+                             up: gpui_kit::Point<gpui_kit::Pixels>,
+                             button: gpui_kit::MouseButton| {
+            cx.update_window(handle.into(), |_, window, cx| {
+                let modifiers = gpui_kit::Modifiers::default();
+                for input in [
+                    gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                        position: down,
+                        pressed_button: None,
+                        modifiers,
+                    }),
+                    gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                        button,
+                        position: down,
+                        modifiers,
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                        position: up,
+                        pressed_button: Some(button),
+                        modifiers,
+                    }),
+                    gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                        button,
+                        position: up,
+                        modifiers,
+                        click_count: 1,
+                    }),
+                ] {
+                    window.dispatch_event(input, cx);
+                }
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let press = |cx: &mut HeadlessAppContext, tab: &str, button: gpui_kit::MouseButton| {
+            let at = on_tab(cx, tab);
+            press_between(cx, at, at, button);
+        };
+        // Clicks `row` of the open menu, whose rows are `rows`.
+        let choose = |cx: &mut HeadlessAppContext, rows: Vec<MenuRow>, row: MenuRow| {
+            let ix = rows.iter().position(|r| *r == row).unwrap();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.within("popup-menu").click(ix, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let tab_menu = |cx: &mut HeadlessAppContext, tab: &str, row: MenuRow| {
+            let rows = tab_menu_rows(tabs(cx).tabs.iter().find(|t| t.id == tab).unwrap());
+            press(cx, tab, gpui_kit::MouseButton::Right);
+            choose(cx, rows, row);
+        };
+        let reopen = |cx: &mut HeadlessAppContext| {
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.click("canvas-add-tab", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            choose(cx, add_menu_rows(), MenuRow::Reopen);
+        };
+
+        let diff = state.tabs[0].id.clone();
+        press(&mut cx, &diff, gpui_kit::MouseButton::Right);
+        shot(&mut cx, "tab-menu");
+        assert_eq!(tabs(&mut cx).tabs.len(), 1, "the menu opens without acting");
+        choose(&mut cx, tab_menu_rows(&state.tabs[0]), MenuRow::Duplicate);
+        let state = tabs(&mut cx);
+        assert_eq!(state.tabs.len(), 2);
+        assert_eq!(state.tabs[0].id, diff);
+        assert_eq!(state.tabs[1].tool, CanvasTool::Diff);
+        assert_eq!(state.tabs[1].path, state.tabs[0].path);
+        assert_eq!(state.active_tab().unwrap().id, state.tabs[1].id);
+
+        tab_menu(&mut cx, &diff, MenuRow::CloseOthers);
+        let state = tabs(&mut cx);
+        assert_eq!(state.tabs.len(), 1);
+        assert_eq!(state.active_tab().unwrap().id, diff);
+
+        // The copy closed last, so it reopens first, where it stood.
+        reopen(&mut cx);
+        let state = tabs(&mut cx);
+        assert_eq!(state.tabs.len(), 2);
+        assert_eq!(state.tabs[0].id, diff);
+        assert_eq!(state.tabs[1].tool, CanvasTool::Diff);
+        let copy = state.tabs[1].id.clone();
+
+        // A middle press that starts elsewhere doesn't close the tab it ends
+        // on; one on the tab does.
+        let elsewhere = cx
+            .update_window(handle.into(), |_, window, _| {
+                window.find("canvas-add-tab").bounds().center()
+            })
+            .unwrap();
+        let at = on_tab(&mut cx, &copy);
+        press_between(&mut cx, elsewhere, at, gpui_kit::MouseButton::Middle);
+        assert_eq!(tabs(&mut cx).tabs.len(), 2, "dragged in, not clicked");
+        press(&mut cx, &copy, gpui_kit::MouseButton::Middle);
+        assert_eq!(tabs(&mut cx).tabs.len(), 1, "a middle-click closes a tab");
+
+        tab_menu(&mut cx, &diff, MenuRow::CloseAll);
+        assert!(tabs(&mut cx).tabs.is_empty());
+        shot(&mut cx, "closed-all");
+        reopen(&mut cx);
+        let state = tabs(&mut cx);
+        assert_eq!(state.tabs.len(), 1);
+        assert_eq!(state.tabs[0].tool, CanvasTool::Diff);
 
         cx.update(|cx| {
             workspace.update(cx, |w, cx| w.open_board(&project.id, cx));

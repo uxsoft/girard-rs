@@ -39,6 +39,7 @@ mod inline_name;
 mod kanban;
 mod launch;
 mod local_server;
+mod log_file;
 mod markdown;
 mod marketplace;
 mod marketplace_settings;
@@ -47,6 +48,7 @@ mod mcp_card;
 mod mcp_oauth;
 mod mcp_probe;
 mod mcp_settings;
+mod memory_watch;
 mod model_picker;
 mod movable_dialog;
 mod new_project_dialog;
@@ -62,6 +64,7 @@ mod question_card;
 mod relocation;
 mod review_card;
 mod rich_copy;
+mod run_marker;
 mod runtime;
 mod sandbox_settings;
 mod sandboxes;
@@ -325,12 +328,7 @@ fn main() {
     if let Some(code) = gpui_web::handle_subprocess(true) {
         std::process::exit(code);
     }
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,girard=debug".into()),
-        )
-        .init();
+    init_tracing();
     perf::init(t0);
     perf::mark("tracing_ready");
     // Before any other thread exists: these may replace the process and
@@ -338,9 +336,14 @@ fn main() {
     app_bundle::ensure();
     shell_env::load_login_env();
     perf::mark("login_env");
+    // Agents start in systemd scopes of their own; find out early whether
+    // that works, so no spawn waits for it.
+    agent_core::process_tree::warm_up();
     crash::install();
+    run_marker::mark_running();
     // Start the IO runtime before any window exists.
     runtime::rt();
+    memory_watch::start();
     providers::api_cost::set_cache_dir(store::data_dir());
     secrets::set_file_dir(store::data_dir().join("secrets"));
 
@@ -544,6 +547,33 @@ fn main() {
             }
             cx.activate(true);
         });
+}
+
+/// Logs to stderr and to [`log_file::path`]. Debug logs can hold the
+/// conversation (CLIs' stderr, say), so the file keeps them only when
+/// `RUST_LOG` asks for them.
+fn init_tracing() {
+    use tracing_subscriber::{
+        EnvFilter, Layer as _, layer::SubscriberExt as _, util::SubscriberInitExt as _,
+    };
+    let filter =
+        |default: &str| EnvFilter::try_from_default_env().unwrap_or_else(|_| default.into());
+    let file = match log_file::LogFile::open(&log_file::path()) {
+        Ok(file) => Some(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(file)
+                .with_filter(filter("info")),
+        ),
+        Err(err) => {
+            eprintln!("could not open {}: {err}", log_file::path().display());
+            None
+        }
+    };
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer().with_filter(filter("info,girard=debug")))
+        .with(file)
+        .init();
 }
 
 #[cfg(test)]

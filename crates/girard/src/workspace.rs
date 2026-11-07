@@ -165,6 +165,11 @@ pub struct Workspace {
     file_editors: HashMap<String, Entity<crate::canvas::file_editor::FileEditor>>,
     /// Close requests from Markdown and Editor tabs, by tab id.
     canvas_file_events: HashMap<String, Subscription>,
+    /// Tabs closed lately, by canvas scope, for Reopen closed tab.
+    closed_canvas_tabs: HashMap<String, crate::canvas::ClosedTabs>,
+    /// The canvas tab the middle button went down on, closed if it comes up
+    /// there too.
+    canvas_middle_press: Option<String>,
     diff_viewers: HashMap<String, Entity<crate::canvas::diff_viewer::DiffViewer>>,
     /// File explorers of open Files tabs, by tab id.
     file_explorers: HashMap<String, canvas_panel::ExplorerTab>,
@@ -239,6 +244,7 @@ impl Workspace {
             ),
             // Blocks inside the callback: GPUI only waits 200 ms for the returned future.
             cx.on_app_quit(|_, cx| {
+                crate::run_marker::clear_running();
                 store::flush_session_saves();
                 crate::skills::hub(cx)
                     .read(cx)
@@ -378,11 +384,23 @@ impl Workspace {
             });
         }
 
-        if crate::crash::take_pending() {
-            let message = format!(
+        let crashed = crate::crash::take_pending();
+        let unclean = crate::run_marker::take_unclean();
+        let message = if crashed {
+            Some(format!(
                 "Girard closed unexpectedly last time. Details: {}",
                 crate::crash::log_path().display()
-            );
+            ))
+        } else if unclean {
+            Some(format!(
+                "Girard closed unexpectedly last time. No crash was recorded, so it may have \
+                 been killed for using too much memory. Log: {}",
+                crate::log_file::path().display()
+            ))
+        } else {
+            None
+        };
+        if let Some(message) = message {
             // Workspace is constructed before the window's Root exists.
             cx.defer_in(window, move |_, window, cx| {
                 window.push_notification(message, cx)
@@ -477,6 +495,8 @@ impl Workspace {
             markdown_viewers: HashMap::new(),
             file_editors: HashMap::new(),
             canvas_file_events: HashMap::new(),
+            closed_canvas_tabs: HashMap::new(),
+            canvas_middle_press: None,
             diff_viewers: HashMap::new(),
             file_explorers: HashMap::new(),
             terminals: HashMap::new(),
