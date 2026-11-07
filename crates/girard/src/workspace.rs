@@ -239,7 +239,7 @@ impl Workspace {
             ),
             // Blocks inside the callback: GPUI only waits 200 ms for the returned future.
             cx.on_app_quit(|_, cx| {
-                crate::crash::clear_running();
+                crate::run_marker::clear_running();
                 store::flush_session_saves();
                 crate::skills::hub(cx)
                     .read(cx)
@@ -367,7 +367,7 @@ impl Workspace {
         }
 
         let crashed = crate::crash::take_pending();
-        let unclean = crate::crash::take_unclean();
+        let unclean = crate::run_marker::take_unclean();
         let message = if crashed {
             Some(format!(
                 "Girard closed unexpectedly last time. Details: {}",

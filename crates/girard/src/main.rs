@@ -64,6 +64,7 @@ mod question_card;
 mod relocation;
 mod review_card;
 mod rich_copy;
+mod run_marker;
 mod runtime;
 mod sandbox_settings;
 mod sandboxes;
@@ -339,7 +340,7 @@ fn main() {
     // that works, so no spawn waits for it.
     agent_core::process_tree::warm_up();
     crash::install();
-    crash::mark_running();
+    run_marker::mark_running();
     // Start the IO runtime before any window exists.
     runtime::rt();
     memory_watch::start();
