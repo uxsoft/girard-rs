@@ -476,6 +476,21 @@ impl Render for SettingsDialog {
             }),
             _ => self.render_shortcuts(&theme, cx),
         };
+        // Fills a dialog resized taller or shorter; otherwise as tall as
+        // its content's starting height.
+        let content = div()
+            .id("settings-content")
+            .h((window.viewport_size().height - px(280.))
+                .min(crate::design::layout_px(540.))
+                .max(px(120.)))
+            .flex_grow(1.)
+            .flex_shrink(1.)
+            .min_h(px(120.))
+            .overflow_y_scroll()
+            .pr_1()
+            .child(content);
+        #[cfg(test)]
+        let content = content.test_support();
         // The sidebar spans the column beside the content without adding to
         // its height, so the content alone sets how tall the dialog starts.
         v_flex()
@@ -492,21 +507,7 @@ impl Render for SettingsDialog {
             }))
             .child(self.render_nav(&theme, cx))
             .child(self.render_page_header(&theme, cx))
-            // Fills a dialog resized taller or shorter; otherwise as tall as
-            // its content's starting height.
-            .child(
-                div()
-                    .id("settings-content")
-                    .h((window.viewport_size().height - px(280.))
-                        .min(crate::design::layout_px(540.))
-                        .max(px(120.)))
-                    .flex_grow(1.)
-                    .flex_shrink(1.)
-                    .min_h(px(120.))
-                    .overflow_y_scroll()
-                    .pr_1()
-                    .child(content),
-            )
+            .child(content)
             .into_any_element()
     }
 }
