@@ -394,6 +394,9 @@ pub struct ProjectRecord {
     /// How ticket worktrees are set up and torn down.
     #[serde(default, skip_serializing_if = "WorktreeConfig::is_empty")]
     pub worktree: WorktreeConfig,
+    /// Girard carries To Do tickets to Done itself, one at a time.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub autopilot: bool,
 }
 
 /// A project's worktree hooks.
@@ -438,6 +441,7 @@ impl ProjectRecord {
             sync_issues: false,
             pull_requests: false,
             worktree: WorktreeConfig::default(),
+            autopilot: false,
         }
     }
 }

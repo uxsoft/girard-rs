@@ -19,6 +19,9 @@ The sidebar has a canvas of its own, with the option chosen and its states and m
 The ticket card's options are on their own canvas (variant C · Status band):
 https://claude.ai/artifact/TaTWriXWKLj172DcihVGkN
 
+The Kanban autopilot's directions are on another (variant E · toggle and progress strip, which
+combines C and D): https://claude.ai/artifact/Cs7NRpYEqEg4J5CU8rbwVJ
+
 ## Principles
 
 1. **Flat.** No gradients, inner highlights, bevels or drop shadows on controls. Depth comes
@@ -150,6 +153,15 @@ Rules:
   the agent works. The ring is an overlay: all three states keep the same 32px bounds, aligned
   with the composer pickers. Pickers wrap on narrow windows while Send/Stop stays at the right.
 
+## Segmented choices
+
+A choice between two or three modes, such as the board's Manual | Autopilot, is a
+`design::segmented` track (28px, `sidebar.accent.background`, 8px corners, 2px inset) of
+`design::segment`s (24px, 6px corners, `text_xs` 600). The chosen segment is lifted on
+`background` in `foreground`, the others are `muted.foreground`. A mode that means live work
+marks itself chosen with `accent_text` and a 7px `brand.accent` dot. Each segment has a tooltip
+saying what it does. Use a switch for a plain on/off setting.
+
 ## Switches
 
 Use `design::switch`, never `Switch::new`. Off is a neutral gray track (`switch.background`,
@@ -211,6 +223,8 @@ tint, is too faint to tell on from off.
     mark, follows the title.
   - Actions are 28px ghost buttons (`design::compact_button`) at the right; the canvas toggle
     ends the main header while the canvas is closed and the canvas's own header while open.
+  - The board's Manual | Autopilot segmented choice leads its actions, followed by an 18px
+    `border` divider.
   - With no session, an empty stretch of the band keeps it unbroken.
 - **User message.** Right-aligned `muted.background` bubble with 11px corners and no border.
 - **Assistant message.** Plain prose with no container.
@@ -226,8 +240,31 @@ tint, is too faint to tell on from off.
   - A `background` fill with a 1px border, 11px corners and `p_3` padding.
   - The border is `ACCENT` at 55% while the card waits for the user, and `border` once decided.
   - The header is a 24px icon tile (`accent_soft` fill, `accent_text` icon) plus a 600 title.
+- **Board columns.** 272px wide, scrolling sideways together. The **Backlog** comes first,
+  on a `sidebar.background` fill outset 6px with 11px corners, an Inbox icon before its title,
+  and a wider gap after it, set apart from the columns autopilot works through. Its title row
+  holds **New**. Empty columns say what to do ("Add a ticket to prepare work", "Move tickets here
+  to queue them").
+- **Autopilot strip.** While a board is on autopilot, a 44px strip on `background` with a
+  hairline under it sits under the header band: a 24px `accent_soft` tile with a Bot icon in
+  `accent_text`, "Autopilot" (600), a muted dot and the ticket's title (500, truncated at 280px),
+  then the steps Plan, Implement, Review, Fix n findings, Merge, Done joined by 18px lines.
+  - Done steps get a `success` check.
+  - The current step is a 24px `accent_soft` chip in `accent_text` (600) with a still loader. While
+    the ticket waits for you, the chip has the orange ring and "· waiting for you"; on an error, a
+    danger dot and "· needs you".
+  - Later steps are muted.
+  - At the right: "n queued in To Do" (`text_xs`, muted) and **Open conversation**, secondary,
+    or primary while the ticket waits for you or is stuck on an error.
+  - The ticket is autopilot's focus: the most finished one started, the rightmost column's top
+    card.
+  - Without a ticket, it says "Waiting for tickets: move them from Backlog to To Do".
 - **Ticket cards.** A `background` card with a 1px `border` and 11px corners, led by a status band.
   - The band is 32px, tinted by the ticket's activity: Idle `muted` with a minus, Waiting for input `accent_soft` / `accent_text` with the orange ring, In progress `progress.soft` / `progress.text` with a turning loader (the stepped spinner, which a view over the cached board turns every 80ms while one shows, so the board itself isn't redrawn), Ready and Done `success` at 8% with a check, Error `danger` at 8% with a dot. Its tooltip gives the activity's reason and, when no step is offered, what blocks it.
+  - While autopilot is on, an idle To Do card's band shows its place in the queue in an 18px
+    mono badge on `background` instead of the minus, reading "Up next" for the first and
+    "Queued" after. It offers no move, which stays in `⋯`. The ticket autopilot is on has the
+    waiting card's border, `ACCENT` at 55%.
   - At most one step button ends the band, a 24px `design::band_button` (`background` fill, 6px corners, 600), and only when there is something to do now. A waiting ticket offers Open review, or Answer, which opens its conversation. Then come recoveries (retrying a review, merge, setup or deletion, resuming a stopped agent), then the next move: a stuck ticket never offers only to move past what's wrong, even while its recovery is blocked. Moves read `Planning →`. Done offers none, and neither Delete nor Remove anyway, which skips a teardown, is ever the step.
   - Everything else is in the `⋯` menu (20px, ghost), which right-click also opens: the other workflow actions, a disabled one with its reason under it, then Flag and Delete.
 - **Question options.** 1px `border` rows. A selected option gets an `ACCENT` border, an
@@ -374,6 +411,10 @@ tint, is too faint to tell on from off.
   use is worth at API prices (or the plan's price) and any pay-as-you-go spend as muted lines
   with icons; their details live in the tooltip.
 - **Popovers and menus.** `popover.background`, a 1px border, 11px corners and one soft shadow.
+- **Jump to latest.** While the reader is scrolled away from the newest message, a 32px round
+  ↓ icon button floats at the bottom center of the transcript: `secondary` fill, an `input`
+  border and one soft shadow, so it stands out over the text (the popover fill would vanish
+  into the transcript's own background). It fades in and out.
 - **Notices.** Tinted with the status color (8% fill, 50% border), with 7px corners.
 
 ## Iconography
