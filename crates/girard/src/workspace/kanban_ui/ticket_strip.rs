@@ -2,17 +2,6 @@
 //! workflow, and its next move, so it moves on without going to the board.
 use super::*;
 
-/// Where the strip can take a ticket at `stage`: its next stage, and the
-/// stage it may skip to, as the card's menu offers them.
-fn strip_moves(stage: Stage) -> (Option<Stage>, Option<Stage>) {
-    let skip = match stage {
-        Stage::InProgress => Some(Stage::Merge),
-        Stage::Backlog => Some(Stage::Planning),
-        _ => None,
-    };
-    (stage.next(), skip)
-}
-
 /// The step the strip marks current: none before work starts, and past the
 /// last once the ticket is done.
 fn strip_step(ticket: &Ticket) -> Option<usize> {
@@ -23,11 +12,11 @@ fn strip_step(ticket: &Ticket) -> Option<usize> {
     }
 }
 
-/// What the skip button says, and what its tooltip explains.
-fn skip_text(stage: Stage) -> (&'static str, &'static str) {
+/// What the skip button to `stage` says; its tooltip is the board's.
+fn skip_label(stage: Stage) -> String {
     match stage {
-        Stage::Planning => ("Start planning", "Start planning without queueing"),
-        _ => ("Skip to Merging", "Skip code review and merge"),
+        Stage::Planning => "Start planning".into(),
+        stage => format!("Skip to {}", stage.label()),
     }
 }
 
@@ -56,8 +45,8 @@ impl Workspace {
                 self.move_block_reason(ticket, stage, session, merge_busy, deleting, cx),
             )
         };
-        let (next, skip) = strip_moves(ticket.stage);
-        let (next, skip) = (next.map(blocked), skip.map(blocked));
+        let next = ticket.stage.next().map(blocked);
+        let skip = ticket.stage.skip().map(blocked);
         let steps = board::ticket_steps(
             strip_step(ticket),
             self.sent_findings(ticket, cx),
@@ -77,15 +66,16 @@ impl Workspace {
             .border_color(theme.border)
             .child(div().flex_1().min_w_0().overflow_hidden().child(steps));
         if let Some((stage, reason)) = skip {
-            let (label, tooltip) = skip_text(stage);
             let id = ticket.id.clone();
             row = row.child(
                 design::compact_button("ticket-strip-skip")
                     .ghost()
                     .flex_shrink_0()
-                    .label(label)
+                    .label(skip_label(stage))
                     .disabled(reason.is_some())
-                    .tooltip(reason.unwrap_or_else(|| tooltip.into()))
+                    .tooltip(
+                        reason.unwrap_or_else(|| board::move_tooltip(ticket.stage, stage).into()),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.move_ticket_from_conversation(&id, stage, window, cx)
                     })),
@@ -93,10 +83,11 @@ impl Workspace {
         }
         if let Some((stage, reason)) = next {
             let id = ticket.id.clone();
+            let action = CardAction::Move(stage);
             let button = design::compact_button("ticket-strip-next")
                 .flex_shrink_0()
-                .label(format!("{} →", stage.label()))
-                .accessibility_label(format!("Move to {}", stage.label()));
+                .label(action.step_label())
+                .accessibility_label(action.label());
             let button = match reason {
                 Some(reason) => button.secondary().disabled(true).tooltip(reason),
                 None => if ready {
@@ -105,7 +96,7 @@ impl Workspace {
                     button.secondary()
                 }
                 .tooltip_with_action(
-                    "Move ticket to the next stage",
+                    board::move_tooltip(ticket.stage, stage),
                     &crate::MoveTicketToNextStage,
                     None,
                 ),
@@ -164,18 +155,6 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[::core::prelude::v1::test]
-    fn the_strip_offers_the_next_stage_and_the_cards_skips() {
-        use Stage::*;
-        assert_eq!(strip_moves(Backlog), (Some(Todo), Some(Planning)));
-        assert_eq!(strip_moves(Todo), (Some(Planning), None));
-        assert_eq!(strip_moves(Planning), (Some(InProgress), None));
-        assert_eq!(strip_moves(InProgress), (Some(CodeReview), Some(Merge)));
-        assert_eq!(strip_moves(CodeReview), (Some(Merge), None));
-        assert_eq!(strip_moves(Merge), (None, None));
-        assert_eq!(strip_moves(Done), (None, None));
-    }
 
     #[::core::prelude::v1::test]
     fn the_strip_marks_no_step_before_work_and_every_step_once_done() {

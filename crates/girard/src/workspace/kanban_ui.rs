@@ -214,11 +214,11 @@ fn card_actions(s: &ActionSignals) -> Vec<(CardAction, bool)> {
         });
     } else if let Some(next) = s.stage.next() {
         actions.push((CardAction::Move(next), s.move_blocked));
-        match s.stage {
-            Stage::InProgress => actions.push((CardAction::Move(Stage::Merge), s.skip_blocked)),
-            Stage::Backlog => actions.push((CardAction::Move(Stage::Planning), s.skip_blocked)),
-            Stage::Todo => actions.push((CardAction::Move(Stage::Backlog), s.working)),
-            _ => {}
+        if let Some(skip) = s.stage.skip() {
+            actions.push((CardAction::Move(skip), s.skip_blocked));
+        }
+        if s.stage == Stage::Todo {
+            actions.push((CardAction::Move(Stage::Backlog), s.working));
         }
     }
     if s.stage == Stage::CodeReview && !s.retry {
@@ -719,12 +719,7 @@ impl Workspace {
             });
             // In Progress may skip the optional Code Review, and a Backlog
             // ticket start without queueing.
-            let skip = match ticket.stage {
-                Stage::InProgress => Some(Stage::Merge),
-                Stage::Backlog => Some(Stage::Planning),
-                _ => None,
-            };
-            let skip_blocked = skip.and_then(|skip| {
+            let skip_blocked = ticket.stage.skip().and_then(|skip| {
                 self.move_block_reason(ticket, skip, session, merge_busy, deleting, cx)
             });
             if ticket.remote {

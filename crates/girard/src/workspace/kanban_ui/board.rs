@@ -31,7 +31,7 @@ pub(super) enum CardAction {
 }
 
 impl CardAction {
-    fn label(&self) -> String {
+    pub(super) fn label(&self) -> String {
         match self {
             Self::Delete => "Delete".into(),
             Self::RetryDeletion => "Retry deletion".into(),
@@ -52,7 +52,7 @@ impl CardAction {
     }
 
     /// What the status band's button says: a move names only where it goes.
-    fn step_label(&self) -> String {
+    pub(super) fn step_label(&self) -> String {
         match self {
             Self::Move(stage) => format!("{} →", stage.label()),
             _ => self.label(),
@@ -527,15 +527,21 @@ fn step_button(
     Some(without_drag(button).into_any_element())
 }
 
+/// What moving a ticket at `from` to `to` does, as the board's and the
+/// conversation's buttons explain it.
+pub(super) fn move_tooltip(from: Stage, to: Stage) -> &'static str {
+    match to {
+        _ if from.next() == Some(to) => "Move ticket to the next stage",
+        Stage::Backlog => "Take the ticket out of the queue",
+        Stage::Planning => "Start planning without queueing",
+        _ => "Skip code review and merge",
+    }
+}
+
 /// What the button or menu item of `action`, which is enabled, explains.
 fn action_tooltip(card: &CardPresentation, action: &CardAction) -> Option<String> {
     Some(match action {
-        CardAction::Move(stage) if card.stage.next() == Some(*stage) => {
-            "Move ticket to the next stage".into()
-        }
-        CardAction::Move(Stage::Backlog) => "Take the ticket out of the queue".into(),
-        CardAction::Move(Stage::Planning) => "Start planning without queueing".into(),
-        CardAction::Move(_) => "Skip code review and merge".into(),
+        CardAction::Move(stage) => move_tooltip(card.stage, *stage).into(),
         CardAction::Answer => "Open the conversation to answer the agent".into(),
         CardAction::RetryReview => "Review the ticket's changes again".into(),
         CardAction::OpenReview => "Open the reviewer's conversation".into(),
