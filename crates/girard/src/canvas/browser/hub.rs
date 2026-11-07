@@ -122,6 +122,13 @@ impl BrowserHub {
         owner: Owner,
         cx: &mut Context<Self>,
     ) {
+        // Agents drive their pages over DevTools; the user's pages aren't
+        // automated, and bot checks would turn the user away if they said so.
+        // The page keeps the flag until its browser exists and holds its
+        // navigations until Chromium has it; popups take their opener's
+        // before they open (browser_automation_flag checks all of it).
+        page.read(cx)
+            .set_automated(matches!(owner, Owner::Session(_)));
         let events = cx.subscribe(&page, Self::page_event);
         self.pages.push(Entry {
             page,

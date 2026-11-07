@@ -404,11 +404,7 @@ fn main() {
                 gpui_web::RuntimeOptions {
                     root_cache_dir: canvas::browser::cef_dir(),
                     download_dir: dirs::download_dir(),
-                    remote_debugging: if cfg!(unix) {
-                        gpui_web::RemoteDebugging::Pipe
-                    } else {
-                        gpui_web::RemoteDebugging::Port
-                    },
+                    remote_debugging: canvas::browser::remote_debugging(),
                     log_level: gpui_web::LogLevel::Warning,
                     log_file: Some(canvas::browser::cef_dir().join("chromium.log")),
                     // Chrome's own user agent: sites look for it.
