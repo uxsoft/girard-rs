@@ -302,6 +302,9 @@ pub struct Session {
     stderr_tail: VecDeque<String>,
     /// Indices of expanded transcript disclosures.
     pub expanded: HashSet<usize>,
+    /// Rows that just appeared live, or turned into their summary, and when:
+    /// they fade in.
+    pub(crate) fresh: HashMap<usize, std::time::Instant>,
     pub scroller: Entity<MessageScrollerState>,
     /// Text views of messages, thinking and tool calls, which search reads.
     pub(crate) text_views: search::TextViews,
@@ -421,6 +424,7 @@ impl Session {
             open_tools: HashSet::new(),
             stderr_tail: VecDeque::new(),
             expanded: HashSet::new(),
+            fresh: HashMap::new(),
             scroller,
             text_views: HashMap::new(),
             part_markdown: HashMap::new(),
@@ -850,6 +854,34 @@ impl Session {
             .or_else(|| self.record.approved_plan_item.map(|ix| (ix, false, true)))
     }
 
+    /// Notes the rows from `listed` to `count` as just arrived, and the
+    /// working indicator when it `appeared`. A batch too large to be live,
+    /// such as a replay, arrives as it is.
+    fn note_fresh(
+        &mut self,
+        listed: usize,
+        count: usize,
+        reset: bool,
+        appeared: bool,
+        cx: &mut Context<Self>,
+    ) {
+        /// More rows than a turn adds at once.
+        const LIVE_BATCH: usize = 8;
+        if reset {
+            self.fresh.clear();
+            return;
+        }
+        let now = crate::motion::now(cx);
+        self.fresh
+            .retain(|_, born| !crate::motion::settled(*born, cx));
+        if count > listed && count - listed <= LIVE_BATCH {
+            self.fresh.extend((listed..count).map(|ix| (ix, now)));
+        }
+        if appeared {
+            self.fresh.insert(count, now);
+        }
+    }
+
     /// Syncs the virtual list with the transcript and re-renders.
     fn changed(&mut self, cx: &mut Context<Self>) {
         crate::perf::count(crate::perf::Counter::SessionChanged);
@@ -883,6 +915,7 @@ impl Session {
             touched.map_or(listed, |t| t.min(listed))
         };
         self.search_items_changed(from..count, reset, cx);
+        self.note_fresh(listed, count, reset, shown && !was_shown, cx);
         self.scroller.update(cx, |s, cx| {
             let total = s.item_count();
             let current = total.saturating_sub(was_shown as usize);

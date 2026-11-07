@@ -507,7 +507,11 @@ impl Render for SettingsDialog {
             }))
             .child(self.render_nav(&theme, cx))
             .child(self.render_page_header(&theme, cx))
-            .child(content)
+            // Each page fades in as it's picked.
+            .child(crate::motion::enter(
+                content,
+                SharedString::from(format!("settings-page-{}", self.tab)),
+            ))
             .into_any_element()
     }
 }
