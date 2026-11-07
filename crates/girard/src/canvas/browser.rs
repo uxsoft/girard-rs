@@ -140,6 +140,54 @@ pub fn cef_dir() -> PathBuf {
     browser_dir().join("cef")
 }
 
+/// The built girard binary, which tests run Chromium's subprocesses from
+/// (`cargo build -p girard`, with `--release` for release tests), if there
+/// is one. The test's own profile comes first.
+#[cfg(test)]
+pub fn test_subprocess_binary() -> Option<PathBuf> {
+    let target = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    let profiles = if cfg!(debug_assertions) {
+        ["debug", "release"]
+    } else {
+        ["release", "debug"]
+    };
+    profiles
+        .map(|profile| target.join(profile).join("girard"))
+        .into_iter()
+        .find(|path| path.exists())
+}
+
+/// How agents' browser tools reach the browser: on Unix a pipe, on fds 3
+/// and 4 that `main` reserves first thing; elsewhere a local port.
+pub fn remote_debugging() -> gpui_web::RemoteDebugging {
+    if cfg!(unix) {
+        gpui_web::RemoteDebugging::Pipe
+    } else {
+        gpui_web::RemoteDebugging::Port
+    }
+}
+
+/// Starts the browser engine as the app does, for a test, with its
+/// subprocesses run from `girard`. A test can't reserve the pipe's fds, so
+/// its pipe falls back to a port, as the app's would.
+#[cfg(test)]
+pub fn init_test_runtime(girard: PathBuf, cx: &mut App) {
+    gpui_web::init(
+        gpui_web::RuntimeOptions {
+            root_cache_dir: cef_dir(),
+            download_dir: None,
+            remote_debugging: remote_debugging(),
+            log_level: gpui_web::LogLevel::Warning,
+            log_file: None,
+            user_agent_product: None,
+            system_dns: true,
+            allow_local_network: true,
+            subprocess_path: Some(girard),
+        },
+        cx,
+    );
+}
+
 /// Node.js's `npx`, which runs the agents' browser tools.
 pub fn npx() -> Option<PathBuf> {
     agent_core::find_tool("npx", "GIRARD_NPX_PATH")
