@@ -95,8 +95,6 @@ impl Render for Session {
         // Rows report themselves as the list lays them out.
         self.laid_out.clear();
         let session = cx.entity();
-        let theme = cx.theme();
-        let (fill, text, border) = (theme.secondary, theme.foreground, theme.input);
         MessageScroller::new(
             SharedString::from(format!("scroller-{}", self.record.id)),
             self.scroller.clone(),
@@ -111,18 +109,9 @@ impl Render for Session {
             },
         )
         .with_row_style(StyleRefinement::default().pb_0())
-        // A filled, shadowed layer over the text: the kit's default takes the
-        // transcript's own background and blends into it.
-        .with_jump_button_renderer(move |button| {
-            button
-                .small()
-                .h(px(design::CONTROL))
-                .min_w(px(design::CONTROL))
-                .bg(fill)
-                .text_color(text)
-                .border_color(border)
-                .shadow_md()
-        })
+        .with_jump_button_style(jump_button_style(cx))
+        .with_jump_button_renderer(design::control_size)
+        .with_jump_button_transition(JUMP_TRANSITION)
         // Room above the first row for the search box floating over it.
         .when(self.is_searching(), |scroller| {
             scroller.with_list_style(StyleRefinement::default().pt(SEARCH_CLEARANCE))
@@ -133,6 +122,22 @@ impl Render for Session {
 }
 
 pub(crate) const MAX_BLOCK_CHARS: usize = 6000;
+
+/// How long the jump-to-latest button takes to fade in or out.
+pub(crate) const JUMP_TRANSITION: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// The jump-to-latest button floats over the text. The kit builds it as a
+/// secondary button but then fills it with the transcript's own background,
+/// so it vanished; this puts the secondary fill back and lifts it off the
+/// text with a border and a shadow.
+pub(crate) fn jump_button_style(cx: &App) -> StyleRefinement {
+    let theme = cx.theme();
+    StyleRefinement::default()
+        .bg(theme.secondary)
+        .text_color(theme.foreground)
+        .border_color(theme.input)
+        .shadow_md()
+}
 
 /// Height the transcript's search box takes from the top of the transcript.
 const SEARCH_CLEARANCE: Pixels = px(52.);
