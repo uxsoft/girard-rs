@@ -48,7 +48,7 @@ The **sync button** next to it turns **Sync tickets with GitHub issues** on or o
 
 ### Autopilot
 
-The **Manual | Autopilot** switch in the board's header hands the board's moves to Girard, for that project only. Autopilot works on one ticket at a time: it takes the ticket at the top of **To Do** and carries it to Done before it starts the next.
+The **Manual | Autopilot** switch in the board's header hands the board's moves to Girard, for that project only. Autopilot works on one ticket at a time: it takes the ticket at the top of **To Do** and carries it to Done before it starts the next. On a board that already has tickets under way, it finishes before it starts: it works on the most finished ticket, the top card of the rightmost column, until it is Done, then the next most finished, and only starts To Do tickets once nothing else is under way. That keeps tickets from piling up at Merging.
 
 - It moves the ticket to **Planning**. The plan still waits for you: answer the agent's questions and approve the plan, which moves the ticket to In Progress as usual.
 - When the agent's implementation turn ends, it moves the ticket to **Code Review**, or straight to **Merging** when no code review agent is chosen.

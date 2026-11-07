@@ -3,6 +3,10 @@
 //! planning, moves a finished implementation to Code Review, sends every
 //! finding to the agent, and moves the fixed ticket to Merging. Plans,
 //! questions and anything that went wrong still wait for the user.
+//!
+//! On a board with several tickets started, it finishes before it starts:
+//! it works on the most finished one, the rightmost column's top card, until
+//! that is Done, so tickets never pile up waiting to merge.
 use super::*;
 
 /// The stage, and review state, a ticket's agent last finished a turn in.
@@ -42,7 +46,7 @@ pub(super) struct TicketState {
 
 impl TicketState {
     /// Whether autopilot is working on it: started, or starting.
-    pub fn active(&self) -> bool {
+    fn active(&self) -> bool {
         match self.stage {
             Stage::Planning | Stage::InProgress | Stage::CodeReview | Stage::Merge => true,
             Stage::Todo => self.operation,
@@ -51,7 +55,8 @@ impl TicketState {
     }
 }
 
-/// A project's board, in board order, as autopilot sees it.
+/// A project's board as autopilot sees it, most finished first: the columns
+/// right to left, each top down.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Snapshot {
     pub on: bool,
@@ -67,49 +72,53 @@ pub(super) enum Action {
     SendFindings(String),
 }
 
-/// The moves to make now. Started tickets advance as their steps finish;
-/// the next To Do ticket starts only once none is started.
+/// The ticket autopilot works on: of those started, the most finished
+/// (the rightmost column's top card), so a full board drains towards Done
+/// before anything new starts.
+pub(super) fn focus(snapshot: &Snapshot) -> Option<&TicketState> {
+    snapshot.tickets.iter().find(|t| t.active())
+}
+
+/// The move to make now, if any. Only the [`focus`] ticket moves, as its
+/// steps finish; the top To Do ticket starts once none is started.
 pub(super) fn decide(snapshot: &Snapshot) -> Vec<Action> {
     if !snapshot.on {
         return Vec::new();
     }
-    let mut actions = Vec::new();
-    let mut active = false;
-    for ticket in snapshot.tickets.iter().filter(|t| t.active()) {
-        active = true;
-        if ticket.operation || ticket.stuck || !ticket.idle {
-            continue;
-        }
-        let id = ticket.id.clone();
-        match (ticket.stage, ticket.review) {
-            (Stage::InProgress, _) if ticket.finished_here => actions.push(Action::Move(
-                id,
-                if snapshot.reviewer {
-                    Stage::CodeReview
-                } else {
-                    Stage::Merge
-                },
-            )),
-            (Stage::CodeReview, Some(ReviewStatus::Findings)) if ticket.findings_pending => {
-                actions.push(Action::SendFindings(id))
-            }
-            (Stage::CodeReview, Some(ReviewStatus::Sent)) if ticket.finished_here => {
-                actions.push(Action::Move(id, Stage::Merge))
-            }
-            (Stage::CodeReview, Some(ReviewStatus::Dismissed)) => {
-                actions.push(Action::Move(id, Stage::Merge))
-            }
-            // A review that never started, with no reviewer to retry it.
-            (Stage::CodeReview, None) if !snapshot.reviewer => {
-                actions.push(Action::Move(id, Stage::Merge))
-            }
-            _ => {}
-        }
+    let Some(ticket) = focus(snapshot) else {
+        return snapshot
+            .tickets
+            .iter()
+            .find(|t| t.stage == Stage::Todo)
+            .map(|next| Action::Start(next.id.clone()))
+            .into_iter()
+            .collect();
+    };
+    if ticket.operation || ticket.stuck || !ticket.idle {
+        return Vec::new();
     }
-    if !active && let Some(next) = snapshot.tickets.iter().find(|t| t.stage == Stage::Todo) {
-        actions.push(Action::Start(next.id.clone()));
-    }
-    actions
+    let id = ticket.id.clone();
+    let action = match (ticket.stage, ticket.review) {
+        (Stage::InProgress, _) if ticket.finished_here => Action::Move(
+            id,
+            if snapshot.reviewer {
+                Stage::CodeReview
+            } else {
+                Stage::Merge
+            },
+        ),
+        (Stage::CodeReview, Some(ReviewStatus::Findings)) if ticket.findings_pending => {
+            Action::SendFindings(id)
+        }
+        (Stage::CodeReview, Some(ReviewStatus::Sent)) if ticket.finished_here => {
+            Action::Move(id, Stage::Merge)
+        }
+        (Stage::CodeReview, Some(ReviewStatus::Dismissed)) => Action::Move(id, Stage::Merge),
+        // A review that never started, with no reviewer to retry it.
+        (Stage::CodeReview, None) if !snapshot.reviewer => Action::Move(id, Stage::Merge),
+        _ => return Vec::new(),
+    };
+    vec![action]
 }
 
 impl Workspace {
@@ -283,7 +292,7 @@ impl Workspace {
             .iter()
             .filter(|t| t.project_id == project && !t.remote && !t.deletion_pending)
             .collect();
-        tickets.sort_by_key(|t| (t.stage.index(), position(t)));
+        tickets.sort_by_key(|t| (std::cmp::Reverse(t.stage.index()), position(t)));
         Snapshot {
             on: record.autopilot && self.workflow.workflow_error.is_none(),
             reviewer: crate::code_review::reviewer(cx).is_ok(),
@@ -421,6 +430,46 @@ mod tests {
         let mut preparing = queue;
         preparing[1].operation = true;
         assert!(decide(&board(preparing)).is_empty());
+    }
+
+    #[test]
+    fn finishes_the_most_finished_ticket_first() {
+        let done_review = TicketState {
+            review: Some(ReviewStatus::Dismissed),
+            ..ticket("r", Stage::CodeReview)
+        };
+        let implemented = |id: &str| TicketState {
+            finished_here: true,
+            ..ticket(id, Stage::InProgress)
+        };
+        // Snapshots list the rightmost column first, each top down.
+        assert_eq!(
+            decide(&board(vec![
+                done_review.clone(),
+                implemented("p"),
+                ticket("t", Stage::Todo)
+            ])),
+            to("r", Stage::Merge)
+        );
+        // The top card of its column goes first.
+        assert_eq!(
+            decide(&board(vec![implemented("p1"), implemented("p2")])),
+            to("p1", Stage::CodeReview)
+        );
+        // A merge in progress, or a ticket waiting for the user, holds the
+        // ones behind it.
+        let merging = TicketState {
+            idle: false,
+            ..ticket("m", Stage::Merge)
+        };
+        assert!(decide(&board(vec![merging, done_review.clone(), implemented("p")])).is_empty());
+        let asking = TicketState {
+            stuck: true,
+            ..done_review
+        };
+        assert!(decide(&board(vec![asking, implemented("p")])).is_empty());
+        let planning = ticket("a", Stage::Planning);
+        assert!(decide(&board(vec![planning, ticket("t", Stage::Todo)])).is_empty());
     }
 
     #[test]

@@ -252,7 +252,8 @@ fn kanban_ui_preview() {
                     .expect("the strip shows");
                 assert_eq!(strip.queued, 2);
                 let ticket = strip.ticket.expect("its ticket");
-                assert_eq!(ticket.title, "Search conversations across projects");
+                // The most finished ticket: Merging's.
+                assert_eq!(ticket.title, "Persist window layout");
                 let todo = &board.test_model().columns[Stage::Todo.index()];
                 assert_eq!(
                     todo.iter().map(|c| c.queue).collect::<Vec<_>>(),
@@ -1966,7 +1967,9 @@ fn autopilot_runs_one_ticket_at_a_time() {
     };
     cx.update_window(handle.into(), |_, window, cx| {
         workspace.update(cx, |w, cx| {
-            w.store_board_order(&project.id, None, cx).unwrap();
+            // "First" on top of To Do.
+            w.store_board_order(&project.id, Some((&first, Stage::Todo, Some(&second))), cx)
+                .unwrap();
             // One ticket is started, so none of the queue is; and after a
             // restart, In Progress waits for a turn of its agent.
             w.run_autopilot(&project.id, window, cx);
@@ -1976,6 +1979,14 @@ fn autopilot_runs_one_ticket_at_a_time() {
             // The strip and the queue.
             let snapshot = w.autopilot_snapshot(&project.id, cx);
             assert!(snapshot.on && !snapshot.reviewer);
+            // Most finished first: the rightmost column, then each top down.
+            let stages: Vec<Stage> = snapshot.tickets.iter().map(|t| t.stage).collect();
+            assert_eq!(
+                stages,
+                [Stage::InProgress, Stage::Todo, Stage::Todo, Stage::Backlog]
+            );
+            assert_eq!(snapshot.tickets[1].id, first);
+            assert_eq!(super::autopilot::focus(&snapshot).unwrap().id, id);
             let ticket = w
                 .workflow
                 .tickets

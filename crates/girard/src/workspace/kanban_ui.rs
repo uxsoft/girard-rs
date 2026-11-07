@@ -844,16 +844,12 @@ impl Workspace {
                 }),
             );
         }
-        // Autopilot's ticket: the one it would advance first.
+        // Autopilot's ticket: the most finished one, which it advances.
         let current = project
             .autopilot
             .then(|| {
                 let snapshot = self.autopilot_snapshot(project_id, cx);
-                snapshot
-                    .tickets
-                    .into_iter()
-                    .find(|t| t.active())
-                    .map(|t| t.id)
+                autopilot::focus(&snapshot).map(|t| t.id.clone())
             })
             .flatten()
             .and_then(|id| self.workflow.tickets.iter().find(|t| t.id == id))

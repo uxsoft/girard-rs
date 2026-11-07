@@ -1303,7 +1303,11 @@ impl Board {
                 .child(format!("{} queued in To Do", strip.queued)),
         );
         if let Some(ticket) = &strip.ticket {
-            let waiting = ticket.activity == TicketActivity::Waiting;
+            // Waiting for an answer, or stuck on an error: both need you.
+            let waiting = matches!(
+                ticket.activity,
+                TicketActivity::Waiting | TicketActivity::Error
+            );
             let (workspace, id) = (self.workspace.clone(), ticket.id.clone());
             let button = design::compact_button("autopilot-open")
                 .label("Open conversation")

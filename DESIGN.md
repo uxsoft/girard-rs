@@ -255,7 +255,9 @@ tint, is too faint to tell on from off.
     danger dot and "· needs you".
   - Later steps are muted.
   - At the right: "n queued in To Do" (`text_xs`, muted) and **Open conversation**, secondary,
-    or primary while the ticket waits for you.
+    or primary while the ticket waits for you or is stuck on an error.
+  - The ticket is autopilot's focus: the most finished one started, the rightmost column's top
+    card.
   - Without a ticket, it says "Waiting for tickets: move them from Backlog to To Do".
 - **Ticket cards.** A `background` card with a 1px `border` and 11px corners, led by a status band.
   - The band is 32px, tinted by the ticket's activity: Idle `muted` with a minus, Waiting for input `accent_soft` / `accent_text` with the orange ring, In progress `progress.soft` / `progress.text` with a still loader (the board is cached, so nothing on it spins), Ready and Done `success` at 8% with a check, Error `danger` at 8% with a dot. Its tooltip gives the activity's reason and, when no step is offered, what blocks it.
