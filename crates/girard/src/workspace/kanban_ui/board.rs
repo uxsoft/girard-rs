@@ -31,7 +31,7 @@ pub(super) enum CardAction {
 }
 
 impl CardAction {
-    fn label(&self) -> String {
+    pub(super) fn label(&self) -> String {
         match self {
             Self::Delete => "Delete".into(),
             Self::RetryDeletion => "Retry deletion".into(),
@@ -52,7 +52,7 @@ impl CardAction {
     }
 
     /// What the status band's button says: a move names only where it goes.
-    fn step_label(&self) -> String {
+    pub(super) fn step_label(&self) -> String {
         match self {
             Self::Move(stage) => format!("{} →", stage.label()),
             _ => self.label(),
@@ -153,7 +153,7 @@ pub(super) struct BoardModel {
 }
 
 /// The steps autopilot takes a ticket through, as its strip lists them.
-const AUTOPILOT_STEPS: [&str; 6] = [
+pub(super) const AUTOPILOT_STEPS: [&str; 6] = [
     "Plan",
     "Implement",
     "Review",
@@ -527,15 +527,21 @@ fn step_button(
     Some(without_drag(button).into_any_element())
 }
 
+/// What moving a ticket at `from` to `to` does, as the board's and the
+/// conversation's buttons explain it.
+pub(super) fn move_tooltip(from: Stage, to: Stage) -> &'static str {
+    match to {
+        _ if from.next() == Some(to) => "Move ticket to the next stage",
+        Stage::Backlog => "Take the ticket out of the queue",
+        Stage::Planning => "Start planning without queueing",
+        _ => "Skip code review and merge",
+    }
+}
+
 /// What the button or menu item of `action`, which is enabled, explains.
 fn action_tooltip(card: &CardPresentation, action: &CardAction) -> Option<String> {
     Some(match action {
-        CardAction::Move(stage) if card.stage.next() == Some(*stage) => {
-            "Move ticket to the next stage".into()
-        }
-        CardAction::Move(Stage::Backlog) => "Take the ticket out of the queue".into(),
-        CardAction::Move(Stage::Planning) => "Start planning without queueing".into(),
-        CardAction::Move(_) => "Skip code review and merge".into(),
+        CardAction::Move(stage) => move_tooltip(card.stage, *stage).into(),
         CardAction::Answer => "Open the conversation to answer the agent".into(),
         CardAction::RetryReview => "Review the ticket's changes again".into(),
         CardAction::OpenReview => "Open the reviewer's conversation".into(),
@@ -1483,7 +1489,10 @@ impl Board {
                             .font_medium()
                             .child(ticket.title.clone()),
                     )
-                    .child(autopilot_steps(ticket, cx));
+                    .child(
+                        ticket_steps(Some(ticket.step), ticket.findings, ticket.activity, cx)
+                            .ml_2(),
+                    );
             }
             None => {
                 row = row.child(
@@ -1554,24 +1563,32 @@ impl Board {
     }
 }
 
-/// The strip's steps: done ones checked, the current one tinted with what the
-/// ticket is doing, the rest muted, joined by short lines.
-fn autopilot_steps(ticket: &AutopilotTicket, cx: &App) -> Div {
+/// A ticket's steps in [`AUTOPILOT_STEPS`]: done ones checked, the current
+/// one tinted with what the ticket is doing, the rest muted, joined by short
+/// lines. No `step` mutes them all; one past the last checks them all.
+pub(super) fn ticket_steps(
+    step: Option<usize>,
+    findings: Option<usize>,
+    activity: TicketActivity,
+    cx: &App,
+) -> Div {
     let theme = cx.theme();
     let brand = design::brand(cx);
-    let mut steps = h_flex().flex_shrink_0().ml_2();
+    let mut steps = h_flex().flex_shrink_0();
     for (ix, name) in AUTOPILOT_STEPS.iter().enumerate() {
-        let label: SharedString = match (ix, ticket.findings) {
+        let label: SharedString = match (ix, findings) {
             (3, Some(1)) => "Fix 1 finding".into(),
             (3, Some(n)) if n > 0 => format!("Fix {n} findings").into(),
             _ => (*name).into(),
         };
         if ix > 0 {
-            steps = steps.child(div().w(px(18.)).h(px(1.)).bg(if ix <= ticket.step {
-                theme.muted_foreground.opacity(0.5)
-            } else {
-                theme.border
-            }));
+            steps = steps.child(div().w(px(18.)).h(px(1.)).bg(
+                if step.is_some_and(|step| ix <= step) {
+                    theme.muted_foreground.opacity(0.5)
+                } else {
+                    theme.border
+                },
+            ));
         }
         let chip = h_flex()
             .h(px(24.))
@@ -1580,13 +1597,13 @@ fn autopilot_steps(ticket: &AutopilotTicket, cx: &App) -> Div {
             .rounded(theme.radius)
             .text_xs()
             .font_medium();
-        let chip = if ix < ticket.step {
+        let chip = if step.is_some_and(|step| ix < step) {
             chip.text_color(theme.foreground)
                 .child(Icon::new(Lucide::Check).xsmall().text_color(theme.success))
                 .child(label)
-        } else if ix == ticket.step {
+        } else if step == Some(ix) {
             let dot = div().size(px(7.)).rounded_full();
-            let (mark, suffix) = match ticket.activity {
+            let (mark, suffix) = match activity {
                 TicketActivity::Waiting => (
                     dot.border_1().border_color(brand.accent).into_any_element(),
                     " · waiting for you",

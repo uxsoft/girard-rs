@@ -214,11 +214,11 @@ fn card_actions(s: &ActionSignals) -> Vec<(CardAction, bool)> {
         });
     } else if let Some(next) = s.stage.next() {
         actions.push((CardAction::Move(next), s.move_blocked));
-        match s.stage {
-            Stage::InProgress => actions.push((CardAction::Move(Stage::Merge), s.skip_blocked)),
-            Stage::Backlog => actions.push((CardAction::Move(Stage::Planning), s.skip_blocked)),
-            Stage::Todo => actions.push((CardAction::Move(Stage::Backlog), s.working)),
-            _ => {}
+        if let Some(skip) = s.stage.skip() {
+            actions.push((CardAction::Move(skip), s.skip_blocked));
+        }
+        if s.stage == Stage::Todo {
+            actions.push((CardAction::Move(Stage::Backlog), s.working));
         }
     }
     if s.stage == Stage::CodeReview && !s.retry {
@@ -512,23 +512,6 @@ impl Workspace {
         }
     }
 
-    pub(super) fn ticket_activity_badge(&self, ticket: &Ticket, cx: &App) -> AnyElement {
-        let session = self.ticket_session(ticket, cx);
-        let reviewer = self.reviewer_session(ticket, cx);
-        let merge_blocked = matches!(
-            ticket.stage,
-            Stage::InProgress | Stage::CodeReview | Stage::Merge
-        ) && self.project_merge_busy(&ticket.project_id, Some(&ticket.id), cx);
-        self.ticket_activity(
-            ticket,
-            session.as_ref().map(|s| s.read(cx)),
-            reviewer.as_ref().map(|s| s.read(cx)),
-            merge_blocked,
-            self.deletion_running(&ticket.project_id),
-        )
-        .render(&ticket.id, cx)
-    }
-
     fn ticket_activity(
         &self,
         ticket: &Ticket,
@@ -715,12 +698,7 @@ impl Workspace {
             });
             // In Progress may skip the optional Code Review, and a Backlog
             // ticket start without queueing.
-            let skip = match ticket.stage {
-                Stage::InProgress => Some(Stage::Merge),
-                Stage::Backlog => Some(Stage::Planning),
-                _ => None,
-            };
-            let skip_blocked = skip.and_then(|skip| {
+            let skip_blocked = ticket.stage.skip().and_then(|skip| {
                 self.move_block_reason(ticket, skip, session, merge_busy, deleting, cx)
             });
             if ticket.remote {
@@ -929,6 +907,7 @@ pub(super) mod resource_meter;
 mod review;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
+mod ticket_strip;
 mod transitions;
 pub(super) mod usage;
 pub(super) mod worktree_setup;
