@@ -100,6 +100,7 @@ actions!(
         OpenCommandPalette,
         NewTicket,
         OpenKanban,
+        MoveTicketToNextStage,
         ToggleSidebar,
         ToggleCanvas,
         FindInConversation,
@@ -130,6 +131,9 @@ pub(crate) const NEW_TICKET_KEY: &str = "secondary-n";
 /// Opens the Kanban board of the conversation's project (Cmd+Shift+K on
 /// macOS, Ctrl+Shift+K elsewhere).
 pub(crate) const OPEN_KANBAN_KEY: &str = "secondary-shift-k";
+/// Moves the conversation's ticket to its next stage (Cmd+Shift+Enter on
+/// macOS, Ctrl+Shift+Enter elsewhere).
+pub(crate) const MOVE_TICKET_KEY: &str = "secondary-shift-enter";
 /// Opens the command palette (Cmd+K on macOS, Ctrl+K elsewhere).
 pub(crate) const COMMAND_PALETTE_KEY: &str = "secondary-k";
 
@@ -255,6 +259,18 @@ fn on_workspace_action<A: Action + Clone>(
     });
 }
 
+/// The app's Ctrl chords a focused terminal lets through to its program
+/// outside macOS: shells and TUIs use them.
+pub(crate) const TERMINAL_APP_KEYS: &[&str] = &[
+    TOGGLE_SIDEBAR_KEY,
+    FIND_KEY,
+    FIND_NEXT_KEY,
+    COMMAND_PALETTE_KEY,
+    NEW_TICKET_KEY,
+    FOCUS_COMPOSER_KEY,
+    MOVE_TICKET_KEY,
+];
+
 /// The app's own shortcuts, outside session navigation.
 pub(crate) fn app_bindings() -> Vec<KeyBinding> {
     vec![
@@ -264,6 +280,9 @@ pub(crate) fn app_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(NEW_TICKET_KEY, NewTicket, None),
         // Only acts in a project conversation.
         KeyBinding::new(OPEN_KANBAN_KEY, OpenKanban, None),
+        // Only acts in a ticket's conversation; the terminal and web pages
+        // keep it (`TERMINAL_APP_KEYS`, `canvas::browser::init`).
+        KeyBinding::new(MOVE_TICKET_KEY, MoveTicketToNextStage, None),
         KeyBinding::new(COMMAND_PALETTE_KEY, OpenCommandPalette, None),
         KeyBinding::new(TOGGLE_SIDEBAR_KEY, ToggleSidebar, None),
         KeyBinding::new(TOGGLE_CANVAS_KEY, ToggleCanvas, None),
@@ -306,7 +325,8 @@ pub(crate) fn register_palette_action(
     );
 }
 
-/// The board, a new ticket, the settings dialog, and the sidebar and canvas.
+/// The board, a new ticket, moving a ticket on, the settings dialog, and the
+/// sidebar and canvas.
 pub(crate) fn register_workspace_actions(
     window: AnyWindowHandle,
     workspace: &WeakEntity<workspace::Workspace>,
@@ -318,6 +338,12 @@ pub(crate) fn register_workspace_actions(
     on_workspace_action(window, workspace, cx, |w, _: &OpenKanban, window, cx| {
         w.open_active_kanban(window, cx)
     });
+    on_workspace_action(
+        window,
+        workspace,
+        cx,
+        |w, _: &MoveTicketToNextStage, window, cx| w.move_active_ticket_to_next_stage(window, cx),
+    );
     on_workspace_action(window, workspace, cx, |w, _: &OpenSettings, window, cx| {
         w.open_settings(window, cx)
     });
@@ -415,17 +441,7 @@ fn main() {
             cx.bind_keys(navigation_bindings());
             // After the app's keys: a context-free binding ties with the
             // terminal's context, and the later binding wins.
-            canvas::terminal::init(
-                cx,
-                &[
-                    TOGGLE_SIDEBAR_KEY,
-                    FIND_KEY,
-                    FIND_NEXT_KEY,
-                    COMMAND_PALETTE_KEY,
-                    NEW_TICKET_KEY,
-                    FOCUS_COMPOSER_KEY,
-                ],
-            );
+            canvas::terminal::init(cx, TERMINAL_APP_KEYS);
             canvas::browser::init(cx);
             canvas::browser::hub::remove_forgotten_profiles();
             shell_env::refresh_in_background();

@@ -189,6 +189,12 @@ fn backlog_tickets_queue_and_unqueue_before_they_start() {
     assert!(Backlog.can_move_to(Planning) && Todo.can_move_to(Planning));
     assert!(!Planning.can_move_to(Backlog) && !Planning.can_move_to(Todo));
     assert!(!Backlog.can_move_to(InProgress));
+    // Only the Backlog and In Progress skip a stage.
+    let skips: Vec<_> = Stage::ALL
+        .into_iter()
+        .filter_map(|s| Some((s, s.skip()?)))
+        .collect();
+    assert_eq!(skips, [(Backlog, Planning), (InProgress, Merge)]);
     assert!(Backlog.is_unstarted() && Todo.is_unstarted() && !Planning.is_unstarted());
     assert_eq!(Backlog.phase(), crate::session::TicketPhase::Planning);
     let project = ProjectRecord::new("Project".into(), "/project".into());

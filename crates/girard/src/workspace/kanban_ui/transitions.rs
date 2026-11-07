@@ -21,15 +21,7 @@ impl Workspace {
         if self.workflow.ticket_operations.contains(id) || !ticket.stage.can_move_to(destination) {
             return;
         }
-        let session = self.ticket_session(&ticket, cx);
-        if let Some(reason) = self.move_block_reason(
-            &ticket,
-            destination,
-            session.as_ref().map(|s| s.read(cx)),
-            self.project_merge_busy(&ticket.project_id, Some(id), cx),
-            self.deletion_running(&ticket.project_id),
-            cx,
-        ) {
+        if let Some(reason) = self.ticket_move_block(&ticket, destination, cx) {
             window.push_notification(reason, cx);
             return;
         }
@@ -393,6 +385,25 @@ impl Workspace {
         })
         .detach();
     }
+    /// Why `ticket` can't move to `destination` now, if anything, looking up
+    /// its session and what else runs in its project.
+    pub(in crate::workspace) fn ticket_move_block(
+        &self,
+        ticket: &Ticket,
+        destination: Stage,
+        cx: &App,
+    ) -> Option<String> {
+        let session = self.ticket_session(ticket, cx);
+        self.move_block_reason(
+            ticket,
+            destination,
+            session.as_ref().map(|s| s.read(cx)),
+            self.project_merge_busy(&ticket.project_id, Some(&ticket.id), cx),
+            self.deletion_running(&ticket.project_id),
+            cx,
+        )
+    }
+
     /// Why `ticket` can't move to `destination` now, if anything.
     pub(in crate::workspace) fn move_block_reason(
         &self,
