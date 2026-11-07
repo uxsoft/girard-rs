@@ -95,6 +95,8 @@ impl Render for Session {
         // Rows report themselves as the list lays them out.
         self.laid_out.clear();
         let session = cx.entity();
+        let theme = cx.theme();
+        let (fill, text, border) = (theme.secondary, theme.foreground, theme.input);
         MessageScroller::new(
             SharedString::from(format!("scroller-{}", self.record.id)),
             self.scroller.clone(),
@@ -109,6 +111,18 @@ impl Render for Session {
             },
         )
         .with_row_style(StyleRefinement::default().pb_0())
+        // A filled, shadowed layer over the text: the kit's default takes the
+        // transcript's own background and blends into it.
+        .with_jump_button_renderer(move |button| {
+            button
+                .small()
+                .h(px(design::CONTROL))
+                .min_w(px(design::CONTROL))
+                .bg(fill)
+                .text_color(text)
+                .border_color(border)
+                .shadow_md()
+        })
         // Room above the first row for the search box floating over it.
         .when(self.is_searching(), |scroller| {
             scroller.with_list_style(StyleRefinement::default().pt(SEARCH_CLEARANCE))

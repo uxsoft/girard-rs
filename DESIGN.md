@@ -374,6 +374,10 @@ tint, is too faint to tell on from off.
   use is worth at API prices (or the plan's price) and any pay-as-you-go spend as muted lines
   with icons; their details live in the tooltip.
 - **Popovers and menus.** `popover.background`, a 1px border, 11px corners and one soft shadow.
+- **Jump to latest.** While the reader is scrolled away from the newest message, a 32px round
+  ↓ icon button floats at the bottom center of the transcript: `secondary` fill, an `input`
+  border and one soft shadow, so it stands out over the text (the popover fill would vanish
+  into the transcript's own background). It fades in and out.
 - **Notices.** Tinted with the status color (8% fill, 50% border), with 7px corners.
 
 ## Iconography
