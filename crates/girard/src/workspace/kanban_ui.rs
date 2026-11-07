@@ -883,8 +883,8 @@ impl Workspace {
             board.update(cx, |board, cx| board.set_model(model, cx));
             board.clone()
         } else {
-            let workspace = cx.weak_entity();
-            let board = cx.new(|cx| Board::new(model, workspace, cx));
+            let (workspace, meter) = (cx.weak_entity(), self.resource_meter.clone());
+            let board = cx.new(|cx| Board::new(model, workspace, meter, cx));
             self.workflow
                 .board_views
                 .insert(project_id.to_owned(), board.clone());
@@ -903,6 +903,7 @@ mod navigation;
 mod operations;
 mod ordering;
 mod pull_requests;
+pub(super) mod resource_meter;
 mod review;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;

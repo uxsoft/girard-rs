@@ -2275,6 +2275,100 @@ fn browser_preview() {
             .save(output.join(format!("browser-{appearance}.png")))
             .unwrap();
     }
+    // The page's context menu, then its DevTools docked under it.
+    let position = origin + gpui_kit::point(px(120.), px(140.));
+    cx.update_window(handle.into(), |_, window, cx| {
+        for input in [
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position,
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            }),
+            gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                button: gpui_kit::MouseButton::Right,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: gpui_kit::MouseButton::Right,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            }),
+        ] {
+            window.dispatch_event(input, cx);
+        }
+    })
+    .unwrap();
+    for _ in 0..50 {
+        if cx.update(|cx| browser.read(cx).menu_open()) {
+            break;
+        }
+        settle(&mut cx, window, 1);
+    }
+    assert!(
+        cx.update(|cx| browser.read(cx).menu_open()),
+        "no context menu"
+    );
+    settle(&mut cx, window, 3);
+    cx.capture_screenshot(handle.into())
+        .unwrap()
+        .save(output.join("browser-menu.png"))
+        .unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+        browser.update(cx, |view, cx| {
+            view.toggle_devtools(Some(gpui_kit::point(px(50.), px(30.))), window, cx)
+        });
+    })
+    .unwrap();
+    let devtools_open =
+        |cx: &mut HeadlessAppContext| cx.update(|cx| browser.read(cx).devtools().is_some());
+    for _ in 0..150 {
+        if devtools_open(&mut cx) {
+            break;
+        }
+        settle(&mut cx, window, 1);
+    }
+    assert!(devtools_open(&mut cx), "DevTools didn't open");
+    // Connected, the frontend names the page it inspects.
+    let devtools_title = |cx: &mut HeadlessAppContext| {
+        cx.update(|cx| {
+            let view = browser.read(cx);
+            view.devtools()
+                .map(|d| d.read(cx).title())
+                .unwrap_or_default()
+        })
+    };
+    for _ in 0..150 {
+        if devtools_title(&mut cx).starts_with("DevTools - ") {
+            break;
+        }
+        settle(&mut cx, window, 1);
+    }
+    assert!(
+        devtools_title(&mut cx).starts_with("DevTools - "),
+        "DevTools didn't connect: {:?}",
+        devtools_title(&mut cx)
+    );
+    settle(&mut cx, window, 40);
+    cx.capture_screenshot(handle.into())
+        .unwrap()
+        .save(output.join("browser-devtools.png"))
+        .unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.dispatch_action(Box::new(crate::canvas::browser::BrowserToggleDevTools), cx);
+    })
+    .unwrap();
+    for _ in 0..100 {
+        if !devtools_open(&mut cx) {
+            break;
+        }
+        settle(&mut cx, window, 1);
+    }
+    assert!(!devtools_open(&mut cx), "DevTools didn't close");
     cx.update(|cx| {
         crate::canvas::browser::hub::hub(cx)
             .update(cx, |hub, _| hub.shutdown(Duration::from_secs(3)))

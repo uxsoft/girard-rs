@@ -182,6 +182,10 @@ pub fn init(cx: &mut App) {
     }
     cx.set_global(Appearance::load());
     apply(None, cx);
+    // Tests see each change settled at once; those about motion, and the
+    // benches, turn it back on.
+    #[cfg(test)]
+    cx.set_reduce_motion(true);
 }
 
 /// Kept separately from workspace settings so stale workspace saves cannot

@@ -107,6 +107,8 @@ pub struct Workspace {
     usage_panels: HashMap<String, Entity<UsagePanel>>,
     /// The context window popover of the active session.
     context_panel: Option<Entity<ContextPanel>>,
+    /// The boards' meter of what the agents use.
+    resource_meter: Entity<kanban_ui::resource_meter::ResourceMeter>,
     projects: Vec<ProjectRecord>,
     workflow: kanban_ui::WorkflowState,
     sessions: Vec<Entity<Session>>,
@@ -130,6 +132,19 @@ pub struct Workspace {
     sidebar_search_stale: bool,
     /// The drag under way on a side panel's edge.
     panel_drag: Option<resize_band::PanelDrag>,
+    /// How far out the sidebar's panel was last drawn, from 0 on the rail to
+    /// 1, mid-slide included.
+    sidebar_reveal: f32,
+    /// The width the sidebar takes in the row, which holds while it slides.
+    sidebar_slot: f32,
+    /// The width a sidebar or canvas let go past its snap point slides
+    /// away from, rather than the saved width it returns to; dimmed, as it
+    /// was dropped.
+    sidebar_closing_from: Option<f32>,
+    canvas_closing_from: Option<f32>,
+    /// The canvas tab shown, and when it was switched to (`None` for the
+    /// first one shown), for its fade.
+    canvas_tab_shown: Option<(String, Option<std::time::Instant>)>,
     /// Counts the workspace's notifications; derived state built in render
     /// remembers the revision it was built at.
     revision: u64,
@@ -449,12 +464,27 @@ impl Workspace {
                 }
             }),
         );
+        let resource_meter = {
+            let workspace = cx.weak_entity();
+            let agents = workspace.clone();
+            cx.new(|_| {
+                kanban_ui::resource_meter::ResourceMeter::new(
+                    Rc::new(move |cx| {
+                        agents
+                            .read_with(cx, |w, cx| w.resource_agents(cx))
+                            .unwrap_or_default()
+                    }),
+                    workspace,
+                )
+            })
+        };
         let this = Self {
             hub,
             mcp,
             mcp_revision: 0,
             usage_panels: HashMap::new(),
             context_panel: None,
+            resource_meter,
             projects,
             workflow: kanban_ui::WorkflowState {
                 tickets,
@@ -476,6 +506,11 @@ impl Workspace {
             sidebar_search_all: false,
             sidebar_search_stale: false,
             panel_drag: None,
+            sidebar_reveal: if settings.sidebar_collapsed { 0. } else { 1. },
+            sidebar_slot: 0.,
+            sidebar_closing_from: None,
+            canvas_closing_from: None,
+            canvas_tab_shown: None,
             revision: 0,
             delete_reasons_revision: None,
             active,
@@ -834,6 +869,7 @@ impl Render for Workspace {
             self.refresh_ticket_delete_reasons(cx);
             self.delete_reasons_revision = Some(self.revision);
         }
+        let sidebar_width = self.slot_sidebar();
         let theme = cx.theme().clone();
         // The background leaves holes where web pages show through from
         // under the window.
@@ -906,16 +942,12 @@ impl Render for Workspace {
                     .child(
                         self.sidebar.clone().cached(
                             StyleRefinement::default()
-                                .w(px(if self.settings.sidebar_collapsed {
-                                    design::SIDEBAR_RAIL
-                                } else {
-                                    self.sidebar_width()
-                                }))
+                                .w(px(sidebar_width))
                                 .h_full()
                                 .flex_shrink_0(),
                         ),
                     )
-                    .child(self.render_main(cx))
+                    .child(self.render_main(window, cx))
                     .children(self.render_canvas(window, cx))
                     .child(self.sidebar_resize_handle(cx))
                     .children(self.panel_drag.as_ref().map(|drag| drag.overlay(cx))),
@@ -1008,7 +1040,7 @@ mod perf_bench;
 mod processes;
 mod project_settings;
 mod projects;
-mod resize_band;
+pub(crate) mod resize_band;
 mod selection;
 mod sidebar;
 #[cfg(test)]

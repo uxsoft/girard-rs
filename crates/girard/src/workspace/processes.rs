@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use gpui_kit::component::{button::Button, notification::Notification};
 
+use super::kanban_ui::resource_meter::AgentRef;
 use super::*;
 use crate::canvas::{CanvasTool, processes::ProcessesView};
 use crate::processes::{GroupKey, ProcessContext, SessionRef, TicketRef};
@@ -80,6 +81,44 @@ impl Workspace {
             .collect();
         ctx.sessions = others;
         Some(ctx)
+    }
+
+    /// Every project's sessions with a process, for the boards' resource
+    /// meter.
+    pub(super) fn resource_agents(&self, cx: &App) -> Vec<AgentRef> {
+        let agents = crate::agents::try_hub(cx);
+        self.sessions
+            .iter()
+            .filter_map(|session| {
+                let s = session.read(cx);
+                if !s.has_process() && !s.is_busy() {
+                    return None;
+                }
+                let r = &s.record;
+                let (agent, _) = crate::agent_picker::label_for(
+                    r.setup.agent.as_deref(),
+                    agents.as_ref().map(|hub| hub.read(cx)),
+                    Some((
+                        &crate::agent_picker::CustomPick::of(&r.setup),
+                        self.hub.read(cx),
+                    )),
+                    r.setup.harness.label(),
+                );
+                Some(AgentRef {
+                    id: r.id.clone(),
+                    title: r.title.clone().into(),
+                    project: r
+                        .project_id
+                        .as_deref()
+                        .and_then(|id| self.project(id))
+                        .map(|p| p.name.clone().into()),
+                    agent,
+                    working: s.is_busy(),
+                    // Its process runs in the container, if it has one.
+                    sandboxed: s.in_container(),
+                })
+            })
+            .collect()
     }
 
     /// The view of Processes tab `id` in `scope`, made on first use.

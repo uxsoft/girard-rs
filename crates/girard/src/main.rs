@@ -50,6 +50,7 @@ mod mcp_probe;
 mod mcp_settings;
 mod memory_watch;
 mod model_picker;
+mod motion;
 mod movable_dialog;
 mod new_project_dialog;
 mod notifications;

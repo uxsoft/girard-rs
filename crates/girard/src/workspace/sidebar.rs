@@ -224,7 +224,7 @@ impl SidebarView {
 }
 
 impl Render for SidebarView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::perf::count(crate::perf::Counter::SidebarRender);
         let _span = crate::perf::span("render_sidebar");
         let Some(workspace) = self.workspace.upgrade() else {
@@ -232,11 +232,37 @@ impl Render for SidebarView {
         };
         let (sidebar, spinning) = workspace.update(cx, |this, cx| {
             this.sidebar_spinning = false;
-            let sidebar = this.render_sidebar(cx);
+            let sidebar = this.render_sidebar(window, cx);
             (sidebar, this.sidebar_spinning)
         });
         self.ticker.spin(spinning, cx);
         sidebar
+    }
+}
+
+/// Which of a fold's hidden rows to draw at its progress `t`: none folded,
+/// all unfolded, and while it moves only the first [`Unfolding::ROWS`], as
+/// each frame builds them again; the rest show once it settles.
+struct Unfolding {
+    t: f32,
+    drawn: usize,
+}
+
+impl Unfolding {
+    /// More rows than the panel shows below a fold.
+    const ROWS: usize = 12;
+
+    fn new(t: f32) -> Self {
+        Self { t, drawn: 0 }
+    }
+
+    /// Whether to draw the next hidden row.
+    fn draws(&mut self) -> bool {
+        if self.t >= 1. {
+            return true;
+        }
+        self.drawn += 1;
+        self.t > 0. && self.drawn <= Self::ROWS
     }
 }
 
@@ -948,6 +974,32 @@ impl Workspace {
         }
     }
 
+    /// The width the sidebar takes in the row. It goes to its width at once
+    /// as the sidebar expands, and to the rail once a collapse has slid
+    /// away, so the main pane lays out once per slide rather than each frame.
+    pub(super) fn slot_sidebar(&mut self) -> f32 {
+        self.sidebar_slot = if !self.settings.sidebar_collapsed {
+            self.sidebar_closing_from = None;
+            self.sidebar_width()
+        } else if self.sidebar_reveal > 0. {
+            self.sidebar_closing_from.unwrap_or(self.sidebar_width())
+        } else {
+            self.sidebar_closing_from = None;
+            design::SIDEBAR_RAIL
+        };
+        self.sidebar_slot
+    }
+
+    /// Where the sidebar's panel ends, mid-slide included.
+    fn sidebar_edge(&self) -> f32 {
+        design::SIDEBAR_RAIL + self.panel_width() * self.sidebar_reveal
+    }
+
+    /// The panel's width beside the rail, which holds while it slides.
+    fn panel_width(&self) -> f32 {
+        self.sidebar_closing_from.unwrap_or(self.sidebar_width()) - design::SIDEBAR_RAIL
+    }
+
     pub(super) fn sidebar_width(&self) -> f32 {
         self.settings
             .sidebar_width
@@ -1002,6 +1054,7 @@ impl Workspace {
         if let Some(drag) = self.panel_drag.take()
             && drag.pending
         {
+            self.sidebar_closing_from = Some(self.sidebar_width());
             self.settings.sidebar_collapsed = true;
             self.settings.sidebar_width = drag.width_before;
         }
@@ -1028,11 +1081,8 @@ impl Workspace {
     pub(super) fn sidebar_resize_handle(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let workspace = cx.entity().downgrade();
         let collapsed = self.settings.sidebar_collapsed;
-        let width = if collapsed {
-            design::SIDEBAR_RAIL
-        } else {
-            self.sidebar_width()
-        };
+        // It rides the edge as the sidebar slides.
+        let width = self.sidebar_edge();
         resize_band::resize_band(
             "sidebar-resize",
             px(width - 1.),
@@ -1228,10 +1278,13 @@ impl Workspace {
     /// Whether the sidebar shows Done `row`: while its project's Done
     /// tickets are unfolded, or while it or its code review is open.
     fn done_shown(&self, project_id: &str, row: &ProjectRow) -> bool {
-        self.done_expanded.contains(project_id)
-            || row
-                .listed()
-                .any(|listed| self.active.as_ref() == Some(&listed.session))
+        self.done_expanded.contains(project_id) || self.done_shown_folded(row)
+    }
+
+    /// Whether Done `row` shows while its project's Done tickets are folded.
+    fn done_shown_folded(&self, row: &ProjectRow) -> bool {
+        row.listed()
+            .any(|listed| self.active.as_ref() == Some(&listed.session))
     }
 
     /// Every session the panel lists, top to bottom, which is what keyboard
@@ -1327,12 +1380,49 @@ impl Workspace {
     }
 
     /// The rail, and beside it the panel unless collapsed.
-    pub(super) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_sidebar(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
-        let panel = (!self.settings.sidebar_collapsed).then(|| self.render_panel(&theme, cx));
+        let open = !self.settings.sidebar_collapsed;
+        let policy = if self.panel_drag.is_some() {
+            crate::motion::snap()
+        } else {
+            crate::motion::normal(cx)
+        };
+        let t = crate::motion::progress("sidebar-open", open, policy, window, cx);
+        // The workspace lays out the row and the edge from this; it drew
+        // first, so it draws once more after each change.
+        if t != self.sidebar_reveal {
+            self.sidebar_reveal = t;
+            window.request_animation_frame();
+        }
+        // The panel slides out from under the rail at its own width, so it
+        // never rewraps, and stays until the slide is over.
+        let width = self.panel_width();
+        let panel = (open || t > 0.).then(|| {
+            div()
+                .w(px(width))
+                .h_full()
+                .flex_shrink_0()
+                .overflow_hidden()
+                .child(
+                    h_flex()
+                        .relative()
+                        .left(px(-width * (1. - t)))
+                        .w(px(width))
+                        .h_full()
+                        .bg(theme.sidebar)
+                        .child(self.render_panel(&theme, window, cx)),
+                )
+        });
+        // Only the rail and the panel are filled: where the panel has slid
+        // away, the main pane's surface shows until the row catches up.
         h_flex()
             .size_full()
-            .bg(theme.sidebar)
+            .overflow_hidden()
             .text_color(theme.sidebar_foreground)
             .child(self.render_rail(&theme, cx))
             .children(panel)
@@ -1551,6 +1641,7 @@ impl Workspace {
         v_flex()
             .w(px(design::SIDEBAR_RAIL))
             .h_full()
+            .bg(theme.sidebar)
             .flex_shrink_0()
             .items_center()
             .child(design::header_bar(cx).w_full().justify_center().map(|bar| {
@@ -1585,7 +1676,12 @@ impl Workspace {
     }
 
     /// The panel beside the rail: one project, or Automations.
-    fn render_panel(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_panel(
+        &mut self,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let shown = self.sidebar_panel(cx);
         let project = match &shown {
             Some(SidebarPanel::Project(id)) => self.project(id).cloned(),
@@ -1631,7 +1727,7 @@ impl Workspace {
             (_, Some(project)) if !query.is_empty() => {
                 self.render_search_results(project, &query, theme, cx)
             }
-            (_, Some(project)) => self.render_project_list(&project.id, theme, cx),
+            (_, Some(project)) => self.render_project_list(&project.id, theme, window, cx),
             _ => self.render_first_run(theme, cx),
         };
         let search = shown
@@ -1643,9 +1739,10 @@ impl Workspace {
             .h_full()
             .border_l_1()
             .border_color(theme.sidebar_border)
-            .when(self.sidebar_collapse_pending(), |d| {
-                d.opacity(resize_band::PENDING_OPACITY)
-            })
+            .when(
+                self.sidebar_collapse_pending() || self.sidebar_closing_from.is_some(),
+                |d| d.opacity(resize_band::PENDING_OPACITY),
+            )
             .child(
                 design::header_bar(cx)
                     .pl_3()
@@ -1817,6 +1914,7 @@ impl Workspace {
         &mut self,
         project_id: &str,
         theme: &Theme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let board_id = project_id.to_string();
@@ -1889,24 +1987,74 @@ impl Workspace {
                 .count();
             list = list
                 .child(div().h_1())
-                .child(self.render_automations_toggle(project_id, rows.len(), waiting, open, cx));
+                .child(self.render_automations_toggle(
+                    project_id,
+                    rows.len(),
+                    waiting,
+                    open,
+                    window,
+                    cx,
+                ));
             // Folded, it still shows the one that's open, as Done does.
-            for row in rows.into_iter().filter(|row| open || row.active) {
+            let t = crate::motion::progress(
+                SharedString::from(format!("automations-fold-{project_id}")),
+                open,
+                crate::motion::normal(cx),
+                window,
+                cx,
+            );
+            let mut unfolding = Unfolding::new(t);
+            for row in rows
+                .into_iter()
+                .filter(|row| row.active || unfolding.draws())
+            {
                 self.sidebar_spinning |= row.status == Status::Working;
-                list = list.child(self.render_automation_row(row, false, theme, cx));
+                let folds = !row.active;
+                let id = SharedString::from(format!("automation-unfold-{}", row.id));
+                let row = self.render_automation_row(row, false, theme, cx);
+                list = list.child(if folds {
+                    crate::motion::unfold(id, t, row)
+                } else {
+                    row
+                });
             }
         }
         if !groups.done.is_empty() {
             let open = self.done_expanded.contains(project_id);
-            list = list.child(self.render_done_toggle(project_id, groups.done.len(), open, cx));
-            let shown: Vec<ListedRow> = groups
+            list = list.child(self.render_done_toggle(
+                project_id,
+                groups.done.len(),
+                open,
+                window,
+                cx,
+            ));
+            let t = crate::motion::progress(
+                SharedString::from(format!("done-fold-{project_id}")),
+                open,
+                crate::motion::normal(cx),
+                window,
+                cx,
+            );
+            // What shows folded stays put; the rest unfolds.
+            let mut unfolding = Unfolding::new(t);
+            let shown: Vec<(ListedRow, bool)> = groups
                 .done
                 .iter()
-                .filter(|row| self.done_shown(project_id, row))
-                .flat_map(ProjectRow::listed)
+                .filter_map(|row| {
+                    let stays = self.done_shown_folded(row);
+                    (stays || unfolding.draws())
+                        .then(|| row.listed().map(move |listed| (listed, !stays)))
+                })
+                .flatten()
                 .collect();
-            for row in &shown {
-                list = list.child(self.render_listed_row(row, true, theme, cx));
+            for (row, folds) in &shown {
+                let id = ("done-unfold", row.session.entity_id().as_u64() as usize);
+                let element = self.render_listed_row(row, true, theme, cx);
+                list = list.child(if *folds {
+                    crate::motion::unfold(id, t, element)
+                } else {
+                    element
+                });
             }
         }
         list
@@ -2562,8 +2710,11 @@ impl Workspace {
         label: &'static str,
         open: bool,
         trailing: AnyElement,
-        cx: &App,
+        window: &mut Window,
+        cx: &mut App,
     ) -> Button {
+        let chevron =
+            crate::motion::chevron(SharedString::from(format!("{id}-fold")), open, window, cx);
         crate::design::button(SharedString::from(id))
             .ghost()
             .small()
@@ -2575,14 +2726,7 @@ impl Workspace {
                     .w_full()
                     .gap_2()
                     .text_color(cx.theme().muted_foreground)
-                    .child(
-                        Icon::new(if open {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .size(px(design::ROW_ICON)),
-                    )
+                    .child(chevron.size(px(design::ROW_ICON)))
                     .child(div().flex_1().min_w_0().truncate().child(label))
                     .child(trailing),
             )
@@ -2594,6 +2738,7 @@ impl Workspace {
         project_id: &str,
         count: usize,
         open: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = project_id.to_owned();
@@ -2602,6 +2747,7 @@ impl Workspace {
             "Done",
             open,
             div().text_xs().child(count.to_string()).into_any_element(),
+            window,
             cx,
         )
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -2621,6 +2767,7 @@ impl Workspace {
         count: usize,
         waiting: usize,
         open: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = project_id.to_owned();
@@ -2633,6 +2780,7 @@ impl Workspace {
             "Automations",
             open,
             trailing,
+            window,
             cx,
         )
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -2993,6 +3141,17 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn a_moving_fold_draws_only_its_first_rows() {
+        let drawn = |t: f32| {
+            let mut unfolding = Unfolding::new(t);
+            (0..100).filter(|_| unfolding.draws()).count()
+        };
+        assert_eq!(drawn(0.), 0, "folded");
+        assert_eq!(drawn(0.5), Unfolding::ROWS, "moving");
+        assert_eq!(drawn(1.), 100, "unfolded");
+    }
 
     #[::core::prelude::v1::test]
     fn summary_puts_waiting_first_and_counts_it() {

@@ -55,6 +55,8 @@ enum Pending {
 struct State {
     pending: HashMap<u64, Pending>,
     subscribers: Vec<MessageSender>,
+    /// Dropped when the browser goes, which ends [`Cdp::closed`].
+    on_close: Vec<oneshot::Sender<()>>,
     closed: bool,
 }
 
@@ -172,6 +174,19 @@ impl Cdp {
         rx
     }
 
+    /// Resolves once the browser is gone, for listeners whose own sender
+    /// keeps their channel open past that.
+    pub fn closed(&self) -> impl Future<Output = ()> + Send + 'static {
+        let (tx, rx) = oneshot::channel();
+        let mut state = self.lock();
+        if !state.closed {
+            state.on_close.push(tx);
+        }
+        async move {
+            rx.await.ok();
+        }
+    }
+
     /// Sends every event to `tx`; forwarding replies to the same channel
     /// keeps them in order with the events.
     pub fn subscribe_into(&self, tx: MessageSender) {
@@ -275,6 +290,7 @@ impl Cdp {
         let mut state = self.lock();
         state.closed = true;
         state.subscribers.clear();
+        state.on_close.clear();
         for (_, pending) in state.pending.drain() {
             if let Pending::Call(tx) = pending {
                 tx.send(Err(CdpError::closed())).ok();
@@ -375,9 +391,12 @@ mod tests {
         let cdp = Cdp::from_pipes(from_browser, to_browser);
         let call = cdp.call("Never", json!({}), None);
         drop(browser_out);
+        let closed = cdp.closed();
         let error = futures::executor::block_on(call).unwrap_err();
         assert_eq!(error, CdpError::closed());
         assert!(cdp.is_closed());
+        futures::executor::block_on(closed);
+        futures::executor::block_on(cdp.closed());
         let mut events = cdp.subscribe();
         assert_eq!(futures::executor::block_on(events.next()), None);
     }

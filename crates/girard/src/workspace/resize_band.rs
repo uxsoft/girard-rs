@@ -119,10 +119,19 @@ impl PanelDrag {
     }
 }
 
-/// The handle's look: a hairline at rest, then a full-height line that names
-/// the band while hovered and goes orange in the pointer's hand. `quiet` keeps
-/// it a hairline, while the drag's own line has left it behind.
-fn band_appearance(tooltip: &'static str, quiet: bool) -> base::ResizeHandleRenderer {
+/// Lays `el` along a band line across `axis`: `offset` from its parent's
+/// start and `thickness` thick, spanning the parent the other way.
+fn across<E: Styled>(el: E, axis: Axis, offset: Pixels, thickness: Pixels) -> E {
+    match axis {
+        Axis::Horizontal => el.top_0().h_full().left(offset).w(thickness),
+        Axis::Vertical => el.left_0().w_full().top(offset).h(thickness),
+    }
+}
+
+/// The handle's look: a hairline at rest, then a line through the band that
+/// names it while hovered and goes orange in the pointer's hand. `quiet`
+/// keeps it a hairline, while the drag's own line has left it behind.
+fn band_appearance(axis: Axis, tooltip: &'static str, quiet: bool) -> base::ResizeHandleRenderer {
     Rc::new(move |handle, _, cx| {
         let theme = cx.theme();
         let line = match handle.state() {
@@ -132,34 +141,28 @@ fn band_appearance(tooltip: &'static str, quiet: bool) -> base::ResizeHandleRend
                 Some(design::brand(cx).accent)
             }
         };
+        let hairline = div().flex_none().relative().bg(theme.border);
+        let hairline = match axis {
+            Axis::Horizontal => hairline.w(px(1.)).h_full(),
+            Axis::Vertical => hairline.h(px(1.)).w_full(),
+        };
         Some(
-            div()
-                .flex_none()
-                .relative()
-                .w(px(1.))
-                .h_full()
-                .bg(theme.border)
-                .children(line.filter(|_| !quiet).map(|color| {
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .h_full()
-                        .w(px(2.))
-                        .bg(color)
-                }))
+            hairline
+                .children(
+                    line.filter(|_| !quiet)
+                        .map(|color| across(div().absolute(), axis, px(0.), px(2.)).bg(color)),
+                )
                 // The handle takes no tooltip of its own; this covers its band.
                 .child(
-                    div()
-                        .id("resize-band-tooltip")
-                        .absolute()
-                        .top_0()
-                        .left(px(-RESIZE_REACH))
-                        .h_full()
-                        .w(px(RESIZE_REACH * 2. + 1.))
-                        .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(tooltip).build(window, cx)
-                        }),
+                    across(
+                        div().id("resize-band-tooltip").absolute(),
+                        axis,
+                        px(-RESIZE_REACH),
+                        px(RESIZE_REACH * 2. + 1.),
+                    )
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tooltip).build(window, cx)
+                    }),
                 )
                 .into_any_element(),
         )
@@ -181,6 +184,38 @@ pub(super) fn resize_band<T: Render + Clone>(
     quiet: bool,
     on_reset: impl Fn(&mut App) + 'static,
 ) -> impl IntoElement {
+    band(
+        Axis::Horizontal,
+        id,
+        left,
+        payload,
+        tooltip,
+        quiet,
+        on_reset,
+    )
+}
+
+/// [`resize_band`] for an edge between stacked panes: its line sits at
+/// `top` in its `relative()` parent, and it drags up and down.
+pub(crate) fn row_resize_band<T: Render + Clone>(
+    id: &'static str,
+    top: Pixels,
+    payload: T,
+    tooltip: &'static str,
+    on_reset: impl Fn(&mut App) + 'static,
+) -> impl IntoElement {
+    band(Axis::Vertical, id, top, payload, tooltip, false, on_reset)
+}
+
+fn band<T: Render + Clone>(
+    axis: Axis,
+    id: &'static str,
+    offset: Pixels,
+    payload: T,
+    tooltip: &'static str,
+    quiet: bool,
+    on_reset: impl Fn(&mut App) + 'static,
+) -> impl IntoElement {
     // The handle occludes, so its ancestors never see the double-click;
     // listen at the window instead, within the band.
     let reset = canvas(
@@ -197,25 +232,16 @@ pub(super) fn resize_band<T: Render + Clone>(
             });
         },
     )
-    .absolute()
-    .top_0()
-    .left(px(-RESIZE_REACH))
-    .h_full()
-    .w(px(RESIZE_REACH * 2. + 1.));
+    .absolute();
+    let reset = across(reset, axis, px(-RESIZE_REACH), px(RESIZE_REACH * 2. + 1.));
     // Absolute children are laid out against their direct parent, so the
     // band itself has to span the panel's edge: an in-flow wrapper collapses
     // to zero height and takes the handle with it.
-    let band = div()
-        .id(id)
-        .absolute()
-        .top_0()
-        .left(left)
-        .h_full()
-        .w(px(1.))
+    let band = across(div().id(id).absolute(), axis, offset, px(1.))
         .child(reset)
         .child(
-            base::resize_handle("handle", Axis::Horizontal)
-                .with_appearance(band_appearance(tooltip, quiet))
+            base::resize_handle("handle", axis)
+                .with_appearance(band_appearance(axis, tooltip, quiet))
                 .on_drag(payload, |payload, _, _, cx| {
                     cx.stop_propagation();
                     cx.new(|_| (*payload).clone())
