@@ -66,6 +66,12 @@ pub(crate) enum Parsed {
         error: Option<String>,
         response: Value,
     },
+    /// A control request Girard has no answer for; Claude Code waits for
+    /// a reply, so it gets an error.
+    UnsupportedRequest {
+        request_id: String,
+        subtype: String,
+    },
     Ignore,
 }
 
@@ -102,23 +108,30 @@ pub(crate) fn parse_line(line: &str) -> Option<Parsed> {
     let v: Value = serde_json::from_str(line).ok()?;
     let parent = s(&v["parent_tool_use_id"]);
     let parsed = match v["type"].as_str()? {
-        "system" if v["subtype"] == "init" => Parsed::Event(Event::Init {
-            session_id: s(&v["session_id"]).unwrap_or_default(),
-            model: s(&v["model"]).unwrap_or_default(),
-            cwd: s(&v["cwd"]).unwrap_or_default(),
-            // Claude Code reports Manual as "default".
-            permission_mode: s(&v["permissionMode"])
-                .map(|m| match crate::PermissionMode::from_cli(&m) {
-                    Some(mode) => mode.cli_value().to_string(),
-                    None => m,
-                })
-                .unwrap_or_default(),
-            tools: v["tools"]
-                .as_array()
-                .map(|t| t.iter().filter_map(s).collect())
-                .unwrap_or_default(),
-            mcp_problems: mcp_problems(&v["mcp_servers"]),
-        }),
+        "system" if v["subtype"] == "init" => {
+            // Which CLI a session ran on, for reading its logs.
+            tracing::info!(
+                version = v["claude_code_version"].as_str().unwrap_or("unknown"),
+                "Claude Code initialized"
+            );
+            Parsed::Event(Event::Init {
+                session_id: s(&v["session_id"]).unwrap_or_default(),
+                model: s(&v["model"]).unwrap_or_default(),
+                cwd: s(&v["cwd"]).unwrap_or_default(),
+                // Claude Code reports Manual as "default".
+                permission_mode: s(&v["permissionMode"])
+                    .map(|m| match crate::PermissionMode::from_cli(&m) {
+                        Some(mode) => mode.cli_value().to_string(),
+                        None => m,
+                    })
+                    .unwrap_or_default(),
+                tools: v["tools"]
+                    .as_array()
+                    .map(|t| t.iter().filter_map(s).collect())
+                    .unwrap_or_default(),
+                mcp_problems: mcp_problems(&v["mcp_servers"]),
+            })
+        }
         "system" => Parsed::Event(Event::System {
             subtype: s(&v["subtype"]).unwrap_or_default(),
             raw: v,
@@ -250,11 +263,10 @@ pub(crate) fn parse_line(line: &str) -> Option<Parsed> {
                     title: s(&req["title"]),
                 }))
             } else {
-                tracing::debug!(
-                    subtype = req["subtype"].as_str(),
-                    "unhandled control_request"
-                );
-                Parsed::Ignore
+                Parsed::UnsupportedRequest {
+                    request_id: s(&v["request_id"]).unwrap_or_default(),
+                    subtype: s(&req["subtype"]).unwrap_or_default(),
+                }
             }
         }
         "control_cancel_request" => Parsed::Event(Event::PermissionCancelled {
@@ -391,6 +403,23 @@ mod tests {
             Some(Parsed::Event(e)) => e,
             _ => panic!("no event for {line}"),
         }
+    }
+
+    #[test]
+    fn unknown_control_requests_need_a_reply() {
+        let Some(Parsed::UnsupportedRequest {
+            request_id,
+            subtype,
+        }) = parse_line(
+            r#"{"type":"control_request","request_id":"r5","request":{"subtype":"hook_callback","callback_id":"x"}}"#,
+        )
+        else {
+            panic!("expected an unsupported request");
+        };
+        assert_eq!(
+            (request_id.as_str(), subtype.as_str()),
+            ("r5", "hook_callback")
+        );
     }
 
     #[test]
