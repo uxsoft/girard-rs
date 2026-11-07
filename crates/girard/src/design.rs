@@ -311,6 +311,40 @@ pub fn stepped_spinner(color: Hsla) -> gpui_kit::component::Icon {
         .rotate(percentage(turn))
 }
 
+/// Redraws a view [`SPINNER_STEP`] after each drawing that shows a
+/// [`stepped_spinner`]. Only the view's render arms it, so it stops by itself
+/// once the view isn't drawn, and a slow frame only delays the next step,
+/// whose angle comes from the clock anyway.
+#[derive(Default)]
+pub struct SpinTicker {
+    step: Option<gpui_kit::Task<()>>,
+    /// A step is pending; cleared when it fires.
+    pending: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl SpinTicker {
+    /// Call from the view's render with whether it shows a spinner.
+    pub fn spin<V: 'static>(&mut self, spinning: bool, cx: &mut Context<V>) {
+        if !spinning {
+            self.step = None;
+            self.pending.set(false);
+        } else if !self.pending.replace(true) {
+            let pending = self.pending.clone();
+            self.step = Some(cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(SPINNER_STEP).await;
+                pending.set(false);
+                view.update(cx, |_, cx| cx.notify()).ok();
+            }));
+        }
+    }
+
+    /// A step is pending.
+    #[cfg(test)]
+    pub fn armed(&self) -> bool {
+        self.pending.get()
+    }
+}
+
 /// A headless app for screenshot previews: real text and GPU rendering, with
 /// Girard's themes in `mode`.
 #[cfg(all(test, target_os = "linux"))]
