@@ -284,6 +284,7 @@ impl Workspace {
             window.push_notification(format!("Cannot save the code review: {error:#}"), cx);
         }
         self.deliver_review(&ticket.id, cx);
+        self.schedule_autopilot(&ticket.project_id, window, cx);
         window.push_notification(
             match count {
                 0 => format!("Code review of “{}” found no problems.", ticket.title),

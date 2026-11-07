@@ -5,12 +5,50 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoardOrder {
     version: u32,
-    columns: [Vec<String>; 6],
+    columns: [Vec<String>; 7],
+}
+
+/// An order from before the Backlog column: version 2 has six columns,
+/// version 1 five, from before the Code Review column too.
+#[derive(Deserialize)]
+struct Older {
+    columns: Vec<Vec<String>>,
+}
+
+impl Older {
+    /// Its To Do tickets moved to the Backlog (`kanban::load` does the same
+    /// to the tickets), keeping their order; To Do starts empty.
+    fn upgrade(self, version: u32) -> Result<BoardOrder> {
+        let expected = if version == 1 { 5 } else { 6 };
+        if self.columns.len() != expected {
+            bail!(
+                "Board order version {version} has {} columns",
+                self.columns.len()
+            );
+        }
+        let mut old = self.columns.into_iter();
+        let mut order = BoardOrder::default();
+        let mut next = || old.next().unwrap_or_default();
+        order.columns[Stage::Backlog.index()] = next();
+        for stage in [
+            Stage::Planning,
+            Stage::InProgress,
+            Stage::CodeReview,
+            Stage::Merge,
+            Stage::Done,
+        ] {
+            if stage == Stage::CodeReview && version == 1 {
+                continue;
+            }
+            order.columns[stage.index()] = next();
+        }
+        Ok(order)
+    }
 }
 
 #[derive(Deserialize)]
@@ -35,6 +73,7 @@ impl BoardOrder {
         match std::fs::read(path) {
             Ok(bytes) => match serde_json::from_slice::<Version>(&bytes)?.version {
                 VERSION => Ok(serde_json::from_slice(&bytes)?),
+                version @ (1 | 2) => serde_json::from_slice::<Older>(&bytes)?.upgrade(version),
                 version => bail!("Unsupported board order version {version}"),
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
@@ -105,6 +144,7 @@ mod tests {
                 let mut ticket =
                     Ticket::new(&project, id.into(), String::new(), AgentSetup::default());
                 ticket.id = id.into();
+                ticket.stage = Stage::Todo;
                 ticket
             })
             .collect();
@@ -143,13 +183,43 @@ mod tests {
         order.place("c", Stage::Todo, Some("a"));
         order.save(&project.id).unwrap();
         assert_eq!(BoardOrder::load(&project.id).unwrap(), order);
-        order.columns[0].extend(["c".into(), "deleted".into()]);
-        order.columns[1].push("a".into());
+        order.columns[Stage::Todo.index()].extend(["c".into(), "deleted".into()]);
+        order.columns[Stage::Planning.index()].push("a".into());
         order.reconcile(&project.id, &tickets);
         assert_eq!(order.column(Stage::Todo), ["c", "a", "b"]);
         assert!(order.column(Stage::Planning).is_empty());
-        order.version = 3;
+        order.version = 4;
         order.save(&project.id).unwrap();
         assert!(BoardOrder::load(&project.id).is_err());
+    }
+
+    #[test]
+    fn older_orders_move_to_do_into_the_backlog() {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().into());
+        let path = store::data_dir().join("board-order").join("p.json");
+        let write = |json: serde_json::Value| store::write_json(&path, &json).unwrap();
+        write(serde_json::json!({
+            "version": 2,
+            "columns": [["a", "b"], ["c"], ["d"], ["e"], ["f"], ["g"]],
+        }));
+        let order = BoardOrder::load("p").unwrap();
+        assert_eq!(order.version, VERSION);
+        assert_eq!(order.column(Stage::Backlog), ["a", "b"]);
+        assert!(order.column(Stage::Todo).is_empty());
+        assert_eq!(order.column(Stage::Planning), ["c"]);
+        assert_eq!(order.column(Stage::CodeReview), ["e"]);
+        assert_eq!(order.column(Stage::Done), ["g"]);
+        write(serde_json::json!({
+            "version": 1,
+            "columns": [["a"], ["c"], ["d"], ["f"], ["g"]],
+        }));
+        let order = BoardOrder::load("p").unwrap();
+        assert_eq!(order.column(Stage::Backlog), ["a"]);
+        assert_eq!(order.column(Stage::InProgress), ["d"]);
+        assert!(order.column(Stage::CodeReview).is_empty());
+        assert_eq!(order.column(Stage::Merge), ["f"]);
+        write(serde_json::json!({ "version": 2, "columns": [["a"]] }));
+        assert!(BoardOrder::load("p").is_err());
     }
 }
