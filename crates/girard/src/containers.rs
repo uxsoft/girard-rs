@@ -414,6 +414,89 @@ pub fn container_name(session_id: &str) -> String {
     format!("girard-{session_id}")
 }
 
+/// What a session's container uses, as podman reports it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContainerStats {
+    pub session: String,
+    /// CPU time used since the container started, in nanoseconds.
+    pub cpu_nanos: u64,
+    /// Memory in use, in bytes.
+    pub memory: u64,
+}
+
+/// The use of each running session container: they run outside Girard's
+/// process tree. Blocking; runs podman twice.
+pub fn session_stats() -> Vec<ContainerStats> {
+    let Some(podman) = podman_path() else {
+        return Vec::new();
+    };
+    let filter = format!("label={SESSION_LABEL}");
+    let Ok(names) = std::process::Command::new(&podman)
+        .args(["ps", "--filter", &filter, "--format", "{{.Names}}"])
+        .output()
+    else {
+        return Vec::new();
+    };
+    let names: Vec<String> = String::from_utf8_lossy(&names.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect();
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let Ok(stats) = std::process::Command::new(&podman)
+        .args([
+            "stats",
+            "--no-stream",
+            "--format",
+            "{{.Name}}\t{{.CPUNano}}\t{{.MemUsage}}",
+        ])
+        .args(&names)
+        .output()
+    else {
+        return Vec::new();
+    };
+    parse_stats(&String::from_utf8_lossy(&stats.stdout))
+}
+
+/// `podman stats` lines of name, CPU nanoseconds and `used / limit` memory.
+fn parse_stats(text: &str) -> Vec<ContainerStats> {
+    text.lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\t');
+            let name = fields.next()?.trim();
+            let cpu_nanos = fields.next()?.trim().parse().ok()?;
+            let memory = parse_size(fields.next()?.split('/').next()?)?;
+            Some(ContainerStats {
+                session: name.strip_prefix("girard-").unwrap_or(name).to_string(),
+                cpu_nanos,
+                memory,
+            })
+        })
+        .collect()
+}
+
+/// A size as podman prints it (`512kB`, `12.5MB`, `1.2GiB`), in bytes.
+fn parse_size(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let split = text.find(|c: char| !(c.is_ascii_digit() || c == '.'))?;
+    let (number, unit) = text.split_at(split);
+    let number: f64 = number.parse().ok()?;
+    let scale = match unit.trim() {
+        "B" => 1.,
+        "kB" | "KB" => 1e3,
+        "MB" => 1e6,
+        "GB" => 1e9,
+        "TB" => 1e12,
+        "KiB" => 1024.,
+        "MiB" => 1024f64.powi(2),
+        "GiB" => 1024f64.powi(3),
+        "TiB" => 1024f64.powi(4),
+        _ => return None,
+    };
+    Some((number * scale) as u64)
+}
+
 /// Where a container keeps the copies of the host's `gh` sign-ins: a
 /// tmpfs, so the tokens are gone with the container.
 pub const GH_CONFIG_DIR: &str = "/run/girard/gh";

@@ -22,6 +22,9 @@ https://claude.ai/artifact/TaTWriXWKLj172DcihVGkN
 The Kanban autopilot's directions are on another (variant E · toggle and progress strip, which
 combines C and D): https://claude.ai/artifact/Cs7NRpYEqEg4J5CU8rbwVJ
 
+The board's resource meter has its four directions on one more (variant B · Usage meters):
+https://claude.ai/artifact/SPwEfz9iVaedLUvmhoX1nY
+
 ## Principles
 
 1. **Flat.** No gradients, inner highlights, bevels or drop shadows on controls. Depth comes
@@ -225,6 +228,14 @@ tint, is too faint to tell on from off.
     ends the main header while the canvas is closed and the canvas's own header while open.
   - The board's Manual | Autopilot segmented choice leads its actions, followed by an 18px
     `border` divider.
+  - Before it, the board's resource meter: one ghost button with the count of agents working
+    in every project (an `accent_soft` badge, gray at 0), then CPU and RAM as 44×6px bars with
+    the agents' use in mono. A bar's orange is the agents' share of the computer, its gray
+    everything else (`muted.foreground` at 45%), its `border` track what's free. Its popover
+    repeats the bars with a legend, then lists working agents and the idle ones still running
+    (62% opacity), each with CPU and memory bars relative to the busiest; a row opens its
+    conversation. It samples every 2s while shown, and podman reports sandboxed sessions. A
+    narrow header drops the bars (a board under 920px) and then the numbers (under 640px).
   - With no session, an empty stretch of the band keeps it unbroken.
 - **User message.** Right-aligned `muted.background` bubble with 11px corners and no border.
 - **Assistant message.** Plain prose with no container.

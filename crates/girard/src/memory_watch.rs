@@ -95,42 +95,9 @@ impl Usage {
 /// tree, as podman reports it.
 #[cfg(target_os = "linux")]
 fn containers() -> Vec<String> {
-    let Some(podman) = crate::containers::podman_path() else {
-        return Vec::new();
-    };
-    let filter = format!("label={}", crate::containers::SESSION_LABEL);
-    let Ok(names) = std::process::Command::new(&podman)
-        .args(["ps", "--filter", &filter, "--format", "{{.Names}}"])
-        .output()
-    else {
-        return Vec::new();
-    };
-    let names: Vec<String> = String::from_utf8_lossy(&names.stdout)
-        .lines()
-        .map(str::to_string)
-        .collect();
-    if names.is_empty() {
-        return Vec::new();
-    }
-    let Ok(stats) = std::process::Command::new(&podman)
-        .args([
-            "stats",
-            "--no-stream",
-            "--format",
-            "{{.Name}}\t{{.MemUsage}}",
-        ])
-        .args(&names)
-        .output()
-    else {
-        return Vec::new();
-    };
-    String::from_utf8_lossy(&stats.stdout)
-        .lines()
-        .filter_map(|line| {
-            let (name, usage) = line.split_once('\t')?;
-            let session = name.strip_prefix("girard-").unwrap_or(name);
-            Some(format!("container of session {session} {usage}"))
-        })
+    crate::containers::session_stats()
+        .into_iter()
+        .map(|c| format!("container of session {} {}MB", c.session, c.memory >> 20))
         .collect()
 }
 
@@ -174,6 +141,7 @@ mod tests {
             exe: None,
             started: 0,
             memory,
+            cpu: 0.,
             session: session.map(str::to_string),
             ticket: None,
             girard_child,
