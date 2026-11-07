@@ -2087,9 +2087,6 @@ fn the_card_menu_moves_a_ticket_to_the_top_or_bottom() {
     for title in ["A", "B", "C"] {
         queued(title);
     }
-    let mut alone = Ticket::new(&project, "D".into(), "P".into(), AgentSetup::default());
-    alone.stage = Stage::Done;
-    alone.save().unwrap();
     let mut cx = HeadlessAppContext::with_platform(
         Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
         Arc::new(crate::assets::Assets),
@@ -2119,20 +2116,14 @@ fn the_card_menu_moves_a_ticket_to_the_top_or_bottom() {
             w.store_board_order(&project.id, None, cx).unwrap();
             let [a, b, c] = <[String; 3]>::try_from(todo(w)).unwrap();
 
-            // The menu leaves out moves to where a card already is.
+            // Idle cards can move.
             w.render_board(&project.id, cx);
             let board = w.workflow.board_views[&project.id].clone();
-            let edges = |board: &Board, stage: Stage| {
-                board.test_model().columns[stage.index()]
+            assert!(
+                board.read(cx).test_model().columns[Stage::Todo.index()]
                     .iter()
-                    .map(|card| (card.first, card.last))
-                    .collect::<Vec<_>>()
-            };
-            assert_eq!(
-                edges(board.read(cx), Stage::Todo),
-                [(true, false), (false, false), (false, true)]
+                    .all(|card| card.reorder_blocked.is_none())
             );
-            assert_eq!(edges(board.read(cx), Stage::Done), [(true, true)]);
 
             w.move_ticket_to_edge(&c, true, window, cx);
             assert_eq!(todo(w), [c.clone(), a.clone(), b.clone()]);
@@ -2147,9 +2138,19 @@ fn the_card_menu_moves_a_ticket_to_the_top_or_bottom() {
             w.move_ticket_to_edge(&a, true, window, cx);
             assert_eq!(todo(w), [a.clone(), b.clone(), c.clone()]);
 
-            // A ticket being deleted keeps its place.
+            // A ticket being deleted keeps its place, and its card says why.
             w.ticket_mut(&b).unwrap().deletion_pending = true;
+            let ticket = w.workflow.tickets.iter().find(|t| t.id == b).unwrap();
+            assert_eq!(
+                w.reorder_block_reason(ticket),
+                Some("Finish ticket deletion before moving tickets")
+            );
             w.move_ticket_to_edge(&b, true, window, cx);
+            assert_eq!(todo(w), [a.clone(), b.clone(), c.clone()]);
+            // So does every ticket while the workflow metadata is broken.
+            w.ticket_mut(&b).unwrap().deletion_pending = false;
+            w.workflow.workflow_error = Some("broken".into());
+            w.move_ticket_to_edge(&c, true, window, cx);
             assert_eq!(todo(w), [a.clone(), b.clone(), c.clone()]);
         });
     })

@@ -18,7 +18,7 @@ impl Workspace {
         else {
             return;
         };
-        if !self.can_reorder(&ticket)
+        if self.reorder_block_reason(&ticket).is_some()
             || ticket.project_id != drag.project
             || ticket.stage != drag.card.stage
         {
@@ -58,13 +58,25 @@ impl Workspace {
         }
     }
 
-    /// Whether `ticket` may change its place on the board now.
-    fn can_reorder(&self, ticket: &Ticket) -> bool {
-        !ticket.deletion_pending
-            && !ticket.remote
-            && !self.deletion_running(&ticket.project_id)
-            && self.workflow.workflow_error.is_none()
-            && !self.workflow.ticket_operations.contains(&ticket.id)
+    /// Why `ticket` can't change its place on the board now: the card is
+    /// neither dragged nor moved from its menu.
+    pub(in crate::workspace) fn reorder_block_reason(
+        &self,
+        ticket: &Ticket,
+    ) -> Option<&'static str> {
+        Some(if self.workflow.workflow_error.is_some() {
+            "Repair the workflow metadata before moving tickets"
+        } else if ticket.remote {
+            REMOTE_TICKET
+        } else if ticket.deletion_pending || self.deletion_running(&ticket.project_id) {
+            "Finish ticket deletion before moving tickets"
+        } else if self.workflow.ticket_operations.contains(&ticket.id) {
+            "Wait for the ticket operation to finish"
+        } else if self.setup_running(&ticket.id) {
+            "Wait for the worktree setup to finish"
+        } else {
+            return None;
+        })
     }
 
     /// Moves `id` to the top or bottom of its column, from the card's menu.
@@ -78,18 +90,21 @@ impl Workspace {
         let Some(ticket) = self.workflow.tickets.iter().find(|t| t.id == id).cloned() else {
             return;
         };
-        if !self.can_reorder(&ticket) {
+        if self.reorder_block_reason(&ticket).is_some() {
             return;
         }
-        // Anchor on the column as the board shows it, not a stale saved one.
-        let order = self
-            .workflow
-            .board_orders
-            .entry(ticket.project_id.clone())
-            .or_default();
-        order.reconcile(&ticket.project_id, &self.workflow.tickets);
         let before = top
-            .then(|| order.column(ticket.stage).first().cloned())
+            .then(|| {
+                // The column as the board shows it, not a stale saved one.
+                let mut order = self
+                    .workflow
+                    .board_orders
+                    .get(&ticket.project_id)
+                    .cloned()
+                    .unwrap_or_default();
+                order.reconcile(&ticket.project_id, &self.workflow.tickets);
+                order.column(ticket.stage).first().cloned()
+            })
             .flatten();
         self.save_board_order(
             &ticket.project_id,
