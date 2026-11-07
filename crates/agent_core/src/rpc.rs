@@ -12,6 +12,7 @@ use std::{
 };
 
 use crate::container::{ContainerExec, ExecGuard};
+use crate::process_tree::Isolation;
 use crate::{AgentProcess, Attachment, Event, PermissionDecision};
 use anyhow::{Context as _, Result, anyhow};
 use serde_json::{Value, json};
@@ -75,25 +76,31 @@ pub struct RpcClient {
 impl RpcClient {
     /// Spawns `cmd` (stdio is configured here) and starts the reader/writer
     /// tasks. Incoming notifications and requests arrive on the receiver.
+    /// For helpers (probes, sign-in); agents use [`Self::spawn_agent`].
     pub fn spawn(cmd: Command) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<Incoming>)> {
-        Self::spawn_in(cmd, None)
+        Self::spawn_with(cmd, None, Isolation::Shared)
     }
 
-    /// [`Self::spawn`], inside `container` when there is one.
-    pub fn spawn_in(
+    /// [`Self::spawn`] for an agent: inside `container` when there is one,
+    /// otherwise isolated as [`Isolation::Agent`] describes.
+    pub fn spawn_agent(
         cmd: Command,
         container: Option<&ContainerExec>,
+    ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<Incoming>)> {
+        Self::spawn_with(cmd, container, Isolation::Agent)
+    }
+
+    fn spawn_with(
+        cmd: Command,
+        container: Option<&ContainerExec>,
+        isolation: Isolation,
     ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<Incoming>)> {
         let (mut cmd, guard) = match container {
             Some(container) => {
                 let (cmd, guard) = container.wrap(cmd, false);
                 (cmd, Some(guard))
             }
-            None => {
-                let mut cmd = crate::process_tree::isolate(cmd);
-                crate::process_tree::own_group(&mut cmd);
-                (cmd, None)
-            }
+            None => (crate::process_tree::local(cmd, isolation), None),
         };
         cmd.stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -211,7 +218,7 @@ impl RpcClient {
                 }
                 None => (None, None),
             };
-            tracing::info!("agent process exited: code={code:?} signal={signal:?}");
+            tracing::debug!("rpc process exited: code={code:?} signal={signal:?}");
             // Give the stderr reader a moment to drain.
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             let stderr = stderr_tail

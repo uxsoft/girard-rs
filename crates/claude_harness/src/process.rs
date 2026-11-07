@@ -20,7 +20,9 @@ use tokio::{
 
 use agent_core::{
     Attachment, ElicitationAction, Event, McpServer, McpTransport, PermissionDecision,
-    container::ContainerExec, secret_var, unique_keys, with_files_note, write_private_file,
+    container::ContainerExec,
+    process_tree::{Isolation, local},
+    secret_var, unique_keys, with_files_note, write_private_file,
 };
 
 use crate::parse::{Parsed, context_usage, parse_line};
@@ -315,11 +317,7 @@ impl ClaudeProcess {
                 let (cmd, guard) = container.wrap(cmd, false);
                 (cmd, Some(guard))
             }
-            None => {
-                let mut cmd = agent_core::process_tree::isolate(cmd);
-                agent_core::process_tree::own_group(&mut cmd);
-                (cmd, None)
-            }
+            None => (local(cmd, Isolation::Agent), None),
         };
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -351,99 +349,69 @@ impl ClaudeProcess {
         let reader_turn = turn.clone();
         // Weak, so the reader doesn't keep the writer task alive.
         let reply_tx = tx.downgrade();
-        tokio::spawn(async move {
-            let mut stdout = BufReader::new(stdout);
-            let mut buf = Vec::new();
-            loop {
-                buf.clear();
-                match stdout.read_until(b'\n', &mut buf).await {
-                    Ok(0) => {
-                        tracing::debug!("claude stdout closed");
-                        break;
-                    }
-                    Ok(_) => {}
-                    Err(err) => {
-                        tracing::warn!("reading claude stdout failed: {err}");
-                        break;
-                    }
-                }
-                let line = decode_line(&buf);
-                let line = line.as_str();
-                if line.trim().is_empty() {
-                    continue;
-                }
-                tracing::trace!(bytes = line.len(), "received Claude message");
-                match parse_line(line) {
-                    Some(Parsed::Event(ev @ Event::Result(_))) => {
-                        let consumed = consumed_messages(line);
-                        let ends = reader_turn
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .finished(consumed.as_deref());
-                        if ends {
-                            let _ = out_tx.unbounded_send(ev);
-                        } else {
-                            tracing::debug!("steered message runs next; the turn goes on");
-                        }
-                    }
-                    Some(Parsed::Event(ev)) => {
-                        let _ = out_tx.unbounded_send(ev);
-                    }
-                    Some(Parsed::ControlResponse {
-                        request_id,
-                        error,
-                        response,
-                    }) => {
-                        let context = pending_context
-                            .lock()
-                            .is_ok_and(|mut ids| ids.remove(&request_id));
-                        if context {
-                            let _ = out_tx.unbounded_send(context_event(error, &response));
-                        } else if let Some(error) = error {
-                            tracing::warn!("control request {request_id} failed: {error}");
-                            let _ = out_tx.unbounded_send(Event::ControlError { error });
-                        }
-                    }
-                    Some(Parsed::UnsupportedRequest {
-                        request_id,
-                        subtype,
-                    }) => {
-                        // Claude Code waits for every control request's reply.
-                        tracing::warn!("unsupported Claude control request {subtype:?}");
-                        if let Some(tx) = reply_tx.upgrade() {
-                            let reply = unsupported_reply(&request_id, &subtype);
-                            let _ = tx.send(Outgoing::Line(reply.to_string()));
-                        }
-                    }
-                    Some(Parsed::Ignore) => {}
-                    None => tracing::warn!(
-                        bytes = line.len(),
-                        "unparsed Claude output: {}",
-                        preview(line)
-                    ),
-                }
+        tokio::spawn(for_each_line(stdout, "stdout", move |line| {
+            let line = line.as_str();
+            if line.trim().is_empty() {
+                return;
             }
-        });
+            tracing::trace!(bytes = line.len(), "received Claude message");
+            match parse_line(line) {
+                Some(Parsed::Event(ev @ Event::Result(_))) => {
+                    let consumed = consumed_messages(line);
+                    let ends = reader_turn
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .finished(consumed.as_deref());
+                    if ends {
+                        let _ = out_tx.unbounded_send(ev);
+                    } else {
+                        tracing::debug!("steered message runs next; the turn goes on");
+                    }
+                }
+                Some(Parsed::Event(ev)) => {
+                    let _ = out_tx.unbounded_send(ev);
+                }
+                Some(Parsed::ControlResponse {
+                    request_id,
+                    error,
+                    response,
+                }) => {
+                    let context = pending_context
+                        .lock()
+                        .is_ok_and(|mut ids| ids.remove(&request_id));
+                    if context {
+                        let _ = out_tx.unbounded_send(context_event(error, &response));
+                    } else if let Some(error) = error {
+                        tracing::warn!("control request {request_id} failed: {error}");
+                        let _ = out_tx.unbounded_send(Event::ControlError { error });
+                    }
+                }
+                Some(Parsed::UnsupportedRequest {
+                    request_id,
+                    subtype,
+                }) => {
+                    // Claude Code waits for every control request's reply.
+                    tracing::warn!("unsupported Claude control request {subtype:?}");
+                    if let Some(tx) = reply_tx.upgrade() {
+                        let reply = unsupported_reply(&request_id, &subtype);
+                        let _ = tx.send(Outgoing::Line(reply.to_string()));
+                    }
+                }
+                Some(Parsed::Ignore) => {}
+                // Only its shape: the line may hold the conversation.
+                None => tracing::warn!(
+                    bytes = line.len(),
+                    kind = %line_kind(line),
+                    "unparsed Claude output"
+                ),
+            }
+        }));
 
         let err_tx = events_tx.clone();
-        tokio::spawn(async move {
-            let mut stderr = BufReader::new(stderr);
-            let mut buf = Vec::new();
-            loop {
-                buf.clear();
-                match stderr.read_until(b'\n', &mut buf).await {
-                    Ok(0) => break,
-                    Ok(_) => {}
-                    Err(err) => {
-                        tracing::warn!("reading claude stderr failed: {err}");
-                        break;
-                    }
-                }
-                let line = decode_line(&buf);
-                tracing::debug!("claude stderr: {line}");
-                let _ = err_tx.unbounded_send(Event::Stderr(line));
-            }
-        });
+        // The session keeps the tail, and logs it at debug.
+        tokio::spawn(for_each_line(stderr, "stderr", move |line| {
+            let _ = err_tx.unbounded_send(Event::Stderr(line));
+        }));
 
         let task_exited = exited.clone();
         tokio::spawn(async move {
@@ -676,6 +644,30 @@ fn unsupported_reply(request_id: &str, subtype: &str) -> Value {
     })
 }
 
+/// Calls `each` with every line of Claude Code's `stream` until it ends.
+async fn for_each_line(
+    stream: impl tokio::io::AsyncRead + Unpin,
+    name: &'static str,
+    mut each: impl FnMut(String),
+) {
+    let mut reader = BufReader::new(stream);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf).await {
+            Ok(0) => {
+                tracing::debug!("claude {name} closed");
+                return;
+            }
+            Ok(_) => each(decode_line(&buf)),
+            Err(err) => {
+                tracing::warn!("reading claude {name} failed: {err}");
+                return;
+            }
+        }
+    }
+}
+
 /// One output line without its line ending. Invalid UTF-8 is replaced
 /// rather than ending the stream, so the rest of the line still parses.
 fn decode_line(buf: &[u8]) -> String {
@@ -684,11 +676,15 @@ fn decode_line(buf: &[u8]) -> String {
         .to_string()
 }
 
-/// The start of `line`, for logs.
-fn preview(line: &str) -> &str {
-    match line.char_indices().nth(200) {
-        Some((end, _)) => &line[..end],
-        None => line,
+/// What a line Girard couldn't parse is, for logs, without its content:
+/// its `type`, or that it isn't JSON.
+fn line_kind(line: &str) -> String {
+    match serde_json::from_str::<Value>(line) {
+        Ok(v) => match v["type"].as_str() {
+            Some(kind) => format!("type {kind:?}"),
+            None => "JSON without a type".into(),
+        },
+        Err(_) => "not JSON".into(),
     }
 }
 
@@ -754,8 +750,11 @@ mod tests {
             reply["response"]["error"],
             "Girard doesn't support hook_callback"
         );
-        assert_eq!(super::preview(&"é".repeat(300)).chars().count(), 200);
-        assert_eq!(super::preview("short"), "short");
+        assert_eq!(
+            super::line_kind(r#"{"type":"new_thing","x":1}"#),
+            r#"type "new_thing""#
+        );
+        assert_eq!(super::line_kind("secret text"), "not JSON");
         let line =
             super::decode_line(b"{\"type\":\"system\",\"subtype\":\"x\",\"text\":\"\xff\"}\r\n");
         assert!(matches!(
