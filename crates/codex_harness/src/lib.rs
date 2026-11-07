@@ -126,7 +126,7 @@ impl Harness for CodexHarness {
         };
         let (cmd, model_provider) = launch::command(binary, &req)?;
         let in_place = launch::sets_effort_in_place(&req);
-        let (rpc, incoming) = RpcClient::spawn_in(cmd, req.container.as_ref())?;
+        let (rpc, incoming) = RpcClient::spawn_agent(cmd, req.container.as_ref())?;
         let (events_tx, events_rx) = fmpsc::unbounded();
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let driver = Driver {

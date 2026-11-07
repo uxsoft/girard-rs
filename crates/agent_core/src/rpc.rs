@@ -12,6 +12,7 @@ use std::{
 };
 
 use crate::container::{ContainerExec, ExecGuard};
+use crate::process_tree::Isolation;
 use crate::{AgentProcess, Attachment, Event, PermissionDecision};
 use anyhow::{Context as _, Result, anyhow};
 use serde_json::{Value, json};
@@ -38,6 +39,8 @@ pub enum Incoming {
     /// The process exited (stdout closed). Carries the tail of stderr.
     Closed {
         code: Option<i32>,
+        /// The signal that killed it (Unix).
+        signal: Option<i32>,
         stderr: String,
     },
 }
@@ -73,25 +76,31 @@ pub struct RpcClient {
 impl RpcClient {
     /// Spawns `cmd` (stdio is configured here) and starts the reader/writer
     /// tasks. Incoming notifications and requests arrive on the receiver.
+    /// For helpers (probes, sign-in); agents use [`Self::spawn_agent`].
     pub fn spawn(cmd: Command) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<Incoming>)> {
-        Self::spawn_in(cmd, None)
+        Self::spawn_with(cmd, None, Isolation::Shared)
     }
 
-    /// [`Self::spawn`], inside `container` when there is one.
-    pub fn spawn_in(
+    /// [`Self::spawn`] for an agent: inside `container` when there is one,
+    /// otherwise isolated as [`Isolation::Agent`] describes.
+    pub fn spawn_agent(
         cmd: Command,
         container: Option<&ContainerExec>,
+    ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<Incoming>)> {
+        Self::spawn_with(cmd, container, Isolation::Agent)
+    }
+
+    fn spawn_with(
+        cmd: Command,
+        container: Option<&ContainerExec>,
+        isolation: Isolation,
     ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<Incoming>)> {
         let (mut cmd, guard) = match container {
             Some(container) => {
                 let (cmd, guard) = container.wrap(cmd, false);
                 (cmd, Some(guard))
             }
-            None => {
-                let mut cmd = cmd;
-                crate::process_tree::own_group(&mut cmd);
-                (cmd, None)
-            }
+            None => (crate::process_tree::local(cmd, isolation), None),
         };
         cmd.stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -190,30 +199,37 @@ impl RpcClient {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .take();
-            let code = match child {
+            let (code, signal) = match child {
                 Some(mut child) => {
                     match tokio::time::timeout(std::time::Duration::from_secs(3), child.wait())
                         .await
                     {
-                        Ok(Ok(status)) => status.code(),
+                        Ok(Ok(status)) => {
+                            (status.code(), crate::process_tree::exit_signal(&status))
+                        }
                         _ => {
                             if let Some(pid) = pid {
                                 crate::process_tree::kill_tree(pid);
                             }
                             let _ = child.start_kill();
-                            None
+                            (None, None)
                         }
                     }
                 }
-                None => None,
+                None => (None, None),
             };
+            tracing::debug!("rpc process exited: code={code:?} signal={signal:?}");
             // Give the stderr reader a moment to drain.
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             let stderr = stderr_tail
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone();
-            let _ = in_tx.send(Incoming::Closed { code, stderr });
+            let _ = in_tx.send(Incoming::Closed {
+                code,
+                signal,
+                stderr,
+            });
         });
 
         Ok((
@@ -458,15 +474,22 @@ pub async fn drive<D: Driver>(
     loop {
         tokio::select! {
             msg = incoming.recv() => match msg {
-                Some(Incoming::Closed { code, stderr }) => {
+                Some(Incoming::Closed {
+                    code,
+                    signal,
+                    stderr,
+                }) => {
                     for line in stderr.lines().filter(|l| !l.trim().is_empty()) {
                         driver.emit(Event::Stderr(line.to_string()));
                     }
-                    driver.emit(Event::Exited { code });
+                    driver.emit(Event::Exited { code, signal });
                     return;
                 }
                 None => {
-                    driver.emit(Event::Exited { code: None });
+                    driver.emit(Event::Exited {
+                        code: None,
+                        signal: None,
+                    });
                     return;
                 }
                 Some(msg) => driver.handle(msg),
@@ -521,8 +544,12 @@ mod tests {
             other => panic!("{other:?}"),
         }
         match rx.recv().await.unwrap() {
-            Incoming::Closed { code, stderr } => {
-                assert_eq!(code, Some(0));
+            Incoming::Closed {
+                code,
+                signal,
+                stderr,
+            } => {
+                assert_eq!((code, signal), (Some(0), None));
                 assert!(stderr.contains("\"answer\":42"));
             }
             other => panic!("{other:?}"),

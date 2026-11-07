@@ -277,6 +277,10 @@ When stdin isn't a terminal (started from the Dock, Finder or an app launcher), 
 
 Girard stores settings, providers, MCP configuration, agents, sessions, tickets, worktrees, images, browser profiles, caches, runtime files, and logs under `~/.girard`. If the home directory cannot be resolved, it uses `<temp_dir>/.girard`.
 
+The log goes to stderr and to `~/.girard/logs/girard.log` (rotated at 10 MB, three old files kept). The file keeps `info` and above unless `RUST_LOG` asks for more, since debug logs can quote the agents' output. Panics go to `~/.girard/crash.log`. Every five minutes the log notes how much memory Girard and its sessions use, and names the sessions (and session containers) using the most when the computer runs low. If Girard didn't quit cleanly last time and no panic was recorded (killed for memory, say), the next launch says so.
+
+On Linux, each agent that runs on this computer (not in a container) starts in a systemd user scope of its own (`girard-agent-<girard pid>-<id>.scope`, via `systemd-run --user --scope`) with a soft memory limit of 8 GB (`MemoryHigh`). When memory runs out, the kernel or systemd-oomd then ends that agent and what it started rather than Girard with every session. The scopes are bound (`BindsTo`) to Girard's own unit, so they stop when it is killed, and the next launch stops any left behind by a Girard that is gone. Helpers such as MCP server checks stay in Girard's cgroup. The session says the agent was killed and resumes the conversation with the next message. Without a systemd user manager, agents run in Girard's own cgroup as before.
+
 ## Development
 
 ```sh

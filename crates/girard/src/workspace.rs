@@ -239,6 +239,7 @@ impl Workspace {
             ),
             // Blocks inside the callback: GPUI only waits 200 ms for the returned future.
             cx.on_app_quit(|_, cx| {
+                crate::run_marker::clear_running();
                 store::flush_session_saves();
                 crate::skills::hub(cx)
                     .read(cx)
@@ -378,11 +379,23 @@ impl Workspace {
             });
         }
 
-        if crate::crash::take_pending() {
-            let message = format!(
+        let crashed = crate::crash::take_pending();
+        let unclean = crate::run_marker::take_unclean();
+        let message = if crashed {
+            Some(format!(
                 "Girard closed unexpectedly last time. Details: {}",
                 crate::crash::log_path().display()
-            );
+            ))
+        } else if unclean {
+            Some(format!(
+                "Girard closed unexpectedly last time. No crash was recorded, so it may have \
+                 been killed for using too much memory. Log: {}",
+                crate::log_file::path().display()
+            ))
+        } else {
+            None
+        };
+        if let Some(message) = message {
             // Workspace is constructed before the window's Root exists.
             cx.defer_in(window, move |_, window, cx| {
                 window.push_notification(message, cx)
