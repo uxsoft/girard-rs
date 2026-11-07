@@ -99,6 +99,7 @@ actions!(
         OpenCommandPalette,
         NewTicket,
         OpenKanban,
+        MoveTicketToNextStage,
         ToggleSidebar,
         ToggleCanvas,
         FindInConversation,
@@ -129,6 +130,9 @@ pub(crate) const NEW_TICKET_KEY: &str = "secondary-n";
 /// Opens the Kanban board of the conversation's project (Cmd+Shift+K on
 /// macOS, Ctrl+Shift+K elsewhere).
 pub(crate) const OPEN_KANBAN_KEY: &str = "secondary-shift-k";
+/// Moves the conversation's ticket to its next stage (Cmd+Shift+Enter on
+/// macOS, Ctrl+Shift+Enter elsewhere).
+pub(crate) const MOVE_TICKET_KEY: &str = "secondary-shift-enter";
 /// Opens the command palette (Cmd+K on macOS, Ctrl+K elsewhere).
 pub(crate) const COMMAND_PALETTE_KEY: &str = "secondary-k";
 
@@ -263,6 +267,8 @@ pub(crate) fn app_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(NEW_TICKET_KEY, NewTicket, None),
         // Only acts in a project conversation.
         KeyBinding::new(OPEN_KANBAN_KEY, OpenKanban, None),
+        // Only acts in a ticket's conversation.
+        KeyBinding::new(MOVE_TICKET_KEY, MoveTicketToNextStage, None),
         KeyBinding::new(COMMAND_PALETTE_KEY, OpenCommandPalette, None),
         KeyBinding::new(TOGGLE_SIDEBAR_KEY, ToggleSidebar, None),
         KeyBinding::new(TOGGLE_CANVAS_KEY, ToggleCanvas, None),
@@ -305,7 +311,8 @@ pub(crate) fn register_palette_action(
     );
 }
 
-/// The board, a new ticket, the settings dialog, and the sidebar and canvas.
+/// The board, a new ticket, moving a ticket on, the settings dialog, and the
+/// sidebar and canvas.
 pub(crate) fn register_workspace_actions(
     window: AnyWindowHandle,
     workspace: &WeakEntity<workspace::Workspace>,
@@ -317,6 +324,12 @@ pub(crate) fn register_workspace_actions(
     on_workspace_action(window, workspace, cx, |w, _: &OpenKanban, window, cx| {
         w.open_active_kanban(window, cx)
     });
+    on_workspace_action(
+        window,
+        workspace,
+        cx,
+        |w, _: &MoveTicketToNextStage, window, cx| w.move_active_ticket_to_next_stage(window, cx),
+    );
     on_workspace_action(window, workspace, cx, |w, _: &OpenSettings, window, cx| {
         w.open_settings(window, cx)
     });

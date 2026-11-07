@@ -292,6 +292,10 @@ impl Workspace {
             .when(!self.settings.canvas_open, |header| {
                 header.child(self.canvas_toggle(cx))
             });
+        // Where a ticket is, and its next move, under the header.
+        let ticket_strip = ticket
+            .filter(|ticket| !ticket.remote)
+            .map(|ticket| self.render_ticket_strip(ticket, cx));
 
         let verbatim = {
             let session = session.clone();
@@ -481,6 +485,7 @@ impl Workspace {
                 }
             })
             .child(header)
+            .children(ticket_strip)
             .child(transcript)
             .child(if session.read(cx).read_only() {
                 h_flex()

@@ -4,9 +4,9 @@ use crate::canvas::browser;
 use crate::canvas::terminal::{COPY_KEY, PASTE_KEY};
 use crate::{
     COMMAND_PALETTE_KEY, FIND_KEY, FIND_NEXT_KEY, FIND_PREVIOUS_KEY, FOCUS_COMPOSER_KEY,
-    NEW_TICKET_KEY, NEXT_SESSION_ALT_KEY, NEXT_SESSION_KEY, OPEN_KANBAN_KEY, OPEN_SESSION_KEYS,
-    OPEN_SETTINGS_KEY, PREVIOUS_SESSION_ALT_KEY, PREVIOUS_SESSION_KEY, QUIT_KEY, TOGGLE_CANVAS_KEY,
-    TOGGLE_SIDEBAR_KEY,
+    MOVE_TICKET_KEY, NEW_TICKET_KEY, NEXT_SESSION_ALT_KEY, NEXT_SESSION_KEY, OPEN_KANBAN_KEY,
+    OPEN_SESSION_KEYS, OPEN_SETTINGS_KEY, PREVIOUS_SESSION_ALT_KEY, PREVIOUS_SESSION_KEY, QUIT_KEY,
+    TOGGLE_CANVAS_KEY, TOGGLE_SIDEBAR_KEY,
 };
 
 pub(crate) struct Shortcut {
@@ -58,6 +58,10 @@ pub(crate) const GROUPS: &[(&str, &[Shortcut])] = &[
         &[
             shortcut(&[OPEN_KANBAN_KEY], "Open the project's Kanban board"),
             shortcut(&[NEW_TICKET_KEY], "New ticket (on a visible board)"),
+            shortcut(
+                &[MOVE_TICKET_KEY],
+                "Move the ticket to its next stage (in its conversation)",
+            ),
             shortcut(&["escape"], "Cancel dragging a ticket"),
         ],
     ),
@@ -185,7 +189,14 @@ mod tests {
         assert_eq!(search("").len(), GROUPS.len());
         assert_eq!(actions("SIDEBAR"), ["Collapse or expand the sidebar"]);
         assert_eq!(actions("composer"), ["Send message", "New line"]);
-        assert_eq!(actions("shift enter"), ["Previous match", "New line"]);
+        assert_eq!(
+            actions("shift enter"),
+            [
+                "Move the ticket to its next stage (in its conversation)",
+                "Previous match",
+                "New line",
+            ]
+        );
         assert_eq!(actions("find match"), ["Next match", "Previous match"]);
         assert!(actions("esc").contains(&"Cancel dragging a ticket"));
         assert!(actions("escape").contains(&"Close the dialog"));

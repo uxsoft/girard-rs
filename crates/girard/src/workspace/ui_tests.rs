@@ -4161,6 +4161,279 @@ fn app_shortcuts_reach_the_workspace() {
     assert_eq!(shown(&mut cx, "settings-content"), (false, false));
 }
 
+/// The strip under a ticket conversation's header, in both appearances: an
+/// implementation ready to move on, a plan waiting for approval, and a review
+/// with findings to fix.
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/ticket-strip-test"]
+fn ticket_strip_preview() {
+    use crate::kanban::{Review, ReviewStatus, Stage, Ticket};
+    use crate::store;
+    let output = design::preview_output("ticket-strip-test");
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Girard".into(), temp.path().join("girard"));
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let setup = store::AgentSetup {
+        agent: None,
+        effort: None,
+        harness: agent_core::HarnessKind::Codex,
+        provider: providers::CHATGPT_ID.into(),
+        model: Some("gpt-5.4".into()),
+        mode: "auto".into(),
+    };
+    let mut sessions = Vec::new();
+    for (name, title, stage) in [
+        (
+            "in-progress",
+            "Move tickets from their conversation",
+            Stage::InProgress,
+        ),
+        ("planning", "Plan the ticket strip", Stage::Planning),
+        ("code-review", "Review the ticket strip", Stage::CodeReview),
+    ] {
+        let mut ticket = Ticket::new(&project, title.into(), "Do it".into(), setup.clone());
+        ticket.stage = stage;
+        ticket.prepared = true;
+        ticket.initial_sent = true;
+        let mut record = store::SessionRecord::new(&project, setup.clone());
+        record.id = ticket.session_id.clone();
+        record.title = title.into();
+        if stage == Stage::Planning {
+            record.final_plan = Some("# Plan\n\nAdd the strip.".into());
+        }
+        if stage == Stage::CodeReview {
+            let mut review = Review::running("reviewer".into());
+            review.status = ReviewStatus::Findings;
+            ticket.review = Some(review);
+        }
+        store::save_session(&record).unwrap();
+        ticket.save().unwrap();
+        sessions.push((name, record.id));
+    }
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = design::preview_cx(mode);
+        let mut parts = None;
+        let handle = cx
+            .open_window(size(px(1100.), px(360.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                view.update(cx, |w, cx| {
+                    w.hub
+                        .update(cx, |h, _| h.seed_usage_preview(providers::CHATGPT_ID))
+                });
+                parts = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = parts.unwrap();
+        cx.run_until_parked();
+        for (name, id) in &sessions {
+            cx.update(|cx| {
+                workspace.update(cx, |w, cx| {
+                    w.active = w.session_by_id(id, cx);
+                    w.settings.active_board = None;
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                assert!(window.try_find("ticket-strip").is_some(), "{name}");
+            })
+            .unwrap();
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("{name}-{appearance}.png")))
+                .unwrap();
+        }
+    }
+}
+
+/// A ticket's conversation moves it on from the strip under its header, by
+/// its button or Cmd/Ctrl+Shift+Enter, and stays in front; a move that can't
+/// run is disabled and says why. Needs no renderer, so it runs with the
+/// default tests.
+#[test]
+fn the_ticket_strip_moves_its_ticket() {
+    use crate::kanban::{Stage, Ticket};
+    use crate::{session::Session, store};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Girard".into(), temp.path().join("girard"));
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let setup = store::AgentSetup {
+        agent: None,
+        effort: None,
+        harness: agent_core::HarnessKind::Codex,
+        provider: providers::CHATGPT_ID.into(),
+        model: Some("gpt-5.4".into()),
+        mode: "auto".into(),
+    };
+    let ticket = |title: &str, stage| {
+        let mut ticket = Ticket::new(&project, title.into(), "Do it".into(), setup.clone());
+        ticket.stage = stage;
+        let mut record = store::SessionRecord::new(&project, setup.clone());
+        record.id = ticket.session_id.clone();
+        store::save_session(&record).unwrap();
+        ticket.save().unwrap();
+        ticket
+    };
+    let backlog = ticket("Queue me", Stage::Backlog);
+    let planning = ticket("Plan me", Stage::Planning);
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+    });
+    let mut parts = None;
+    let handle = cx
+        .open_window(size(px(1100.), px(720.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            parts = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    let workspace = parts.unwrap();
+    cx.update(|cx| {
+        cx.bind_keys(crate::app_bindings());
+        crate::register_workspace_actions(handle.into(), &workspace.downgrade(), cx);
+    });
+    cx.run_until_parked();
+    let open = |cx: &mut HeadlessAppContext, session_id: &str| {
+        cx.update(|cx| {
+            workspace.update(cx, |w, cx| {
+                let session = w.session_by_id(session_id, cx).unwrap();
+                w.active = Some(session);
+                w.settings.active_board = None;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+    };
+    let press = |cx: &mut HeadlessAppContext, key: &str| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.dispatch_keystroke(gpui_kit::Keystroke::parse(key).unwrap(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    // Whether the strip shows, and its next move's and skip's labels.
+    let strip = |cx: &mut HeadlessAppContext| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let button = |id: &'static str| {
+                window
+                    .try_find(id)
+                    .map(|b| b.label().unwrap_or_default().to_owned())
+            };
+            (
+                window.try_find("ticket-strip").is_some(),
+                button("ticket-strip-next"),
+                button("ticket-strip-skip"),
+            )
+        })
+        .unwrap()
+    };
+    let click = |cx: &mut HeadlessAppContext, id: &'static str| {
+        cx.update_window(handle.into(), |_, window, cx| window.click(id, cx))
+            .unwrap();
+        cx.run_until_parked();
+    };
+    let stage = |cx: &mut HeadlessAppContext, id: &str| {
+        cx.update(|cx| {
+            workspace
+                .read(cx)
+                .workflow
+                .tickets
+                .iter()
+                .find(|t| t.id == id)
+                .unwrap()
+                .stage
+        })
+    };
+    let active = |cx: &mut HeadlessAppContext| {
+        cx.update(|cx| {
+            workspace
+                .read(cx)
+                .active
+                .as_ref()
+                .map(|s| s.read(cx).id().to_owned())
+        })
+    };
+
+    // Planning waits for a final plan: the move says so and doesn't run.
+    open(&mut cx, &planning.session_id);
+    assert_eq!(
+        strip(&mut cx),
+        (true, Some("Move to In Progress".into()), None)
+    );
+    click(&mut cx, "ticket-strip-next");
+    press(&mut cx, crate::MOVE_TICKET_KEY);
+    assert_eq!(stage(&mut cx, &planning.id), Stage::Planning);
+
+    // Queueing needs a usable model; with one, the button and the key both
+    // move the ticket, and its conversation stays in front.
+    open(&mut cx, &backlog.session_id);
+    assert_eq!(
+        strip(&mut cx),
+        (
+            true,
+            Some("Move to To Do".into()),
+            Some("Start planning".into())
+        )
+    );
+    click(&mut cx, "ticket-strip-next");
+    assert_eq!(stage(&mut cx, &backlog.id), Stage::Backlog);
+    cx.update(|cx| {
+        workspace.update(cx, |w, cx| {
+            w.hub
+                .update(cx, |h, _| h.seed_usage_preview(providers::CHATGPT_ID));
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    strip(&mut cx);
+    click(&mut cx, "ticket-strip-next");
+    assert_eq!(stage(&mut cx, &backlog.id), Stage::Todo);
+    assert_eq!(
+        active(&mut cx).as_deref(),
+        Some(backlog.session_id.as_str())
+    );
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            w.transition_ticket(&backlog.id, Stage::Backlog, window, cx)
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(stage(&mut cx, &backlog.id), Stage::Backlog);
+    press(&mut cx, crate::MOVE_TICKET_KEY);
+    assert_eq!(stage(&mut cx, &backlog.id), Stage::Todo);
+    assert_eq!(
+        active(&mut cx).as_deref(),
+        Some(backlog.session_id.as_str())
+    );
+
+    // A conversation without a ticket has no strip, and the key does nothing.
+    cx.update(|cx| {
+        workspace.update(cx, |w, cx| {
+            let record = store::SessionRecord::new(&project, store::AgentSetup::default());
+            let session = cx.new(|cx| Session::new(record, cx));
+            w.sessions.push(session.clone());
+            w.active = Some(session);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(strip(&mut cx), (false, None, None));
+    press(&mut cx, crate::MOVE_TICKET_KEY);
+    assert_eq!(stage(&mut cx, &backlog.id), Stage::Todo);
+}
+
 /// Settings → Agents with agents in sandboxes, and Settings → Sandboxes: a
 /// build running with its log, a ready image, the agent form's sandbox
 /// picker and the sandbox form with its Dockerfile in the code editor, in

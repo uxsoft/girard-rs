@@ -513,6 +513,11 @@ impl Workspace {
     }
 
     pub(super) fn ticket_activity_badge(&self, ticket: &Ticket, cx: &App) -> AnyElement {
+        self.ticket_activity_of(ticket, cx).render(&ticket.id, cx)
+    }
+
+    /// What `ticket` is doing, looking up its sessions and what blocks it.
+    fn ticket_activity_of(&self, ticket: &Ticket, cx: &App) -> ActivityPresentation {
         let session = self.ticket_session(ticket, cx);
         let reviewer = self.reviewer_session(ticket, cx);
         let merge_blocked = matches!(
@@ -526,7 +531,6 @@ impl Workspace {
             merge_blocked,
             self.deletion_running(&ticket.project_id),
         )
-        .render(&ticket.id, cx)
     }
 
     fn ticket_activity(
@@ -928,6 +932,7 @@ mod pull_requests;
 mod review;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
+mod ticket_strip;
 mod transitions;
 pub(super) mod usage;
 pub(super) mod worktree_setup;

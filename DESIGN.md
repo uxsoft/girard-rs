@@ -22,6 +22,9 @@ https://claude.ai/artifact/TaTWriXWKLj172DcihVGkN
 The Kanban autopilot's directions are on another (variant E · toggle and progress strip, which
 combines C and D): https://claude.ai/artifact/Cs7NRpYEqEg4J5CU8rbwVJ
 
+The ticket strip in a conversation was chosen from header options (variant D · stage strip):
+https://claude.ai/artifact/H5oLYj2Ss9dMuecMfCULD9
+
 ## Principles
 
 1. **Flat.** No gradients, inner highlights, bevels or drop shadows on controls. Depth comes
@@ -220,7 +223,7 @@ tint, is too faint to tell on from off.
     chevron, then the board's or session's name (600). The session's project crumb opens the
     board, and its title's tooltip gives the full working folder.
   - A ticket's activity badge, or outside tickets a non-idle status word with the sidebar's
-    mark, follows the title.
+    mark, follows the title. The ticket's moves are in the ticket strip under the band.
   - Actions are 28px ghost buttons (`design::compact_button`) at the right; the canvas toggle
     ends the main header while the canvas is closed and the canvas's own header while open.
   - The board's Manual | Autopilot segmented choice leads its actions, followed by an 18px
@@ -259,6 +262,20 @@ tint, is too faint to tell on from off.
   - The ticket is autopilot's focus: the most finished one started, the rightmost column's top
     card.
   - Without a ticket, it says "Waiting for tickets: move them from Backlog to To Do".
+- **Ticket strip.** A ticket's own conversation (not its code review's) has a 40px strip on
+  `background` with a hairline under it, under the header band, so the ticket moves on without
+  the board.
+  - At the left are autopilot's steps, drawn the same way: Plan, Implement, Review, Fix n
+    findings, Merge, Done. Before work starts every step is muted; a Done ticket checks them all.
+    A plan ready for approval shows as waiting for you.
+  - At the right is the next move, a 28px button reading `Code Review →`. It is primary while
+    the ticket is Ready and secondary otherwise, and its tooltip carries Cmd/Ctrl+Shift+Enter.
+    Before it, a ghost button skips ahead where the card's menu can: Skip to Merging from In
+    Progress, Start planning from the Backlog.
+  - A move that can't run now is disabled, and its tooltip says why: the same reason the board
+    gives. Merging and Done advance by themselves, so they show no button.
+  - The shortcut and the command palette's "Move ticket to …" make the same move. The
+    conversation stays in front.
 - **Ticket cards.** A `background` card with a 1px `border` and 11px corners, led by a status band.
   - The band is 32px, tinted by the ticket's activity: Idle `muted` with a minus, Waiting for input `accent_soft` / `accent_text` with the orange ring, In progress `progress.soft` / `progress.text` with a turning loader (the stepped spinner, which a view over the cached board turns every 80ms while one shows, so the board itself isn't redrawn), Ready and Done `success` at 8% with a check, Error `danger` at 8% with a dot. Its tooltip gives the activity's reason and, when no step is offered, what blocks it.
   - While autopilot is on, an idle To Do card's band shows its place in the queue in an 18px
