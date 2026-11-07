@@ -1008,7 +1008,7 @@ mod perf_bench;
 mod processes;
 mod project_settings;
 mod projects;
-mod resize_band;
+pub(crate) mod resize_band;
 mod selection;
 mod sidebar;
 #[cfg(test)]
