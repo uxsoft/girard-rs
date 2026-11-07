@@ -100,6 +100,16 @@ pub(super) struct CardPresentation {
     pub queue: Option<usize>,
     /// Autopilot is working on it.
     pub autopilot: bool,
+    /// Why it can't be dragged or moved within its column.
+    pub reorder_blocked: Option<String>,
+}
+
+/// Where a card sits in its column, from its row when the list renders: its
+/// menu leaves out moves to where it already is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Edges {
+    pub first: bool,
+    pub last: bool,
 }
 
 /// What the card's agent picker shows.
@@ -386,7 +396,7 @@ struct TicketPreview {
 
 impl Render for TicketPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let surface = card_surface(&self.card, self.focused, None, None, cx)
+        let surface = card_surface(&self.card, self.focused, None, None, Edges::default(), cx)
             .w(self.size.width)
             .h(self.size.height);
         #[cfg(test)]
@@ -402,6 +412,7 @@ fn card_surface(
     focused: bool,
     workspace: Option<WeakEntity<Workspace>>,
     spinners: Option<&SpinnerSlots>,
+    edges: Edges,
     cx: &App,
 ) -> Stateful<Div> {
     let theme = cx.theme();
@@ -475,7 +486,7 @@ fn card_surface(
                 .when_some(card.error.clone(), |d, error| {
                     d.child(div().text_xs().text_color(theme.danger).child(error))
                 })
-                .child(meta_row(card, workspace, cx)),
+                .child(meta_row(card, workspace, edges, cx)),
         )
 }
 
@@ -623,14 +634,34 @@ fn menu_entries(card: &CardPresentation) -> MenuEntries {
     }
 }
 
+/// Its menu's moves within the column, and why they can't run.
+#[derive(Debug, PartialEq, Eq)]
+struct ReorderEntries {
+    top: bool,
+    bottom: bool,
+    blocked: Option<String>,
+}
+
+/// A move to where the card already is, or of another computer's ticket, is
+/// left out; one that can't run now says why.
+fn reorder_entries(card: &CardPresentation, edges: Edges) -> ReorderEntries {
+    ReorderEntries {
+        top: !card.remote && !edges.first,
+        bottom: !card.remote && !edges.last,
+        blocked: card.reorder_blocked.clone(),
+    }
+}
+
 /// A card's menu, from its ⋯ button or a right-click: the workflow actions the
-/// band doesn't offer, Flag or Unflag, then its delete action. A disabled item
-/// says why under it.
+/// band doesn't offer, Move to top or bottom of its column, Flag or Unflag,
+/// then its delete action. A disabled item says why under it.
 fn card_menu(
     card: &CardPresentation,
+    edges: Edges,
     workspace: WeakEntity<Workspace>,
 ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
     let (id, flagged) = (card.id.clone(), card.flagged);
+    let reorder = reorder_entries(card, edges);
     // A finished ticket goes at once, without asking.
     let done = card.stage == Stage::Done;
     let MenuEntries { others, delete } = menu_entries(card);
@@ -656,6 +687,35 @@ fn card_menu(
         }
         if !others.is_empty() {
             menu = menu.separator();
+        }
+        for (top, shown, label, icon) in [
+            (true, reorder.top, "Move to top", Lucide::ArrowUpToLine),
+            (
+                false,
+                reorder.bottom,
+                "Move to bottom",
+                Lucide::ArrowDownToLine,
+            ),
+        ] {
+            if !shown {
+                continue;
+            }
+            let (workspace, id) = (workspace.clone(), id.clone());
+            let item = PopupMenuItem::new(label)
+                .icon(Icon::new(icon))
+                .disabled(reorder.blocked.is_some());
+            menu = menu.item(item.on_click(move |_, window, cx| {
+                workspace
+                    .update(cx, |workspace, cx| {
+                        workspace.move_ticket_to_edge(&id, top, window, cx)
+                    })
+                    .ok();
+            }));
+        }
+        if let Some(reason) = &reorder.blocked
+            && (reorder.top || reorder.bottom)
+        {
+            menu = menu.item(PopupMenuItem::label(reason.clone()));
         }
         let (flag_workspace, flag_id) = (workspace.clone(), id.clone());
         menu = menu.item(crate::workspace::flags::flag_menu_item(
@@ -693,6 +753,7 @@ fn card_menu(
 fn meta_row(
     card: &CardPresentation,
     workspace: Option<WeakEntity<Workspace>>,
+    edges: Edges,
     cx: &App,
 ) -> impl IntoElement {
     let theme = cx.theme();
@@ -706,7 +767,7 @@ fn meta_row(
         .tooltip("More actions");
     let more = match workspace.clone() {
         Some(workspace) => more
-            .dropdown_menu_with_anchor(Anchor::TopRight, card_menu(card, workspace))
+            .dropdown_menu_with_anchor(Anchor::TopRight, card_menu(card, edges, workspace))
             .into_any_element(),
         None => more.into_any_element(),
     };
@@ -1157,6 +1218,7 @@ impl Board {
     fn render_card(
         &self,
         card: Arc<CardPresentation>,
+        edges: Edges,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1170,6 +1232,7 @@ impl Board {
             focus.is_focused(window),
             Some(self.workspace.clone()),
             Some(&self.spinner_slots),
+            edges,
             cx,
         )
         .track_focus(&focus)
@@ -1192,7 +1255,7 @@ impl Board {
             .absolute()
             .size_full(),
         );
-        if !card.working && !card.remote && self.model.error.is_none() {
+        if !card.working && card.reorder_blocked.is_none() {
             let board = cx.weak_entity();
             let drag = DragTicket {
                 project: self.model.project.clone(),
@@ -1239,7 +1302,7 @@ impl Board {
         div()
             .relative()
             .pb_2()
-            .child(surface.context_menu(card_menu(&card, self.workspace.clone())))
+            .child(surface.context_menu(card_menu(&card, edges, self.workspace.clone())))
             .when(insert_before, |d| {
                 d.child(
                     div()
@@ -1788,11 +1851,12 @@ impl Render for Board {
                         list(self.lists[index].clone(), move |ix, window, cx| {
                             board
                                 .update(cx, |board, cx| {
-                                    board.render_card(
-                                        board.model.columns[index][ix].clone(),
-                                        window,
-                                        cx,
-                                    )
+                                    let column = &board.model.columns[index];
+                                    let edges = Edges {
+                                        first: ix == 0,
+                                        last: ix + 1 == column.len(),
+                                    };
+                                    board.render_card(column[ix].clone(), edges, window, cx)
                                 })
                                 .unwrap_or_else(|_| div().into_any_element())
                         })
@@ -2080,6 +2144,7 @@ mod tests {
             git: None,
             queue: None,
             autopilot: false,
+            reorder_blocked: None,
         })
     }
 
@@ -2382,6 +2447,42 @@ mod tests {
                 Some("Wait for the ticket deletion to finish".into())
             )]
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_menu_moves_a_card_only_where_it_is_not() {
+        let mut presented = (*card("ticket", Stage::Todo)).clone();
+        let at = |first, last| Edges { first, last };
+        let entries = |card: &CardPresentation, edges| {
+            let ReorderEntries {
+                top,
+                bottom,
+                blocked,
+            } = reorder_entries(card, edges);
+            (top, bottom, blocked)
+        };
+        assert_eq!(entries(&presented, at(false, false)), (true, true, None));
+        assert_eq!(entries(&presented, at(true, false)), (false, true, None));
+        assert_eq!(entries(&presented, at(false, true)), (true, false, None));
+        // Alone in its column, it has nowhere to go.
+        assert_eq!(entries(&presented, at(true, true)), (false, false, None));
+
+        // A blocked move stays, disabled, and says why.
+        presented.reorder_blocked = Some("Wait for the ticket operation to finish".into());
+        assert_eq!(
+            entries(&presented, at(true, false)),
+            (
+                false,
+                true,
+                Some("Wait for the ticket operation to finish".into())
+            )
+        );
+
+        // Another computer's ticket keeps its place without offering moves.
+        presented.remote = true;
+        presented.reorder_blocked = Some(REMOTE_TICKET.into());
+        let ReorderEntries { top, bottom, .. } = reorder_entries(&presented, at(false, false));
+        assert!(!top && !bottom);
     }
 
     #[::core::prelude::v1::test]
