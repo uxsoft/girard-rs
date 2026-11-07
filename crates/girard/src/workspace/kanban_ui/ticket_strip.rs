@@ -21,36 +21,52 @@ fn skip_label(stage: Stage) -> String {
 }
 
 impl Workspace {
-    pub(in crate::workspace) fn render_ticket_strip(
+    /// A ticket conversation's activity badge, after its title, and the
+    /// strip under its header, which a ticket run elsewhere doesn't get. Both
+    /// come from one lookup of the ticket's sessions and of what blocks it.
+    pub(in crate::workspace) fn render_ticket_header(
         &self,
         ticket: &Ticket,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let ready = self.ticket_activity_of(ticket, cx).activity;
-        let activity = match ready {
-            // A ready plan waits for the user's approval.
-            TicketActivity::Ready if ticket.stage == Stage::Planning => TicketActivity::Waiting,
-            activity => activity,
-        };
-        let ready = ready == TicketActivity::Ready;
+    ) -> (AnyElement, Option<AnyElement>) {
         let session = self.ticket_session(ticket, cx);
+        let reviewer = self.reviewer_session(ticket, cx);
         let merge_busy = self.project_merge_busy(&ticket.project_id, Some(&ticket.id), cx);
         let deleting = self.deletion_running(&ticket.project_id);
+        let session = session.as_ref().map(|s| s.read(cx));
+        let activity = self.ticket_activity(
+            ticket,
+            session,
+            reviewer.as_ref().map(|s| s.read(cx)),
+            matches!(
+                ticket.stage,
+                Stage::InProgress | Stage::CodeReview | Stage::Merge
+            ) && merge_busy,
+            deleting,
+        );
+        let badge = activity.render(&ticket.id, cx);
+        if ticket.remote {
+            return (badge, None);
+        }
         // The same check the move makes, so a button is enabled only when
         // its move goes ahead.
         let blocked = |stage| {
-            let session = session.as_ref().map(|s| s.read(cx));
-            (
-                stage,
-                self.move_block_reason(ticket, stage, session, merge_busy, deleting, cx),
-            )
+            let reason = self.move_block_reason(ticket, stage, session, merge_busy, deleting, cx);
+            (stage, reason)
         };
         let next = ticket.stage.next().map(blocked);
         let skip = ticket.stage.skip().map(blocked);
+        // A ready plan is the step that waits for the user's approval, but
+        // its move is still the one to make.
+        let is_ready = activity.activity == TicketActivity::Ready;
+        let shown = match activity.activity {
+            TicketActivity::Ready if ticket.stage == Stage::Planning => TicketActivity::Waiting,
+            activity => activity,
+        };
         let steps = board::ticket_steps(
             strip_step(ticket),
             self.sent_findings(ticket, cx),
-            activity,
+            shown,
             cx,
         );
         let theme = cx.theme();
@@ -90,7 +106,7 @@ impl Workspace {
                 .accessibility_label(action.label());
             let button = match reason {
                 Some(reason) => button.secondary().disabled(true).tooltip(reason),
-                None => if ready {
+                None => if is_ready {
                     button.primary()
                 } else {
                     button.secondary()
@@ -105,7 +121,7 @@ impl Workspace {
                 this.move_ticket_from_conversation(&id, stage, window, cx)
             })));
         }
-        row.test_support().into_any_element()
+        (badge, Some(row.test_support().into_any_element()))
     }
 
     /// Moves ticket `id` to `stage` from its conversation, which stays in

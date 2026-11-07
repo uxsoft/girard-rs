@@ -512,27 +512,6 @@ impl Workspace {
         }
     }
 
-    pub(super) fn ticket_activity_badge(&self, ticket: &Ticket, cx: &App) -> AnyElement {
-        self.ticket_activity_of(ticket, cx).render(&ticket.id, cx)
-    }
-
-    /// What `ticket` is doing, looking up its sessions and what blocks it.
-    fn ticket_activity_of(&self, ticket: &Ticket, cx: &App) -> ActivityPresentation {
-        let session = self.ticket_session(ticket, cx);
-        let reviewer = self.reviewer_session(ticket, cx);
-        let merge_blocked = matches!(
-            ticket.stage,
-            Stage::InProgress | Stage::CodeReview | Stage::Merge
-        ) && self.project_merge_busy(&ticket.project_id, Some(&ticket.id), cx);
-        self.ticket_activity(
-            ticket,
-            session.as_ref().map(|s| s.read(cx)),
-            reviewer.as_ref().map(|s| s.read(cx)),
-            merge_blocked,
-            self.deletion_running(&ticket.project_id),
-        )
-    }
-
     fn ticket_activity(
         &self,
         ticket: &Ticket,
