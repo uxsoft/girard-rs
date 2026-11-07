@@ -935,7 +935,9 @@ impl Workspace {
         self.browsers.retain(|id, tab| {
             let keep = open(id);
             if !keep {
-                closing.push(tab.view.read(cx).page().clone());
+                let view = tab.view.read(cx);
+                closing.push(view.page().clone());
+                closing.extend(view.devtools().cloned());
             }
             keep
         });

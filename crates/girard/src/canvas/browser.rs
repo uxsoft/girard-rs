@@ -1,6 +1,7 @@
 //! The canvas's Browser tool: Chromium embedded through [`gpui_web`], one
 //! profile per canvas scope, shown by [`view::BrowserView`] and shared with
-//! agents through [`proxy`] over the Chrome DevTools Protocol.
+//! agents through [`proxy`] over the Chrome DevTools Protocol. Each tab can
+//! dock the page's own DevTools under it.
 //!
 //! [`hub`] owns the pages; [`cdp`], [`host`] and [`proxy`] are the DevTools
 //! side and stay free of GPUI.
@@ -11,6 +12,7 @@ use std::path::PathBuf;
 use gpui_kit::{App, KeyBinding, NoAction};
 
 pub mod cdp;
+pub mod devtools;
 pub mod host;
 pub mod hub;
 pub mod proxy;
@@ -25,7 +27,8 @@ gpui_kit::actions!(
         BrowserFocusUrl,
         BrowserReload,
         BrowserBack,
-        BrowserForward
+        BrowserForward,
+        BrowserToggleDevTools
     ]
 );
 
@@ -45,6 +48,11 @@ pub const FORWARD_KEYS: &[&str] = if cfg!(target_os = "macos") {
     &["alt-right", "cmd-]"]
 } else {
     &["alt-right"]
+};
+pub const DEVTOOLS_KEYS: &[&str] = if cfg!(target_os = "macos") {
+    &["f12", "cmd-alt-i"]
+} else {
+    &["f12", "ctrl-shift-i"]
 };
 pub const COPY_KEY: &str = "secondary-c";
 pub const CUT_KEY: &str = "secondary-x";
@@ -75,6 +83,11 @@ pub fn init(cx: &mut App) {
         FORWARD_KEYS
             .iter()
             .map(|key| KeyBinding::new(key, BrowserForward, Some(PAGE_CONTEXT))),
+    );
+    bindings.extend(
+        DEVTOOLS_KEYS
+            .iter()
+            .map(|key| KeyBinding::new(key, BrowserToggleDevTools, Some(CONTEXT))),
     );
     cx.bind_keys(bindings);
 }
@@ -199,10 +212,12 @@ pub fn url_for_input(input: &str) -> Option<String> {
             return Some(format!("https://{input}"));
         }
     }
-    Some(format!(
-        "https://duckduckgo.com/?q={}",
-        percent_encode(input)
-    ))
+    Some(search_url(input))
+}
+
+/// The search for `query`.
+pub fn search_url(query: &str) -> String {
+    format!("https://duckduckgo.com/?q={}", percent_encode(query.trim()))
 }
 
 fn percent_encode(text: &str) -> String {
