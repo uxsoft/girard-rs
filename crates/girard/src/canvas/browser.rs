@@ -253,6 +253,15 @@ pub fn url_for_input(input: &str) -> Option<String> {
     ))
 }
 
+/// Whether `url` can be handed to the system's default browser: only web
+/// pages, not data:, about:, devtools: or file: ones.
+pub fn opens_externally(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    ["http://", "https://"]
+        .iter()
+        .any(|scheme| lower.starts_with(scheme))
+}
+
 fn percent_encode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {
@@ -305,6 +314,19 @@ mod tests {
             "https://duckduckgo.com/?q=what+is+example.com"
         );
         assert_eq!(url_for_input("   "), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn only_web_pages_open_externally() {
+        assert!(opens_externally("https://example.com/a"));
+        assert!(opens_externally("HTTP://localhost:3000"));
+        assert!(!opens_externally("about:blank"));
+        assert!(!opens_externally("data:text/html,<p>hi</p>"));
+        assert!(!opens_externally(
+            "devtools://devtools/bundled/inspector.html"
+        ));
+        assert!(!opens_externally("file:///tmp/x"));
+        assert!(!opens_externally(""));
     }
 
     #[::core::prelude::v1::test]

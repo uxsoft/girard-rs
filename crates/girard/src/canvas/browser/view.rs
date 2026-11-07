@@ -253,6 +253,7 @@ impl BrowserView {
         let page = self.page.downgrade();
         let view = cx.entity().downgrade();
         let menu = menu.clone();
+        let page_url = self.url.clone();
         let popup = PopupMenu::build(window, cx, move |popup, _, _| {
             let act = |label: &'static str, enabled: bool, f: fn(&WebView, &mut App)| {
                 let page = page.clone();
@@ -275,6 +276,13 @@ impl BrowserView {
                             .ok();
                         },
                     ))
+                    .when(super::opens_externally(&link), |popup| {
+                        let link = link.clone();
+                        popup.item(
+                            PopupMenuItem::new("Open link in default browser")
+                                .on_click(move |_, _, _| crate::launch::open_url(&link)),
+                        )
+                    })
                     .item(
                         PopupMenuItem::new("Copy link address").on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
@@ -314,6 +322,13 @@ impl BrowserView {
                     .item(act("Reload", true, |page: &WebView, _: &mut App| {
                         page.reload()
                     }))
+                    .when(super::opens_externally(&page_url), |popup| {
+                        let page_url = page_url.clone();
+                        popup.item(
+                            PopupMenuItem::new("Open page in default browser")
+                                .on_click(move |_, _, _| crate::launch::open_url(&page_url)),
+                        )
+                    })
                     .separator()
                     .item(act("Select all", true, |page: &WebView, _: &mut App| {
                         page.select_all()
@@ -427,6 +442,15 @@ impl BrowserView {
                     .flex_1()
                     .min_w_0()
                     .child(Input::new(&self.url_input).small()),
+            )
+            .child(
+                crate::design::compact_button("browser-open-external")
+                    .icon(Lucide::ExternalLink)
+                    .ghost()
+                    .disabled(!super::opens_externally(&self.url))
+                    .accessibility_label("Open in default browser")
+                    .tooltip("Open in default browser")
+                    .on_click(cx.listener(|this, _, _, _| crate::launch::open_url(&this.url))),
             )
             .when_some(self.owner_label.clone(), |bar, label| {
                 bar.child(
