@@ -214,10 +214,6 @@ fn card_actions(s: &ActionSignals) -> Vec<(CardAction, bool)> {
             _ => {}
         }
     }
-    // A finished ticket keeps its reviewer's conversation to read.
-    if s.stage == Stage::Done && s.reviewer {
-        actions.push((CardAction::OpenReview, false));
-    }
     if s.resumable {
         actions.push((
             if s.stage == Stage::Planning {

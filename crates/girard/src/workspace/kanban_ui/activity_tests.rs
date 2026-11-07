@@ -287,12 +287,14 @@ fn every_stage_offers_its_moves_after_delete() {
         card_actions(&signals(Stage::Done)),
         std::slice::from_ref(&delete)
     );
+    // The reviewer goes when the ticket is Done; until then there's nothing
+    // to open.
     assert_eq!(
         card_actions(&ActionSignals {
             reviewer: true,
             ..signals(Stage::Done)
         }),
-        [delete, (OpenReview, false)]
+        [delete]
     );
 }
 

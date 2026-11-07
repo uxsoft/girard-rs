@@ -283,6 +283,10 @@ pub struct Review {
     /// they join its chat, with the reviewer's name.
     #[serde(default)]
     pub held: Option<(String, Vec<store::ReviewItem>)>,
+    /// Its reviewer's turns by day and model, kept once the ticket is Done
+    /// and the reviewer's conversation is deleted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub days: Vec<crate::archive::Day>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReviewStatus {
@@ -302,6 +306,7 @@ impl Review {
             status: ReviewStatus::Running,
             error: None,
             held: None,
+            days: Vec::new(),
         }
     }
 }
