@@ -6,7 +6,7 @@ use std::path::Path;
 
 use super::*;
 use crate::canvas::{
-    self, CanvasTab, CanvasTabs, CanvasTool, ClosedTabs, Closing,
+    self, CanvasTab, CanvasTabs, CanvasTool, ClosedTab, ClosedTabs, Closing,
     browser::{
         Owner,
         hub::HubEvent,
@@ -209,13 +209,26 @@ impl Workspace {
 
     /// Changes the tabs of the current scope; empty scopes are forgotten.
     fn update_canvas_tabs(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut CanvasTabs)) {
-        let Some(scope) = self.canvas_scope(cx) else {
-            return;
-        };
-        let tabs = self.settings.canvas_tabs.entry(scope.clone()).or_default();
+        if let Some(scope) = self.canvas_scope(cx) {
+            self.update_canvas_tabs_in(&scope, cx, f);
+        }
+    }
+
+    /// Changes the tabs of `scope`; empty scopes are forgotten.
+    fn update_canvas_tabs_in(
+        &mut self,
+        scope: &str,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut CanvasTabs),
+    ) {
+        let tabs = self
+            .settings
+            .canvas_tabs
+            .entry(scope.to_string())
+            .or_default();
         f(tabs);
         if tabs.tabs.is_empty() {
-            self.settings.canvas_tabs.remove(&scope);
+            self.settings.canvas_tabs.remove(scope);
         }
         self.drop_closed_viewers(cx);
         self.save_settings();
@@ -258,15 +271,7 @@ impl Workspace {
             // One task list and one process list per scope: the task list
             // follows the session on screen.
             self.update_canvas_tabs(cx, |tabs| {
-                tabs.ensure(tool);
-                if let Some(id) = tabs
-                    .tabs
-                    .iter()
-                    .find(|t| t.tool == tool)
-                    .map(|t| t.id.clone())
-                {
-                    tabs.select(&id);
-                }
+                tabs.show(tool);
             });
             return;
         }
@@ -295,9 +300,32 @@ impl Workspace {
             id = Some(tab);
         });
         if let Some(id) = id {
-            let view = self.terminal_view(&id, Some(&cwd), cx);
-            window.focus(&view.focus_handle(cx), cx);
+            self.focus_terminal(&id, Some(&cwd), window, cx);
         }
+    }
+
+    /// Starts the shell of terminal tab `id` in `cwd`, unless it runs
+    /// already, and gives it focus.
+    fn focus_terminal(
+        &mut self,
+        id: &str,
+        cwd: Option<&Path>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = self.terminal_view(id, cwd, cx);
+        window.focus(&view.focus_handle(cx), cx);
+    }
+
+    /// Whether `tab` is a terminal of a session whose container is gone; a
+    /// new shell for it would start on this computer instead.
+    fn terminal_container_gone(&self, tab: &CanvasTab, cx: &App) -> bool {
+        tab.tool == CanvasTool::Terminal
+            && tab.owner.as_ref().is_some_and(|owner| {
+                self.session_by_id(owner, cx)
+                    .and_then(|session| self.session_container(&session, cx))
+                    .is_none()
+            })
     }
 
     /// Whether tab `id` holds unsaved edits.
@@ -339,32 +367,48 @@ impl Workspace {
         self.canvas_file_events.insert(id.to_string(), events);
     }
 
-    /// Closes tab `id` in whichever scope has it, shown or not.
+    /// Closes tab `id` for the user, in whichever scope has it, and offers
+    /// it for reopening.
     fn close_canvas_tab(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(scope) = self
+        if let Some((scope, closed)) = self.remove_canvas_tab(id, cx) {
+            self.remember_closed_tabs(&scope, [closed]);
+        }
+    }
+
+    /// Removes tab `id`, whose shell or page ended by itself, from whichever
+    /// scope has it. The user didn't close it, so it isn't offered for
+    /// reopening.
+    fn drop_canvas_tab(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.remove_canvas_tab(id, cx);
+    }
+
+    /// Removes tab `id` from whichever scope has it, shown or not.
+    fn remove_canvas_tab(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<(String, ClosedTab)> {
+        let scope = self
             .settings
             .canvas_tabs
             .iter()
             .find(|(_, tabs)| tabs.tabs.iter().any(|tab| tab.id == id))
-            .map(|(scope, _)| scope.clone())
-        else {
-            return;
-        };
-        if let Some(tabs) = self.settings.canvas_tabs.get_mut(&scope) {
-            if let Some(tab) = tabs.tabs.iter().find(|tab| tab.id == id) {
-                self.closed_canvas_tabs
-                    .entry(scope.clone())
-                    .or_default()
-                    .push(tab.clone());
-            }
-            tabs.close(id);
-            if tabs.tabs.is_empty() {
-                self.settings.canvas_tabs.remove(&scope);
-            }
+            .map(|(scope, _)| scope.clone())?;
+        let mut closed = None;
+        self.update_canvas_tabs_in(&scope, cx, |tabs| closed = tabs.close(id));
+        Some((scope, closed?))
+    }
+
+    /// Offers tabs the user closed in `scope` for reopening, the last one
+    /// first.
+    fn remember_closed_tabs(&mut self, scope: &str, closed: impl IntoIterator<Item = ClosedTab>) {
+        let remembered = self
+            .closed_canvas_tabs
+            .entry(scope.to_string())
+            .or_default();
+        for tab in closed {
+            remembered.push(tab);
         }
-        self.drop_closed_viewers(cx);
-        self.save_settings();
-        cx.notify();
     }
 
     /// Closes the tabs a bulk close asked on tab `anchor` takes, after asking
@@ -376,10 +420,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(tabs) = self
-            .canvas_scope(cx)
-            .and_then(|scope| self.settings.canvas_tabs.get(&scope))
-        else {
+        let Some(scope) = self.canvas_scope(cx) else {
+            return;
+        };
+        let Some(tabs) = self.settings.canvas_tabs.get(&scope) else {
             return;
         };
         let ids = tabs.closing(anchor, which);
@@ -390,7 +434,7 @@ impl Workspace {
             .map(|tab| tab.label())
             .collect();
         if unsaved.is_empty() {
-            self.close_canvas_tabs(&ids, anchor, cx);
+            self.close_canvas_tabs(&scope, &ids, anchor, cx);
             return;
         }
         let workspace = cx.entity().downgrade();
@@ -404,30 +448,40 @@ impl Workspace {
             )
             .open(window, cx, move |_, cx| {
                 workspace
-                    .update(cx, |this, cx| this.close_canvas_tabs(&ids, &anchor, cx))
+                    .update(cx, |this, cx| {
+                        this.close_canvas_tabs(&scope, &ids, &anchor, cx)
+                    })
                     .ok();
                 true
             });
     }
 
-    /// Closes tabs `ids` of the current scope, unsaved edits and all; when
-    /// the active one goes, `anchor` takes over.
-    fn close_canvas_tabs(&mut self, ids: &[String], anchor: &str, cx: &mut Context<Self>) {
-        let Some(scope) = self.canvas_scope(cx) else {
-            return;
-        };
-        if let Some(tabs) = self.settings.canvas_tabs.get(&scope) {
-            // In strip order, so the rightmost reopens first.
-            let closed = self.closed_canvas_tabs.entry(scope).or_default();
-            for tab in tabs.tabs.iter().filter(|tab| ids.contains(&tab.id)) {
-                closed.push(tab.clone());
-            }
-        }
-        self.update_canvas_tabs(cx, |tabs| tabs.close_tabs(ids, anchor));
+    /// Closes tabs `ids` of `scope` for the user, unsaved edits and all, and
+    /// offers them for reopening; when the active one goes, `anchor` takes
+    /// over.
+    fn close_canvas_tabs(
+        &mut self,
+        scope: &str,
+        ids: &[String],
+        anchor: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let mut closed = Vec::new();
+        self.update_canvas_tabs_in(scope, cx, |tabs| closed = tabs.close_tabs(ids, anchor));
+        self.remember_closed_tabs(scope, closed);
     }
 
-    /// Opens a copy of tab `id` beside it; a copied terminal takes focus.
+    /// Opens a copy of tab `id` beside it; a copied terminal takes focus. A
+    /// terminal whose session's container is gone isn't copied.
     fn duplicate_canvas_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let original = self
+            .canvas_scope(cx)
+            .and_then(|scope| self.settings.canvas_tabs.get(&scope))
+            .and_then(|tabs| tabs.tabs.iter().find(|tab| tab.id == id));
+        if original.is_some_and(|tab| self.terminal_container_gone(tab, cx)) {
+            window.push_notification(CONTAINER_GONE, cx);
+            return;
+        }
         let mut copy = None;
         self.update_canvas_tabs(cx, |tabs| {
             copy = tabs
@@ -435,8 +489,7 @@ impl Workspace {
                 .and_then(|copy| tabs.tabs.iter().find(|tab| tab.id == copy).cloned());
         });
         if let Some(copy) = copy.filter(|copy| copy.tool == CanvasTool::Terminal) {
-            let view = self.terminal_view(&copy.id, copy.path.as_deref(), cx);
-            window.focus(&view.focus_handle(cx), cx);
+            self.focus_terminal(&copy.id, copy.path.as_deref(), window, cx);
         }
     }
 
@@ -447,56 +500,31 @@ impl Workspace {
             .is_some_and(|closed| !closed.is_empty())
     }
 
-    /// Reopens the tab the current scope closed last. A file, task list,
-    /// process list or findings list shows in its open tab when it has one;
-    /// a page reopens as the user's, and a terminal with a new shell that
-    /// takes focus.
+    /// Reopens the tab the current scope closed last, where it stood (see
+    /// [`CanvasTabs::restore`]). A terminal gets a new shell that takes
+    /// focus, unless its session's container is gone.
     pub(super) fn reopen_canvas_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self
-            .canvas_scope(cx)
-            .and_then(|scope| self.closed_canvas_tabs.get_mut(&scope))
+        let Some(scope) = self.canvas_scope(cx) else {
+            return;
+        };
+        let Some(closed) = self
+            .closed_canvas_tabs
+            .get_mut(&scope)
             .and_then(ClosedTabs::pop)
         else {
             return;
         };
+        if self.terminal_container_gone(&closed.tab, cx) {
+            window.push_notification(CONTAINER_GONE, cx);
+            return;
+        }
+        let (tool, cwd) = (closed.tab.tool, closed.tab.path.clone());
         let mut reopened = None;
-        self.update_canvas_tabs(cx, |tabs| {
-            reopened = match (tab.tool, tab.path.clone()) {
-                (CanvasTool::Markdown | CanvasTool::Editor, Some(path)) => {
-                    Some(tabs.open_file(tab.tool, path))
-                }
-                (CanvasTool::Todos | CanvasTool::Processes | CanvasTool::Findings, _) => {
-                    tabs.ensure(tab.tool);
-                    let id = tabs
-                        .tabs
-                        .iter()
-                        .find(|t| t.tool == tab.tool)
-                        .map(|t| t.id.clone());
-                    if let Some(id) = &id {
-                        tabs.select(id);
-                    }
-                    id
-                }
-                (CanvasTool::Browser, _) => Some(tabs.add_browser(
-                    tab.url.clone().unwrap_or_else(|| "about:blank".into()),
-                    None,
-                    true,
-                )),
-                (tool, path) => {
-                    let id = tabs.add(tool);
-                    if let Some(t) = tabs.tabs.last_mut() {
-                        t.path = path;
-                        t.owner = tab.owner.clone();
-                    }
-                    Some(id)
-                }
-            };
-        });
-        if tab.tool == CanvasTool::Terminal
+        self.update_canvas_tabs_in(&scope, cx, |tabs| reopened = Some(tabs.restore(closed)));
+        if tool == CanvasTool::Terminal
             && let Some(id) = reopened
         {
-            let view = self.terminal_view(&id, tab.path.as_deref(), cx);
-            window.focus(&view.focus_handle(cx), cx);
+            self.focus_terminal(&id, cwd.as_deref(), window, cx);
         }
     }
 
@@ -563,7 +591,7 @@ impl Workspace {
             &view,
             move |this, _, event: &TerminalEvent, cx| match event {
                 TerminalEvent::TitleChanged => cx.notify(),
-                TerminalEvent::Exited => this.close_canvas_tab(&tab, cx),
+                TerminalEvent::Exited => this.drop_canvas_tab(&tab, cx),
             },
         );
         self.terminals.insert(
@@ -780,7 +808,7 @@ impl Workspace {
             }
             HubEvent::Closed { page } => {
                 if let Some(id) = self.tab_of_page(*page, cx) {
-                    self.close_canvas_tab(&id, cx);
+                    self.drop_canvas_tab(&id, cx);
                 }
             }
             HubEvent::Downloaded { name } => {
@@ -1205,18 +1233,20 @@ impl Workspace {
             .ghost()
             .accessibility_label("Add tab")
             .tooltip("Add tab")
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, cx| {
-                for tool in CanvasTool::ALL {
-                    let workspace = workspace.clone();
-                    menu = menu.item(PopupMenuItem::new(tool.label()).icon(tool.icon()).on_click(
-                        move |_, window, cx| {
-                            workspace
-                                .update(cx, |this, cx| this.add_canvas_tab(tool, window, cx))
-                                .ok();
-                        },
-                    ));
-                }
-                menu.separator().item(reopen_item(&workspace, cx))
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                fill_menu(menu, add_menu_rows(), |row| match row {
+                    MenuRow::Add(tool) => {
+                        let workspace = workspace.clone();
+                        PopupMenuItem::new(tool.label()).icon(tool.icon()).on_click(
+                            move |_, window, cx| {
+                                workspace
+                                    .update(cx, |this, cx| this.add_canvas_tab(tool, window, cx))
+                                    .ok();
+                            },
+                        )
+                    }
+                    _ => reopen_item(&workspace, cx),
+                })
             })
     }
 
@@ -1252,70 +1282,47 @@ impl Workspace {
                         .ok();
                 }
             };
-            let copy = match tab.tool {
-                CanvasTool::Browser => tab
-                    .url
-                    .clone()
-                    .filter(|url| url != "about:blank")
-                    .map(|url| ("Copy URL", url)),
-                _ => tab
-                    .path
-                    .as_ref()
-                    .map(|path| ("Copy path", path.to_string_lossy().into_owned())),
-            };
-            let mut menu = menu
-                .item(
-                    PopupMenuItem::new("Close")
-                        .icon(Icon::new(Lucide::X))
-                        .on_click(action(|this, id, _, cx| {
-                            this.request_close_canvas_tab(id, cx)
-                        })),
-                )
-                .item(
-                    PopupMenuItem::new("Close others")
-                        .disabled(tabs.tabs.len() < 2)
-                        .on_click(action(|this, id, window, cx| {
-                            this.request_close_canvas_tabs(id, Closing::Others, window, cx)
-                        })),
-                )
-                .item(
-                    PopupMenuItem::new("Close tabs to the right")
-                        .disabled(ix + 1 == tabs.tabs.len())
-                        .on_click(action(|this, id, window, cx| {
-                            this.request_close_canvas_tabs(id, Closing::Right, window, cx)
-                        })),
-                )
-                .item(
+            let copy = copy_text(tab);
+            fill_menu(menu, tab_menu_rows(tab), |row| match row {
+                MenuRow::Close => PopupMenuItem::new("Close")
+                    .icon(Icon::new(Lucide::X))
+                    .on_click(action(|this, id, _, cx| {
+                        this.request_close_canvas_tab(id, cx)
+                    })),
+                MenuRow::CloseOthers => PopupMenuItem::new("Close others")
+                    .disabled(tabs.tabs.len() < 2)
+                    .on_click(action(|this, id, window, cx| {
+                        this.request_close_canvas_tabs(id, Closing::Others, window, cx)
+                    })),
+                MenuRow::CloseRight => PopupMenuItem::new("Close tabs to the right")
+                    .disabled(ix + 1 == tabs.tabs.len())
+                    .on_click(action(|this, id, window, cx| {
+                        this.request_close_canvas_tabs(id, Closing::Right, window, cx)
+                    })),
+                MenuRow::CloseAll => {
                     PopupMenuItem::new("Close all").on_click(action(|this, id, window, cx| {
                         this.request_close_canvas_tabs(id, Closing::All, window, cx)
+                    }))
+                }
+                MenuRow::Duplicate => PopupMenuItem::new("Duplicate")
+                    .icon(Icon::new(Lucide::CopyPlus))
+                    .disabled(!tab.tool.duplicable())
+                    .on_click(action(|this, id, window, cx| {
+                        this.duplicate_canvas_tab(id, window, cx)
                     })),
-                )
-                .separator()
-                .item(
-                    PopupMenuItem::new("Duplicate")
-                        .icon(Icon::new(Lucide::CopyPlus))
-                        .disabled(!tab.tool.duplicable())
-                        .on_click(action(|this, id, window, cx| {
-                            this.duplicate_canvas_tab(id, window, cx)
-                        })),
-                );
-            if tab.tool == CanvasTool::Browser {
-                menu = menu.item(
-                    PopupMenuItem::new("Reload")
-                        .icon(Icon::new(Lucide::RotateCw))
-                        .on_click(action(|this, id, _, cx| this.reload_browser_tab(id, cx))),
-                );
-            }
-            if let Some((label, text)) = copy {
-                menu = menu.item(
+                MenuRow::Reload => PopupMenuItem::new("Reload")
+                    .icon(Icon::new(Lucide::RotateCw))
+                    .on_click(action(|this, id, _, cx| this.reload_browser_tab(id, cx))),
+                MenuRow::Copy => {
+                    let (label, text) = copy.clone().unwrap_or_default();
                     PopupMenuItem::new(label)
                         .icon(Icon::new(Lucide::Copy))
                         .on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
-                        }),
-                );
-            }
-            menu.separator().item(reopen_item(&workspace, cx))
+                        })
+                }
+                _ => reopen_item(&workspace, cx),
+            })
         }
     }
 
@@ -1455,13 +1462,35 @@ impl Workspace {
                                 .hover(|d| d.bg(theme.sidebar_accent.opacity(0.5)))
                         }
                     })
+                    // A middle-click closes the tab: pressed and released on
+                    // it, not dragged in from elsewhere.
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener({
+                            let id = id.clone();
+                            move |this, _, _, _| this.canvas_middle_press = Some(id.clone())
+                        }),
+                    )
                     .on_mouse_up(
                         MouseButton::Middle,
                         cx.listener({
                             let id = id.clone();
                             move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.request_close_canvas_tab(&id, cx);
+                                if this.canvas_middle_press.take() == Some(id.clone()) {
+                                    cx.stop_propagation();
+                                    this.request_close_canvas_tab(&id, cx);
+                                }
+                            }
+                        }),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Middle,
+                        cx.listener({
+                            let id = id.clone();
+                            move |this, _, _, _| {
+                                if this.canvas_middle_press.as_ref() == Some(&id) {
+                                    this.canvas_middle_press = None;
+                                }
                             }
                         }),
                     )
@@ -1538,6 +1567,84 @@ impl Workspace {
                 .into_any_element(),
         )
     }
+}
+
+/// What a terminal reopened or copied from a session whose container is gone
+/// would be: a shell on this computer.
+const CONTAINER_GONE: &str =
+    "The terminal's session container is gone; open a new terminal instead";
+
+/// A row of the add menu or of a tab's menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MenuRow {
+    Add(CanvasTool),
+    Close,
+    CloseOthers,
+    CloseRight,
+    CloseAll,
+    Duplicate,
+    Reload,
+    Copy,
+    Reopen,
+    Separator,
+}
+
+/// The add menu's rows, in order.
+pub(super) fn add_menu_rows() -> Vec<MenuRow> {
+    CanvasTool::ALL
+        .into_iter()
+        .map(MenuRow::Add)
+        .chain([MenuRow::Separator, MenuRow::Reopen])
+        .collect()
+}
+
+/// The rows of `tab`'s menu, in order: Reload only for a page, Copy only
+/// when there is something to copy.
+pub(super) fn tab_menu_rows(tab: &CanvasTab) -> Vec<MenuRow> {
+    let mut rows = vec![
+        MenuRow::Close,
+        MenuRow::CloseOthers,
+        MenuRow::CloseRight,
+        MenuRow::CloseAll,
+        MenuRow::Separator,
+        MenuRow::Duplicate,
+    ];
+    if tab.tool == CanvasTool::Browser {
+        rows.push(MenuRow::Reload);
+    }
+    if copy_text(tab).is_some() {
+        rows.push(MenuRow::Copy);
+    }
+    rows.extend([MenuRow::Separator, MenuRow::Reopen]);
+    rows
+}
+
+/// The label of `tab`'s Copy row and what it copies: a page's address, else
+/// the tab's file or folder.
+fn copy_text(tab: &CanvasTab) -> Option<(&'static str, String)> {
+    match tab.tool {
+        CanvasTool::Browser => tab
+            .url
+            .clone()
+            .filter(|url| url != "about:blank")
+            .map(|url| ("Copy URL", url)),
+        _ => tab
+            .path
+            .as_ref()
+            .map(|path| ("Copy path", path.to_string_lossy().into_owned())),
+    }
+}
+
+/// Adds `rows` to `menu`, the item of each from `item`.
+fn fill_menu(
+    menu: PopupMenu,
+    rows: Vec<MenuRow>,
+    item: impl Fn(MenuRow) -> PopupMenuItem,
+) -> PopupMenu {
+    rows.into_iter().fold(menu, |menu, row| match row {
+        MenuRow::Separator => menu.separator(),
+        row => menu.item(item(row)),
+    })
 }
 
 /// Reopen closed tab, offered by the add menu and a tab's menu; disabled
