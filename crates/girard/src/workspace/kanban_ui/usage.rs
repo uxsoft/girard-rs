@@ -72,7 +72,7 @@ impl Workspace {
         self.store_ticket_usage(&id, review_of.as_deref(), &usage, cx);
     }
 
-    pub(in crate::workspace) fn store_ticket_usage(
+    fn store_ticket_usage(
         &mut self,
         session_id: &str,
         review_of: Option<&str>,
@@ -105,15 +105,13 @@ impl Workspace {
         session_id: &str,
         cx: &mut Context<Self>,
     ) {
-        let Some(counting) = self.final_usage(session_id, cx) else {
+        let Some(session) = self.session_by_id(session_id, cx) else {
             return;
         };
-        let Some(review_of) = self
-            .session_by_id(session_id, cx)
-            .map(|s| s.read(cx).record.review_of.clone())
-        else {
+        let Some(counting) = self.final_usage(&session, cx) else {
             return;
         };
+        let review_of = session.read(cx).record.review_of.clone();
         let session_id = session_id.to_string();
         cx.spawn(async move |this, cx| {
             let usage = counting.await;
@@ -125,15 +123,13 @@ impl Workspace {
         .detach();
     }
 
-    /// Counts session `session_id`'s token use one last time, keeping the
-    /// count it has when a recount wouldn't replace it; `None` for a session
-    /// that is gone or never started.
+    /// Counts `session`'s token use one last time, keeping the count it has
+    /// when a recount wouldn't replace it; `None` for one never started.
     pub(in crate::workspace) fn final_usage(
         &self,
-        session_id: &str,
+        session: &Entity<Session>,
         cx: &App,
     ) -> Option<Task<UsageTotal>> {
-        let session = self.session_by_id(session_id, cx)?;
         let record = &session.read(cx).record;
         if !record.started() {
             return None;

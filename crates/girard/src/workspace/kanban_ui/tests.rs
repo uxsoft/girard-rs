@@ -1796,6 +1796,34 @@ fn done_deletes_the_reviewer_and_keeps_its_days() {
     cx.run_until_parked();
     let workspace = workspace.unwrap();
     let (id, reviewer_id) = (ticket.id.clone(), reviewer.id.clone());
+    // A ticket that leaves Done while the reviewer's count runs keeps it,
+    // stopped and read-only but not cut off.
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            w.ticket_mut(&id).unwrap().set_stage(Stage::Done);
+            w.retire_reviewer(&id, window, cx);
+            w.ticket_mut(&id).unwrap().set_stage(Stage::Merge);
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let w = workspace.read(cx);
+        let reviewer = w.session_by_id(&reviewer_id, cx).expect("kept");
+        let r = &reviewer.read(cx).record;
+        assert!(
+            r.review_done && !r.workflow_blocked,
+            "read-only, not detached"
+        );
+        assert!(
+            w.workflow.tickets[0]
+                .review
+                .as_ref()
+                .unwrap()
+                .days
+                .is_empty()
+        );
+    });
     cx.update_window(handle.into(), |_, window, cx| {
         workspace.update(cx, |w, cx| {
             let reviewer = w.session_by_id(&reviewer_id, cx).expect("kept until Done");

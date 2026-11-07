@@ -1558,6 +1558,87 @@ fn code_reviews_sit_under_their_ticket() {
         "{titles_now:?}"
     );
 
+    // A ticket and its review count once on the rail, as in the panel.
+    let summary = |cx: &mut HeadlessAppContext| {
+        cx.update(|cx| workspace.read(cx).project_summary("girard", cx))
+    };
+    let set = |cx: &mut HeadlessAppContext, id: &str, status: Status| {
+        let id = id.to_string();
+        cx.update(|cx| {
+            workspace.update(cx, |w, cx| {
+                let session = w.session_by_id(&id, cx).unwrap();
+                session.update(cx, |s, _| s.preview_status(status));
+                cx.notify();
+            })
+        });
+        settle(cx, handle);
+    };
+    let ticket_id = cx.update(|cx| {
+        let w = workspace.read(cx);
+        w.workflow
+            .tickets
+            .iter()
+            .find(|t| t.title == "Processes tool design")
+            .unwrap()
+            .session_id
+            .clone()
+    });
+    let before = summary(&mut cx);
+    set(&mut cx, &ticket_id, Status::NeedsInput);
+    set(&mut cx, &reviewers["Processes tool design"], Status::Error);
+    let both = summary(&mut cx);
+    assert_eq!(both.waiting + both.failed, before.waiting + before.failed);
+    set(&mut cx, &ticket_id, Status::Idle);
+    set(
+        &mut cx,
+        &reviewers["Processes tool design"],
+        Status::NeedsInput,
+    );
+
+    // A review whose ticket is gone folds with Done and can be deleted.
+    let orphan = cx.update(|cx| {
+        workspace.update(cx, |w, cx| {
+            let girard = w
+                .projects
+                .iter()
+                .find(|p| p.id == "girard")
+                .unwrap()
+                .clone();
+            let mut record = store::SessionRecord::new(&girard, store::AgentSetup::default());
+            record.title = "Review: Removed ticket".into();
+            record.review_of = Some("gone".into());
+            let session = cx.new(|cx| Session::new(record, cx));
+            w.sessions.push(session.clone());
+            cx.notify();
+            session
+        })
+    });
+    settle(&mut cx, handle);
+    assert!(
+        !titles(&workspace, &mut cx).contains(&"Review: Removed ticket".to_string()),
+        "folded into Done"
+    );
+    cx.update(|cx| {
+        let w = workspace.read(cx);
+        assert!(w.review_ticket(&orphan.read(cx).record).is_none());
+    });
+    let in_done = |cx: &mut HeadlessAppContext, open: bool| {
+        cx.update(|cx| {
+            workspace.update(cx, |w, cx| {
+                if open {
+                    w.done_expanded.insert("girard".into());
+                } else {
+                    w.done_expanded.remove("girard");
+                }
+                cx.notify();
+            })
+        });
+        settle(cx, handle);
+        titles(&workspace, cx).contains(&"Review: Removed ticket".to_string())
+    };
+    assert!(in_done(&mut cx, true), "listed with Done");
+    assert!(!in_done(&mut cx, false));
+
     // The keys step from a ticket to its review, and the project still
     // reopens the ticket.
     cx.update_window(handle, |_, window, cx| {

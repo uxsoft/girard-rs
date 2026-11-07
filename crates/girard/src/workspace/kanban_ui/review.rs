@@ -18,6 +18,15 @@ impl Workspace {
         self.session_by_id(&ticket.review.as_ref()?.session_id, cx)
     }
 
+    /// The ticket whose code review `record` is, while it still is.
+    pub(in crate::workspace) fn review_ticket(&self, record: &SessionRecord) -> Option<&Ticket> {
+        let id = record.review_of.as_ref()?;
+        self.workflow
+            .tickets
+            .iter()
+            .find(|t| &t.id == id && t.review.as_ref().is_some_and(|r| r.session_id == record.id))
+    }
+
     /// A running review whose reviewer stopped without returning findings,
     /// such as after its process failed: it may be retried or skipped.
     pub(in crate::workspace) fn review_stalled(&self, ticket: &Ticket, cx: &App) -> bool {
@@ -476,10 +485,17 @@ impl Workspace {
             return;
         };
         let reviewer_id = reviewer.read(cx).id().to_string();
-        reviewer.update(cx, |s, cx| s.detach_for_deletion(cx));
+        // Stopped and read-only, as a finished review was kept before, until
+        // it is deleted: what stops that leaves it so, still working.
+        let counting = self.final_usage(&reviewer, cx);
+        reviewer.update(cx, |s, cx| {
+            s.stop(cx);
+            s.record.review_done = true;
+            s.save();
+            cx.notify();
+        });
         self.forget_wakeups(&reviewer_id, cx);
         self.forget_draft(&reviewer_id);
-        let counting = self.final_usage(&reviewer_id, cx);
         let ticket_id = ticket_id.to_string();
         cx.spawn_in(window, async move |this, cx| {
             let usage = match counting {
@@ -515,9 +531,17 @@ impl Workspace {
         if !done {
             return;
         }
-        if let Some(usage) = &usage {
-            self.store_ticket_usage(reviewer_id, Some(ticket_id), usage, cx);
-        }
+        // Its final count and its turns go on the ticket in one save, then
+        // into the archive once.
+        let counted = usage.is_some_and(|usage| {
+            super::usage::apply_usage(
+                &mut self.workflow.tickets,
+                reviewer_id,
+                Some(ticket_id),
+                &usage,
+            )
+            .is_some()
+        });
         let days = crate::archive::session_days(&session.read(cx).record);
         let Some(ticket) = self.ticket_mut(ticket_id) else {
             return;
@@ -530,10 +554,15 @@ impl Workspace {
             review.days = days;
         }
         if let Err(e) = ticket.save() {
-            // It goes on the next start instead.
+            // The reviewer stays read-only, and goes on the next start.
             tracing::warn!("Cannot keep the code review's turns: {e:#}");
             return;
         }
+        let ticket = ticket.clone();
+        if counted && let Some(ticket_session) = self.ticket_session(&ticket, cx) {
+            ticket_session.update(cx, |s, cx| s.update_ticket_summary(&ticket.usage, cx));
+        }
+        session.update(cx, |s, cx| s.detach_for_deletion(cx));
         let active = self.forget_session(&session, reviewer_id, cx);
         self.archive_done_ticket(ticket_id, cx);
         if let Err(e) = store::delete_session(reviewer_id) {

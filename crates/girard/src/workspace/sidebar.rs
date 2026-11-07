@@ -142,13 +142,18 @@ fn urgency(status: Status) -> u8 {
     }
 }
 
+/// The more urgent of a session's own and its code review's status, which
+/// its row shows and the rail counts.
+fn row_status(own: Status, reviewer: Option<Status>) -> Status {
+    reviewer
+        .filter(|r| urgency(*r) > urgency(own))
+        .unwrap_or(own)
+}
+
 /// Where a session goes, by the more urgent of its own and its code
 /// review's status; a Done ticket only folds away while both are idle.
 fn group_of(own: Status, reviewer: Option<Status>, done: bool) -> Group {
-    let status = reviewer
-        .filter(|r| urgency(*r) > urgency(own))
-        .unwrap_or(own);
-    match status {
+    match row_status(own, reviewer) {
         Status::NeedsInput | Status::Error => Group::NeedsYou,
         Status::Working => Group::Working,
         Status::Idle if done => Group::Done,
@@ -684,15 +689,27 @@ fn group_label(label: impl Into<SharedString>, count: usize, hot: bool, cx: &App
 }
 
 impl Workspace {
-    /// What the sessions of a project add up to: those it lists, their code
-    /// reviews included, and its automations'.
+    /// What the sessions of a project add up to: its rows as the panel
+    /// lists them, a ticket and its code review counting once by the more
+    /// urgent of the two, and its automations.
     pub(super) fn project_summary(&self, project_id: &str, cx: &App) -> Summary {
+        let rows = self.project_rows(project_id, cx);
+        let automations = self
+            .sessions
+            .iter()
+            .map(|s| s.read(cx))
+            .filter(|s| {
+                s.record.project_id.as_deref() == Some(project_id)
+                    && s.record.automation_id.is_some()
+            })
+            .map(|s| s.status());
         summarize(
-            self.sessions
-                .iter()
-                .map(|s| s.read(cx))
-                .filter(|s| s.record.project_id.as_deref() == Some(project_id))
-                .map(|s| s.status()),
+            rows.iter()
+                .map(|row| {
+                    let reviewer = row.reviewer.as_ref().map(|r| r.read(cx).status());
+                    row_status(row.session.read(cx).status(), reviewer)
+                })
+                .chain(automations),
         )
     }
 
@@ -1133,39 +1150,81 @@ impl Workspace {
 
     /// A project's sessions, grouped as its panel lists them. Idle Done
     /// tickets fold away, so the list doesn't grow with history.
-    fn project_groups(&self, project_id: &str, cx: &App) -> ProjectGroups {
-        let sessions = self.project_sessions(project_id, cx);
-        // A code review goes under its ticket's session; one without it is
-        // listed on its own.
-        let mut nested: HashMap<EntityId, Entity<Session>> = HashMap::new();
-        let mut loose = Vec::new();
-        for (reviewer, ticket) in self.project_reviewers(project_id, cx) {
-            match ticket.filter(|t| sessions.contains(t)) {
-                Some(t) if !nested.contains_key(&t.entity_id()) => {
-                    nested.insert(t.entity_id(), reviewer);
-                }
-                _ => loose.push(reviewer),
+    /// A project's rows, newest first: its sessions but automations, each
+    /// ticket's with its code review nested, and a review whose ticket's
+    /// session isn't listed on its own. One pass over the sessions and the
+    /// project's tickets.
+    fn project_rows(&self, project_id: &str, cx: &App) -> Vec<ProjectRow> {
+        let mut sessions = Vec::new();
+        let mut reviewers = Vec::new();
+        for session in &self.sessions {
+            let r = &session.read(cx).record;
+            if r.project_id.as_deref() != Some(project_id) || r.automation_id.is_some() {
+                continue;
+            }
+            match r.review_of {
+                Some(_) => reviewers.push(session.clone()),
+                None => sessions.push(session.clone()),
             }
         }
-        let mut rows: Vec<ProjectRow> = sessions
-            .into_iter()
-            .map(|session| ProjectRow {
-                reviewer: nested.remove(&session.entity_id()),
-                session,
-            })
-            .collect();
-        rows.extend(loose.into_iter().map(ProjectRow::plain));
+        let mut nested: HashMap<EntityId, Entity<Session>> = HashMap::new();
+        let mut rows = Vec::new();
+        if !reviewers.is_empty() {
+            // Each review's ticket session, by the reviewer's id.
+            let ticket_of: HashMap<&str, &str> = self
+                .workflow
+                .tickets
+                .iter()
+                .filter(|t| t.project_id == project_id)
+                .filter_map(|t| {
+                    Some((
+                        t.review.as_ref()?.session_id.as_str(),
+                        t.session_id.as_str(),
+                    ))
+                })
+                .collect();
+            let listed: HashMap<&str, EntityId> = sessions
+                .iter()
+                .map(|s| (s.read(cx).id(), s.entity_id()))
+                .collect();
+            for reviewer in reviewers {
+                let ticket = ticket_of
+                    .get(reviewer.read(cx).id())
+                    .and_then(|id| listed.get(id))
+                    .copied();
+                match ticket {
+                    Some(t) if !nested.contains_key(&t) => {
+                        nested.insert(t, reviewer);
+                    }
+                    _ => rows.push(ProjectRow::plain(reviewer)),
+                }
+            }
+        }
+        rows.extend(sessions.into_iter().map(|session| ProjectRow {
+            reviewer: nested.remove(&session.entity_id()),
+            session,
+        }));
         rows.sort_by_key(|row| std::cmp::Reverse(row.session.read(cx).record.updated_at));
+        rows
+    }
+
+    fn project_groups(&self, project_id: &str, cx: &App) -> ProjectGroups {
         let mut groups = ProjectGroups::default();
-        for row in rows {
+        for row in self.project_rows(project_id, cx) {
             let s = row.session.read(cx);
             if s.record.project_orchestrator && groups.orchestrator.is_none() {
                 groups.orchestrator = Some(row.session);
                 continue;
             }
             // A Done ticket only folds away while nothing's happening in it,
-            // so the list and the rail's badges tell the same story.
-            let done = s.record.ticket == Some(crate::session::TicketPhase::Done);
+            // so the list and the rail's badges tell the same story. A review
+            // listed on its own folds with its ticket, or once that is gone.
+            let done = match s.record.review_of {
+                Some(_) => self
+                    .review_ticket(&s.record)
+                    .is_none_or(|t| t.stage == crate::kanban::Stage::Done),
+                None => s.record.ticket == Some(crate::session::TicketPhase::Done),
+            };
             let reviewer = row.reviewer.as_ref().map(|r| r.read(cx).status());
             match group_of(s.status(), reviewer, done) {
                 Group::NeedsYou => groups.needs_you.push(row),
@@ -2651,7 +2710,7 @@ impl Workspace {
         };
         // A code review goes with its ticket, and the Orchestrator is reset
         // rather than deleted.
-        let deletable = !self.session_is_orchestrator(s) && s.record.review_of.is_none();
+        let deletable = !self.session_is_orchestrator(s) && self.review_ticket(&s.record).is_none();
         // A search lists Done tickets among the rest, so it says which they are.
         let age = if s.record.ticket == Some(crate::session::TicketPhase::Done)
             && !self.sidebar_query(cx).is_empty()
@@ -2806,7 +2865,7 @@ impl Workspace {
     /// A project session's context menu: Flag or Unflag, then Delete for
     /// all but the Orchestrator, disabled for `delete_reason`, and Reset for
     /// the Orchestrator, disabled while the project merges. A code review,
-    /// which goes with its ticket, only leads to the ticket.
+    /// which goes with its ticket, leads to the ticket in place of Delete.
     fn session_menu(
         &self,
         session: &Entity<Session>,
@@ -2826,23 +2885,18 @@ impl Workspace {
                 .project_id
                 .as_deref()
                 .is_some_and(|p| self.other_merge_running(p, None));
-        let review = s.record.review_of.clone().map(|ticket| {
-            let open = self
-                .workflow
-                .tickets
-                .iter()
-                .find(|t| t.id == ticket)
-                .and_then(|t| self.ticket_session(t, cx))
-                .is_some();
-            (ticket, open, s.record.project_id.clone())
+        let review = self.review_ticket(&s.record).map(|ticket| {
+            let open = self.ticket_session(ticket, cx).is_some();
+            (ticket.id.clone(), open, s.record.project_id.clone())
         });
         let this = cx.entity().downgrade();
         let session = session.clone();
         move |menu, _, _| {
+            let menu = menu.item(flags::flag_menu_item(flagged, toggle.clone()));
             if let Some((ticket, open, project)) = &review {
                 let (this, ticket) = (this.clone(), ticket.clone());
                 let board = this.clone();
-                let menu = menu.item(
+                let menu = menu.separator().item(
                     PopupMenuItem::new("Open ticket conversation")
                         .icon(Icon::new(Lucide::MessageSquare))
                         .disabled(!open)
@@ -2864,7 +2918,6 @@ impl Workspace {
                         }),
                 );
             }
-            let menu = menu.item(flags::flag_menu_item(flagged, toggle.clone()));
             let (this, session) = (this.clone(), session.clone());
             let Some(label) = delete else {
                 return menu.separator().item(
