@@ -4337,6 +4337,22 @@ fn the_ticket_strip_moves_its_ticket() {
         })
         .unwrap()
     };
+    // The palette's entry for the conversation's ticket, if it offers one.
+    let palette_move = |cx: &mut HeadlessAppContext| {
+        cx.update(|cx| {
+            workspace
+                .read(cx)
+                .palette_entries(cx)
+                .into_iter()
+                .find(|e| {
+                    e.target
+                        == crate::palette::Target::Action(
+                            crate::palette::PaletteAction::MoveTicketToNextStage,
+                        )
+                })
+                .map(|e| e.title)
+        })
+    };
     let set_background = |cx: &mut HeadlessAppContext, id: &str| {
         cx.update(|cx| {
             workspace.update(cx, |w, _| {
@@ -4386,6 +4402,11 @@ fn the_ticket_strip_moves_its_ticket() {
     press(&mut cx, crate::MOVE_TICKET_KEY);
     assert_eq!(stage(&mut cx, &planning.id), Stage::Planning);
     assert!(background(&mut cx, &planning.id), "a blocked move keeps it");
+    assert_eq!(
+        palette_move(&mut cx),
+        None,
+        "the palette offers no blocked move"
+    );
 
     // Queueing needs a usable model; with one, the button and the key both
     // move the ticket, and its conversation stays in front.
@@ -4408,6 +4429,10 @@ fn the_ticket_strip_moves_its_ticket() {
         })
     });
     cx.run_until_parked();
+    assert_eq!(
+        palette_move(&mut cx).as_deref(),
+        Some("Move ticket to To Do")
+    );
     strip(&mut cx);
     click(&mut cx, "ticket-strip-next");
     assert_eq!(stage(&mut cx, &backlog.id), Stage::Todo);

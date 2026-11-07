@@ -154,8 +154,11 @@ impl Workspace {
     }
 
     /// The ticket of the conversation on screen, when it runs here and has a
-    /// next stage, and that stage.
-    pub(in crate::workspace) fn active_ticket_move(&self, cx: &App) -> Option<(String, Stage)> {
+    /// next stage, that stage, and why it can't move there now.
+    pub(in crate::workspace) fn active_ticket_move(
+        &self,
+        cx: &App,
+    ) -> Option<(String, Stage, Option<String>)> {
         if self.settings.active_board.is_some() {
             return None;
         }
@@ -165,7 +168,9 @@ impl Workspace {
             .tickets
             .iter()
             .find(|t| t.session_id == session.id() && !t.remote)?;
-        Some((ticket.id.clone(), ticket.stage.next()?))
+        let next = ticket.stage.next()?;
+        let blocked = self.ticket_move_block(ticket, next, cx);
+        Some((ticket.id.clone(), next, blocked))
     }
 
     /// Moves the ticket of the conversation on screen to its next stage; a
@@ -178,7 +183,8 @@ impl Workspace {
         if window.has_active_dialog(cx) {
             return;
         }
-        if let Some((id, stage)) = self.active_ticket_move(cx) {
+        // A blocked move still runs, to say why.
+        if let Some((id, stage, _)) = self.active_ticket_move(cx) {
             self.move_ticket_from_conversation(&id, stage, window, cx);
         }
     }

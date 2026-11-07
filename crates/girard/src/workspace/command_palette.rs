@@ -376,7 +376,8 @@ impl Workspace {
         if in_session && current.is_some() {
             entries.push(action(PaletteAction::OpenKanban, "Open Kanban").keys(&[OPEN_KANBAN_KEY]));
         }
-        if let Some((_, next)) = self.active_ticket_move(cx) {
+        // Only a move that can run now: the strip says why one can't.
+        if let Some((_, next, None)) = self.active_ticket_move(cx) {
             entries.push(
                 action(
                     PaletteAction::MoveTicketToNextStage,
