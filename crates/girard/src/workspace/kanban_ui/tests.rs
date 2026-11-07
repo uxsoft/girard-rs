@@ -2070,3 +2070,89 @@ fn autopilot_runs_one_ticket_at_a_time() {
     })
     .unwrap();
 }
+
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan"]
+fn the_card_menu_moves_a_ticket_to_the_top_or_bottom() {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Girard".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let queued = |title: &str| {
+        let mut ticket = Ticket::new(&project, title.into(), "P".into(), AgentSetup::default());
+        ticket.stage = Stage::Todo;
+        ticket.save().unwrap();
+        ticket.id
+    };
+    for title in ["A", "B", "C"] {
+        queued(title);
+    }
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(crate::assets::Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::design::init(cx);
+    });
+    let mut workspace = None;
+    let handle = cx
+        .open_window(size(px(1100.), px(700.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let workspace = workspace.unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            let todo = |w: &Workspace| {
+                w.workflow.board_orders[&project.id]
+                    .column(Stage::Todo)
+                    .to_vec()
+            };
+            w.store_board_order(&project.id, None, cx).unwrap();
+            let [a, b, c] = <[String; 3]>::try_from(todo(w)).unwrap();
+
+            // Idle cards can move.
+            w.render_board(&project.id, cx);
+            let board = w.workflow.board_views[&project.id].clone();
+            assert!(
+                board.read(cx).test_model().columns[Stage::Todo.index()]
+                    .iter()
+                    .all(|card| card.reorder_blocked.is_none())
+            );
+
+            w.move_ticket_to_edge(&c, true, window, cx);
+            assert_eq!(todo(w), [c.clone(), a.clone(), b.clone()]);
+            w.move_ticket_to_edge(&c, false, window, cx);
+            assert_eq!(todo(w), [a.clone(), b.clone(), c.clone()]);
+            assert_eq!(
+                kanban::order::BoardOrder::load(&project.id).unwrap(),
+                w.workflow.board_orders[&project.id]
+            );
+            // Again is a no-op.
+            w.move_ticket_to_edge(&c, false, window, cx);
+            w.move_ticket_to_edge(&a, true, window, cx);
+            assert_eq!(todo(w), [a.clone(), b.clone(), c.clone()]);
+
+            // A ticket being deleted keeps its place, and its card says why.
+            w.ticket_mut(&b).unwrap().deletion_pending = true;
+            let ticket = w.workflow.tickets.iter().find(|t| t.id == b).unwrap();
+            assert_eq!(
+                w.reorder_block_reason(ticket),
+                Some("Finish ticket deletion before moving tickets")
+            );
+            w.move_ticket_to_edge(&b, true, window, cx);
+            assert_eq!(todo(w), [a.clone(), b.clone(), c.clone()]);
+            // So does every ticket while the workflow metadata is broken.
+            w.ticket_mut(&b).unwrap().deletion_pending = false;
+            w.workflow.workflow_error = Some("broken".into());
+            w.move_ticket_to_edge(&c, true, window, cx);
+            assert_eq!(todo(w), [a.clone(), b.clone(), c.clone()]);
+        });
+    })
+    .unwrap();
+}
