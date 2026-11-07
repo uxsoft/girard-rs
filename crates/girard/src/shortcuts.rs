@@ -98,6 +98,7 @@ pub(crate) const GROUPS: &[(&str, &[Shortcut])] = &[
             shortcut(&browser::RELOAD_KEYS, "Reload the page"),
             shortcut(browser::BACK_KEYS, "Back"),
             shortcut(browser::FORWARD_KEYS, "Forward"),
+            shortcut(browser::DEVTOOLS_KEYS, "Show or hide DevTools"),
             shortcut(
                 &[browser::COPY_KEY, browser::CUT_KEY, browser::PASTE_KEY],
                 "Copy, cut or paste in the page",

@@ -107,6 +107,8 @@ pub struct Workspace {
     usage_panels: HashMap<String, Entity<UsagePanel>>,
     /// The context window popover of the active session.
     context_panel: Option<Entity<ContextPanel>>,
+    /// The boards' meter of what the agents use.
+    resource_meter: Entity<kanban_ui::resource_meter::ResourceMeter>,
     projects: Vec<ProjectRecord>,
     workflow: kanban_ui::WorkflowState,
     sessions: Vec<Entity<Session>>,
@@ -462,12 +464,27 @@ impl Workspace {
                 }
             }),
         );
+        let resource_meter = {
+            let workspace = cx.weak_entity();
+            let agents = workspace.clone();
+            cx.new(|_| {
+                kanban_ui::resource_meter::ResourceMeter::new(
+                    Rc::new(move |cx| {
+                        agents
+                            .read_with(cx, |w, cx| w.resource_agents(cx))
+                            .unwrap_or_default()
+                    }),
+                    workspace,
+                )
+            })
+        };
         let this = Self {
             hub,
             mcp,
             mcp_revision: 0,
             usage_panels: HashMap::new(),
             context_panel: None,
+            resource_meter,
             projects,
             workflow: kanban_ui::WorkflowState {
                 tickets,
@@ -1023,7 +1040,7 @@ mod perf_bench;
 mod processes;
 mod project_settings;
 mod projects;
-mod resize_band;
+pub(crate) mod resize_band;
 mod selection;
 mod sidebar;
 #[cfg(test)]

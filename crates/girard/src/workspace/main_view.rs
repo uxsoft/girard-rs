@@ -62,12 +62,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if let Some(id) = self
+        let board = self
             .settings
             .active_board
             .clone()
-            .filter(|id| self.project(id).is_some())
-        {
+            .filter(|id| self.project(id).is_some());
+        // The boards' meter samples only while one shows.
+        self.resource_meter
+            .update(cx, |meter, cx| meter.show(board.as_deref(), cx));
+        if let Some(id) = board {
             return self.render_board(&id, cx);
         }
         let theme = cx.theme().clone();

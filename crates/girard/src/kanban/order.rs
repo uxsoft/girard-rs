@@ -174,6 +174,23 @@ mod tests {
     }
 
     #[test]
+    fn moves_to_the_top_anchor_on_the_first_and_to_the_bottom_append() {
+        let (project, tickets) = tickets();
+        let mut order = BoardOrder::default();
+        order.reconcile(&project.id, &tickets);
+        let top = |order: &BoardOrder| order.column(Stage::Todo).first().cloned();
+        order.place("c", Stage::Todo, top(&order).as_deref());
+        assert_eq!(order.column(Stage::Todo), ["c", "a", "b"]);
+        // Already on top: its own anchor leaves it there.
+        order.place("c", Stage::Todo, top(&order).as_deref());
+        assert_eq!(order.column(Stage::Todo), ["c", "a", "b"]);
+        order.place("c", Stage::Todo, None);
+        assert_eq!(order.column(Stage::Todo), ["a", "b", "c"]);
+        order.place("c", Stage::Todo, None);
+        assert_eq!(order.column(Stage::Todo), ["a", "b", "c"]);
+    }
+
+    #[test]
     fn persistence_and_stale_ids_do_not_change_ticket_membership() {
         let temp = tempfile::tempdir().unwrap();
         let _data = store::TestDataDir::new(temp.path().into());

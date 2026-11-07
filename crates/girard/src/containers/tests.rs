@@ -426,3 +426,41 @@ fn podman_runs_sessions_in_containers() {
         &["volume", "rm", "-f", &home_volume(&spec.agent_id)],
     );
 }
+
+#[test]
+fn reads_podman_stats() {
+    let stats = parse_stats(
+        "girard-s1\t12.5MB / 8.2GB\t1500000000\n\
+         girard-s2\t1.5GiB / 16GiB\t<no value>\n\
+         girard-s3\t1e+03MB / 2GB\n\
+         broken line\n",
+    );
+    assert_eq!(
+        stats,
+        [
+            ContainerStats {
+                session: "s1".into(),
+                memory_text: "12.5MB / 8.2GB".into(),
+                memory: Some(12_500_000),
+                cpu_nanos: Some(1_500_000_000),
+            },
+            ContainerStats {
+                session: "s2".into(),
+                memory_text: "1.5GiB / 16GiB".into(),
+                memory: Some(1024 * 1024 * 1024 * 3 / 2),
+                cpu_nanos: None,
+            },
+            ContainerStats {
+                session: "s3".into(),
+                memory_text: "1e+03MB / 2GB".into(),
+                memory: Some(1_000_000_000),
+                cpu_nanos: None,
+            },
+        ]
+    );
+    assert_eq!(parse_size("0B"), Some(0));
+    assert_eq!(parse_size("512kB"), Some(512_000));
+    assert_eq!(parse_size("1.024e+03kB"), Some(1_024_000));
+    assert_eq!(parse_size("12"), None);
+    assert_eq!(parse_size("12XB"), None);
+}

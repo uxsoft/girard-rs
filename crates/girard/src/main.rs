@@ -255,6 +255,24 @@ fn on_workspace_action<A: Action + Clone>(
     });
 }
 
+/// The app's own shortcuts, outside session navigation.
+pub(crate) fn app_bindings() -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new(QUIT_KEY, Quit, None),
+        KeyBinding::new(OPEN_SETTINGS_KEY, OpenSettings, None),
+        // Cmd+N on macOS, Ctrl+N elsewhere; only acts on a visible board.
+        KeyBinding::new(NEW_TICKET_KEY, NewTicket, None),
+        // Only acts in a project conversation.
+        KeyBinding::new(OPEN_KANBAN_KEY, OpenKanban, None),
+        KeyBinding::new(COMMAND_PALETTE_KEY, OpenCommandPalette, None),
+        KeyBinding::new(TOGGLE_SIDEBAR_KEY, ToggleSidebar, None),
+        KeyBinding::new(TOGGLE_CANVAS_KEY, ToggleCanvas, None),
+        KeyBinding::new(FIND_KEY, FindInConversation, None),
+        KeyBinding::new(FIND_NEXT_KEY, FindNext, None),
+        KeyBinding::new(FIND_PREVIOUS_KEY, FindPrevious, None),
+    ]
+}
+
 fn navigation_bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new(PREVIOUS_SESSION_KEY, PreviousSession, None),
@@ -286,6 +304,29 @@ pub(crate) fn register_palette_action(
         cx,
         |w, _: &OpenCommandPalette, window, cx| w.toggle_palette(window, cx),
     );
+}
+
+/// The board, a new ticket, the settings dialog, and the sidebar and canvas.
+pub(crate) fn register_workspace_actions(
+    window: AnyWindowHandle,
+    workspace: &WeakEntity<workspace::Workspace>,
+    cx: &mut App,
+) {
+    on_workspace_action(window, workspace, cx, |w, _: &NewTicket, window, cx| {
+        w.new_ticket(window, cx)
+    });
+    on_workspace_action(window, workspace, cx, |w, _: &OpenKanban, window, cx| {
+        w.open_active_kanban(window, cx)
+    });
+    on_workspace_action(window, workspace, cx, |w, _: &OpenSettings, window, cx| {
+        w.open_settings(window, cx)
+    });
+    on_workspace_action(window, workspace, cx, |w, _: &ToggleSidebar, _, cx| {
+        w.toggle_sidebar(cx)
+    });
+    on_workspace_action(window, workspace, cx, |w, _: &ToggleCanvas, _, cx| {
+        w.toggle_canvas(cx)
+    });
 }
 
 /// Moving between sessions and to the composer.
@@ -370,20 +411,7 @@ fn main() {
             perf::mark("gpui_init");
 
             cx.on_action(|_: &Quit, cx| cx.quit());
-            cx.bind_keys([
-                KeyBinding::new(QUIT_KEY, Quit, None),
-                KeyBinding::new(OPEN_SETTINGS_KEY, OpenSettings, None),
-                // Cmd+N on macOS, Ctrl+N elsewhere; only acts on a visible board.
-                KeyBinding::new(NEW_TICKET_KEY, NewTicket, None),
-                // Only acts in a project conversation.
-                KeyBinding::new(OPEN_KANBAN_KEY, OpenKanban, None),
-                KeyBinding::new(COMMAND_PALETTE_KEY, OpenCommandPalette, None),
-                KeyBinding::new(TOGGLE_SIDEBAR_KEY, ToggleSidebar, None),
-                KeyBinding::new(TOGGLE_CANVAS_KEY, ToggleCanvas, None),
-                KeyBinding::new(FIND_KEY, FindInConversation, None),
-                KeyBinding::new(FIND_NEXT_KEY, FindNext, None),
-                KeyBinding::new(FIND_PREVIOUS_KEY, FindPrevious, None),
-            ]);
+            cx.bind_keys(app_bindings());
             cx.bind_keys(navigation_bindings());
             // After the app's keys: a context-free binding ties with the
             // terminal's context, and the later binding wins.
@@ -405,11 +433,7 @@ fn main() {
                 gpui_web::RuntimeOptions {
                     root_cache_dir: canvas::browser::cef_dir(),
                     download_dir: dirs::download_dir(),
-                    remote_debugging: if cfg!(unix) {
-                        gpui_web::RemoteDebugging::Pipe
-                    } else {
-                        gpui_web::RemoteDebugging::Port
-                    },
+                    remote_debugging: canvas::browser::remote_debugging(),
                     log_level: gpui_web::LogLevel::Warning,
                     log_file: Some(canvas::browser::cef_dir().join("chromium.log")),
                     // Chrome's own user agent: sites look for it.
@@ -495,55 +519,10 @@ fn main() {
                             .ok();
                     }
                     let workspace = workspace.downgrade();
-                    cx.on_action({
-                        let workspace = workspace.clone();
-                        move |_: &NewTicket, cx| {
-                            let workspace = workspace.clone();
-                            window
-                                .update(cx, |_, window, cx| {
-                                    workspace.update(cx, |w, cx| w.new_ticket(window, cx)).ok();
-                                })
-                                .ok();
-                        }
-                    });
-                    cx.on_action({
-                        let workspace = workspace.clone();
-                        move |_: &OpenKanban, cx| {
-                            let workspace = workspace.clone();
-                            window
-                                .update(cx, |_, window, cx| {
-                                    workspace
-                                        .update(cx, |w, cx| w.open_active_kanban(window, cx))
-                                        .ok();
-                                })
-                                .ok();
-                        }
-                    });
-                    cx.on_action({
-                        let workspace = workspace.clone();
-                        move |_: &ToggleSidebar, cx| {
-                            workspace.update(cx, |w, cx| w.toggle_sidebar(cx)).ok();
-                        }
-                    });
                     workspace::register_find_actions(window, workspace.clone(), cx);
-                    cx.on_action({
-                        let workspace = workspace.clone();
-                        move |_: &ToggleCanvas, cx| {
-                            workspace.update(cx, |w, cx| w.toggle_canvas(cx)).ok();
-                        }
-                    });
                     register_navigation_actions(window, &workspace, cx);
                     register_palette_action(window, &workspace, cx);
-                    cx.on_action(move |_: &OpenSettings, cx| {
-                        let workspace = workspace.clone();
-                        window
-                            .update(cx, |_, window, cx| {
-                                workspace
-                                    .update(cx, |w, cx| w.open_settings(window, cx))
-                                    .ok();
-                            })
-                            .ok();
-                    });
+                    register_workspace_actions(window, &workspace, cx);
                 }
                 Err(err) => {
                     tracing::error!("failed to open window: {err:#}");

@@ -22,6 +22,9 @@ https://claude.ai/artifact/TaTWriXWKLj172DcihVGkN
 The Kanban autopilot's directions are on another (variant E · toggle and progress strip, which
 combines C and D): https://claude.ai/artifact/Cs7NRpYEqEg4J5CU8rbwVJ
 
+The board's resource meter has its four directions on one more (variant B · Usage meters):
+https://claude.ai/artifact/SPwEfz9iVaedLUvmhoX1nY
+
 ## Principles
 
 1. **Flat.** No gradients, inner highlights, bevels or drop shadows on controls. Depth comes
@@ -225,6 +228,14 @@ tint, is too faint to tell on from off.
     ends the main header while the canvas is closed and the canvas's own header while open.
   - The board's Manual | Autopilot segmented choice leads its actions, followed by an 18px
     `border` divider.
+  - Before it, the board's resource meter: one ghost button with the count of agents working
+    in every project (an `accent_soft` badge, gray at 0), then CPU and RAM as 44×6px bars with
+    the agents' use in mono. A bar's orange is the agents' share of the computer, its gray
+    everything else (`muted.foreground` at 45%), its `border` track what's free. Its popover
+    repeats the bars with a legend, then lists working agents and the idle ones still running
+    (62% opacity), each with CPU and memory bars relative to the busiest; a row opens its
+    conversation. It samples every 2s while shown, and podman reports sandboxed sessions. A
+    narrow header drops the bars (a board under 920px) and then the numbers (under 640px).
   - With no session, an empty stretch of the band keeps it unbroken.
 - **User message.** Right-aligned `muted.background` bubble with 11px corners and no border.
 - **Assistant message.** Plain prose with no container.
@@ -260,7 +271,7 @@ tint, is too faint to tell on from off.
     card.
   - Without a ticket, it says "Waiting for tickets: move them from Backlog to To Do".
 - **Ticket cards.** A `background` card with a 1px `border` and 11px corners, led by a status band.
-  - The band is 32px, tinted by the ticket's activity: Idle `muted` with a minus, Waiting for input `accent_soft` / `accent_text` with the orange ring, In progress `progress.soft` / `progress.text` with a still loader (the board is cached, so nothing on it spins), Ready and Done `success` at 8% with a check, Error `danger` at 8% with a dot. Its tooltip gives the activity's reason and, when no step is offered, what blocks it.
+  - The band is 32px, tinted by the ticket's activity: Idle `muted` with a minus, Waiting for input `accent_soft` / `accent_text` with the orange ring, In progress `progress.soft` / `progress.text` with a turning loader (the stepped spinner, which a view over the cached board turns every 80ms while one shows, so the board itself isn't redrawn), Ready and Done `success` at 8% with a check, Error `danger` at 8% with a dot. Its tooltip gives the activity's reason and, when no step is offered, what blocks it.
   - While autopilot is on, an idle To Do card's band shows its place in the queue in an 18px
     mono badge on `background` instead of the minus, reading "Up next" for the first and
     "Queued" after. It offers no move, which stays in `⋯`. The ticket autopilot is on has the
@@ -471,7 +482,7 @@ Never animate:
 Every other animation is one-shot. All of them snap when the system asks for reduced
 motion (macOS, Windows, and the XDG portal on Linux).
 
-Two GPUI traits shape this:
+Three GPUI traits shape this:
 - **Cached views.** A `.cached(..)` view replays its last paint while its bounds hold, and a
   parent's opacity doesn't reach that replay. Fade over one with `motion::surface_fade`, an
   overlay in the surface color, rather than fading it.

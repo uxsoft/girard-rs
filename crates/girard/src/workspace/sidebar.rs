@@ -209,7 +209,7 @@ impl Render for SidebarResize {
 pub(super) struct SidebarView {
     workspace: WeakEntity<Workspace>,
     /// Turns the spinners while any shows.
-    ticker: Option<Task<()>>,
+    ticker: design::SpinTicker,
     _observe: Subscription,
 }
 
@@ -217,7 +217,7 @@ impl SidebarView {
     pub(super) fn new(workspace: &Entity<Workspace>, cx: &mut Context<Self>) -> Self {
         Self {
             workspace: workspace.downgrade(),
-            ticker: None,
+            ticker: design::SpinTicker::default(),
             _observe: cx.observe(workspace, |_, _, cx| cx.notify()),
         }
     }
@@ -235,18 +235,7 @@ impl Render for SidebarView {
             let sidebar = this.render_sidebar(window, cx);
             (sidebar, this.sidebar_spinning)
         });
-        if !spinning {
-            self.ticker = None;
-        } else if self.ticker.is_none() {
-            self.ticker = Some(cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(design::SPINNER_STEP).await;
-                    if this.update(cx, |_, cx| cx.notify()).is_err() {
-                        break;
-                    }
-                }
-            }));
-        }
+        self.ticker.spin(spinning, cx);
         sidebar
     }
 }
