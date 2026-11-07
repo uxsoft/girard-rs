@@ -108,27 +108,42 @@ impl Workspace {
         let Some(session) = self.session_by_id(session_id, cx) else {
             return;
         };
-        let record = &session.read(cx).record;
-        if !record.started() {
+        let Some(counting) = self.final_usage(&session, cx) else {
             return;
-        }
-        let input = UsageInput::of(record);
-        let previous = record.usage.clone();
-        let (session_id, review_of) = (record.id.clone(), record.review_of.clone());
-        let counting = cx.background_spawn(async move { token_usage::tally(&input) });
+        };
+        let review_of = session.read(cx).record.review_of.clone();
+        let session_id = session_id.to_string();
         cx.spawn(async move |this, cx| {
             let usage = counting.await;
-            let usage = if usage.replaces(previous.as_ref()) {
-                usage
-            } else {
-                previous.unwrap_or(usage)
-            };
             this.update(cx, |this, cx| {
                 this.store_ticket_usage(&session_id, review_of.as_deref(), &usage, cx)
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Counts `session`'s token use one last time, keeping the count it has
+    /// when a recount wouldn't replace it; `None` for one never started.
+    pub(in crate::workspace) fn final_usage(
+        &self,
+        session: &Entity<Session>,
+        cx: &App,
+    ) -> Option<Task<UsageTotal>> {
+        let record = &session.read(cx).record;
+        if !record.started() {
+            return None;
+        }
+        let input = UsageInput::of(record);
+        let previous = record.usage.clone();
+        Some(cx.background_spawn(async move {
+            let usage = token_usage::tally(&input);
+            if usage.replaces(previous.as_ref()) {
+                usage
+            } else {
+                previous.unwrap_or(usage)
+            }
+        }))
     }
 }
 

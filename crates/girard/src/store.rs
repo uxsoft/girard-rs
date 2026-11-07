@@ -286,8 +286,9 @@ pub struct SessionRecord {
     /// in the skills folder and is listed under Automations.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skills_sync: bool,
-    /// The ticket this session reviews in the Code Review stage; such
-    /// sessions are opened from the ticket, not listed in the sidebar.
+    /// The ticket this session reviews in the Code Review stage. The sidebar
+    /// lists it under the ticket's session, and it is deleted when the
+    /// ticket is Done, which keeps its turns (`Review::days`).
     #[serde(default)]
     pub review_of: Option<String>,
     /// The review returned its findings; the reviewer is read-only since.

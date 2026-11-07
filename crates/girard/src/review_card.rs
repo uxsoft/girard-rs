@@ -208,6 +208,8 @@ impl Render for ReviewCard {
             _ => (String::new(), Vec::new(), Decision::Cancelled),
         };
         let pending = decision == Decision::Pending;
+        // The reviewer's conversation goes when the ticket is Done.
+        let reviewer_kept = s.record.ticket != Some(crate::session::TicketPhase::Done);
         let session = self.session.clone();
         let header = h_flex()
             .gap_2()
@@ -240,16 +242,18 @@ impl Render for ReviewCard {
                         },
                     )),
             )
-            .child(
-                crate::design::compact_button(SharedString::from(format!("review-open-{key}")))
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(Lucide::ExternalLink).xsmall())
-                    .tooltip("Open the reviewer's conversation")
-                    .on_click(move |_, _, cx| {
-                        session.update(cx, |_, cx| cx.emit(SessionEvent::OpenReview));
-                    }),
-            );
+            .when(reviewer_kept, |d| {
+                d.child(
+                    crate::design::compact_button(SharedString::from(format!("review-open-{key}")))
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(Lucide::ExternalLink).xsmall())
+                        .tooltip("Open the reviewer's conversation")
+                        .on_click(move |_, _, cx| {
+                            session.update(cx, |_, cx| cx.emit(SessionEvent::OpenReview));
+                        }),
+                )
+            });
         if !pending {
             let outcome = match decision {
                 Decision::Allowed => "Sent to the agent",
