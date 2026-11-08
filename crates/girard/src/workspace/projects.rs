@@ -108,8 +108,8 @@ impl Workspace {
             return;
         };
         // The name to edit is in the project's row of the tree, which a rail
-        // tile's menu asks for with the sidebar collapsed.
-        self.unfold_project(&project_id);
+        // tile's menu asks for with the sidebar collapsed, and a search hides.
+        self.end_sidebar_search(window, cx);
         if self.settings.sidebar_collapsed {
             self.settings.sidebar_collapsed = false;
         }
@@ -759,7 +759,7 @@ impl Workspace {
             if let Some(project) = project_id.filter(|p| self.project(p).is_some()) {
                 self.open_board(&project, cx);
             } else {
-                self.open_after_deleting(None, false, window, cx);
+                self.open_after_deleting(None, window, cx);
             }
         }
         self.save_settings();

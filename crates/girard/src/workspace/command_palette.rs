@@ -548,7 +548,7 @@ impl Workspace {
             }
             Target::Ticket(id) => self.open_ticket(&id, window, cx),
             Target::Project(id) => self.go_to_project(&id, window, cx),
-            Target::Automations => self.show_automations(cx),
+            Target::Automations => self.show_automations(window, cx),
             Target::Action(action) => match action {
                 PaletteAction::OpenSettings => self.open_settings(window, cx),
                 PaletteAction::NewTicket { project } => {

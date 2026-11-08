@@ -413,6 +413,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let session = self.automation_session(id, cx);
+        // Picked while it's still listed.
+        let next = self.automation_after(id, cx);
         // Removed first: a saved removal can be undone if the chat stays.
         let automation = match self.automations.update(cx, |a, cx| a.remove(id, cx)) {
             Ok(automation) => automation,
@@ -456,8 +458,13 @@ impl Workspace {
         if self.active.as_ref() == Some(&session) {
             self.switch_chat_search(None, cx);
             self.active = None;
-            let project = automation.and_then(|a| a.project_id);
-            self.open_after_deleting(project, true, window, cx);
+            match next {
+                Some(next) => self.activate(next, window, cx),
+                None => {
+                    let project = automation.and_then(|a| a.project_id);
+                    self.open_after_deleting(project, window, cx);
+                }
+            }
         }
         self.save_settings();
         cx.notify();

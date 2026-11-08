@@ -712,7 +712,10 @@ fn sidebar_tree_ui_preview() {
         go_to(&workspace, handle, &mut cx, "infra");
         assert!(cx.update(|cx| workspace.read(cx).settings.sidebar_collapsed));
         let open_before = cx.update(|cx| workspace.read(cx).settings.active_board.clone());
-        cx.update(|cx| workspace.update(cx, |w, cx| w.show_automations(cx)));
+        cx.update_window(handle, |_, window, cx| {
+            workspace.update(cx, |w, cx| w.show_automations(window, cx));
+        })
+        .unwrap();
         settle(&mut cx, handle);
         cx.update(|cx| {
             let w = workspace.read(cx);
@@ -720,6 +723,16 @@ fn sidebar_tree_ui_preview() {
             assert!(w.settings.automations_unfolded);
             assert_eq!(w.settings.active_board, open_before);
         });
+
+        // A long project name gives way to the title of what waits for you.
+        cx.update(|cx| {
+            workspace.update(cx, |w, cx| {
+                let docs = w.projects.iter_mut().find(|p| p.id == "docs").unwrap();
+                docs.name = "customer-portal-backend-services".into();
+                cx.notify();
+            })
+        });
+        shot(&mut cx, "long-name");
     }
 }
 
@@ -827,6 +840,145 @@ fn the_tree_puts_what_needs_you_first() {
     .unwrap();
     settle(&mut cx, handle);
     assert_eq!(unfolded(&workspace, &mut cx), ["girard", "infra"]);
+}
+
+/// What the code review of the tree found, without a renderer: renaming and
+/// Automations end a search that hides the tree, a click in the name field
+/// stays there, a project's row counts its sessions alone, and deleting an
+/// automation opens the next one the tree lists.
+#[::core::prelude::v1::test]
+fn the_tree_keeps_out_of_its_own_way() {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let _offline = super::OfflineWorkspaces::new();
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+    });
+    let mut workspace = None;
+    let handle: AnyWindowHandle = cx
+        .open_window(size(px(1240.), px(900.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap()
+        .into();
+    let workspace = workspace.unwrap();
+    let folder = temp.path().to_path_buf();
+    let ids = cx.update(|cx| {
+        workspace.update(cx, |w, cx| {
+            let ids = seed(w, &folder, cx);
+            automation(w, "Zeta", Some("website"), true, Status::Working, cx);
+            automation(w, "Girard nightly", Some("girard"), true, Status::Idle, cx);
+            automation(w, "Middle", None, true, Status::Idle, cx);
+            automation(w, "Alpha", None, false, Status::Idle, cx);
+            cx.notify();
+            ids
+        })
+    });
+    settle(&mut cx, handle);
+    let query = |cx: &mut HeadlessAppContext| cx.update(|cx| workspace.read(cx).sidebar_query(cx));
+    let search = |cx: &mut HeadlessAppContext, text: &str| {
+        cx.update_window(handle, |_, window, cx| {
+            workspace.update(cx, |w, cx| {
+                w.sidebar_search
+                    .update(cx, |input, cx| input.set_value(text, window, cx));
+            });
+        })
+        .unwrap();
+        settle(cx, handle);
+    };
+    let active = |cx: &mut HeadlessAppContext| {
+        cx.update(|cx| {
+            let w = workspace.read(cx);
+            w.active.as_ref().map(|s| s.read(cx).record.title.clone())
+        })
+    };
+
+    // A project's row counts its sessions, not the automation running in it,
+    // which the tree lists at its foot.
+    cx.update(|cx| {
+        let w = workspace.read(cx);
+        assert_eq!(w.tree_row_summary("website", cx).working, 0);
+        assert_eq!(w.tree_row_summary("girard", cx).working, 1);
+    });
+
+    // Automations from the palette ends a search, so the fold shows.
+    search(&mut cx, "bug");
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |w, cx| w.show_automations(window, cx));
+    })
+    .unwrap();
+    settle(&mut cx, handle);
+    assert_eq!(query(&mut cx), "");
+
+    // Rename from a collapsed tile ends a search too, and leaves the folds be.
+    search(&mut cx, "foo");
+    cx.update(|cx| workspace.update(cx, |w, cx| w.toggle_sidebar(cx)));
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |w, cx| w.rename_project("docs".into(), window, cx));
+    })
+    .unwrap();
+    settle(&mut cx, handle);
+    assert_eq!(query(&mut cx), "");
+    cx.update(|cx| {
+        let w = workspace.read(cx);
+        assert!(!w.settings.sidebar_collapsed);
+        assert!(w.renaming_project.is_some());
+        assert!(!w.settings.sidebar_unfolded.contains(&"docs".to_string()));
+    });
+    // A click in its name field places the caret rather than open the board.
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            let session = w.session_by_id(&ids["Sidebar redesign"], cx).unwrap();
+            w.activate(session, window, cx);
+        });
+    })
+    .unwrap();
+    settle(&mut cx, handle);
+    click(&mut cx, handle, "project-docs");
+    cx.update(|cx| {
+        let w = workspace.read(cx);
+        assert_eq!(w.settings.active_board, None);
+        assert!(w.renaming_project.is_some());
+    });
+
+    // Deleting the open automation opens the next the tree lists, by what
+    // it's up to rather than by name, and stays among the automations even
+    // when the deleted one had a project.
+    let open_automation = |cx: &mut HeadlessAppContext, id: &str| {
+        let id = id.to_string();
+        cx.update_window(handle, |_, window, cx| {
+            workspace.update(cx, |w, cx| {
+                let session = w.automation_session(&id, cx).unwrap();
+                w.activate(session, window, cx);
+            });
+        })
+        .unwrap();
+        settle(cx, handle);
+    };
+    let delete = |cx: &mut HeadlessAppContext, id: &str| {
+        let id = id.to_string();
+        cx.update_window(handle, |_, window, cx| {
+            workspace.update(cx, |w, cx| w.delete_automation_now(&id, window, cx));
+        })
+        .unwrap();
+        settle(cx, handle);
+    };
+    open_automation(&mut cx, "zeta");
+    delete(&mut cx, "zeta");
+    assert_eq!(active(&mut cx).as_deref(), Some("Girard nightly"));
+    delete(&mut cx, "girard-nightly");
+    assert_eq!(active(&mut cx).as_deref(), Some("Middle"));
+    // The last one listed goes back to the one before it.
+    open_automation(&mut cx, "alpha");
+    delete(&mut cx, "alpha");
+    assert_eq!(active(&mut cx).as_deref(), Some("Middle"));
 }
 
 /// Project and settings files from before the rail, and from when the
@@ -1301,8 +1453,8 @@ fn sidebar_keeps_its_place_and_its_story() {
     assert!(!listed.iter().any(|t| t == "Weekly release notes"));
     shoot(&mut cx, handle, "review-folded-automation");
 
-    // Deleting it reopens what the project showed last, and that stays
-    // what the project remembers.
+    // Deleting it opens the next automation listed, though it had a project,
+    // and what the project showed last stays what it remembers.
     open_session(&mut cx, ids["Sidebar redesign"].clone());
     let triage = automation_session(&mut cx, "flaky-test-triage");
     open_session(&mut cx, triage);
@@ -1313,11 +1465,15 @@ fn sidebar_keeps_its_place_and_its_story() {
     })
     .unwrap();
     settle(&mut cx, handle);
-    assert_eq!(panel(&mut cx), in_project("girard"));
-    assert_eq!(
-        cx.update(|cx| workspace.read(cx).settings.active_session.clone()),
-        Some(ids["Sidebar redesign"].clone())
-    );
+    cx.update(|cx| {
+        let w = workspace.read(cx);
+        let active = w.active.as_ref().unwrap().read(cx);
+        assert_eq!(active.record.title, "Morning brief");
+        assert_eq!(
+            w.settings.project_last_session.get("girard"),
+            Some(&ids["Sidebar redesign"])
+        );
+    });
 
     // Deleting one of no project moves to the next automation listed, not to
     // whichever project holds the first session.

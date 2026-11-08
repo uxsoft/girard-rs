@@ -564,6 +564,7 @@ impl Workspace {
             ticket_session.update(cx, |s, cx| s.update_ticket_summary(&ticket.usage, cx));
         }
         session.update(cx, |s, cx| s.detach_for_deletion(cx));
+        let project = session.read(cx).record.project_id.clone();
         let active = self.forget_session(&session, reviewer_id, cx);
         self.archive_done_ticket(ticket_id, cx);
         if let Err(e) = store::delete_session(reviewer_id) {
@@ -579,7 +580,7 @@ impl Workspace {
                 .and_then(|t| self.ticket_session(t, cx));
             match ticket_session {
                 Some(session) => self.activate(session, window, cx),
-                None => self.open_after_deleting(None, false, window, cx),
+                None => self.open_after_deleting(project, window, cx),
             }
         }
         self.save_settings();
