@@ -322,16 +322,48 @@ pub fn render_item(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let born = session.read(cx).fresh.get(&ix).copied();
+    use crate::motion::{self, Grow};
+    let s = session.read(cx);
+    // The working indicator isn't an item: its index passes to the next one,
+    // so it keeps its own arrival and its own element state.
+    let indicator = ix == s.record.items.len();
+    let (fresh, id) = if indicator {
+        (s.indicator_fresh, ElementId::from("working-grow"))
+    } else {
+        (s.fresh.get(&ix).copied(), ("transcript-grow", ix).into())
+    };
+    // One id for arriving and gliding, so a reply's measurements carry from
+    // its arrival into its glide.
+    let glides = s.glides(ix, cx);
     let row = render_row(session, ix, window, cx);
-    let Some(born) = born else { return row };
-    let t = crate::motion::arrival(born, window, cx);
-    if t >= 1. {
-        return row;
+    match fresh {
+        Some(fresh) if fresh.opens => {
+            let t = motion::arrival_over(fresh.born, motion::slow(cx), window, cx);
+            if t < 1. {
+                let rise = if fresh.sent {
+                    motion::SEND_SLIDE
+                } else {
+                    motion::SLIDE
+                };
+                let slid = motion::arrive_by(div().w_full(), t, rise).child(row);
+                return Grow::new(id, slid).open(t).glide(glides).into_any_element();
+            }
+        }
+        Some(fresh) => {
+            let t = motion::arrival(fresh.born, window, cx);
+            if t < 1. {
+                return motion::arrive(div().w_full(), t)
+                    .child(row)
+                    .into_any_element();
+            }
+        }
+        None => {}
     }
-    crate::motion::arrive(div().w_full(), t)
-        .child(row)
-        .into_any_element()
+    if glides {
+        Grow::new(id, row).glide(true).into_any_element()
+    } else {
+        row
+    }
 }
 
 /// A conversation still being read back: the shape of one, pulsing.
@@ -1121,13 +1153,27 @@ fn turn_status_row(sid: &str, indicator: &TurnIndicator, cx: &App) -> AnyElement
         .text_xs()
         .text_color(theme.muted_foreground)
         .child(div().w(px(14.)).flex().justify_center().child(lead))
-        .child(
-            div()
+        .child(match indicator.activity {
+            Activity::WaitingForYou => div()
                 .min_w_0()
                 .truncate()
                 .text_color(theme.foreground)
-                .child(indicator.activity.label()),
-        )
+                .child(indicator.activity.label())
+                .into_any_element(),
+            // A highlight sweeps the label while the agent works, stepped
+            // with the spinner rather than redrawing the transcript every
+            // frame.
+            _ => div()
+                .min_w_0()
+                .truncate()
+                .child(crate::design::stepped_shimmer(
+                    indicator.activity.label(),
+                    theme.muted_foreground,
+                    theme.foreground,
+                    cx,
+                ))
+                .into_any_element(),
+        })
         .child("·")
         .child(stat(format_elapsed(indicator.elapsed)))
         .when(indicator.tokens > 0, |row| {

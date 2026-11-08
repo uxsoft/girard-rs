@@ -317,6 +317,57 @@ pub fn stepped_spinner(color: Hsla) -> gpui_kit::component::Icon {
         .rotate(percentage(turn))
 }
 
+/// How long the working label's highlight takes to sweep across it.
+const SHIMMER_SWEEP: f32 = 2.;
+/// Half the highlight's width, as a share of the label's.
+const SHIMMER_SPREAD: f32 = 0.3;
+
+/// `text` with a highlight sweeping across it in `highlight` over `base`,
+/// moved by the wall clock like a [`stepped_spinner`]: it steps only when
+/// its view redraws, every [`SPINNER_STEP`] while the view shows a spinner,
+/// rather than asking for a frame every frame. Still, under reduced motion.
+pub fn stepped_shimmer(
+    text: impl Into<SharedString>,
+    base: Hsla,
+    highlight: Hsla,
+    cx: &App,
+) -> StyledText {
+    use std::sync::LazyLock;
+    use std::time::Instant;
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    let text = text.into();
+    if cx.reduce_motion() {
+        let all = 0..text.len();
+        return StyledText::new(text).with_highlights([(all, HighlightStyle::color(highlight))]);
+    }
+    let phase = (START.elapsed().as_secs_f32() / SHIMMER_SWEEP).fract();
+    let chars = text.char_indices().collect::<Vec<_>>();
+    let weights = shimmer_weights(chars.len(), phase);
+    let runs = chars
+        .iter()
+        .zip(weights)
+        .map(|(&(at, c), lit)| {
+            let color = base.blend(highlight.opacity(lit));
+            (at..at + c.len_utf8(), HighlightStyle::color(color))
+        })
+        .collect::<Vec<_>>();
+    StyledText::new(text).with_highlights(runs)
+}
+
+/// How lit each of `len` characters is, from 0 to 1, with the highlight
+/// `phase` of the way through its sweep. It enters from before the first
+/// character and leaves past the last, softening toward its edges.
+fn shimmer_weights(len: usize, phase: f32) -> Vec<f32> {
+    let center = -SHIMMER_SPREAD + phase * (1. + 2. * SHIMMER_SPREAD);
+    (0..len)
+        .map(|ix| {
+            let at = (ix as f32 + 0.5) / len as f32;
+            let near = (1. - (at - center).abs() / SHIMMER_SPREAD).clamp(0., 1.);
+            near * near * (3. - 2. * near)
+        })
+        .collect()
+}
+
 /// Redraws a view [`SPINNER_STEP`] after each drawing that shows a
 /// [`stepped_spinner`]. Only the view's render arms it, so it stops by itself
 /// once the view isn't drawn, and a slow frame only delays the next step,
@@ -380,6 +431,24 @@ pub(crate) fn preview_output(name: &str) -> std::path::PathBuf {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_shimmer_sweeps_in_lights_its_middle_and_leaves() {
+        let lit = |phase| super::shimmer_weights(7, phase);
+        assert!(
+            lit(0.).iter().all(|&w| w == 0.),
+            "it starts before the text"
+        );
+        assert!(lit(1.).iter().all(|&w| w == 0.), "and ends past it");
+        let mid = lit(0.5);
+        assert!(mid[3] > 0.9, "the middle is lit at {}", mid[3]);
+        assert!(
+            mid[0] < mid[3] && mid[6] < mid[3],
+            "softer toward its edges"
+        );
+        let early = lit(0.3);
+        assert!(early[1] > early[5], "it moves left to right");
+    }
+
     #[test]
     fn themes_parse() {
         let set: serde_json::Value = serde_json::from_str(super::THEMES).unwrap();
