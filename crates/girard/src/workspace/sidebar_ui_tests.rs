@@ -1,5 +1,6 @@
-//! Real-window checks of the sidebar: they need Vulkan, so they are ignored by
-//! default and write screenshots under `target/sidebar-ui-test`.
+//! Real-window checks of the sidebar. Most need Vulkan, so they are ignored by
+//! default and write screenshots under `target/sidebar-ui-test`; those without
+//! a renderer run everywhere.
 
 use super::Workspace;
 use crate::{
@@ -7,7 +8,7 @@ use crate::{
     automations::Automation,
     design,
     session::{Session, Status, TicketPhase},
-    store::{self, SidebarPanel},
+    store,
 };
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::test::TestWindowExt as _;
@@ -420,39 +421,49 @@ fn titles(workspace: &Entity<Workspace>, cx: &mut HeadlessAppContext) -> Vec<Str
     })
 }
 
-fn select(
+/// Goes to `project` as the palette does.
+fn go_to(
     workspace: &Entity<Workspace>,
     handle: AnyWindowHandle,
     cx: &mut HeadlessAppContext,
-    panel: SidebarPanel,
+    project: &str,
 ) {
     cx.update_window(handle, |_, window, cx| {
-        workspace.update(cx, |w, cx| w.select_panel(panel, window, cx));
+        workspace.update(cx, |w, cx| w.go_to_project(project, window, cx));
     })
     .unwrap();
     settle(cx, handle);
 }
 
-/// Every panel the sidebar has, and what going between them does.
+/// Clicks `id` in the live window.
+fn click(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, id: &'static str) {
+    cx.update_window(handle, |_, window, cx| window.click(id, cx))
+        .unwrap();
+    settle(cx, handle);
+}
+
+/// The projects the tree has unfolded, by id.
+fn unfolded(workspace: &Entity<Workspace>, cx: &mut HeadlessAppContext) -> Vec<String> {
+    cx.update(|cx| workspace.read(cx).settings.sidebar_unfolded.clone())
+}
+
+/// The tree: what waits for you across projects on top, every project below,
+/// and what clicking around it does.
 #[test]
 #[ignore = "requires Vulkan; writes isolated screenshots under target/sidebar-ui-test"]
-fn sidebar_panels_ui_preview() {
+fn sidebar_tree_ui_preview() {
     for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
         let temp = tempfile::tempdir().unwrap();
         let _data = store::TestDataDir::new(temp.path().join("data"));
         let (mut cx, handle, workspace) = open(mode, 1240., 900.);
         settle(&mut cx, handle);
         let shot = |cx: &mut HeadlessAppContext, name: &str| {
-            shoot(cx, handle, &format!("panel-{name}-{appearance}"));
+            shoot(cx, handle, &format!("tree-{name}-{appearance}"));
         };
 
         // Before any project.
         shot(&mut cx, "first-run");
-        assert_eq!(
-            cx.update(|cx| workspace.read(cx).sidebar_panel(cx)),
-            None,
-            "nothing to show yet"
-        );
+        assert!(unfolded(&workspace, &mut cx).is_empty());
 
         let folder = temp.path().to_path_buf();
         let ids = cx.update(|cx| {
@@ -497,14 +508,22 @@ fn sidebar_panels_ui_preview() {
         });
         settle(&mut cx, handle);
 
-        // With nothing open it starts at the first project by name.
+        // Everything folded, it lists only what waits for you, from every
+        // project and the automations, newest first.
         assert_eq!(
-            cx.update(|cx| workspace.read(cx).sidebar_panel(cx)),
-            Some(SidebarPanel::Project("docs".into()))
+            titles(&workspace, &mut cx),
+            [
+                "Weekly release notes",
+                "SQLite analytics",
+                "Fix webview crash on resize",
+                "Rotate staging certs",
+                "API reference pass"
+            ]
         );
+        shot(&mut cx, "folded");
 
-        // A project's sessions by what they need, Orchestrator first, and
-        // keyboard navigation walks them in that order.
+        // Opening a session unfolds its project, whose rows leave out what's
+        // listed on top already; keyboard navigation walks them in order.
         cx.update_window(handle, |_, window, cx| {
             workspace.update(cx, |w, cx| {
                 let session = w.session_by_id(&ids["Sidebar redesign"], cx).unwrap();
@@ -513,72 +532,55 @@ fn sidebar_panels_ui_preview() {
         })
         .unwrap();
         settle(&mut cx, handle);
-        assert_eq!(
-            cx.update(|cx| workspace.read(cx).sidebar_panel(cx)),
-            Some(SidebarPanel::Project("girard".into())),
-            "opening a session shows its project"
-        );
+        assert_eq!(unfolded(&workspace, &mut cx), ["girard"]);
         let in_order = titles(&workspace, &mut cx);
         assert_eq!(
-            in_order[..3],
+            in_order[5..],
             [
                 "Orchestrator",
-                "SQLite analytics",
-                "Fix webview crash on resize"
+                "Sidebar redesign",
+                "Processes tool design",
+                "Copilot question channel"
             ]
         );
-        assert_eq!(in_order[3], "Sidebar redesign");
-        assert!(
-            !in_order.iter().any(|t| t == "SQL migration for flags"),
-            "Done folds"
-        );
-        assert!(
-            !in_order.iter().any(|t| t == "Weekly release notes"),
-            "automations fold"
+        assert_eq!(
+            in_order.iter().filter(|t| *t == "SQLite analytics").count(),
+            1,
+            "listed once"
         );
         shot(&mut cx, "project");
 
-        // The fold says what waits inside it, and opens.
+        // Its Done fold and the automations' unfold; what waits for you stays
+        // on top alone.
         cx.update(|cx| {
             workspace.update(cx, |w, cx| {
-                w.automations_expanded.insert("girard".into());
                 w.done_expanded.insert("girard".into());
+                w.settings.automations_unfolded = true;
                 cx.notify();
             })
         });
         settle(&mut cx, handle);
-        assert!(
-            titles(&workspace, &mut cx)
-                .iter()
-                .any(|t| t == "Weekly release notes")
-        );
-        assert!(
-            titles(&workspace, &mut cx)
-                .iter()
-                .any(|t| t == "SQL migration for flags")
-        );
-        shot(&mut cx, "project-unfolded");
-
-        // Automations has no screen of its own: the main pane stays.
-        let open_before = cx.update(|cx| workspace.read(cx).active.clone());
-        select(&workspace, handle, &mut cx, SidebarPanel::Automations);
+        let in_order = titles(&workspace, &mut cx);
+        assert!(in_order.iter().any(|t| t == "SQL migration for flags"));
         assert_eq!(
-            cx.update(|cx| workspace.read(cx).active.clone()),
-            open_before
-        );
-        assert_eq!(
-            titles(&workspace, &mut cx),
+            in_order[in_order.len() - 4..],
             [
-                "Weekly release notes",
                 "Flaky test triage",
                 "Nightly dependency audit",
                 "Morning brief",
                 "Stale branch sweep"
             ]
         );
-        shot(&mut cx, "automations");
+        assert_eq!(
+            in_order
+                .iter()
+                .filter(|t| *t == "Weekly release notes")
+                .count(),
+            1
+        );
+        shot(&mut cx, "unfolded");
 
-        // Hover gives the row's trailing slot to its actions, which fit it.
+        // Hover gives an automation's trailing slot to its actions, which fit it.
         let (run, settings) = cx
             .update_window(handle, |_, window, _| {
                 (
@@ -592,7 +594,7 @@ fn sidebar_panels_ui_preview() {
         shot(&mut cx, "automations-hover");
         mouse_move(&mut cx, handle, point(px(800.), px(400.)), false);
 
-        // Pausing moves it from Scheduled to Paused, and resuming back.
+        // Pausing moves it to Paused, last by name, and resuming back.
         let toggle = |cx: &mut HeadlessAppContext, enabled: bool| {
             cx.update_window(handle, |_, window, cx| {
                 workspace.update(cx, |w, cx| {
@@ -613,29 +615,36 @@ fn sidebar_panels_ui_preview() {
             Some("Stale branch sweep"),
             "paused goes last, by name"
         );
-        assert_eq!(titles(&workspace, &mut cx)[3], "Morning brief");
-        shot(&mut cx, "automations-paused");
         assert_eq!(toggle(&mut cx, true), (true, true));
 
-        // Another project opens its board the first time, and the session it
-        // showed last from then on, unless that's gone.
-        select(
-            &workspace,
-            handle,
-            &mut cx,
-            SidebarPanel::Project("infra".into()),
-        );
+        // A project's row opens its board in one click and unfolds it; its
+        // chevron folds without leaving what's open.
+        click(&mut cx, handle, "project-infra");
         assert_eq!(
             cx.update(|cx| workspace.read(cx).settings.active_board.clone()),
             Some("infra".to_string())
         );
+        assert_eq!(unfolded(&workspace, &mut cx), ["girard", "infra"]);
         shot(&mut cx, "board");
-        select(
-            &workspace,
-            handle,
-            &mut cx,
-            SidebarPanel::Project("girard".into()),
+        click(&mut cx, handle, "project-fold-girard");
+        assert_eq!(unfolded(&workspace, &mut cx), ["infra"]);
+        assert_eq!(
+            cx.update(|cx| workspace.read(cx).settings.active_board.clone()),
+            Some("infra".to_string()),
+            "the fold opens nothing"
         );
+        click(&mut cx, handle, "project-fold-docs");
+        assert_eq!(unfolded(&workspace, &mut cx), ["infra", "docs"]);
+        assert_eq!(
+            cx.update(|cx| workspace.read(cx).settings.active_board.clone()),
+            Some("infra".to_string())
+        );
+        // The unfolded projects are saved.
+        assert_eq!(store::load_settings().sidebar_unfolded, ["infra", "docs"]);
+
+        // The palette's way reopens what a project showed last, or its board
+        // when that's gone.
+        go_to(&workspace, handle, &mut cx, "girard");
         assert_eq!(
             cx.update(|cx| workspace.read(cx).settings.active_session.clone()),
             Some(ids["Sidebar redesign"].clone())
@@ -644,6 +653,7 @@ fn sidebar_panels_ui_preview() {
             cx.update(|cx| workspace.read(cx).settings.active_board.clone()),
             None
         );
+        assert!(unfolded(&workspace, &mut cx).contains(&"girard".to_string()));
         cx.update(|cx| {
             workspace.update(cx, |w, cx| {
                 w.settings
@@ -652,25 +662,14 @@ fn sidebar_panels_ui_preview() {
                 cx.notify();
             })
         });
-        select(
-            &workspace,
-            handle,
-            &mut cx,
-            SidebarPanel::Project("girard".into()),
-        );
+        go_to(&workspace, handle, &mut cx, "girard");
         assert_eq!(
             cx.update(|cx| workspace.read(cx).settings.active_board.clone()),
             Some("girard".to_string())
         );
 
-        // Search: within the project, then everywhere, Done included. Keyboard
-        // navigation follows what it finds, and changing panel ends it.
-        select(
-            &workspace,
-            handle,
-            &mut cx,
-            SidebarPanel::Project("girard".into()),
-        );
+        // Search covers every project, Done included, and the automations;
+        // keyboard navigation follows what it finds.
         let search = |cx: &mut HeadlessAppContext, query: &str| {
             cx.update_window(handle, |_, window, cx| {
                 workspace.update(cx, |w, cx| {
@@ -685,79 +684,318 @@ fn sidebar_panels_ui_preview() {
         search(&mut cx, "SQL");
         assert_eq!(
             titles(&workspace, &mut cx),
-            ["SQLite analytics", "SQL migration for flags"]
-        );
-        shot(&mut cx, "search");
-        cx.update(|cx| {
-            workspace.update(cx, |w, cx| {
-                w.sidebar_search_all = true;
-                cx.notify();
-            })
-        });
-        settle(&mut cx, handle);
-        assert_eq!(
-            titles(&workspace, &mut cx),
             [
                 "SQLite analytics",
                 "SQL migration for flags",
                 "SQL backup retention"
             ]
         );
-        shot(&mut cx, "search-all");
-        cx.update(|cx| {
-            workspace.update(cx, |w, cx| {
-                w.sidebar_search_all = false;
-                cx.notify();
-            })
-        });
+        shot(&mut cx, "search");
         search(&mut cx, "kubernetes");
         assert!(titles(&workspace, &mut cx).is_empty());
         shot(&mut cx, "search-none");
-        search(&mut cx, "brief");
-        select(&workspace, handle, &mut cx, SidebarPanel::Automations);
-        assert_eq!(cx.update(|cx| workspace.read(cx).sidebar_query(cx)), "");
         search(&mut cx, "brief");
         assert_eq!(titles(&workspace, &mut cx), ["Morning brief"]);
         shot(&mut cx, "search-automations");
         search(&mut cx, "");
 
-        // Collapsed: projects switch and it stays collapsed; Automations opens it.
-        cx.update(|cx| workspace.update(cx, |w, cx| w.toggle_sidebar(cx)));
-        settle(&mut cx, handle);
-        shot(&mut cx, "rail");
-        select(
-            &workspace,
-            handle,
-            &mut cx,
-            SidebarPanel::Project("infra".into()),
-        );
-        assert!(cx.update(|cx| workspace.read(cx).settings.sidebar_collapsed));
-        select(&workspace, handle, &mut cx, SidebarPanel::Automations);
-        assert!(!cx.update(|cx| workspace.read(cx).settings.sidebar_collapsed));
-
-        // Saved panels of projects that are gone fall back.
+        // Collapsed: projects switch and it stays collapsed; Automations opens
+        // it to list them, leaving the main pane be.
         cx.update(|cx| {
             workspace.update(cx, |w, cx| {
-                w.settings.sidebar_panel = Some(SidebarPanel::Project("gone".into()));
-                w.settings.active_board = None;
-                w.active = None;
+                w.settings.automations_unfolded = false;
+                w.toggle_sidebar(cx);
+            })
+        });
+        settle(&mut cx, handle);
+        shot(&mut cx, "rail");
+        go_to(&workspace, handle, &mut cx, "infra");
+        assert!(cx.update(|cx| workspace.read(cx).settings.sidebar_collapsed));
+        let open_before = cx.update(|cx| workspace.read(cx).settings.active_board.clone());
+        cx.update_window(handle, |_, window, cx| {
+            workspace.update(cx, |w, cx| w.show_automations(window, cx));
+        })
+        .unwrap();
+        settle(&mut cx, handle);
+        cx.update(|cx| {
+            let w = workspace.read(cx);
+            assert!(!w.settings.sidebar_collapsed);
+            assert!(w.settings.automations_unfolded);
+            assert_eq!(w.settings.active_board, open_before);
+        });
+
+        // A long project name gives way to the title of what waits for you.
+        cx.update(|cx| {
+            workspace.update(cx, |w, cx| {
+                let docs = w.projects.iter_mut().find(|p| p.id == "docs").unwrap();
+                docs.name = "customer-portal-backend-services".into();
                 cx.notify();
             })
         });
-        assert_eq!(
-            cx.update(|cx| workspace.read(cx).sidebar_panel(cx)),
-            Some(SidebarPanel::Project("docs".into()))
-        );
+        shot(&mut cx, "long-name");
     }
 }
 
-/// Project and settings files from before the rail still load.
+/// The tree without a renderer, so it runs everywhere: what waits for you
+/// across projects on top, a project's row opening its board in one click,
+/// its chevron only folding, and the folds saved.
+#[::core::prelude::v1::test]
+fn the_tree_puts_what_needs_you_first() {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let _offline = super::OfflineWorkspaces::new();
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+    });
+    let mut workspace = None;
+    let handle: AnyWindowHandle = cx
+        .open_window(size(px(1240.), px(900.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap()
+        .into();
+    let workspace = workspace.unwrap();
+    let folder = temp.path().to_path_buf();
+    let ids = cx.update(|cx| {
+        workspace.update(cx, |w, cx| {
+            let ids = seed(w, &folder, cx);
+            automation(w, "Morning brief", None, true, Status::NeedsInput, cx);
+            cx.notify();
+            ids
+        })
+    });
+    settle(&mut cx, handle);
+
+    // Folded, only what waits for you, newest first across projects.
+    assert_eq!(
+        titles(&workspace, &mut cx),
+        [
+            "Morning brief",
+            "SQLite analytics",
+            "Fix webview crash on resize",
+            "Rotate staging certs",
+            "API reference pass"
+        ]
+    );
+
+    // A row opens the project's board and unfolds it, without repeating
+    // what's on top.
+    click(&mut cx, handle, "project-infra");
+    cx.update(|cx| {
+        let w = workspace.read(cx);
+        assert_eq!(w.settings.active_board.as_deref(), Some("infra"));
+        assert_eq!(w.settings.sidebar_unfolded, ["infra"]);
+    });
+    assert_eq!(
+        titles(&workspace, &mut cx)[5..],
+        ["Orchestrator", "Migrate CI runners"]
+    );
+
+    // The chevron unfolds and folds and opens nothing.
+    click(&mut cx, handle, "project-fold-girard");
+    assert_eq!(unfolded(&workspace, &mut cx), ["infra", "girard"]);
+    assert!(
+        titles(&workspace, &mut cx)
+            .iter()
+            .any(|t| t == "Sidebar redesign")
+    );
+    click(&mut cx, handle, "project-fold-infra");
+    assert_eq!(unfolded(&workspace, &mut cx), ["girard"]);
+    assert_eq!(
+        cx.update(|cx| workspace.read(cx).settings.active_board.clone()),
+        Some("infra".to_string())
+    );
+    assert_eq!(store::load_settings().sidebar_unfolded, ["girard"]);
+
+    // The keys walk the tree as it's drawn, top first.
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |w, cx| w.step_session(1, window, cx));
+    })
+    .unwrap();
+    settle(&mut cx, handle);
+    assert_eq!(
+        cx.update(|cx| workspace.read(cx).settings.active_session.clone()),
+        cx.update(|cx| {
+            let w = workspace.read(cx);
+            w.automations
+                .read(cx)
+                .get("morning-brief")
+                .map(|a| a.session_id.clone())
+        })
+    );
+    // Opening one unfolds its project.
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            let session = w.session_by_id(&ids["Rotate staging certs"], cx).unwrap();
+            w.activate(session, window, cx);
+        });
+    })
+    .unwrap();
+    settle(&mut cx, handle);
+    assert_eq!(unfolded(&workspace, &mut cx), ["girard", "infra"]);
+}
+
+/// What the code review of the tree found, without a renderer: renaming and
+/// Automations end a search that hides the tree, a click in the name field
+/// stays there, a project's row counts its sessions alone, and deleting an
+/// automation opens the next one the tree lists.
+#[::core::prelude::v1::test]
+fn the_tree_keeps_out_of_its_own_way() {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let _offline = super::OfflineWorkspaces::new();
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+    });
+    let mut workspace = None;
+    let handle: AnyWindowHandle = cx
+        .open_window(size(px(1240.), px(900.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap()
+        .into();
+    let workspace = workspace.unwrap();
+    let folder = temp.path().to_path_buf();
+    let ids = cx.update(|cx| {
+        workspace.update(cx, |w, cx| {
+            let ids = seed(w, &folder, cx);
+            automation(w, "Zeta", Some("website"), true, Status::Working, cx);
+            automation(w, "Girard nightly", Some("girard"), true, Status::Idle, cx);
+            automation(w, "Middle", None, true, Status::Idle, cx);
+            automation(w, "Alpha", None, false, Status::Idle, cx);
+            cx.notify();
+            ids
+        })
+    });
+    settle(&mut cx, handle);
+    let query = |cx: &mut HeadlessAppContext| cx.update(|cx| workspace.read(cx).sidebar_query(cx));
+    let search = |cx: &mut HeadlessAppContext, text: &str| {
+        cx.update_window(handle, |_, window, cx| {
+            workspace.update(cx, |w, cx| {
+                w.sidebar_search
+                    .update(cx, |input, cx| input.set_value(text, window, cx));
+            });
+        })
+        .unwrap();
+        settle(cx, handle);
+    };
+    let active = |cx: &mut HeadlessAppContext| {
+        cx.update(|cx| {
+            let w = workspace.read(cx);
+            w.active.as_ref().map(|s| s.read(cx).record.title.clone())
+        })
+    };
+
+    // A project's row counts its sessions, not the automation running in it,
+    // which the tree lists at its foot.
+    cx.update(|cx| {
+        let w = workspace.read(cx);
+        assert_eq!(w.tree_row_summary("website", cx).working, 0);
+        assert_eq!(w.tree_row_summary("girard", cx).working, 1);
+    });
+
+    // Automations from the palette ends a search, so the fold shows.
+    search(&mut cx, "bug");
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |w, cx| w.show_automations(window, cx));
+    })
+    .unwrap();
+    settle(&mut cx, handle);
+    assert_eq!(query(&mut cx), "");
+
+    // Rename from a collapsed tile ends a search too, and leaves the folds be.
+    search(&mut cx, "foo");
+    cx.update(|cx| workspace.update(cx, |w, cx| w.toggle_sidebar(cx)));
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |w, cx| w.rename_project("docs".into(), window, cx));
+    })
+    .unwrap();
+    settle(&mut cx, handle);
+    assert_eq!(query(&mut cx), "");
+    cx.update(|cx| {
+        let w = workspace.read(cx);
+        assert!(!w.settings.sidebar_collapsed);
+        assert!(w.renaming_project.is_some());
+        assert!(!w.settings.sidebar_unfolded.contains(&"docs".to_string()));
+    });
+    // A click in its name field places the caret rather than open the board.
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            let session = w.session_by_id(&ids["Sidebar redesign"], cx).unwrap();
+            w.activate(session, window, cx);
+        });
+    })
+    .unwrap();
+    settle(&mut cx, handle);
+    click(&mut cx, handle, "project-docs");
+    cx.update(|cx| {
+        let w = workspace.read(cx);
+        assert_eq!(w.settings.active_board, None);
+        assert!(w.renaming_project.is_some());
+    });
+
+    // Deleting the open automation opens the next the tree lists, by what
+    // it's up to rather than by name, and stays among the automations even
+    // when the deleted one had a project.
+    let open_automation = |cx: &mut HeadlessAppContext, id: &str| {
+        let id = id.to_string();
+        cx.update_window(handle, |_, window, cx| {
+            workspace.update(cx, |w, cx| {
+                let session = w.automation_session(&id, cx).unwrap();
+                w.activate(session, window, cx);
+            });
+        })
+        .unwrap();
+        settle(cx, handle);
+    };
+    let delete = |cx: &mut HeadlessAppContext, id: &str| {
+        let id = id.to_string();
+        cx.update_window(handle, |_, window, cx| {
+            workspace.update(cx, |w, cx| w.delete_automation_now(&id, window, cx));
+        })
+        .unwrap();
+        settle(cx, handle);
+    };
+    open_automation(&mut cx, "zeta");
+    delete(&mut cx, "zeta");
+    assert_eq!(active(&mut cx).as_deref(), Some("Girard nightly"));
+    delete(&mut cx, "girard-nightly");
+    assert_eq!(active(&mut cx).as_deref(), Some("Middle"));
+    // The last one listed goes back to the one before it.
+    open_automation(&mut cx, "alpha");
+    delete(&mut cx, "alpha");
+    assert_eq!(active(&mut cx).as_deref(), Some("Middle"));
+}
+
+/// Project and settings files from before the rail, and from when the
+/// sidebar showed one project beside it, still load.
 #[::core::prelude::v1::test]
 fn old_files_still_load() {
     let settings: store::Settings =
         serde_json::from_str(r#"{"active_session": null, "sidebar_collapsed": true}"#).unwrap();
-    assert_eq!(settings.sidebar_panel, None);
+    assert!(settings.sidebar_unfolded.is_empty());
     assert!(settings.project_last_session.is_empty());
+    let settings: store::Settings = serde_json::from_str(
+        r#"{"active_session": null, "sidebar_panel": {"Project": "p"}, "sidebar_width": 320}"#,
+    )
+    .unwrap();
+    assert!(settings.sidebar_unfolded.is_empty());
+    assert!(!settings.automations_unfolded);
+    assert_eq!(settings.sidebar_width, Some(320.));
     let project: store::ProjectRecord = serde_json::from_value(serde_json::json!({
         "id": "p", "name": "p", "path": "/tmp/p",
         "created_at": "2026-01-01T00:00:00Z", "collapsed": true
@@ -815,7 +1053,7 @@ fn palette_switches_projects() {
             shoot(cx, handle, &format!("palette-{name}-{appearance}"));
         };
         let panel =
-            |cx: &mut HeadlessAppContext| cx.update(|cx| workspace.read(cx).sidebar_panel(cx));
+            |cx: &mut HeadlessAppContext| cx.update(|cx| workspace.read(cx).open_project(cx));
         let open_session = |cx: &mut HeadlessAppContext, title: &str| {
             let id = ids[title].clone();
             cx.update_window(handle, |_, window, cx| {
@@ -831,7 +1069,7 @@ fn palette_switches_projects() {
         // Been in infra, now in girard.
         open_session(&mut cx, "Migrate CI runners");
         open_session(&mut cx, "Sidebar redesign");
-        assert_eq!(panel(&mut cx), Some(SidebarPanel::Project("girard".into())));
+        assert_eq!(panel(&mut cx).as_deref(), Some("girard"));
 
         // Projects lead, most recent first, with what's shown last.
         press(&mut cx, crate::COMMAND_PALETTE_KEY);
@@ -861,7 +1099,7 @@ fn palette_switches_projects() {
 
         // Cmd+K, Enter: back to the project before, and what it last showed.
         press(&mut cx, "enter");
-        assert_eq!(panel(&mut cx), Some(SidebarPanel::Project("infra".into())));
+        assert_eq!(panel(&mut cx).as_deref(), Some("infra"));
         assert_eq!(
             cx.update(|cx| workspace.read(cx).settings.active_session.clone()),
             Some(ids["Migrate CI runners"].clone())
@@ -873,21 +1111,19 @@ fn palette_switches_projects() {
         press(&mut cx, "w e b");
         shot(&mut cx, "query");
         press(&mut cx, "enter");
-        assert_eq!(
-            panel(&mut cx),
-            Some(SidebarPanel::Project("website".into()))
-        );
+        assert_eq!(panel(&mut cx).as_deref(), Some("website"));
         assert_eq!(
             cx.update(|cx| workspace.read(cx).settings.active_board.clone()),
             Some("website".to_string()),
             "a first visit shows the board"
         );
 
-        // Automations is one of the places to go, and leaves the main pane be.
+        // Automations is one of the places to go: the tree lists them, and
+        // the main pane stays.
         press(&mut cx, crate::COMMAND_PALETTE_KEY);
         press(&mut cx, "a u t o m a t i o n s");
         press(&mut cx, "enter");
-        assert_eq!(panel(&mut cx), Some(SidebarPanel::Automations));
+        assert!(cx.update(|cx| workspace.read(cx).settings.automations_unfolded));
         assert_eq!(
             cx.update(|cx| workspace.read(cx).settings.active_board.clone()),
             Some("website".to_string())
@@ -983,14 +1219,14 @@ fn rail_menu_ui_preview() {
             cx.update(|cx| {
                 let w = workspace.read(cx);
                 (
-                    w.sidebar_panel(cx),
+                    w.open_project(cx),
                     w.settings.active_board.clone(),
                     w.active.as_ref().map(|s| s.read(cx).record.title.clone()),
                     w.settings.sidebar_collapsed,
                 )
             })
         };
-        let in_project = |id: &str| Some(SidebarPanel::Project(id.to_string()));
+        let in_project = |id: &str| Some(id.to_string());
 
         cx.update_window(handle, |_, window, cx| {
             workspace.update(cx, |w, cx| {
@@ -1071,7 +1307,7 @@ fn rail_menu_ui_preview() {
         shot(&mut cx, "automations");
         press(&mut cx, "down down enter");
         let chosen = state(&mut cx);
-        // It belongs to the project in view, so the panel stays with that.
+        // It belongs to the project in view, which stays the one open.
         assert_eq!(chosen.0, in_project("girard"));
         assert_eq!(chosen.2.as_deref(), Some("Weekly release notes"));
         assert!(chosen.3, "the rail stays collapsed");
@@ -1115,27 +1351,20 @@ fn rail_menu_ui_preview() {
         press(&mut cx, "escape");
         settle(&mut cx, handle);
 
-        // Expanded, a tile switches at once, without a menu.
+        // Expanded, a project's row opens its board at once, without a menu.
         cx.update(|cx| workspace.update(cx, |w, cx| w.toggle_sidebar(cx)));
         settle(&mut cx, handle);
-        let add = cx
-            .update_window(handle, |_, window, _| window.find("add-project").bounds())
-            .unwrap();
-        // Tiles by name above the add button: docs, girard, infra, website.
-        let infra = point(
-            add.center().x,
-            add.center().y - px(2. * (design::CONTROL + 8.)),
+        click(&mut cx, "project-infra");
+        assert_eq!(
+            state(&mut cx),
+            (in_project("infra"), Some("infra".to_string()), None, false)
         );
-        mouse_move(&mut cx, handle, infra, false);
-        mouse_down(&mut cx, handle, infra);
-        mouse_up(&mut cx, handle, infra);
-        assert_eq!(state(&mut cx).0, in_project("infra"));
         assert!(menu(&mut cx).is_none(), "no menu while expanded");
     }
 }
 
-/// What the code review found: panels staying put, and the rail, list and
-/// palette agreeing with what sessions are up to.
+/// What the code review found: the tree keeping its place, and the rail, list
+/// and palette agreeing with what sessions are up to.
 #[test]
 #[ignore = "requires Vulkan; writes isolated screenshots under target/sidebar-ui-test"]
 fn sidebar_keeps_its_place_and_its_story() {
@@ -1185,8 +1414,8 @@ fn sidebar_keeps_its_place_and_its_story() {
             w.automations.read(cx).get(id).unwrap().session_id.clone()
         })
     };
-    let panel = |cx: &mut HeadlessAppContext| cx.update(|cx| workspace.read(cx).sidebar_panel(cx));
-    let in_project = |id: &str| Some(SidebarPanel::Project(id.to_string()));
+    let panel = |cx: &mut HeadlessAppContext| cx.update(|cx| workspace.read(cx).open_project(cx));
+    let in_project = |id: &str| Some(id.to_string());
     let search = |cx: &mut HeadlessAppContext, query: &str| {
         cx.update_window(handle, |_, window, cx| {
             workspace.update(cx, |w, cx| {
@@ -1210,31 +1439,22 @@ fn sidebar_keeps_its_place_and_its_story() {
         settle(cx, handle);
     };
 
-    // A panel that only follows what's open still counts as the one shown: an
-    // automation opened from its fold stays there, and the search survives.
-    cx.update(|cx| {
-        workspace.update(cx, |w, cx| {
-            let girard = w.session_by_id(&ids["Sidebar redesign"], cx).unwrap();
-            w.active = Some(girard);
-            w.settings.sidebar_panel = None;
-            cx.notify();
-        })
-    });
-    settle(&mut cx, handle);
+    // An automation opened leaves the folds as they are.
+    open_session(&mut cx, ids["Sidebar redesign"].clone());
     assert_eq!(panel(&mut cx), in_project("girard"));
     let triage = automation_session(&mut cx, "flaky-test-triage");
     open_session(&mut cx, triage);
-    assert_eq!(panel(&mut cx), in_project("girard"), "stays in the fold");
+    assert_eq!(panel(&mut cx), in_project("girard"));
 
     // Folded, it still lists the automation that's open, and the keys reach it.
-    assert!(cx.update(|cx| !workspace.read(cx).automations_expanded.contains("girard")));
+    assert!(cx.update(|cx| !workspace.read(cx).settings.automations_unfolded));
     let listed = titles(&workspace, &mut cx);
     assert!(listed.iter().any(|t| t == "Flaky test triage"));
     assert!(!listed.iter().any(|t| t == "Weekly release notes"));
     shoot(&mut cx, handle, "review-folded-automation");
 
-    // Deleting it reopens what the project showed last, and that stays
-    // what the project remembers.
+    // Deleting it opens the next automation listed, though it had a project,
+    // and what the project showed last stays what it remembers.
     open_session(&mut cx, ids["Sidebar redesign"].clone());
     let triage = automation_session(&mut cx, "flaky-test-triage");
     open_session(&mut cx, triage);
@@ -1245,14 +1465,18 @@ fn sidebar_keeps_its_place_and_its_story() {
     })
     .unwrap();
     settle(&mut cx, handle);
-    assert_eq!(panel(&mut cx), in_project("girard"));
-    assert_eq!(
-        cx.update(|cx| workspace.read(cx).settings.active_session.clone()),
-        Some(ids["Sidebar redesign"].clone())
-    );
+    cx.update(|cx| {
+        let w = workspace.read(cx);
+        let active = w.active.as_ref().unwrap().read(cx);
+        assert_eq!(active.record.title, "Morning brief");
+        assert_eq!(
+            w.settings.project_last_session.get("girard"),
+            Some(&ids["Sidebar redesign"])
+        );
+    });
 
-    // On the Automations panel, deleting the open one moves to the next on its
-    // list, not to whichever project holds the first session.
+    // Deleting one of no project moves to the next automation listed, not to
+    // whichever project holds the first session.
     let infra_before = cx.update(|cx| {
         workspace
             .read(cx)
@@ -1261,33 +1485,8 @@ fn sidebar_keeps_its_place_and_its_story() {
             .get("infra")
             .cloned()
     });
-    let weekly = automation_session(&mut cx, "weekly-release-notes");
-    cx.update_window(handle, |_, window, cx| {
-        workspace.update(cx, |w, cx| {
-            w.select_panel(SidebarPanel::Automations, window, cx);
-        });
-    })
-    .unwrap();
-    open_session(&mut cx, weekly);
-    assert_eq!(panel(&mut cx), Some(SidebarPanel::Automations));
-    cx.update_window(handle, |_, window, cx| {
-        workspace.update(cx, |w, cx| {
-            w.delete_automation_now("weekly-release-notes", window, cx);
-        });
-    })
-    .unwrap();
-    settle(&mut cx, handle);
-    assert_eq!(panel(&mut cx), Some(SidebarPanel::Automations));
-    let active = cx.update(|cx| {
-        workspace
-            .read(cx)
-            .active
-            .as_ref()
-            .map(|s| s.read(cx).record.title.clone())
-    });
-    assert_eq!(active.as_deref(), Some("Morning brief"));
-    // With nothing left there, it goes to a project's own view without
-    // rewriting what the other projects remember.
+    let brief = automation_session(&mut cx, "morning-brief");
+    open_session(&mut cx, brief);
     cx.update_window(handle, |_, window, cx| {
         workspace.update(cx, |w, cx| {
             w.delete_automation_now("morning-brief", window, cx);
@@ -1295,10 +1494,31 @@ fn sidebar_keeps_its_place_and_its_story() {
     })
     .unwrap();
     settle(&mut cx, handle);
+    let active = cx.update(|cx| {
+        workspace
+            .read(cx)
+            .active
+            .as_ref()
+            .map(|s| s.read(cx).record.title.clone())
+    });
+    assert_eq!(active.as_deref(), Some("Weekly release notes"));
+    // Deleting that one goes to its project's own view without rewriting what
+    // the other projects remember.
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            w.delete_automation_now("weekly-release-notes", window, cx);
+        });
+    })
+    .unwrap();
+    settle(&mut cx, handle);
     assert_eq!(
         panel(&mut cx),
         in_project("girard"),
-        "the project last in view"
+        "the automation's project"
+    );
+    assert_eq!(
+        cx.update(|cx| workspace.read(cx).settings.active_session.clone()),
+        Some(ids["Sidebar redesign"].clone())
     );
     assert_eq!(
         cx.update(|cx| {
@@ -1312,16 +1532,9 @@ fn sidebar_keeps_its_place_and_its_story() {
         infra_before
     );
 
-    // A search of all projects survives opening a hit elsewhere, keeps the
-    // keys walking its hits, and forgets its scope once emptied by typing.
+    // A search survives opening a hit in another project, and keeps the keys
+    // walking its hits.
     search(&mut cx, "SQL");
-    cx.update(|cx| {
-        workspace.update(cx, |w, cx| {
-            w.sidebar_search_all = true;
-            cx.notify();
-        })
-    });
-    settle(&mut cx, handle);
     let hits = titles(&workspace, &mut cx);
     assert_eq!(hits.len(), 3);
     open_session(&mut cx, ids["SQL backup retention"].clone());
@@ -1335,17 +1548,11 @@ fn sidebar_keeps_its_place_and_its_story() {
     settle(&mut cx, handle);
     assert_eq!(titles(&workspace, &mut cx), hits, "stepping keeps the hits");
     search(&mut cx, "");
-    assert!(cx.update(|cx| !workspace.read(cx).sidebar_search_all));
-    search(&mut cx, "SQL");
-    assert!(cx.update(|cx| !workspace.read(cx).sidebar_search_all));
-    search(&mut cx, "");
 
     // A Done ticket with something going on is listed by that, not folded away
     // while the rail reports it, and its spinner keeps turning.
     cx.update_window(handle, |_, window, cx| {
-        workspace.update(cx, |w, cx| {
-            w.select_panel(SidebarPanel::Project("girard".into()), window, cx);
-        });
+        workspace.update(cx, |w, cx| w.go_to_project("girard", window, cx));
     })
     .unwrap();
     settle(&mut cx, handle);
@@ -1460,12 +1667,12 @@ fn sidebar_keeps_its_place_and_its_story() {
     .unwrap();
     settle(&mut cx, handle);
     assert!(cx.update(|cx| !workspace.read(cx).settings.sidebar_collapsed));
-    assert_eq!(panel(&mut cx), in_project("infra"));
+    assert!(unfolded(&workspace, &mut cx).contains(&"infra".to_string()));
     assert!(cx.update(|cx| workspace.read(cx).renaming_project.is_some()));
     shoot(&mut cx, handle, "review-rename-from-rail");
 }
 
-/// A ticket's code review sits under the ticket's row, in the panel, the keys,
+/// A ticket's code review sits under the ticket's row, in the tree, the keys,
 /// search and the collapsed tile's menu, and counts on the rail.
 #[test]
 #[ignore = "requires Vulkan; writes isolated screenshots under target/sidebar-ui-test"]
@@ -1507,7 +1714,7 @@ fn code_reviews_sit_under_their_ticket() {
                 w.sessions.push(session);
                 w.workflow.tickets.push(ticket);
             }
-            w.settings.sidebar_panel = Some(SidebarPanel::Project("girard".into()));
+            w.unfold_project("girard");
             let ticket = w.session_by_id(&ids["Sidebar redesign"], cx).unwrap();
             w.active = Some(ticket);
             cx.notify();
@@ -1558,7 +1765,7 @@ fn code_reviews_sit_under_their_ticket() {
         "{titles_now:?}"
     );
 
-    // A ticket and its review count once on the rail, as in the panel.
+    // A ticket and its review count once on the rail, as in the tree.
     let summary = |cx: &mut HeadlessAppContext| {
         cx.update(|cx| workspace.read(cx).project_summary("girard", cx))
     };
@@ -1654,10 +1861,7 @@ fn code_reviews_sit_under_their_ticket() {
         let w = workspace.read(cx);
         let active = w.active.as_ref().unwrap().read(cx);
         assert_eq!(active.record.title, "Review: Sidebar redesign");
-        assert_eq!(
-            w.sidebar_panel(cx),
-            Some(SidebarPanel::Project("girard".into()))
-        );
+        assert_eq!(w.open_project(cx).as_deref(), Some("girard"));
         let last = w.settings.project_last_session.get("girard").unwrap();
         let last = w.session_by_id(last, cx).unwrap();
         assert_eq!(last.read(cx).record.title, "Sidebar redesign");
@@ -1747,7 +1951,7 @@ fn sidebar_slides_ui_preview() {
     assert_eq!(full, px(design::SIDEBAR_WIDTH - 1.));
     let rail = px(design::SIDEBAR_RAIL - 1.);
 
-    // The row holds while the panel slides, so the main pane lays out once.
+    // The row holds while the tree slides, so the main pane lays out once.
     let slot = |cx: &mut HeadlessAppContext| cx.update(|cx| workspace.read(cx).sidebar_slot);
     cx.update(|cx| workspace.update(cx, |w, cx| w.toggle_sidebar(cx)));
     frame(&mut cx, 0);

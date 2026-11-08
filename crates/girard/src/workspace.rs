@@ -42,7 +42,7 @@ use crate::{
     send_button::SendButton,
     session::{Session, SessionEvent, SpawnContext, Status},
     settings_dialog::SettingsDialog,
-    store::{self, AgentSetup, ProjectRecord, SessionRecord, Settings, SidebarPanel},
+    store::{self, AgentSetup, ProjectRecord, SessionRecord, Settings},
     usage_panel::{UsagePanel, provider_icon},
 };
 
@@ -120,16 +120,8 @@ pub struct Workspace {
     sidebar_spinning: bool,
     /// Projects whose Done tickets the sidebar lists.
     done_expanded: std::collections::HashSet<String>,
-    /// Projects whose automations the sidebar lists.
-    automations_expanded: std::collections::HashSet<String>,
-    /// What the panel's search field holds.
+    /// What the sidebar's search field holds.
     sidebar_search: Entity<InputState>,
-    /// The field's placeholder, which names what the panel shows.
-    sidebar_search_placeholder: SharedString,
-    /// The search covers all projects rather than the one shown.
-    sidebar_search_all: bool,
-    /// The panel changed, so the next draw empties the field.
-    sidebar_search_stale: bool,
     /// The drag under way on a side panel's edge.
     panel_drag: Option<resize_band::PanelDrag>,
     /// How far out the sidebar's panel was last drawn, from 0 on the rail to
@@ -497,7 +489,8 @@ impl Workspace {
                 }
             })
             .collect();
-        let sidebar_search = cx.new(|cx| InputState::new(window, cx));
+        let sidebar_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search all projects"));
         subs.push(
             cx.subscribe(&sidebar_search, |_, _, event: &InputEvent, cx| {
                 if let InputEvent::Change = event {
@@ -541,11 +534,7 @@ impl Workspace {
             },
             sidebar_spinning: false,
             done_expanded: Default::default(),
-            automations_expanded: Default::default(),
             sidebar_search,
-            sidebar_search_placeholder: "".into(),
-            sidebar_search_all: false,
-            sidebar_search_stale: false,
             panel_drag: None,
             sidebar_reveal: if settings.sidebar_collapsed { 0. } else { 1. },
             sidebar_slot: 0.,
@@ -903,7 +892,6 @@ impl Render for Workspace {
         self.sync_composer_draft(window, cx);
         self.sync_composer_placeholder(window, cx);
         self.drop_abandoned_panel_drag(cx);
-        self.sync_sidebar_search(window, cx);
         // Only what the workspace notifies for changes these; redraws for
         // streaming and spinners reuse them.
         if self.delete_reasons_revision != Some(self.revision) {

@@ -8,7 +8,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.settings.active_board = None;
-        self.follow_session_into_panel(&session, cx);
+        self.follow_session_into_tree(&session, cx);
         let id = session.read(cx).id().to_string();
         self.remember_target(self.session_target(&id));
         self.settings.active_session = Some(id);
@@ -107,9 +107,9 @@ impl Workspace {
         let Some(name) = self.project(&project_id).map(|p| p.name.clone()) else {
             return;
         };
-        // The name to edit is in the panel's header, which a rail tile's menu
-        // may be for another project than, with the panel collapsed.
-        self.show_panel(SidebarPanel::Project(project_id.clone()), cx);
+        // The name to edit is in the project's row of the tree, which a rail
+        // tile's menu asks for with the sidebar collapsed, and a search hides.
+        self.end_sidebar_search(window, cx);
         if self.settings.sidebar_collapsed {
             self.settings.sidebar_collapsed = false;
         }
@@ -312,11 +312,7 @@ impl Workspace {
             self.settings.active_board = None;
         }
         self.settings.project_last_session.remove(project_id);
-        if self.settings.sidebar_panel.as_ref()
-            == Some(&SidebarPanel::Project(project_id.to_string()))
-        {
-            self.settings.sidebar_panel = None;
-        }
+        self.settings.sidebar_unfolded.retain(|id| id != project_id);
         self.save_settings();
         self.forget_canvas_tabs(project_id, cx);
         self.projects.retain(|p| p.id != project_id);
@@ -763,7 +759,7 @@ impl Workspace {
             if let Some(project) = project_id.filter(|p| self.project(p).is_some()) {
                 self.open_board(&project, cx);
             } else {
-                self.open_after_deleting(window, cx);
+                self.open_after_deleting(None, window, cx);
             }
         }
         self.save_settings();
