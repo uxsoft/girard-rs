@@ -579,7 +579,7 @@ impl Workspace {
                 .and_then(|t| self.ticket_session(t, cx));
             match ticket_session {
                 Some(session) => self.activate(session, window, cx),
-                None => self.open_after_deleting(window, cx),
+                None => self.open_after_deleting(None, false, window, cx),
             }
         }
         self.save_settings();

@@ -320,7 +320,8 @@ impl Workspace {
         let project_name = |id: &str| self.project(id).map(|p| p.name.clone()).unwrap_or_default();
         let mut projects: Vec<&ProjectRecord> = self.projects.iter().collect();
         projects.sort_by_cached_key(|p| p.name.to_lowercase());
-        let panel = self.sidebar_panel(cx);
+        let open = self.open_project(cx);
+        let automation_open = self.automation_open(cx);
         let current = self.palette_project(cx).map(|p| p.id.clone());
         let in_session = self.active.is_some() && self.settings.active_board.is_none();
 
@@ -492,14 +493,14 @@ impl Workspace {
                 )
                 .status(summary.status, summary.waiting);
                 entry.icon = self.project_icon(&project.id);
-                entry.current = panel == Some(SidebarPanel::Project(project.id.clone()));
+                entry.current = !automation_open && open.as_deref() == Some(project.id.as_str());
                 entry
             })
             .collect();
         let summary = self.automations_summary(cx);
         let mut automations = Entry::new(Target::Automations, "Automations", "All projects")
             .status(summary.status, summary.waiting);
-        automations.current = panel == Some(SidebarPanel::Automations);
+        automations.current = automation_open;
         places.push(automations);
         places.sort_by_key(|entry| entry.current);
         entries.extend(places);
@@ -546,8 +547,8 @@ impl Workspace {
                 }
             }
             Target::Ticket(id) => self.open_ticket(&id, window, cx),
-            Target::Project(id) => self.select_panel(SidebarPanel::Project(id), window, cx),
-            Target::Automations => self.select_panel(SidebarPanel::Automations, window, cx),
+            Target::Project(id) => self.go_to_project(&id, window, cx),
+            Target::Automations => self.show_automations(cx),
             Target::Action(action) => match action {
                 PaletteAction::OpenSettings => self.open_settings(window, cx),
                 PaletteAction::NewTicket { project } => {

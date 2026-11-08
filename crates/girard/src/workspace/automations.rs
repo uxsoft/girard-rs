@@ -456,7 +456,8 @@ impl Workspace {
         if self.active.as_ref() == Some(&session) {
             self.switch_chat_search(None, cx);
             self.active = None;
-            self.open_after_deleting(window, cx);
+            let project = automation.and_then(|a| a.project_id);
+            self.open_after_deleting(project, true, window, cx);
         }
         self.save_settings();
         cx.notify();
@@ -582,7 +583,8 @@ mod tests {
                         .automation_id
                         .is_none())
                 );
-                w.show_panel(SidebarPanel::Automations, cx);
+                w.settings.sidebar_unfolded.clear();
+                w.settings.automations_unfolded = true;
                 let titles: Vec<String> = w
                     .sidebar_sessions(cx)
                     .iter()
