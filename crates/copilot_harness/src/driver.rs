@@ -173,13 +173,12 @@ impl Driver {
             });
             return;
         }
-        let rpc = self.rpc.clone();
         let tx = self.commands.clone();
         // MCP servers are passed on the command line; see `launch_command`.
         let params = json!({"cwd": self.cwd, "mcpServers": []});
+        let reply = self.rpc.start_request("session/new", params);
         tokio::spawn(async move {
-            let r = rpc.request("session/new", params).await;
-            let _ = tx.send(Command::Cleared(r));
+            let _ = tx.send(Command::Cleared(reply.await));
         });
     }
 
@@ -239,15 +238,17 @@ impl Driver {
                 self.turn_started = Some(Instant::now());
                 self.last_text.clear();
                 self.in_message = false;
-                let rpc = self.rpc.clone();
                 let tx = self.commands.clone();
                 let params = json!({
                     "sessionId": self.session_id,
                     "prompt": prompt_blocks(&text, &attachments, self.prompt_images),
                 });
+                // Sent now: a Stop right behind it must reach Copilot after
+                // the prompt, which ignores a `session/cancel` that comes
+                // first (CLI 1.0.105).
+                let reply = self.rpc.start_request("session/prompt", params);
                 tokio::spawn(async move {
-                    let r = rpc.request("session/prompt", params).await;
-                    let _ = tx.send(Command::PromptDone(r));
+                    let _ = tx.send(Command::PromptDone(reply.await));
                 });
             }
             ProcessCommand::Permission(id, decision) => self.respond(&id, decision),

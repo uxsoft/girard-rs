@@ -583,3 +583,37 @@ async fn watched_failures_of_our_servers_are_reported_once() {
     watching.abort();
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[tokio::test]
+async fn stop_right_after_send_reaches_copilot_after_the_prompt() {
+    let dir = std::env::temp_dir().join(format!("girard-copilot-order-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sent = dir.join("stdin");
+    let mut command = tokio::process::Command::new("sh");
+    command.arg("-c").arg(format!("cat > '{}'", sent.display()));
+    let (rpc, _incoming) = RpcClient::spawn(command).unwrap();
+    let (events, _stream) = fmpsc::unbounded();
+    let (commands, _commands) = mpsc::unbounded_channel();
+    let mut driver = test_driver(&rpc, events, commands);
+    // As queued behind start-up: handled together, before anything yields.
+    driver.on_command(Command::Process(ProcessCommand::Send(
+        "Work".into(),
+        vec![],
+    )));
+    driver.on_command(Command::Process(ProcessCommand::Interrupt));
+    let methods = || {
+        std::fs::read_to_string(&sent)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter_map(|m| m["method"].as_str().map(str::to_string))
+            .collect::<Vec<_>>()
+    };
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    while methods().len() < 2 && Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(methods(), ["session/prompt", "session/cancel"]);
+    rpc.kill();
+    std::fs::remove_dir_all(dir).ok();
+}
