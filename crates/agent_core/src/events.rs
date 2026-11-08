@@ -246,6 +246,9 @@ pub enum Event {
         raw: Value,
     },
     Stderr(String),
+    /// The harness refused the reasoning effort it was started with, and
+    /// exits next: why, in its words.
+    EffortRefused(String),
     /// The process ended: with `code`, or killed by `signal` (Unix).
     Exited {
         code: Option<i32>,

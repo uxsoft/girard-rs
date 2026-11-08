@@ -21,10 +21,7 @@ impl Session {
             "Effort capabilities are temporarily unavailable. Reconnect the provider or choose another model before sending."
         );
         self.revalidate_effort(spawn.effort.as_ref(), cx);
-        let effort = (
-            self.record.setup.effort.clone(),
-            spawn.effort.as_ref().and_then(|c| c.default.clone()),
-        );
+        let effort = self.launch_effort(spawn);
         if effort != self.process_effort
             && let Some(process) = &self.process
         {
@@ -40,10 +37,25 @@ impl Session {
         Ok(())
     }
 
+    /// The session's effort and the model's default, as the harness is
+    /// given them.
+    fn launch_effort(&self, spawn: &SpawnContext) -> (Option<String>, Option<String>) {
+        if self.launch_without_effort {
+            return (None, None);
+        }
+        (
+            self.record.setup.effort.clone(),
+            spawn.effort.as_ref().and_then(|c| c.default.clone()),
+        )
+    }
+
     /// Effort is a conversation preference; a running turn keeps its old setting.
     pub fn set_effort(&mut self, effort: Option<String>, cx: &mut Context<Self>) {
         if self.read_only() || self.record.setup.effort == effort {
             return;
+        }
+        if effort.is_some() {
+            self.launch_without_effort = false;
         }
         self.record.setup.effort = effort;
         // Restarting also clears launch-time flags and gateway headers when returning to Default.
@@ -155,9 +167,10 @@ impl Session {
         } else {
             Vec::new()
         };
+        let (effort, default_effort) = self.launch_effort(spawn);
         let req = SpawnRequest {
-            effort: self.record.setup.effort.clone(),
-            default_effort: spawn.effort.as_ref().and_then(|c| c.default.clone()),
+            effort,
+            default_effort,
             cwd: self.record.cwd.clone(),
             model: self.record.setup.model.clone(),
             mode: spawn.harness.normalize_mode(&self.record.setup.mode),
@@ -213,6 +226,7 @@ impl Session {
         self.restart_after_turn = false;
         self.killing = false;
         self.got_init = false;
+        self.effort_refused = None;
         self.mcp_reported.clear();
         self.mcp_oauth = mcp_oauth;
         self.mcp_servers = mcp_servers;
@@ -392,6 +406,7 @@ impl Session {
         };
         self.record.setup.provider = provider;
         self.record.setup.model = Some(model);
+        self.launch_without_effort = false;
         if !in_place {
             if self.busy {
                 self.restart_after_turn = true;

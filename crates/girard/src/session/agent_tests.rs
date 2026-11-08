@@ -966,6 +966,102 @@ fn a_stdio_server_whose_command_is_missing_is_reported_at_launch(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn a_refused_effort_is_dropped_and_the_message_sent_again(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let spawn = SpawnContext {
+        effort: Some(agent_core::EffortCapabilities::new(
+            &["medium", "high"],
+            Some("medium"),
+        )),
+        harness: Arc::new(FakeHarness(HarnessKind::CopilotCli, observed.clone())),
+        binding: Binding::Native,
+        env: vec![],
+        mcp_servers: vec![],
+        mcp_skipped: vec![],
+        container: None,
+        agent_context: None,
+        read_dirs: Vec::new(),
+        unsupported_modes: Vec::new(),
+    };
+    let mut record = SessionRecord::new(&project, AgentSetup::default());
+    record.setup.harness = HarnessKind::CopilotCli;
+    record.setup.model = Some("claude-sonnet-4.5".into());
+    record.setup.effort = Some("high".into());
+    let session = cx.new(|cx| Session::new(record, cx));
+    let resend = Arc::new(Mutex::new(0));
+    let count = resend.clone();
+    let _sub = cx.update(|cx| {
+        cx.subscribe(&session, move |_, event, _| {
+            if matches!(event, SessionEvent::SendQueued) {
+                *count.lock().unwrap() += 1;
+            }
+        })
+    });
+    let why = "session/new failed: Model 'claude-sonnet-4.5' does not support reasoning effort configuration.";
+    session.update(cx, |s, cx| {
+        s.send("Work", &spawn, cx);
+        s.handle_event(Event::EffortRefused(why.into()), cx);
+        s.handle_event(Event::Stderr(why.into()), cx);
+        s.handle_event(
+            Event::Exited {
+                code: None,
+                signal: Some(9),
+            },
+            cx,
+        );
+        assert_eq!(s.record.setup.effort, None);
+        assert!(!s.is_busy());
+        assert_eq!(s.queue.len(), 1);
+        assert_eq!(s.queue[0].text, "Work");
+        assert!(s.can_continue_queue(), "the message goes again at once");
+        assert!(
+            !s.record
+                .items
+                .iter()
+                .any(|i| matches!(i, ChatItem::User { .. })),
+            "shown again once sent"
+        );
+        assert!(!s.record.items.iter().any(|i| matches!(
+            i,
+            ChatItem::Notice {
+                kind: store::NoticeKind::Error,
+                ..
+            }
+        )));
+        assert!(s.record.items.iter().any(|i| matches!(i,
+            ChatItem::Notice { kind: store::NoticeKind::Info, text, .. }
+            if text.contains("effort is back to Default"))));
+        s.send_queued(&spawn, cx);
+        assert!(s.is_busy());
+    });
+    assert_eq!(*resend.lock().unwrap(), 1);
+    {
+        let observed = observed.lock().unwrap();
+        assert_eq!(observed.requests.len(), 2);
+        assert_eq!(observed.requests[0].effort.as_deref(), Some("high"));
+        // Not even the model's default.
+        assert_eq!(observed.requests[1].effort, None);
+        assert_eq!(observed.requests[1].default_effort, None);
+    }
+    session.update(cx, |s, cx| {
+        // No restart while it runs without one.
+        s.handle_event(result(false), cx);
+        s.send("More", &spawn, cx);
+        assert!(s.has_process());
+        s.handle_event(result(false), cx);
+        // Picking an effort again passes it again.
+        s.set_effort(Some("high".into()), cx);
+        s.send("Harder", &spawn, cx);
+    });
+    let observed = observed.lock().unwrap();
+    assert_eq!(observed.requests.len(), 3);
+    assert_eq!(observed.requests[2].effort.as_deref(), Some("high"));
+}
+
+#[gpui_kit::test]
 fn stop_kills_a_harness_that_ignores_the_interrupt(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let _data = TestDataDir::new(temp.path().join("data"));

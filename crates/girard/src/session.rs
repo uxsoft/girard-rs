@@ -261,6 +261,13 @@ pub struct Session {
     /// process ends.
     process_harness: agent_core::HarnessKind,
     process_effort: (Option<String>, Option<String>),
+    /// The harness refused the effort the running process was started with
+    /// (why), which it exits on.
+    effort_refused: Option<String>,
+    /// The harness refused an effort for this model: launch it with none,
+    /// not even the model's default, until the user picks one or another
+    /// model.
+    launch_without_effort: bool,
     /// The model changed in a way the running process can't follow; restart
     /// (resuming the conversation) once the current turn ends.
     restart_after_turn: bool,
@@ -437,6 +444,8 @@ impl Session {
             process_provider: String::new(),
             process_harness,
             process_effort: (None, None),
+            effort_refused: None,
+            launch_without_effort: false,
             restart_after_turn: false,
             busy: false,
             background_tasks: Vec::new(),

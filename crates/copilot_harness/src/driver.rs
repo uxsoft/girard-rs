@@ -37,7 +37,12 @@ impl Driver {
             std::fs::remove_file(path).ok();
         }
         if let Err(e) = started {
-            self.emit(Event::Stderr(format!("{e:#}")));
+            let e = format!("{e:#}");
+            // Copilot checks `--reasoning-effort` when the session opens.
+            if e.contains("does not support reasoning effort") {
+                self.emit(Event::EffortRefused(e.clone()));
+            }
+            self.emit(Event::Stderr(e));
             self.rpc.kill();
         }
         agent_core::rpc::drive(self, incoming, commands).await;

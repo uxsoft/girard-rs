@@ -149,6 +149,10 @@ impl Session {
             Event::Result(info) => {
                 return self.turn_finished(info, cx);
             }
+            Event::EffortRefused(why) => {
+                self.effort_refused = Some(why);
+                return;
+            }
             Event::Stderr(line) => {
                 tracing::debug!("{} stderr: {line}", self.record.setup.harness.id());
                 if self.stderr_tail.len() >= 12 {
@@ -713,6 +717,55 @@ in again; the session restarts to load it."
         self.changed(cx);
     }
 
+    /// The harness refused the effort it was started with for this model:
+    /// back to Default, launched with no effort at all, and the turn's
+    /// message sent again (once; no effort can't be refused).
+    fn effort_refused_retry(&mut self, turn_start: Option<usize>, cx: &mut Context<Self>) {
+        self.record.setup.effort = None;
+        self.launch_without_effort = true;
+        let model = self
+            .record
+            .setup
+            .model
+            .clone()
+            .unwrap_or_else(|| "this model".into());
+        self.notice(
+            NoticeKind::Info,
+            format!(
+                "{} doesn't accept a reasoning effort for {model}, so effort is back to Default and the message was sent again.",
+                self.harness_label()
+            ),
+        );
+        // Taken out of the transcript: sending it again shows it again.
+        let message = turn_start.and_then(|ix| {
+            let Some(ChatItem::User {
+                text,
+                presentation,
+                attachments,
+            }) = self.record.items.get(ix).cloned()
+            else {
+                return None;
+            };
+            let after: Vec<ChatItem> = (ix + 1..self.record.items.len())
+                .filter_map(|i| self.record.items.get(i).cloned())
+                .collect();
+            self.record.items.truncate(ix);
+            for item in after {
+                self.record.items.push(item);
+            }
+            Some(QueuedMessage {
+                text,
+                presentation,
+                attachments,
+            })
+        });
+        if let Some(message) = message {
+            self.queue.insert(0, message);
+            self.queue_ready = true;
+            cx.emit(SessionEvent::SendQueued);
+        }
+    }
+
     fn process_exited(&mut self, code: Option<i32>, signal: Option<i32>, cx: &mut Context<Self>) {
         tracing::info!(
             "session {} {} exited: code={code:?} signal={signal:?}",
@@ -720,6 +773,7 @@ in again; the session restarts to load it."
             self.record.setup.harness.id()
         );
         let in_container = self.process_in_container;
+        let turn_start = self.turn_start;
         self.process = None;
         self.turn_start = None;
         self._events = None;
@@ -752,7 +806,14 @@ in again; the session restarts to load it."
                 self.record.setup.harness.id()
             );
         }
-        if !self.killing && (was_busy || killed || code.is_some_and(|c| c != 0)) {
+        let effort_refused = self.effort_refused.take();
+        if effort_refused.is_some()
+            && !self.killing
+            && !self.got_init
+            && !self.launch_without_effort
+        {
+            self.effort_refused_retry(turn_start, cx);
+        } else if !self.killing && (was_busy || killed || code.is_some_and(|c| c != 0)) {
             let tail = self
                 .stderr_tail
                 .iter()

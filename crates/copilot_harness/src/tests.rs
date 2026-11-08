@@ -656,3 +656,44 @@ async fn stop_right_after_send_reaches_copilot_after_the_prompt() {
     rpc.kill();
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[tokio::test]
+async fn a_refused_effort_is_reported_as_such() {
+    // Answers `initialize`, then refuses the session as Copilot does.
+    let script = r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{}}'; read l; echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Request sessions.open failed with message: session construction failed: Model '"'"'m'"'"' does not support reasoning effort configuration."}}'; cat > /dev/null"#;
+    let mut command = tokio::process::Command::new("sh");
+    command.arg("-c").arg(script);
+    let (rpc, incoming) = RpcClient::spawn(command).unwrap();
+    let (events, mut stream) = fmpsc::unbounded();
+    let (commands, commands_rx) = mpsc::unbounded_channel();
+    let mut driver = test_driver(&rpc, events, commands);
+    driver.session_id.clear();
+    let req = SpawnRequest {
+        cwd: "/workspace".into(),
+        model: Some("m".into()),
+        mode: "agent".into(),
+        resume: None,
+        binding: Binding::Native,
+        runtime_dir: "/tmp".into(),
+        env: vec![],
+        tags: vec![],
+        mcp_servers: vec![],
+        read_dirs: Vec::new(),
+        container: None,
+        effort: Some("high".into()),
+        default_effort: None,
+    };
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        driver.run(req, incoming, commands_rx),
+    )
+    .await
+    .unwrap();
+    let events = drain(&mut stream);
+    assert!(
+        matches!(&events[0], Event::EffortRefused(why) if why.contains("does not support reasoning effort")),
+        "{events:?}"
+    );
+    assert!(matches!(&events[1], Event::Stderr(_)));
+    assert!(matches!(events.last(), Some(Event::Exited { .. })));
+}
