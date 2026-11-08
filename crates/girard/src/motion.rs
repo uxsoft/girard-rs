@@ -1,6 +1,7 @@
 //! Girard's motion (see DESIGN.md, "Motion"): short one-shot transitions on
-//! gpui-base's motion toolkit, timed by the theme's motion tokens. Nothing
-//! here loops, and all of it snaps when the system asks for reduced motion.
+//! gpui-base's motion toolkit and [`Grow`], timed by the theme's motion
+//! tokens. Nothing here loops, and all of it snaps when the system asks for
+//! reduced motion.
 //!
 //! An animation frame redraws its view and every view above it, so keep each
 //! one short. Two GPUI traits shape the helpers:
@@ -12,11 +13,12 @@
 //!   scrolls away forgets its keyed state. Things that arrive keep their
 //!   [`Instant`] in the model and use [`arrival`].
 
+use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 use gpui_kit::base::animation::ease_out_cubic;
-use gpui_kit::base::motion::{MotionReveal, Transition, transition};
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::base::motion::{Transition, transition};
+use gpui_kit::component::{MotionTokens, Theme};
 use gpui_kit::*;
 
 mod grow;
@@ -31,14 +33,19 @@ pub const SEND_SLIDE: f32 = 24.;
 /// How long an element that only exists while open takes to fade in, as
 /// gpui-kit's dropdowns do.
 const ENTER: Duration = Duration::from_millis(150);
-/// The theme's normal duration, for when there's no theme.
-const SETTLE: Duration = Duration::from_millis(180);
-/// The theme's slow duration, for when there's no theme.
-const SLOW: Duration = Duration::from_millis(280);
+
+/// The theme's motion tokens, or gpui-kit's defaults where there's no theme,
+/// as for models and bare tests.
+pub fn tokens(cx: &App) -> Cow<'_, MotionTokens> {
+    cx.try_global::<Theme>().map_or_else(
+        || Cow::Owned(MotionTokens::default()),
+        |theme| Cow::Borrowed(theme.motion_tokens()),
+    )
+}
 
 /// Panels and disclosures: the theme's normal duration.
 pub fn normal(cx: &App) -> Transition {
-    let tokens = cx.theme().motion_tokens();
+    let tokens = tokens(cx);
     Transition::new(tokens.duration_normal).easing(tokens.easing_move.clone())
 }
 
@@ -89,7 +96,7 @@ pub fn unfold(id: impl Into<ElementId>, t: f32, child: AnyElement) -> AnyElement
         return div().id(id).child(child).into_any_element();
     }
     let faded = div().opacity(t).child(child).into_any_element();
-    MotionReveal::new(id, t, faded).into_any_element()
+    Grow::new(id, faded).open(t).into_any_element()
 }
 
 /// How far a disclosure chevron has turned: rotate a right-pointing chevron
@@ -116,23 +123,15 @@ pub fn now(cx: &App) -> Instant {
     cx.background_executor().now()
 }
 
-/// The theme's slow duration, which transcript rows slide in over. Models
-/// ask this too, so it doesn't need a theme.
+/// The theme's slow duration, which transcript rows slide in over.
 pub fn slow(cx: &App) -> Duration {
-    cx.try_global::<gpui_kit::component::Theme>()
-        .map_or(SLOW, |theme| theme.motion_tokens().duration_slow)
-}
-
-/// The theme's normal duration, or [`SETTLE`] without a theme.
-fn settle(cx: &App) -> Duration {
-    cx.try_global::<gpui_kit::component::Theme>()
-        .map_or(SETTLE, |theme| theme.motion_tokens().duration_normal)
+    tokens(cx).duration_slow
 }
 
 /// How far into its arrival something that appeared at `born` is, from 0 to
 /// 1 once settled. Asks for frames until then.
 pub fn arrival(born: Instant, window: &mut Window, cx: &App) -> f32 {
-    arrival_over(born, settle(cx), window, cx)
+    arrival_over(born, tokens(cx).duration_normal, window, cx)
 }
 
 /// [`arrival`], over `duration`.
@@ -145,16 +144,14 @@ pub fn arrival_over(born: Instant, duration: Duration, window: &mut Window, cx: 
         return 1.;
     }
     window.request_animation_frame();
-    cx.theme()
-        .motion_tokens()
+    tokens(cx)
         .easing_enter
         .sample(elapsed.as_secs_f32() / duration.as_secs_f32())
 }
 
-/// Whether something born at `born` has finished arriving. Models ask this
-/// too, so it doesn't need a theme.
+/// Whether something born at `born` has finished arriving.
 pub fn settled(born: Instant, cx: &App) -> bool {
-    settled_over(born, settle(cx), cx)
+    settled_over(born, tokens(cx).duration_normal, cx)
 }
 
 /// [`settled`], over `duration`.
@@ -201,7 +198,7 @@ pub fn surface_fade(
     if cx.reduce_motion() {
         return None;
     }
-    let tokens = cx.theme().motion_tokens();
+    let tokens = tokens(cx);
     let elapsed = now(cx).saturating_duration_since(born);
     if elapsed >= tokens.duration_fast {
         return None;

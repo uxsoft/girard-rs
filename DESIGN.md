@@ -469,17 +469,22 @@ the theme's motion tokens: 120ms (`duration_fast`), 180ms (`duration_normal`) an
   - Letting go past the snap point slides the panel away from where it was dropped, still
     at 35% opacity.
 - **Disclosures unfold.** These open to their height and fade in over 180ms, and the chevron
-  turns as they do:
+  turns as they do (`motion::Grow`, which lays its child out in place and clips it):
   - tool rows, Thinking and "Implementation requested";
   - the sidebar's Done and Automations folds;
   - the todos strip.
 - **The conversation slides.** A transcript row added while you watch (your message, a tool
   call, the first words of a reply, a card, the working row) opens to its height, so what's
   above glides up rather than jumping. It fades in while rising the last 12px, over 280ms.
-  - Your own message rises 24px, as if from the composer, and sending scrolls the transcript
-    to the end so you see it arrive.
+  - A message you send from the composer rises 24px, as if from there, and scrolls the
+    transcript to the end so you see it arrive. A queued message going out at a turn's end,
+    or one from another session, arrives like any row and leaves you reading where you were.
+  - The working row opens with the message that started the turn, so the two glide up as
+    one.
   - While a reply or its thinking streams, its row eases to each new height over 180ms, so
-    the conversation glides as the text grows rather than stepping a line at a time.
+    the conversation glides as the text grows rather than stepping a line at a time. It
+    keeps gliding a moment after it stops, so the growth that came with its end eases in
+    too.
 - **Arrivals rise in.** These fade in while rising the last 4px, over 180ms:
   - a card's summary once it's decided;
   - a queued message;
@@ -501,8 +506,9 @@ Never animate:
   of every fade, where an instant `.hover()` style costs no rebuild;
 - anything that repeats, except while the work it marks runs: the busy ring on Send (1.4s,
   ease-out), the spinners, the loading skeleton's pulse, and the highlight that sweeps the
-  working row's label (gpui-kit's `ShimmerText`, 2s) while the agent works. "Waiting for
-  you" doesn't sweep.
+  working row's label every 2s while the agent works. "Waiting for you" doesn't sweep. Like
+  the transcript's spinner, the sweep steps with the session's clock (`design::stepped_shimmer`),
+  so it costs no frames of its own.
 
 Every other animation is one-shot. All of them snap when the system asks for reduced
 motion (macOS, Windows, and the XDG portal on Linux).
@@ -515,9 +521,10 @@ Three GPUI traits shape this:
   forgets it. Things that arrive keep their start time in the model.
 - **Frames redraw ancestors.** An animation frame rebuilds its view and every view above it.
   Keep each one short, and keep what it builds per frame small. For example, an unfolding
-  fold draws only its first rows until it settles. The working label's sweep and the
-  streaming glide are the exceptions: they redraw the transcript every frame while a turn
-  runs, which is the price of a conversation that looks alive.
+  fold draws only its first rows until it settles. A view isolated in its own entity doesn't
+  escape this, since its ancestors redraw with it. So whatever loops inside the transcript
+  steps with the session's clock instead of asking for frames. The streaming glide asks for
+  frames only while a row is still easing to its height.
 
 ## Accessibility
 

@@ -5,7 +5,7 @@ use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, button::ButtonVariants as _,
-    h_flex, message_scroller::MessageScroller, shimmer::ShimmerText, spinner::Spinner, v_flex,
+    h_flex, message_scroller::MessageScroller, spinner::Spinner, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -324,37 +324,29 @@ pub fn render_item(
 ) -> AnyElement {
     use crate::motion::{self, Grow};
     let s = session.read(cx);
-    let fresh = s.fresh.get(&ix).copied();
-    let item = s.record.items.get(ix);
-    // The reply or thinking still streaming in eases as it grows.
-    let live = s.is_busy()
-        && ix + 1 == s.record.items.len()
-        && matches!(
-            item,
-            Some(ChatItem::Assistant { .. } | ChatItem::Thinking { .. })
-        );
-    let sent = matches!(
-        item,
-        Some(ChatItem::User {
-            presentation: None,
-            ..
-        })
-    );
+    // The working indicator isn't an item: its index passes to the next one,
+    // so it keeps its own arrival and its own element state.
+    let indicator = ix == s.record.items.len();
+    let (fresh, id) = if indicator {
+        (s.indicator_fresh, ElementId::from("working-grow"))
+    } else {
+        (s.fresh.get(&ix).copied(), ("transcript-grow", ix).into())
+    };
+    // One id for arriving and gliding, so a reply's measurements carry from
+    // its arrival into its glide.
+    let glides = s.glides(ix, cx);
     let row = render_row(session, ix, window, cx);
-    // One id for both, so a reply's measurements carry from its arrival
-    // into its glide.
-    let id = ("transcript-grow", ix);
     match fresh {
         Some(fresh) if fresh.opens => {
             let t = motion::arrival_over(fresh.born, motion::slow(cx), window, cx);
             if t < 1. {
-                let rise = if sent {
+                let rise = if fresh.sent {
                     motion::SEND_SLIDE
                 } else {
                     motion::SLIDE
                 };
                 let slid = motion::arrive_by(div().w_full(), t, rise).child(row);
-                return Grow::new(id, slid).open(t).glide(live).into_any_element();
+                return Grow::new(id, slid).open(t).glide(glides).into_any_element();
             }
         }
         Some(fresh) => {
@@ -367,7 +359,7 @@ pub fn render_item(
         }
         None => {}
     }
-    if live {
+    if glides {
         Grow::new(id, row).glide(true).into_any_element()
     } else {
         row
@@ -1168,13 +1160,18 @@ fn turn_status_row(sid: &str, indicator: &TurnIndicator, cx: &App) -> AnyElement
                 .text_color(theme.foreground)
                 .child(indicator.activity.label())
                 .into_any_element(),
-            // A highlight sweeps the label while the agent works. One id,
-            // so it sweeps on through the label's changes.
-            _ => ShimmerText::new(indicator.activity.label())
-                .id(SharedString::from(format!("turn-label-{sid}")))
+            // A highlight sweeps the label while the agent works, stepped
+            // with the spinner rather than redrawing the transcript every
+            // frame.
+            _ => div()
                 .min_w_0()
                 .truncate()
-                .text_color(theme.foreground)
+                .child(crate::design::stepped_shimmer(
+                    indicator.activity.label(),
+                    theme.muted_foreground,
+                    theme.foreground,
+                    cx,
+                ))
                 .into_any_element(),
         })
         .child("·")

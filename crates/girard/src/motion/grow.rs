@@ -1,15 +1,18 @@
-//! [`Grow`]: a transcript row that opens to its height as it arrives and,
-//! while it streams, eases to each new height rather than stepping.
+//! [`Grow`]: an element that opens to its height and, with `glide`, eases to
+//! each new height rather than stepping. Disclosures unfold with it, and
+//! transcript rows open and glide with it as they arrive and stream.
 
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
 /// Lays `child` out at `open` of its height, clipped, and, with `glide`,
-/// eases to the height it grows to over the theme's normal duration. Like
-/// gpui-base's `MotionReveal`, it measures the child each frame and lays out
-/// by the last measurement; an open row's first frame lays it out in place.
+/// eases to the height it grows to over the theme's normal duration.
+///
+/// The child is laid out in place, in a block that doesn't shrink it, so its
+/// height is known from the one layout the frame does. While the block's
+/// height is set (opening, or able to glide), it's set from the height the
+/// last frame measured; otherwise it's just the child's.
 pub struct Grow {
     id: ElementId,
     open: f32,
@@ -42,7 +45,7 @@ impl Grow {
 
 /// The glide's timing: the theme's normal duration on its move curve.
 fn timing(cx: &App) -> (Duration, impl Fn(f32) -> f32 + use<>) {
-    let tokens = cx.theme().motion_tokens();
+    let tokens = super::tokens(cx);
     let easing = tokens.easing_move.clone();
     (tokens.duration_normal, move |t| easing.sample(t))
 }
@@ -120,8 +123,8 @@ impl IntoElement for Grow {
 }
 
 impl Element for Grow {
-    /// The child's layout, when it's laid out in place on its first frame.
-    type RequestLayoutState = Option<LayoutId>;
+    /// The child's layout, and whether the block's height was set.
+    type RequestLayoutState = (LayoutId, bool);
     type PrepaintState = ();
 
     fn id(&self) -> Option<ElementId> {
@@ -141,26 +144,34 @@ impl Element for Grow {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let (duration, ease) = timing(cx);
         let now = super::now(cx);
-        let shown = window.with_element_state(
+        let (shown, gliding) = window.with_element_state(
             global_id.expect("Grow has an id"),
             |state: Option<GlideState>, _| {
                 let state = state.unwrap_or_default();
-                (state.shown(now, duration, &ease), state)
+                let shown = state.shown(now, duration, &ease);
+                ((shown, state.gliding(now, duration)), state)
             },
         );
-        let mut style = Style::default();
+        let mut style = Style {
+            display: Display::Block,
+            ..Style::default()
+        };
         style.size.width = relative(1.).into();
-        match shown {
-            // Not measured yet, a row that's open lays its child out in
-            // place, taking its height on this very frame.
-            None if self.open >= 1. => {
-                let child = self.child.request_layout(window, cx);
-                return (window.request_layout(style, [child], cx), Some(child));
-            }
-            None => style.size.height = px(0.).into(),
-            Some(height) => style.size.height = (height * self.open).into(),
+        // A block the child overflows rather than shrinks to fit.
+        let set = self.open < 1. || self.glide || gliding;
+        let height = match shown {
+            _ if !set => None,
+            // Not measured yet: open, it takes the child's height at once.
+            None if self.open >= 1. => None,
+            None => Some(px(0.)),
+            Some(height) => Some(height * self.open),
+        };
+        if let Some(height) = height {
+            style.size.height = height.into();
         }
-        (window.request_layout(style, None, cx), None)
+        let child = self.child.request_layout(window, cx);
+        let layout = window.request_layout(style, [child], cx);
+        (layout, (child, height.is_some()))
     }
 
     fn prepaint(
@@ -168,21 +179,11 @@ impl Element for Grow {
         global_id: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        in_place: &mut Self::RequestLayoutState,
+        (child, set): &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        let measured = match *in_place {
-            Some(child) => window.layout_bounds(child).size,
-            None => self.child.layout_as_root(
-                size(
-                    AvailableSpace::Definite(bounds.size.width),
-                    AvailableSpace::MinContent,
-                ),
-                window,
-                cx,
-            ),
-        };
+        let natural = window.layout_bounds(*child).size.height;
         let (duration, ease) = timing(cx);
         let now = super::now(cx);
         let may_glide = self.glide && !cx.reduce_motion();
@@ -190,26 +191,17 @@ impl Element for Grow {
             global_id.expect("Grow has an id"),
             |state: Option<GlideState>, _| {
                 let mut state = state.unwrap_or_default();
-                let changed = state.measured(
-                    measured.height,
-                    bounds.size.width,
-                    may_glide,
-                    now,
-                    duration,
-                    &ease,
-                );
-                (changed || state.gliding(now, duration), state)
+                let changed =
+                    state.measured(natural, bounds.size.width, may_glide, now, duration, &ease);
+                // A set height lags a frame behind what it measured.
+                ((changed && *set) || state.gliding(now, duration), state)
             },
         );
         if moving {
             window.request_animation_frame();
         }
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            if in_place.is_some() {
-                self.child.prepaint(window, cx);
-            } else {
-                self.child.prepaint_at(bounds.origin, window, cx);
-            }
+            self.child.prepaint(window, cx);
         });
     }
 
@@ -323,6 +315,15 @@ mod tests {
         glide: bool,
     ) -> (Entity<Probe>, &mut VisualTestContext) {
         cx.update(gpui_kit::init);
+        bare_probe(cx, open, glide)
+    }
+
+    /// A probe with no theme installed.
+    fn bare_probe(
+        cx: &mut TestAppContext,
+        open: f32,
+        glide: bool,
+    ) -> (Entity<Probe>, &mut VisualTestContext) {
         let (view, cx) = cx.add_window_view(|_, _| Probe {
             height: 100.,
             open,
@@ -372,8 +373,7 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
-        redraw(&view, cx);
-        assert_eq!(height(cx), 200.);
+        assert_eq!(height(cx), 200., "on the same frame, from its one layout");
 
         cx.update(|_, cx| cx.set_reduce_motion(true));
         view.update(cx, |p, cx| {
@@ -396,5 +396,23 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(height(cx), 50.);
+    }
+
+    #[gpui_kit::test]
+    fn it_glides_without_a_theme(cx: &mut TestAppContext) {
+        let (view, cx) = bare_probe(cx, 1., true);
+        assert_eq!(height(cx), 100.);
+        view.update(cx, |p, cx| {
+            p.height = 200.;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(60));
+        redraw(&view, cx);
+        let mid = height(cx);
+        assert!(mid > 100. && mid < 200., "mid-glide at {mid}");
+        cx.executor().advance_clock(Duration::from_millis(400));
+        redraw(&view, cx);
+        assert_eq!(height(cx), 200.);
     }
 }

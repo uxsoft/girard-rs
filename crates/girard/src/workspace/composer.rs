@@ -400,7 +400,9 @@ impl Workspace {
             presentation: None,
             attachments: std::mem::take(&mut self.composer_attachments),
         };
-        session.update(cx, |s, cx| s.send(message, &ctx, cx));
+        session.update(cx, |s, cx| {
+            s.as_yours(cx, |s, cx| s.send(message, &ctx, cx))
+        });
     }
 
     /// Sends `text` to `session` on the app's behalf, leaving the composer
@@ -423,7 +425,7 @@ impl Workspace {
             return;
         };
         match self.spawn_context(&session, cx) {
-            Ok(ctx) => session.update(cx, |s, cx| s.steer(ix, &ctx, cx)),
+            Ok(ctx) => session.update(cx, |s, cx| s.as_yours(cx, |s, cx| s.steer(ix, &ctx, cx))),
             Err(err) => window.push_notification(err, cx),
         }
     }

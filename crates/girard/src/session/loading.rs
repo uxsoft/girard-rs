@@ -88,6 +88,7 @@ impl Session {
         let rows = self.record.items.len() + self.indicator_shown as usize;
         // Rows read back are just there.
         self.fresh.clear();
+        self.gliding.clear();
         self.scroller.update(cx, |s, cx| s.reset(rows, cx));
         cx.notify();
     }
@@ -140,6 +141,7 @@ impl Session {
         self.tool_index.clear();
         self.expanded.clear();
         self.fresh.clear();
+        self.gliding.clear();
         self.streaming_text = None;
         self.streaming_thinking = None;
         self.turn_start = None;
@@ -274,33 +276,6 @@ mod tests {
             s.ensure_transcript(cx);
             s.after_decision(1, cx);
             assert!(!s.fresh[&1].opens, "its summary doesn't reopen");
-        });
-    }
-
-    #[gpui_kit::test]
-    fn sending_a_message_scrolls_back_to_the_end(cx: &mut TestAppContext) {
-        let temp = tempfile::tempdir().unwrap();
-        let _data = TestDataDir::new(temp.path().join("data"));
-        let session = cx.new(|cx| Session::new(record(temp.path()), cx));
-        let scroll_up = |s: &mut Session, cx: &mut gpui_kit::Context<Session>| {
-            s.scroller.update(cx, |s, cx| s.scroll_to_item(0, cx));
-            assert!(!s.scroller.read(cx).is_following_tail());
-        };
-        session.update(cx, |s, cx| {
-            s.ensure_transcript(cx);
-            scroll_up(s, cx);
-            s.info("A notice".into(), cx);
-            assert!(
-                !s.scroller.read(cx).is_following_tail(),
-                "other rows leave you where you are"
-            );
-            s.push(ChatItem::User {
-                text: "Hello".into(),
-                presentation: None,
-                attachments: Vec::new(),
-            });
-            s.changed(cx);
-            assert!(s.scroller.read(cx).is_following_tail());
         });
     }
 

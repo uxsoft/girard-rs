@@ -421,6 +421,7 @@ impl Session {
             super::Fresh {
                 born: crate::motion::now(cx),
                 opens: false,
+                sent: false,
             },
         );
         self.touch(ix);
