@@ -249,7 +249,7 @@ impl Session {
     /// Reports MCP servers the harness couldn't use. Harnesses connect to
     /// them once per process and may repeat a failure (init repeats every
     /// turn), so each is reported once.
-    fn report_mcp_problems(&mut self, problems: Vec<(String, String)>) {
+    pub(super) fn report_mcp_problems(&mut self, problems: Vec<(String, String)>) {
         for (name, why) in problems {
             if !self.mcp_reported.insert(name.clone()) {
                 continue;

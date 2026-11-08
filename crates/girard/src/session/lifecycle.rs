@@ -148,6 +148,13 @@ impl Session {
             let (name, value) = crate::kanban::review::CLAUDE_REVIEW_ENV;
             env.push((name.into(), value.into()));
         }
+        // Some harnesses never report a server whose command is missing; a
+        // container's commands are its own.
+        let missing_commands = if spawn.container.is_none() {
+            agent_core::missing_commands(&spawn.mcp_servers, &env, &self.record.cwd)
+        } else {
+            Vec::new()
+        };
         let req = SpawnRequest {
             effort: self.record.setup.effort.clone(),
             default_effort: spawn.effort.as_ref().and_then(|c| c.default.clone()),
@@ -209,6 +216,7 @@ impl Session {
         self.mcp_reported.clear();
         self.mcp_oauth = mcp_oauth;
         self.mcp_servers = mcp_servers;
+        self.report_mcp_problems(missing_commands);
         self.stderr_tail.clear();
         self.events_generation += 1;
         self._events = Some(Self::spawn_event_loop(events, cx));

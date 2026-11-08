@@ -900,6 +900,72 @@ fn restart_reconnects_mcp_and_reports_each_failure_once_per_process(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn a_stdio_server_whose_command_is_missing_is_reported_at_launch(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let server = agent_core::McpServer {
+        name: "broken".into(),
+        transport: agent_core::McpTransport::Stdio {
+            command: "/nonexistent/live-mcp-server".into(),
+            args: vec![],
+            env: vec![],
+        },
+        tool_timeout_secs: None,
+        trusted: false,
+    };
+    let spawn = SpawnContext {
+        effort: None,
+        harness: Arc::new(FakeHarness(HarnessKind::CopilotCli, observed.clone())),
+        binding: Binding::Native,
+        env: vec![],
+        mcp_servers: vec![server],
+        mcp_skipped: vec![],
+        container: None,
+        agent_context: None,
+        read_dirs: Vec::new(),
+        unsupported_modes: Vec::new(),
+    };
+    let mut record = SessionRecord::new(&project, AgentSetup::default());
+    record.setup.harness = HarnessKind::CopilotCli;
+    let session = cx.new(|cx| Session::new(record, cx));
+    session.update(cx, |s, cx| {
+        s.send("Work", &spawn, cx);
+        let notices = |s: &Session| {
+            s.record
+                .items
+                .iter()
+                .filter(|i| {
+                    matches!(i,
+                    ChatItem::Notice { kind: store::NoticeKind::Error, text, .. }
+                    if text.contains("MCP server broken is unavailable"))
+                })
+                .count()
+        };
+        assert_eq!(notices(s), 1, "reported before the harness says anything");
+        assert!(s.record.items.iter().any(|i| matches!(i,
+            ChatItem::Notice { text, .. }
+            if text.contains("`/nonexistent/live-mcp-server` doesn't exist"))));
+        // The harness's own report of it isn't shown again.
+        s.handle_event(
+            Event::Init {
+                session_id: "session".into(),
+                model: String::new(),
+                cwd: String::new(),
+                permission_mode: "test".into(),
+                tools: vec![],
+                mcp_problems: vec![("broken".into(), "failed to spawn".into())],
+            },
+            cx,
+        );
+        assert_eq!(notices(s), 1);
+    });
+    // The server still goes to the harness.
+    assert_eq!(observed.lock().unwrap().requests[0].mcp_servers.len(), 1);
+}
+
+#[gpui_kit::test]
 fn stop_kills_a_harness_that_ignores_the_interrupt(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let _data = TestDataDir::new(temp.path().join("data"));

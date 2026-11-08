@@ -6,6 +6,9 @@
 //! ```
 //!
 //! So each process logs to a folder of its own, which is watched for them.
+//! A stdio server whose command doesn't exist isn't logged at all (CLI
+//! 1.0.105); Girard reports those before launch
+//! (`agent_core::missing_commands`).
 
 use std::{
     collections::{HashMap, HashSet},

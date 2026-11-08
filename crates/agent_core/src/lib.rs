@@ -35,7 +35,7 @@ pub use events::{
     ResultInfo, SlashCommand, ToolResult, Usage, todo_write_events,
 };
 pub use harness_spec::{CLAUDE_PROVIDER_FLAGS, HarnessSpec};
-pub use mcp::{McpServer, McpTransport, secret_var, unique_keys};
+pub use mcp::{McpServer, McpTransport, missing_commands, secret_var, unique_keys};
 pub use tools::find_tool;
 
 /// Headers harnesses send to Girard's local gateway.
