@@ -1,5 +1,6 @@
-//! Real-window checks of the sidebar: they need Vulkan, so they are ignored by
-//! default and write screenshots under `target/sidebar-ui-test`.
+//! Real-window checks of the sidebar. Most need Vulkan, so they are ignored by
+//! default and write screenshots under `target/sidebar-ui-test`; those without
+//! a renderer run everywhere.
 
 use super::Workspace;
 use crate::{
@@ -720,6 +721,112 @@ fn sidebar_tree_ui_preview() {
             assert_eq!(w.settings.active_board, open_before);
         });
     }
+}
+
+/// The tree without a renderer, so it runs everywhere: what waits for you
+/// across projects on top, a project's row opening its board in one click,
+/// its chevron only folding, and the folds saved.
+#[::core::prelude::v1::test]
+fn the_tree_puts_what_needs_you_first() {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let _offline = super::OfflineWorkspaces::new();
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+    });
+    let mut workspace = None;
+    let handle: AnyWindowHandle = cx
+        .open_window(size(px(1240.), px(900.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap()
+        .into();
+    let workspace = workspace.unwrap();
+    let folder = temp.path().to_path_buf();
+    let ids = cx.update(|cx| {
+        workspace.update(cx, |w, cx| {
+            let ids = seed(w, &folder, cx);
+            automation(w, "Morning brief", None, true, Status::NeedsInput, cx);
+            cx.notify();
+            ids
+        })
+    });
+    settle(&mut cx, handle);
+
+    // Folded, only what waits for you, newest first across projects.
+    assert_eq!(
+        titles(&workspace, &mut cx),
+        [
+            "Morning brief",
+            "SQLite analytics",
+            "Fix webview crash on resize",
+            "Rotate staging certs",
+            "API reference pass"
+        ]
+    );
+
+    // A row opens the project's board and unfolds it, without repeating
+    // what's on top.
+    click(&mut cx, handle, "project-infra");
+    cx.update(|cx| {
+        let w = workspace.read(cx);
+        assert_eq!(w.settings.active_board.as_deref(), Some("infra"));
+        assert_eq!(w.settings.sidebar_unfolded, ["infra"]);
+    });
+    assert_eq!(
+        titles(&workspace, &mut cx)[5..],
+        ["Orchestrator", "Migrate CI runners"]
+    );
+
+    // The chevron unfolds and folds and opens nothing.
+    click(&mut cx, handle, "project-fold-girard");
+    assert_eq!(unfolded(&workspace, &mut cx), ["infra", "girard"]);
+    assert!(
+        titles(&workspace, &mut cx)
+            .iter()
+            .any(|t| t == "Sidebar redesign")
+    );
+    click(&mut cx, handle, "project-fold-infra");
+    assert_eq!(unfolded(&workspace, &mut cx), ["girard"]);
+    assert_eq!(
+        cx.update(|cx| workspace.read(cx).settings.active_board.clone()),
+        Some("infra".to_string())
+    );
+    assert_eq!(store::load_settings().sidebar_unfolded, ["girard"]);
+
+    // The keys walk the tree as it's drawn, top first.
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |w, cx| w.step_session(1, window, cx));
+    })
+    .unwrap();
+    settle(&mut cx, handle);
+    assert_eq!(
+        cx.update(|cx| workspace.read(cx).settings.active_session.clone()),
+        cx.update(|cx| {
+            let w = workspace.read(cx);
+            w.automations
+                .read(cx)
+                .get("morning-brief")
+                .map(|a| a.session_id.clone())
+        })
+    );
+    // Opening one unfolds its project.
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            let session = w.session_by_id(&ids["Rotate staging certs"], cx).unwrap();
+            w.activate(session, window, cx);
+        });
+    })
+    .unwrap();
+    settle(&mut cx, handle);
+    assert_eq!(unfolded(&workspace, &mut cx), ["girard", "infra"]);
 }
 
 /// Project and settings files from before the rail, and from when the
