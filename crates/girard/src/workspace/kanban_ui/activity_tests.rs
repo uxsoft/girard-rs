@@ -59,6 +59,23 @@ fn ticket_activity_tracks_session_requests(cx: &mut TestAppContext) {
         assert_eq!(activity(s), TicketActivity::Idle);
         s.queue.clear();
         assert_eq!(activity(s), TicketActivity::Ready);
+        // Background work between turns isn't done yet.
+        let implementing = |s: &Session| {
+            resolve_activity(
+                Stage::InProgress,
+                true,
+                &ActivitySignals::from_session(Some(s)),
+            )
+        };
+        assert_eq!(implementing(s), TicketActivity::Ready);
+        s.preview_background_tasks(vec![agent_core::BackgroundTask {
+            id: "t".into(),
+            kind: "local_agent".into(),
+            description: "Review the diff".into(),
+        }]);
+        assert_eq!(implementing(s), TicketActivity::Working);
+        s.preview_background_tasks(Vec::new());
+        assert_eq!(implementing(s), TicketActivity::Ready);
     });
 }
 

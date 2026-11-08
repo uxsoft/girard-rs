@@ -336,6 +336,15 @@ The earlier live findings still hold:
   steered turn ends once (✅ `steer`).
 - **Background subagents' results** arrive after the turn has ended, with
   the subagent's calls nested (✅ `subagents`).
+- **Background work keeps the session working.** Claude Code reports the
+  background tasks it runs (shell commands, subagents, monitors) in
+  `system/background_tasks_changed`; Girard shows the session working while
+  any run, though messages still go out at once. When one finishes, Claude
+  Code sends `task_notification` (shown as a notice) and begins a turn on its
+  own, opened like every turn by a `system/init`: the harness reports it as
+  `Event::TurnStarted`, so it counts, steers and ends like a sent message's
+  turn. Stop between turns sends `stop_task` for each task; a stopped task
+  gets no turn, so the session's work ends with the task.
 - **Stop and leftover commands:** a command doesn't outlive Stop on Claude
   Code 2.1.312 (✅ `interrupt_mid`). If the turn doesn't end within
   `STOP_GRACE`, Girard ends the CLI and its process group.

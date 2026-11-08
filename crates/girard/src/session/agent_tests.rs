@@ -114,6 +114,8 @@ struct Observed {
     allowed_inputs: Vec<serde_json::Value>,
     /// The content each answered elicitation carried.
     elicitation_content: Vec<Option<serde_json::Value>>,
+    /// The background tasks Stop ended.
+    stopped_tasks: Vec<String>,
 }
 struct FakeHarness(HarnessKind, Arc<Mutex<Observed>>);
 struct FakeProcess(
@@ -159,6 +161,9 @@ impl AgentProcess for FakeProcess {
         observed.elicitation_content.push(content);
     }
     fn interrupt(&self) {}
+    fn stop_background_tasks(&self, ids: &[String]) {
+        self.0.lock().unwrap().stopped_tasks.extend_from_slice(ids);
+    }
     fn set_mode(&self, mode: &str) {
         self.0.lock().unwrap().controls.push(format!("mode:{mode}"));
     }
@@ -961,6 +966,124 @@ fn stop_kills_a_harness_that_ignores_the_interrupt(cx: &mut TestAppContext) {
         s.busy = true;
         s.request_stop(cx);
         assert!(!s.is_busy());
+    });
+}
+
+#[gpui_kit::test]
+fn background_tasks_keep_the_session_working(cx: &mut TestAppContext) {
+    use super::Status;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let spawn = SpawnContext {
+        effort: None,
+        harness: Arc::new(FakeHarness(HarnessKind::ClaudeCode, observed.clone())),
+        binding: Binding::Native,
+        env: vec![],
+        mcp_servers: vec![],
+        mcp_skipped: vec![],
+        container: None,
+        agent_context: None,
+        read_dirs: Vec::new(),
+        unsupported_modes: Vec::new(),
+    };
+    let session =
+        cx.new(|cx| Session::new(SessionRecord::new(&project, AgentSetup::default()), cx));
+    let finished = Arc::new(Mutex::new(0));
+    let count = finished.clone();
+    let _sub = cx.update(|cx| {
+        cx.subscribe(&session, move |_, event, _| {
+            if matches!(event, SessionEvent::TurnFinished) {
+                *count.lock().unwrap() += 1;
+            }
+        })
+    });
+    let task = |id: &str| agent_core::BackgroundTask {
+        id: id.into(),
+        kind: "local_bash".into(),
+        description: "Run the tests".into(),
+    };
+    let settle = super::events::BACKGROUND_SETTLE + std::time::Duration::from_millis(100);
+
+    session.update(cx, |s, cx| {
+        s.send("Work", &spawn, cx);
+        s.handle_event(Event::BackgroundTasks(vec![task("t1")]), cx);
+        s.handle_event(result(false), cx);
+        // The turn ended, but the test run goes on.
+        assert!(!s.is_busy());
+        assert!(s.is_working());
+        assert_eq!(s.status(), Status::Working);
+        // Messages still go out at once.
+        s.send("More", &spawn, cx);
+        assert!(s.queue.is_empty());
+        assert!(s.is_busy());
+        s.handle_event(result(false), cx);
+        assert_eq!(s.status(), Status::Working);
+        // Stop between turns stops the background tasks.
+        s.request_stop(cx);
+
+        // The task finishes and Claude Code acts on it in a turn of its own.
+        s.handle_event(
+            Event::System {
+                subtype: "task_notification".into(),
+                raw: serde_json::json!({
+                    "task_id": "t1",
+                    "status": "completed",
+                    "summary": "Background command \"Run the tests\" completed (exit code 0)",
+                }),
+            },
+            cx,
+        );
+        assert!(matches!(
+            s.record.items.last(),
+            Some(ChatItem::Notice { text, .. }) if text.contains("completed (exit code 0)")
+        ));
+        s.handle_event(Event::BackgroundTasks(Vec::new()), cx);
+        s.handle_event(Event::TurnStarted, cx);
+        assert!(s.is_busy());
+        assert_eq!(s.status(), Status::Working);
+        // Its turn takes messages like any other.
+        s.send("Queued", &spawn, cx);
+        assert_eq!(s.queue.len(), 1);
+        s.handle_event(Event::TurnStarted, cx);
+        assert!(s.is_busy());
+        s.handle_event(result(false), cx);
+        assert_eq!(s.status(), Status::Idle);
+    });
+    cx.executor().advance_clock(settle);
+    cx.run_until_parked();
+    assert_eq!(*finished.lock().unwrap(), 3, "one per turn");
+    {
+        let observed = observed.lock().unwrap();
+        assert_eq!(observed.stopped_tasks, ["t1"]);
+        assert_eq!(observed.messages.len(), 2);
+    }
+
+    // A stopped task gets no turn: its end alone finishes the work.
+    session.update(cx, |s, cx| {
+        s.queue.clear();
+        s.handle_event(Event::BackgroundTasks(vec![task("t2")]), cx);
+        assert_eq!(s.status(), Status::Working);
+        s.handle_event(Event::BackgroundTasks(Vec::new()), cx);
+        assert_eq!(s.status(), Status::Working, "a turn may still follow");
+    });
+    cx.executor().advance_clock(settle);
+    cx.run_until_parked();
+    assert_eq!(*finished.lock().unwrap(), 4);
+    session.update(cx, |s, _| assert_eq!(s.status(), Status::Idle));
+
+    // An ended process takes its background tasks with it.
+    session.update(cx, |s, cx| {
+        s.handle_event(Event::BackgroundTasks(vec![task("t3")]), cx);
+        s.handle_event(
+            Event::Exited {
+                code: Some(0),
+                signal: None,
+            },
+            cx,
+        );
+        assert!(!s.is_working());
     });
 }
 

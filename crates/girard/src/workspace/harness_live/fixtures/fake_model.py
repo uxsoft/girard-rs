@@ -306,7 +306,7 @@ class Context:
             return self.shell(command, escalate=True)
         return None
 
-    def shell(self, command, delay=0.0, escalate=False):
+    def shell(self, command, delay=0.0, escalate=False, background=False):
         name = self.tool("shell")
         if not name:
             return Text(f"I have no shell tool for `{command}`.")
@@ -327,6 +327,8 @@ class Context:
             args["command"] = command
         if "description" in props:
             args["description"] = "Run the command"
+        if background and "run_in_background" in props:
+            args["run_in_background"] = True
         return self.call(name, args, delay)
 
     def write(self, path, content):
@@ -811,6 +813,23 @@ def subagents(ctx):
         agent_id = re.search(r'"?(?:agent_id|id)"?\s*[:=]\s*"([^"]+)"', last["result"] or "")
         return ctx.call(wait, {"targets": [agent_id.group(1)] if agent_id else []})
     return Text("The subagent is working on it.")
+
+
+@rule(r"Start this shell command in the background")
+def background_shell(ctx):
+    if not ctx.steps:
+        return ctx.shell(backticked(ctx.task), background=True)
+    return Text("It runs in the background; I'll report what it prints.")
+
+
+@rule(r"<task-notification>.*Background command")
+def background_command(ctx):
+    # The notification names the file the command's output went to.
+    output = re.search(r"<output-file>([^<]+)</output-file>", ctx.task)
+    step = ctx.run(f"cat {sh_quote(output.group(1).strip())}") if output else None
+    if step:
+        return step
+    return Text(" ".join((ctx.results()[-1] or "").split()) if ctx.steps else "It finished.")
 
 
 @rule(r"<task-notification>")

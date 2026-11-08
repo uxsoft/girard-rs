@@ -236,7 +236,7 @@ impl Workspace {
         };
         session.update(cx, |s, cx| s.ensure_transcript(cx));
         let s = session.read(cx);
-        if s.is_busy() || s.status() == Status::NeedsInput || !s.queue.is_empty() {
+        if s.is_working() || s.status() == Status::NeedsInput || !s.queue.is_empty() {
             return;
         }
         let Some(findings) = s.review_findings() else {
@@ -591,7 +591,7 @@ impl Workspace {
 /// for its session's container.
 pub(super) fn reviewer_idle(reviewer: Option<&Session>) -> bool {
     reviewer.is_none_or(|s| {
-        !s.is_busy()
+        !s.is_working()
             && s.status() != Status::NeedsInput
             && s.queue.is_empty()
             && !s.preparing_container()

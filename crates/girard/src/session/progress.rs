@@ -130,6 +130,7 @@ impl Session {
     /// Marks the session busy, starting the turn clock unless it runs.
     pub(super) fn start_busy(&mut self, cx: &mut Context<Self>) {
         self.busy = true;
+        self.background_settling = false;
         self.progress.get_or_insert_with(TurnProgress::new);
         if self._clock.is_none() {
             // Redraw so the elapsed time moves, and while the transcript

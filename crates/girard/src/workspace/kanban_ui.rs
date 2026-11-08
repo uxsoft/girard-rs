@@ -72,7 +72,7 @@ impl ActivitySignals {
     fn from_session(session: Option<&Session>) -> Self {
         Self {
             pending_action: session.is_some_and(Session::has_pending_action),
-            busy: session.is_some_and(|s| s.is_busy()),
+            busy: session.is_some_and(|s| s.is_working()),
             error: session.is_some_and(|s| s.error().is_some()),
             needs_input: session.is_some_and(|s| s.status() == Status::NeedsInput),
             plan_ready: session.is_some_and(|s| s.plan_ready()),
@@ -281,7 +281,10 @@ fn retry_merge_block_reason(
     if working {
         Some("Wait for the ticket operation to finish")
     } else if session.is_some_and(|s| {
-        s.is_busy() || s.status() == Status::NeedsInput || !s.queue.is_empty() || s.workflow_running
+        s.is_working()
+            || s.status() == Status::NeedsInput
+            || !s.queue.is_empty()
+            || s.workflow_running
     }) {
         Some("Wait for the merge to finish")
     } else if merge_blocked {

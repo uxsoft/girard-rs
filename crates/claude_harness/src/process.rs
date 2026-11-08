@@ -162,6 +162,13 @@ impl Turn {
         Some(id)
     }
 
+    /// A turn began (Claude Code's `init` opens every turn): whether Claude
+    /// Code began it on its own, e.g. to act on a finished background task,
+    /// rather than for a message Girard sent.
+    fn began(&mut self) -> bool {
+        !std::mem::replace(&mut self.running, true)
+    }
+
     /// A turn ended, having taken in messages `consumed`: whether that ends
     /// the turn for Girard. A steered message it didn't take in (it arrived
     /// as the turn ended) runs as a turn of its own right after, which
@@ -380,15 +387,20 @@ impl ClaudeProcess {
                         tracing::debug!("steered message runs next; the turn goes on");
                     }
                 }
-                Some(Parsed::Event(ev)) => {
-                    if matches!(ev, Event::Init { .. }) {
-                        let version = cli_version(line);
-                        reader_turn
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .reports_consumed =
+                Some(Parsed::Event(ev @ Event::Init { .. })) => {
+                    let version = cli_version(line);
+                    let began = {
+                        let mut turn = reader_turn.lock().unwrap_or_else(|e| e.into_inner());
+                        turn.reports_consumed =
                             version.is_some_and(|v| v >= REPORTS_CONSUMED_SINCE);
+                        turn.began()
+                    };
+                    let _ = out_tx.unbounded_send(ev);
+                    if began {
+                        let _ = out_tx.unbounded_send(Event::TurnStarted);
                     }
+                }
+                Some(Parsed::Event(ev)) => {
                     let _ = out_tx.unbounded_send(ev);
                 }
                 Some(Parsed::ControlResponse {
@@ -577,6 +589,11 @@ impl ClaudeProcess {
             .steered
             .clear();
         self.control(json!({ "subtype": "interrupt", "cancel_queued": true }));
+    }
+
+    /// Stops background task `id`; its `task_notification` follows.
+    pub fn stop_task(&self, id: &str) {
+        self.control(json!({ "subtype": "stop_task", "task_id": id }));
     }
 
     pub fn set_permission_mode(&self, mode: PermissionMode) {
@@ -788,6 +805,26 @@ mod tests {
         assert!(!version(r#"{"claude_code_version":"2.1.290"}"#));
         assert!(!version(r#"{"claude_code_version":"next"}"#));
         assert!(!version(r#"{"type":"system","subtype":"init"}"#));
+    }
+
+    #[test]
+    fn turns_claude_code_begins_on_its_own_are_turns() {
+        use super::Turn;
+        let mut turn = Turn {
+            reports_consumed: true,
+            ..Default::default()
+        };
+        // A message Girard sent opens the turn its init begins.
+        turn.running = true;
+        assert!(!turn.began());
+        assert!(turn.finished(Some(&[])));
+        // A background task finished: Claude Code's own turn, which can be
+        // steered into and which its result ends.
+        assert!(turn.began());
+        assert!(turn.running);
+        let id = turn.steer().unwrap();
+        assert!(turn.finished(Some(&[id])));
+        assert!(!turn.running);
     }
 
     #[test]

@@ -32,7 +32,7 @@ impl Workspace {
         let session = self.ticket_session(&ticket, cx);
         let busy = session.as_ref().is_some_and(|s| {
             let s = s.read(cx);
-            s.is_busy() || s.status() == Status::NeedsInput || !s.queue.is_empty()
+            s.is_working() || s.status() == Status::NeedsInput || !s.queue.is_empty()
         });
         if let Err(error) = begin_operation(&mut ticket, busy) {
             window.push_notification(error, cx);

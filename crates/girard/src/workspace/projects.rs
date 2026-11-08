@@ -458,7 +458,7 @@ impl Workspace {
             .filter(|t| t.project_id == project_id);
         let busy = self.sessions.iter().any(|s| {
             let s = s.read(cx);
-            s.record.project_id.as_deref() == Some(project_id) && s.is_busy()
+            s.record.project_id.as_deref() == Some(project_id) && s.is_working()
         }) || self.settings_blocked(project_id)
             || tickets.into_iter().any(|t| {
                 self.workflow.ticket_operations.contains(&t.id)

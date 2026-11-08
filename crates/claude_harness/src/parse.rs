@@ -1,6 +1,7 @@
 use agent_core::{
-    ContentBlock, ContextCategory, ContextKind, ContextSection, ContextUsage, ElicitationRequest,
-    Event, ImageData, PermissionRequest, ResultInfo, SlashCommand, ToolResult, Usage,
+    BackgroundTask, ContentBlock, ContextCategory, ContextKind, ContextSection, ContextUsage,
+    ElicitationRequest, Event, ImageData, PermissionRequest, ResultInfo, SlashCommand, ToolResult,
+    Usage,
 };
 use serde_json::Value;
 
@@ -131,6 +132,25 @@ pub(crate) fn parse_line(line: &str) -> Option<Parsed> {
                     .unwrap_or_default(),
                 mcp_problems: mcp_problems(&v["mcp_servers"]),
             })
+        }
+        "system" if v["subtype"] == "background_tasks_changed" => {
+            Parsed::Event(Event::BackgroundTasks(
+                v["tasks"]
+                    .as_array()
+                    .map(|tasks| {
+                        tasks
+                            .iter()
+                            .filter_map(|t| {
+                                Some(BackgroundTask {
+                                    id: s(&t["task_id"])?,
+                                    kind: s(&t["task_type"]).unwrap_or_default(),
+                                    description: s(&t["description"]).unwrap_or_default(),
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            ))
         }
         "system" => Parsed::Event(Event::System {
             subtype: s(&v["subtype"]).unwrap_or_default(),
@@ -469,6 +489,24 @@ mod tests {
             event(r#"{"type":"system","subtype":"api_retry","attempt":1}"#),
             Event::System { subtype, .. } if subtype == "api_retry"
         ));
+    }
+
+    #[test]
+    fn parses_the_background_tasks() {
+        assert_eq!(
+            event(
+                r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b008","run_id":"r","task_type":"local_bash","description":"Wait 8 seconds"},{"run_id":"no id"}]}"#
+            ),
+            Event::BackgroundTasks(vec![BackgroundTask {
+                id: "b008".into(),
+                kind: "local_bash".into(),
+                description: "Wait 8 seconds".into(),
+            }])
+        );
+        assert_eq!(
+            event(r#"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#),
+            Event::BackgroundTasks(Vec::new())
+        );
     }
 
     #[test]

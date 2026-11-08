@@ -119,7 +119,7 @@ impl Workspace {
                 let Some(session) = self.ticket_session(&ticket, cx) else {
                     return;
                 };
-                if session.read(cx).is_busy()
+                if session.read(cx).is_working()
                     || session.read(cx).status() == Status::NeedsInput
                     || !session.read(cx).queue.is_empty()
                 {
@@ -246,7 +246,7 @@ impl Workspace {
         let Some(session) = self.ticket_session(&ticket, cx) else {
             return;
         };
-        if session.read(cx).is_busy()
+        if session.read(cx).is_working()
             || session.read(cx).status() == Status::NeedsInput
             || !session.read(cx).queue.is_empty()
             || self.project_merge_busy(&project.id, Some(id), cx)
@@ -301,7 +301,7 @@ impl Workspace {
             let s = s.read(cx);
             s.record.project_orchestrator
                 && s.record.project_id.as_deref() == Some(project)
-                && (s.is_busy() || s.status() == Status::NeedsInput || !s.queue.is_empty())
+                && (s.is_working() || s.status() == Status::NeedsInput || !s.queue.is_empty())
         })
     }
 
@@ -415,7 +415,7 @@ impl Workspace {
         cx: &App,
     ) -> Option<String> {
         let busy = session.is_some_and(|s| {
-            s.is_busy() || s.status() == Status::NeedsInput || !s.queue.is_empty()
+            s.is_working() || s.status() == Status::NeedsInput || !s.queue.is_empty()
         });
         let review_running = ticket
             .review

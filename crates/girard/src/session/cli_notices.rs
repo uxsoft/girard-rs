@@ -94,6 +94,28 @@ pub(super) fn cli_notice(subtype: &str, raw: &Value) -> Option<CliNotice> {
     }
 }
 
+/// The notice for a `task_notification` about background task `task`:
+/// what finished, as the CLI sums it up. `None` for tasks that weren't in
+/// the background, such as a sub-agent's own commands.
+pub(super) fn task_notice(
+    task: Option<&agent_core::BackgroundTask>,
+    raw: &Value,
+) -> Option<String> {
+    let task = task?;
+    let status = raw["status"].as_str().unwrap_or("finished");
+    let summary = raw["summary"].as_str().map(str::trim).unwrap_or_default();
+    Some(match task.kind.as_str() {
+        // "Background command "…" completed (exit code 0)"
+        "local_bash" if matches!(status, "completed" | "failed") && !summary.is_empty() => {
+            summary.to_string()
+        }
+        "local_bash" => format!("Background command \"{}\" {status}", task.description),
+        // An agent's summary is its reply, which follows anyway.
+        "local_agent" => format!("Background agent \"{}\" {status}", task.description),
+        _ => format!("Background task \"{}\" {status}", task.description),
+    })
+}
+
 impl Session {
     /// Shows the notice of a harness `system` message, if it has one.
     pub(super) fn system_message(&mut self, subtype: &str, raw: &Value) -> bool {
@@ -222,5 +244,41 @@ mod tests {
             )
         );
         assert_eq!(cli_notice("status", &json!({})), None);
+    }
+
+    #[test]
+    fn background_tasks_say_what_finished() {
+        let task = |kind: &str| agent_core::BackgroundTask {
+            id: "t".into(),
+            kind: kind.into(),
+            description: "Run the tests".into(),
+        };
+        let raw = json!({"task_id": "t", "status": "completed", "summary": "Background command \"Run the tests\" completed (exit code 0)"});
+        assert_eq!(
+            task_notice(Some(&task("local_bash")), &raw).as_deref(),
+            Some("Background command \"Run the tests\" completed (exit code 0)")
+        );
+        assert_eq!(
+            task_notice(
+                Some(&task("local_agent")),
+                &json!({"status": "completed", "summary": "DONE"})
+            )
+            .as_deref(),
+            Some("Background agent \"Run the tests\" completed")
+        );
+        assert_eq!(
+            task_notice(Some(&task("monitor")), &json!({"status": "killed"})).as_deref(),
+            Some("Background task \"Run the tests\" killed")
+        );
+        assert_eq!(
+            task_notice(
+                Some(&task("local_bash")),
+                &json!({"status": "stopped", "summary": "Run the tests"})
+            )
+            .as_deref(),
+            Some("Background command \"Run the tests\" stopped")
+        );
+        // A sub-agent's own command, never in the background.
+        assert_eq!(task_notice(None, &raw), None);
     }
 }

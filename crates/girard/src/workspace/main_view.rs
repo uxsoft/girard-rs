@@ -151,6 +151,16 @@ impl Workspace {
         let search_box = self.render_chat_search(&session, cx);
         let s = session.read(cx);
         let busy = s.is_busy();
+        let working = s.is_working();
+        // Between turns, what the agent still runs in the background.
+        let background: Vec<String> = if busy {
+            Vec::new()
+        } else {
+            s.background_tasks()
+                .iter()
+                .map(|t| t.description.clone())
+                .collect()
+        };
         let queue = s.queue.clone();
         let status = s.status();
         let automation_id = s.record.automation_id.clone();
@@ -180,17 +190,30 @@ impl Workspace {
         let brand = design::brand(cx);
         // Idle says nothing; the rest pair their word with the sidebar's
         // shapes: a dot while working, a ring while waiting, red on error.
+        let working_label = match background.len() {
+            0 => "Working".to_string(),
+            1 => "1 background task".to_string(),
+            n => format!("{n} background tasks"),
+        };
         let status_badge = match status {
             Status::Idle => None,
-            Status::Working => Some(("Working", div().bg(brand.accent))),
-            Status::NeedsInput => {
-                Some(("Needs input", div().border_1().border_color(brand.accent)))
-            }
-            Status::Error => Some(("Error", div().bg(theme.danger))),
+            Status::Working => Some((working_label, div().bg(brand.accent))),
+            Status::NeedsInput => Some((
+                "Needs input".to_string(),
+                div().border_1().border_color(brand.accent),
+            )),
+            Status::Error => Some(("Error".to_string(), div().bg(theme.danger))),
         }
         .map(|(label, dot)| {
+            let tasks = background.join("\n");
             h_flex()
+                .id("session-status")
                 .flex_shrink_0()
+                .when(status == Status::Working && !tasks.is_empty(), |d| {
+                    d.tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tasks.clone()).build(window, cx)
+                    })
+                })
                 .gap_1p5()
                 .text_xs()
                 .text_color(theme.muted_foreground)
@@ -445,7 +468,9 @@ impl Workspace {
                                             .children(self.render_pickers(cx)),
                                     )
                                     .child(
-                                        SendButton::new("send", busy)
+                                        // Background tasks alone can be stopped, but
+                                        // a draft still goes out at once.
+                                        SendButton::new("send", busy || working && !has_draft)
                                             .ring(self.busy_ring.clone())
                                             .queue(busy && has_draft)
                                             .on_send(cx.listener(|this, _, window, cx| {

@@ -172,6 +172,7 @@ pub enum TicketPhase {
 pub struct SessionSummary {
     status: Status,
     busy: bool,
+    background_tasks: usize,
     title: String,
     updated_at: chrono::DateTime<Utc>,
     ticket: Option<TicketPhase>,
@@ -254,6 +255,12 @@ pub struct Session {
     /// (resuming the conversation) once the current turn ends.
     restart_after_turn: bool,
     busy: bool,
+    /// What the harness runs in the background, which keeps the session
+    /// working between turns; it ends with the process.
+    background_tasks: Vec<agent_core::BackgroundTask>,
+    /// The last background task just ended: the session still works while
+    /// the turn the harness begins on it has yet to arrive.
+    background_settling: bool,
     /// The running turn's clock and output tokens.
     progress: Option<progress::TurnProgress>,
     /// Redraws the working row while busy.
@@ -323,6 +330,9 @@ pub struct Session {
     turn_serial: u64,
     /// Ends the process if it ignores an interrupt; dropped when the turn ends.
     _stop_timer: Option<Task<()>>,
+    /// Ends the session's work once its last background task ended, unless
+    /// the harness takes it up in a turn.
+    _background_settle: Option<Task<()>>,
     _scroller_subscription: Subscription,
     /// Accept chat messages while Girard finishes Git synchronization, but do not
     /// run a harness concurrently with changes to its checkout.
@@ -398,6 +408,8 @@ impl Session {
             process_effort: (None, None),
             restart_after_turn: false,
             busy: false,
+            background_tasks: Vec::new(),
+            background_settling: false,
             progress: None,
             _clock: None,
             indicator_shown: false,
@@ -436,6 +448,7 @@ impl Session {
             _events: None,
             turn_serial: 0,
             _stop_timer: None,
+            _background_settle: None,
             _scroller_subscription: scroller_subscription,
             workflow_running: false,
             todos,
@@ -469,6 +482,7 @@ impl Session {
         SessionSummary {
             status: self.status(),
             busy: self.busy,
+            background_tasks: self.background_tasks.len(),
             title: r.title.clone(),
             updated_at: r.updated_at,
             ticket: r.ticket,
@@ -495,7 +509,7 @@ impl Session {
     pub fn status(&self) -> Status {
         if self.has_pending() {
             Status::NeedsInput
-        } else if self.busy {
+        } else if self.is_working() {
             Status::Working
         } else if self.last_error.is_some() {
             Status::Error
@@ -522,9 +536,16 @@ impl Session {
             }),
             Status::Idle => {
                 self.busy = false;
+                self.end_background();
                 self.last_error = None;
             }
         }
+    }
+
+    /// Makes the session report `tasks` running in the background.
+    #[cfg(test)]
+    pub(crate) fn preview_background_tasks(&mut self, tasks: Vec<agent_core::BackgroundTask>) {
+        self.background_tasks = tasks;
     }
 
     /// Asks the harness for its context breakdown. Harnesses that report
@@ -648,8 +669,26 @@ impl Session {
         complete
     }
 
+    /// Whether a turn runs.
     pub fn is_busy(&self) -> bool {
         self.busy
+    }
+
+    /// Whether the agent is at work: in a turn, or running tasks in the
+    /// background whose results it will act on. Messages still go out right
+    /// away while only background tasks run.
+    pub fn is_working(&self) -> bool {
+        self.busy || !self.background_tasks.is_empty() || self.background_settling
+    }
+
+    /// Forgets the background tasks, which ended with the process.
+    pub(super) fn end_background(&mut self) {
+        self.background_tasks.clear();
+        self.background_settling = false;
+    }
+
+    pub fn background_tasks(&self) -> &[agent_core::BackgroundTask] {
+        &self.background_tasks
     }
 
     /// The harness's pid while it runs on this computer.

@@ -275,9 +275,14 @@ impl Session {
     /// The Stop button: interrupts the turn, and ends the process if the
     /// harness hasn't finished the turn after `STOP_GRACE`. An interrupt is
     /// only a request; a wedged harness (or Codex before it knows the turn id)
-    /// would otherwise leave the session busy forever.
+    /// would otherwise leave the session busy forever. Between turns, it
+    /// stops the background tasks instead.
     pub fn request_stop(&mut self, cx: &mut Context<Self>) {
         if !self.busy {
+            if let Some(p) = &self.process {
+                let ids: Vec<_> = self.background_tasks.iter().map(|t| t.id.clone()).collect();
+                p.stop_background_tasks(&ids);
+            }
             return;
         }
         if self.process.is_none() {
@@ -301,6 +306,7 @@ impl Session {
     fn force_stop(&mut self, cx: &mut Context<Self>) {
         self.restart();
         self.end_busy();
+        self.end_background();
         self.turn_start = None;
         self.steering = false;
         self.queue_ready = false;
@@ -326,6 +332,7 @@ impl Session {
             p.kill();
         }
         self.end_busy();
+        self.end_background();
         self.turn_start = None;
         self.queue_ready = false;
         self.cancel_pending();
