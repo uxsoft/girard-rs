@@ -183,17 +183,22 @@ impl Stage {
             _ => None,
         }
     }
-    /// Stages are forward-only, except that a queued ticket may go back to
-    /// the Backlog; a Backlog ticket may start without queueing, and Code
-    /// Review is optional, so In Progress may skip it.
+    /// Where a ticket may go past [`Self::next`]: a Backlog ticket may start
+    /// without queueing, and Code Review is optional, so In Progress may skip
+    /// it.
+    pub fn skip(self) -> Option<Self> {
+        match self {
+            Self::Backlog => Some(Self::Planning),
+            Self::InProgress => Some(Self::Merge),
+            _ => None,
+        }
+    }
+    /// Stages are forward-only, except for [`Self::skip`] and that a queued
+    /// ticket may go back to the Backlog.
     pub fn can_move_to(self, destination: Self) -> bool {
         self.next() == Some(destination)
-            || matches!(
-                (self, destination),
-                (Self::InProgress, Self::Merge)
-                    | (Self::Todo, Self::Backlog)
-                    | (Self::Backlog, Self::Planning)
-            )
+            || self.skip() == Some(destination)
+            || (self, destination) == (Self::Todo, Self::Backlog)
     }
     /// Whether the ticket hasn't started: no worktree, session or branch yet.
     pub fn is_unstarted(self) -> bool {

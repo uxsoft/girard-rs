@@ -25,6 +25,7 @@ pub(crate) enum PaletteAction {
     RunAutomation { id: String },
     OpenCanvasTool(CanvasTool),
     OpenKanban,
+    MoveTicketToNextStage,
     ToggleSidebar,
     ToggleCanvas,
     FindInConversation,
@@ -86,6 +87,7 @@ impl Target {
                     format!("action:canvas:{}", tool.label().to_lowercase())
                 }
                 PaletteAction::OpenKanban => "action:open-kanban".into(),
+                PaletteAction::MoveTicketToNextStage => "action:move-ticket".into(),
                 PaletteAction::ToggleSidebar => "action:toggle-sidebar".into(),
                 PaletteAction::ToggleCanvas => "action:toggle-canvas".into(),
                 PaletteAction::FindInConversation => "action:find".into(),

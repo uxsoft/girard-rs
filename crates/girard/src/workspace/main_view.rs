@@ -172,6 +172,11 @@ impl Workspace {
             .tickets
             .iter()
             .find(|ticket| ticket.session_id == s.id());
+        // Its activity after the title, and where it is and its next move
+        // under the header.
+        let (ticket_badge, ticket_strip) = ticket
+            .map(|ticket| self.render_ticket_header(ticket, cx))
+            .unzip();
         let brand = design::brand(cx);
         // Idle says nothing; the rest pair their word with the sidebar's
         // shapes: a dot while working, a ring while waiting, red on error.
@@ -245,12 +250,8 @@ impl Workspace {
                     }),
             )
             .when(ticket.is_none(), |d| d.children(status_badge))
-            .when_some(ticket, |d, ticket| {
-                d.child(
-                    div()
-                        .flex_shrink_0()
-                        .child(self.ticket_activity_badge(ticket, cx)),
-                )
+            .when_some(ticket_badge, |d, badge| {
+                d.child(div().flex_shrink_0().child(badge))
             });
 
         let header = design::header_bar(cx)
@@ -491,6 +492,7 @@ impl Workspace {
                 }
             })
             .child(header)
+            .children(ticket_strip.flatten())
             .child(transcript)
             .child(if session.read(cx).read_only() {
                 h_flex()
