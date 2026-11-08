@@ -506,13 +506,6 @@ pub fn folder_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-/// What the sidebar's panel shows beside the rail.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SidebarPanel {
-    Project(String),
-    Automations,
-}
-
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Settings {
     #[serde(default)]
@@ -533,9 +526,12 @@ pub struct Settings {
     /// The sidebar is shrunk to its icon rail.
     #[serde(default)]
     pub sidebar_collapsed: bool,
-    /// What the sidebar's panel shows; `None` follows what is open.
+    /// The projects the sidebar's tree lists the sessions of, by id.
     #[serde(default)]
-    pub sidebar_panel: Option<SidebarPanel>,
+    pub sidebar_unfolded: Vec<String>,
+    /// The sidebar's tree lists every automation.
+    #[serde(default)]
+    pub automations_unfolded: bool,
     /// The session each project last showed; a project without one shows its
     /// board.
     #[serde(default)]
