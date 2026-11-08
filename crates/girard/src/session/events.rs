@@ -806,8 +806,7 @@ in again; the session restarts to load it."
                 self.record.setup.harness.id()
             );
         }
-        let effort_refused = self.effort_refused.take();
-        if effort_refused.is_some()
+        if self.effort_refused.take().is_some()
             && !self.killing
             && !self.got_init
             && !self.launch_without_effort
