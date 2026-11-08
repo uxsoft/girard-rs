@@ -4,7 +4,7 @@ members = ["crates/*"]
 
 [workspace.package]
 edition = "2024"
-version = "0.1.21"
+version = "0.1.23"
 license = "Apache-2.0"
 
 [workspace.dependencies]
@@ -31,19 +31,14 @@ secrets = { path = "crates/secrets" }
 gpui_web = { git = "https://github.com/uxsoft/gpui-web", default-features = false }
 web_search = { path = "crates/web_search" }
 
-# GPUI's layout, text shaping, and painting run on every interaction frame.
-# Keep application code debuggable while making the UI responsive in cargo run.
 [profile.dev.package."*"]
 opt-level = 2
 
-# Whole-program optimization across crates: a faster, smaller app for a
-# slower release build.
-[profile.release]
+[profile.release-lto]
+inherits = "release"
 lto = "thin"
 codegen-units = 1
 
-# Benches (scripts/perf-compare.sh) build with this, so before/after numbers
-# stay comparable whatever the release profile does.
 [profile.perf]
 inherits = "release"
 lto = false
