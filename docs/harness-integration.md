@@ -114,6 +114,7 @@ says so in the notes.
 | `/clear` starts a new conversation | `slash_clear` | slash command → `ConversationReset` (Codex and Copilot: a new thread or session) | ✅ | ✅ | ✅ |  |
 | Context window popover | `context_usage` | `request_context_usage` or pushed `ContextUsage` | ✅ | ⚠️ | ⚠️ | **Codex:** a total only (8832 of Some(258400)), no breakdown — why: pushes a total only, no breakdown (codex_harness/src/events.rs:447-459)<br>**Copilot:** a total only (21084 of Some(136000)), no breakdown — why: pushes a total only, no breakdown (copilot_harness/src/events.rs:189-195) |
 | Token use and API-price estimate | `token_tally` | harness logs (`token_usage.rs`; Copilot's `session.usage_record`), else turn footers | ✅ | ✅ | ✅ |  |
+| Keep working while a command runs in the background | `background_shell` | `background_tasks_changed` → `Event::BackgroundTasks`; the CLI's own turn on `task_notification` → `Event::TurnStarted` | ✅ | ➖ | ➖ | **Codex:** no background shell commands<br>**Copilot:** no background shell commands |
 
 ### Permissions and modes
 
