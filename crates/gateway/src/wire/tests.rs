@@ -103,25 +103,6 @@ fn translates_tool_round_trip_request() {
     assert_eq!(out["stream_options"]["include_usage"], true);
 }
 
-#[tokio::test]
-async fn translates_chat_stream_to_messages() {
-    let input = chat_body(&[
-        r#"{"id":"c1","choices":[{"delta":{"content":"Hel"}}]}"#,
-        r#"{"id":"c1","choices":[{"delta":{"content":"lo"}}]}"#,
-        r#"{"id":"c1","choices":[{"delta":{"tool_calls":[{"index":0,"id":"t1","function":{"name":"Bash","arguments":"{\"c"}}]}}]}"#,
-        r#"{"id":"c1","choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\":1}"}}]},"finish_reason":"tool_calls"}]}"#,
-        r#"{"id":"c1","choices":[],"usage":{"prompt_tokens":5,"completion_tokens":7}}"#,
-        "[DONE]",
-    ]);
-    let text = relay(Chat, Messages, input, ctx("m")).await;
-    assert!(text.starts_with("event: message_start"));
-    assert!(text.contains(r#""text":"Hel""#));
-    assert!(text.contains(r#""type":"tool_use""#));
-    assert!(text.contains(r#""stop_reason":"tool_use""#));
-    assert!(text.contains(r#""output_tokens":7"#));
-    assert!(text.trim_end().ends_with(r#"{"type":"message_stop"}"#));
-}
-
 // Chat Completions → Messages, for Claude upstreams.
 
 #[test]

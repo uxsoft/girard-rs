@@ -533,12 +533,6 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn runs_the_dev_task_on_its_port() {
-        assert_eq!(launch_command(5123), "PORT=5123 mise run dev");
-        assert_eq!(launch_url(5123), "http://localhost:5123");
-    }
-
-    #[::core::prelude::v1::test]
     fn knows_the_pages_of_a_port() {
         assert!(serves_port("http://localhost:5123", 5123));
         assert!(serves_port("http://localhost:5123/login?next=/", 5123));

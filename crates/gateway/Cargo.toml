@@ -4,6 +4,11 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 
+[lib]
+# Its doc comments hold no examples to test; `cargo test` skips the
+# empty doctest pass (see docs/testing.md).
+doctest = false
+
 [dependencies]
 agent_core.workspace = true
 anyhow.workspace = true

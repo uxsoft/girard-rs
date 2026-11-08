@@ -4136,6 +4136,7 @@ fn app_shortcuts_reach_the_workspace() {
     use crate::{session::Session, store};
     let temp = tempfile::tempdir().unwrap();
     let _data = store::TestDataDir::new(temp.path().join("data"));
+    let _offline = super::OfflineWorkspaces::new();
     let girard = store::ProjectRecord::new("Girard".into(), temp.path().join("girard"));
     let atlas = store::ProjectRecord::new("Atlas".into(), temp.path().join("atlas"));
     store::save_projects(&[girard.clone(), atlas.clone()]).unwrap();
@@ -4394,6 +4395,7 @@ fn the_ticket_strip_moves_its_ticket() {
     use crate::{session::Session, store};
     let temp = tempfile::tempdir().unwrap();
     let _data = store::TestDataDir::new(temp.path().join("data"));
+    let _offline = super::OfflineWorkspaces::new();
     let project = store::ProjectRecord::new("Girard".into(), temp.path().join("girard"));
     store::save_projects(std::slice::from_ref(&project)).unwrap();
     let setup = store::AgentSetup {

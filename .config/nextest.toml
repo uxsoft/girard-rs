@@ -1,0 +1,15 @@
+# `mise run test` runs the workspace's tests with cargo-nextest: every test in
+# a process of its own, all test binaries at once (see docs/testing.md). The
+# opt-in suites (`--ignored`: previews, perf_bench, harness_live) still run
+# with `cargo test`.
+
+[profile.default]
+# Report every failure, not just the first.
+fail-fast = false
+# A test is slow after 15 s and stopped after 2 minutes.
+slow-timeout = { period = "15s", terminate-after = 8 }
+
+# Check workflow: the default profile plus a JUnit report in
+# target/nextest/ci/.
+[profile.ci.junit]
+path = "junit.xml"
