@@ -51,7 +51,7 @@ jobs:
             libxdamage1 libxrandr2 libgbm1 libpango-1.0-0 libcairo2
       - uses: jdx/mise-action@v5
         with:
-          install_args: rust
+          install_args: rust aqua:nextest-rs/nextest/cargo-nextest
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --locked --workspace --all-targets
-      - run: cargo test --locked --workspace
+      - run: cargo nextest run --locked --workspace --tests --profile ci

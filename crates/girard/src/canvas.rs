@@ -478,12 +478,16 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn todos_tabs_are_saved() {
+    fn tools_are_saved_in_snake_case() {
         let mut tabs = CanvasTabs::default();
         tabs.add(CanvasTool::Todos);
         let json = serde_json::to_string(&tabs).unwrap();
         assert!(json.contains(r#""tool":"todos""#), "{json}");
         assert_eq!(serde_json::from_str::<CanvasTabs>(&json).unwrap(), tabs);
+        assert_eq!(
+            serde_json::to_string(&CanvasTool::Markdown).unwrap(),
+            r#""markdown""#
+        );
     }
 
     #[::core::prelude::v1::test]
@@ -717,17 +721,20 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn diff_tabs_are_saved_with_their_checkout() {
-        let mut tabs = CanvasTabs::default();
-        let id = tabs.add_at(CanvasTool::Diff, PathBuf::from("/r/worktree"));
-        assert_eq!(tabs.tabs[0].label(), "Diff");
-        let saved: CanvasTabs =
-            serde_json::from_str(&serde_json::to_string(&tabs).unwrap()).unwrap();
-        assert_eq!(saved.active_tab().unwrap().id, id);
-        assert_eq!(
-            saved.tabs[0].path.as_deref(),
-            Some(Path::new("/r/worktree"))
-        );
+    fn folder_tabs_are_saved_with_their_folder() {
+        for (tool, label) in [(CanvasTool::Diff, "Diff"), (CanvasTool::Files, "Files")] {
+            let mut tabs = CanvasTabs::default();
+            let id = tabs.add_at(tool, PathBuf::from("/r/worktree"));
+            assert_eq!(tabs.tabs[0].label(), label);
+            let saved: CanvasTabs =
+                serde_json::from_str(&serde_json::to_string(&tabs).unwrap()).unwrap();
+            assert_eq!(saved.active_tab().unwrap().id, id);
+            assert_eq!(saved.tabs[0].tool, tool);
+            assert_eq!(
+                saved.tabs[0].path.as_deref(),
+                Some(Path::new("/r/worktree"))
+            );
+        }
     }
 
     #[::core::prelude::v1::test]
@@ -772,21 +779,6 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn files_tabs_are_saved_with_their_folder() {
-        let mut tabs = CanvasTabs::default();
-        let id = tabs.add_at(CanvasTool::Files, PathBuf::from("/r/worktree"));
-        assert_eq!(tabs.tabs[0].label(), "Files");
-        let saved: CanvasTabs =
-            serde_json::from_str(&serde_json::to_string(&tabs).unwrap()).unwrap();
-        assert_eq!(saved.active_tab().unwrap().id, id);
-        assert_eq!(saved.tabs[0].tool, CanvasTool::Files);
-        assert_eq!(
-            saved.tabs[0].path.as_deref(),
-            Some(Path::new("/r/worktree"))
-        );
-    }
-
-    #[::core::prelude::v1::test]
     fn browser_tabs_are_saved_with_their_page_and_owner() {
         let mut tabs = CanvasTabs::default();
         let first = tabs.add_browser("https://example.com/a".into(), None, true);
@@ -803,13 +795,5 @@ mod tests {
         assert_eq!(saved.tabs[1].owner.as_deref(), Some("s1"));
         let json = serde_json::to_string(&CanvasTabs::default().tabs).unwrap();
         assert!(!json.contains("owner"));
-    }
-
-    #[::core::prelude::v1::test]
-    fn tools_serialize_in_snake_case() {
-        assert_eq!(
-            serde_json::to_string(&CanvasTool::Markdown).unwrap(),
-            r#""markdown""#
-        );
     }
 }

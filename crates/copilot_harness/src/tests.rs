@@ -577,7 +577,8 @@ async fn watched_failures_of_our_servers_are_reported_once() {
         .await
         .unwrap();
     assert!(matches!(got, Some(Command::McpProblem(name, why)) if name == "docs" && why == "gone"));
-    let more = tokio::time::timeout(std::time::Duration::from_millis(800), rx.recv()).await;
+    // Four of the log's polls.
+    let more = tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv()).await;
     assert!(more.is_err(), "reported twice, or a built-in server");
     watching.abort();
     std::fs::remove_dir_all(dir).ok();
