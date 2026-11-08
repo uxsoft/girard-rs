@@ -456,8 +456,8 @@ headers, and use `muted.foreground` unless they show status. The app logo
 
 Motion is quiet and quick. It shows where something came from or went, and then stops. The
 helpers are in [`crates/girard/src/motion.rs`](crates/girard/src/motion.rs). They're timed by
-the theme's motion tokens: 120ms (`duration_fast`) and 180ms (`duration_normal`), on
-`easing_move`, with `easing_enter` for arrivals.
+the theme's motion tokens: 120ms (`duration_fast`), 180ms (`duration_normal`) and 280ms
+(`duration_slow`), on `easing_move`, with `easing_enter` for arrivals.
 
 - **Panels slide.** The sidebar collapses to the rail and expands again over 180ms. The canvas
   slides in and out the same way.
@@ -473,9 +473,14 @@ the theme's motion tokens: 120ms (`duration_fast`) and 180ms (`duration_normal`)
   - tool rows, Thinking and "Implementation requested";
   - the sidebar's Done and Automations folds;
   - the todos strip.
+- **The conversation slides.** A transcript row added while you watch (your message, a tool
+  call, the first words of a reply, a card, the working row) opens to its height, so what's
+  above glides up rather than jumping. It fades in while rising the last 12px, over 280ms.
+  - Your own message rises 24px, as if from the composer, and sending scrolls the transcript
+    to the end so you see it arrive.
+  - While a reply or its thinking streams, its row eases to each new height over 180ms, so
+    the conversation glides as the text grows rather than stepping a line at a time.
 - **Arrivals rise in.** These fade in while rising the last 4px, over 180ms:
-  - a transcript row added while you watch: your message, a tool call, the first words of a
-    reply, a card, the working row;
   - a card's summary once it's decided;
   - a queued message;
   - a Kanban card that lands in a new column.
@@ -490,12 +495,14 @@ the theme's motion tokens: 120ms (`duration_fast`) and 180ms (`duration_normal`)
   pulses (gpui-kit's `Skeleton`) until it's read.
 
 Never animate:
-- streaming text;
+- streaming text itself: it isn't faded in, though its row's growth glides;
 - startup or first draw (a value's first state is just taken);
 - hover, pressed and selected fills. A fade would rebuild the whole sidebar view each frame
   of every fade, where an instant `.hover()` style costs no rebuild;
 - anything that repeats, except while the work it marks runs: the busy ring on Send (1.4s,
-  ease-out), the spinners and the loading skeleton's pulse.
+  ease-out), the spinners, the loading skeleton's pulse, and the highlight that sweeps the
+  working row's label (gpui-kit's `ShimmerText`, 2s) while the agent works. "Waiting for
+  you" doesn't sweep.
 
 Every other animation is one-shot. All of them snap when the system asks for reduced
 motion (macOS, Windows, and the XDG portal on Linux).
@@ -508,7 +515,9 @@ Three GPUI traits shape this:
   forgets it. Things that arrive keep their start time in the model.
 - **Frames redraw ancestors.** An animation frame rebuilds its view and every view above it.
   Keep each one short, and keep what it builds per frame small. For example, an unfolding
-  fold draws only its first rows until it settles.
+  fold draws only its first rows until it settles. The working label's sweep and the
+  streaming glide are the exceptions: they redraw the transcript every frame while a turn
+  runs, which is the price of a conversation that looks alive.
 
 ## Accessibility
 

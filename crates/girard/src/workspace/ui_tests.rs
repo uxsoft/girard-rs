@@ -3258,6 +3258,130 @@ fn find_ui_preview() {
     }
 }
 
+/// The conversation as a turn plays live: your message slides in, the reply
+/// arrives and glides as it streams, and the working label shimmers.
+#[test]
+#[ignore = "requires Vulkan; writes screenshots under target/transcript-motion-test"]
+fn transcript_motion_ui_preview() {
+    use crate::{
+        session::Session,
+        store::{self, ChatItem},
+    };
+    let output =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/transcript-motion-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = store::ProjectRecord::new("Motion".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+        Theme::change(ThemeMode::Light, None, cx);
+    });
+    let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
+    record.title = "Motion".into();
+    record.items = crate::transcript::Transcript::from(vec![
+        ChatItem::User {
+            text: "What does the parser do with a trailing token?".into(),
+            presentation: None,
+            attachments: Vec::new(),
+        },
+        ChatItem::Assistant {
+            text: "It drops it: the loop exits before the last push.".into(),
+            presentation: None,
+        },
+    ]);
+    let session = cx.update(|cx| cx.new(|cx| Session::new(record, cx)));
+    let handle = cx
+        .open_window(size(px(1000.), px(760.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            view.update(cx, |w, cx| {
+                w._subscriptions
+                    .extend(Workspace::watch_session(&session, window, cx));
+                w.sessions.push(session.clone());
+                w.active = Some(session.clone());
+                w.settings.active_board = None;
+                w.settings.canvas_open = false;
+                cx.notify();
+            });
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    let draw = |cx: &mut HeadlessAppContext| {
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+    };
+    // As the next animation frame would, `by` ms on.
+    let frame = |cx: &mut HeadlessAppContext, by: u64| {
+        cx.advance_clock(Duration::from_millis(by));
+        cx.update(|cx| session.update(cx, |_, cx| cx.notify()));
+        draw(cx);
+    };
+    let shoot = |cx: &mut HeadlessAppContext, name: &str| {
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("{name}.png")))
+            .unwrap();
+    };
+    for _ in 0..4 {
+        frame(&mut cx, 100);
+    }
+    cx.update(|cx| cx.set_reduce_motion(false));
+    shoot(&mut cx, "motion-before");
+
+    cx.update(|cx| {
+        session.update(cx, |s, cx| {
+            s.preview_arrive(
+                ChatItem::User {
+                    text: "Fix it, and add a test with a trailing token.".into(),
+                    presentation: None,
+                    attachments: Vec::new(),
+                },
+                cx,
+            )
+        })
+    });
+    frame(&mut cx, 0);
+    frame(&mut cx, 0);
+    shoot(&mut cx, "motion-sent-0ms");
+    frame(&mut cx, 90);
+    shoot(&mut cx, "motion-sent-90ms");
+    frame(&mut cx, 190);
+    shoot(&mut cx, "motion-sent-280ms");
+
+    cx.update(|cx| session.update(cx, |s, cx| s.preview_stream("Moving the push ", cx)));
+    frame(&mut cx, 0);
+    frame(&mut cx, 90);
+    shoot(&mut cx, "motion-reply-arriving");
+    frame(&mut cx, 300);
+    let more = "before the `break` keeps the last token.\n\n- The loop now pushes, then \
+                checks for the end.\n- `parses_a_trailing_token` covers it.\n\nRunning the \
+                tests next.";
+    cx.update(|cx| session.update(cx, |s, cx| s.preview_stream(more, cx)));
+    frame(&mut cx, 0);
+    frame(&mut cx, 0);
+    frame(&mut cx, 60);
+    shoot(&mut cx, "motion-reply-gliding");
+    frame(&mut cx, 300);
+    shoot(&mut cx, "motion-reply-settled");
+    cx.update(|cx| {
+        let s = session.read(cx);
+        assert!(s.is_busy());
+        assert!(s.scroller.read(cx).is_following_tail());
+    });
+    // The label's sweep, part of the way across.
+    frame(&mut cx, 700);
+    shoot(&mut cx, "motion-shimmer");
+}
+
 /// A Diff tab on a checkout with staged, unstaged and untracked changes, in
 /// both appearances; an edit shows up on the next poll.
 #[test]

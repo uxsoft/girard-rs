@@ -249,6 +249,7 @@ mod tests {
             assert!(s.fresh.is_empty(), "read back rows are just there");
             s.info("A notice".into(), cx);
             assert_eq!(s.fresh.keys().copied().collect::<Vec<_>>(), [2]);
+            assert!(s.fresh[&2].opens, "a new row opens to its height");
         });
         cx.executor().advance_clock(Duration::from_millis(500));
         session.update(cx, |s, cx| {
@@ -261,6 +262,45 @@ mod tests {
             s.unload_transcript(cx);
             s.ensure_transcript(cx);
             assert!(s.fresh.is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_decided_card_fades_in_where_it_was(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = TestDataDir::new(temp.path().join("data"));
+        let session = cx.new(|cx| Session::new(record(temp.path()), cx));
+        session.update(cx, |s, cx| {
+            s.ensure_transcript(cx);
+            s.after_decision(1, cx);
+            assert!(!s.fresh[&1].opens, "its summary doesn't reopen");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn sending_a_message_scrolls_back_to_the_end(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = TestDataDir::new(temp.path().join("data"));
+        let session = cx.new(|cx| Session::new(record(temp.path()), cx));
+        let scroll_up = |s: &mut Session, cx: &mut gpui_kit::Context<Session>| {
+            s.scroller.update(cx, |s, cx| s.scroll_to_item(0, cx));
+            assert!(!s.scroller.read(cx).is_following_tail());
+        };
+        session.update(cx, |s, cx| {
+            s.ensure_transcript(cx);
+            scroll_up(s, cx);
+            s.info("A notice".into(), cx);
+            assert!(
+                !s.scroller.read(cx).is_following_tail(),
+                "other rows leave you where you are"
+            );
+            s.push(ChatItem::User {
+                text: "Hello".into(),
+                presentation: None,
+                attachments: Vec::new(),
+            });
+            s.changed(cx);
+            assert!(s.scroller.read(cx).is_following_tail());
         });
     }
 

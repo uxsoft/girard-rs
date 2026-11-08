@@ -19,13 +19,22 @@ use gpui_kit::base::motion::{MotionReveal, Transition, transition};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
+mod grow;
+pub use grow::Grow;
+
 /// How far an arriving element rises into place.
 pub const RISE: f32 = 4.;
+/// How far a transcript row rises as it slides in.
+pub const SLIDE: f32 = 12.;
+/// How far your own message rises, from the composer below it.
+pub const SEND_SLIDE: f32 = 24.;
 /// How long an element that only exists while open takes to fade in, as
 /// gpui-kit's dropdowns do.
 const ENTER: Duration = Duration::from_millis(150);
 /// The theme's normal duration, for when there's no theme.
 const SETTLE: Duration = Duration::from_millis(180);
+/// The theme's slow duration, for when there's no theme.
+const SLOW: Duration = Duration::from_millis(280);
 
 /// Panels and disclosures: the theme's normal duration.
 pub fn normal(cx: &App) -> Transition {
@@ -107,39 +116,64 @@ pub fn now(cx: &App) -> Instant {
     cx.background_executor().now()
 }
 
+/// The theme's slow duration, which transcript rows slide in over. Models
+/// ask this too, so it doesn't need a theme.
+pub fn slow(cx: &App) -> Duration {
+    cx.try_global::<gpui_kit::component::Theme>()
+        .map_or(SLOW, |theme| theme.motion_tokens().duration_slow)
+}
+
+/// The theme's normal duration, or [`SETTLE`] without a theme.
+fn settle(cx: &App) -> Duration {
+    cx.try_global::<gpui_kit::component::Theme>()
+        .map_or(SETTLE, |theme| theme.motion_tokens().duration_normal)
+}
+
 /// How far into its arrival something that appeared at `born` is, from 0 to
 /// 1 once settled. Asks for frames until then.
 pub fn arrival(born: Instant, window: &mut Window, cx: &App) -> f32 {
+    arrival_over(born, settle(cx), window, cx)
+}
+
+/// [`arrival`], over `duration`.
+pub fn arrival_over(born: Instant, duration: Duration, window: &mut Window, cx: &App) -> f32 {
     if cx.reduce_motion() {
         return 1.;
     }
-    let tokens = cx.theme().motion_tokens();
     let elapsed = now(cx).saturating_duration_since(born);
-    if elapsed >= tokens.duration_normal {
+    if elapsed >= duration {
         return 1.;
     }
     window.request_animation_frame();
-    tokens
+    cx.theme()
+        .motion_tokens()
         .easing_enter
-        .sample(elapsed.as_secs_f32() / tokens.duration_normal.as_secs_f32())
+        .sample(elapsed.as_secs_f32() / duration.as_secs_f32())
 }
 
 /// Whether something born at `born` has finished arriving. Models ask this
 /// too, so it doesn't need a theme.
 pub fn settled(born: Instant, cx: &App) -> bool {
-    let normal = cx
-        .try_global::<gpui_kit::component::Theme>()
-        .map_or(SETTLE, |theme| theme.motion_tokens().duration_normal);
-    now(cx).saturating_duration_since(born) >= normal
+    settled_over(born, settle(cx), cx)
+}
+
+/// [`settled`], over `duration`.
+pub fn settled_over(born: Instant, duration: Duration, cx: &App) -> bool {
+    now(cx).saturating_duration_since(born) >= duration
 }
 
 /// Fades `el` in and lifts it the last [`RISE`] into place, `t` being its
 /// [`arrival`].
 pub fn arrive<E: Styled>(el: E, t: f32) -> E {
+    arrive_by(el, t, RISE)
+}
+
+/// [`arrive`], rising the last `rise`.
+pub fn arrive_by<E: Styled>(el: E, t: f32, rise: f32) -> E {
     if t >= 1. {
         return el;
     }
-    el.relative().top(px(RISE * (1. - t))).opacity(t)
+    el.relative().top(px(rise * (1. - t))).opacity(t)
 }
 
 /// Fades in an element that only exists while open, such as a search bar or

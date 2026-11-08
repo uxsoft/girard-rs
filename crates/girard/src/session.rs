@@ -236,6 +236,15 @@ impl From<&str> for QueuedMessage {
     }
 }
 
+/// A transcript row that just arrived, as it settles.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Fresh {
+    pub born: std::time::Instant,
+    /// A new row, which opens to its height and slides in. A card that gave
+    /// way to its summary only fades in where it was.
+    pub opens: bool,
+}
+
 pub struct Session {
     pub record: SessionRecord,
     /// Slash commands reported by this session's harness process.
@@ -304,7 +313,7 @@ pub struct Session {
     pub expanded: HashSet<usize>,
     /// Rows that just appeared live, or turned into their summary, and when:
     /// they fade in.
-    pub(crate) fresh: HashMap<usize, std::time::Instant>,
+    pub(crate) fresh: HashMap<usize, Fresh>,
     pub scroller: Entity<MessageScrollerState>,
     /// Text views of messages, thinking and tool calls, which search reads.
     pub(crate) text_views: search::TextViews,
@@ -502,6 +511,27 @@ impl Session {
         } else {
             Status::Idle
         }
+    }
+
+    /// Adds `item` live, as you or the agent would mid-turn, with the agent
+    /// at work.
+    #[cfg(test)]
+    pub(crate) fn preview_arrive(&mut self, item: store::ChatItem, cx: &mut Context<Self>) {
+        self.start_busy(cx);
+        self.push(item);
+        self.changed(cx);
+    }
+
+    /// Streams `text` onto the reply, as the agent would.
+    #[cfg(test)]
+    pub(crate) fn preview_stream(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.handle_event(
+            Event::TextDelta {
+                parent_tool_use_id: None,
+                text: text.into(),
+            },
+            cx,
+        );
     }
 
     /// Makes the session report `status`, for checks of what shows it. Idle
@@ -856,7 +886,8 @@ impl Session {
 
     /// Notes the rows from `listed` to `count` as just arrived, and the
     /// working indicator when it `appeared`. A batch too large to be live,
-    /// such as a replay, arrives as it is.
+    /// such as a replay, arrives as it is. Returns whether one of them is a
+    /// message you just sent.
     fn note_fresh(
         &mut self,
         listed: usize,
@@ -864,22 +895,38 @@ impl Session {
         reset: bool,
         appeared: bool,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         /// More rows than a turn adds at once.
         const LIVE_BATCH: usize = 8;
         if reset {
             self.fresh.clear();
-            return;
+            return false;
         }
         let now = crate::motion::now(cx);
+        let slow = crate::motion::slow(cx);
         self.fresh
-            .retain(|_, born| !crate::motion::settled(*born, cx));
+            .retain(|_, fresh| !crate::motion::settled_over(fresh.born, slow, cx));
+        let arrived = Fresh {
+            born: now,
+            opens: true,
+        };
+        let mut sent = false;
         if count > listed && count - listed <= LIVE_BATCH {
-            self.fresh.extend((listed..count).map(|ix| (ix, now)));
+            self.fresh.extend((listed..count).map(|ix| (ix, arrived)));
+            sent = (listed..count).any(|ix| {
+                matches!(
+                    self.record.items.get(ix),
+                    Some(ChatItem::User {
+                        presentation: None,
+                        ..
+                    })
+                )
+            });
         }
         if appeared {
-            self.fresh.insert(count, now);
+            self.fresh.insert(count, arrived);
         }
+        sent
     }
 
     /// Syncs the virtual list with the transcript and re-renders.
@@ -915,7 +962,7 @@ impl Session {
             touched.map_or(listed, |t| t.min(listed))
         };
         self.search_items_changed(from..count, reset, cx);
-        self.note_fresh(listed, count, reset, shown && !was_shown, cx);
+        let sent = self.note_fresh(listed, count, reset, shown && !was_shown, cx);
         self.scroller.update(cx, |s, cx| {
             let total = s.item_count();
             let current = total.saturating_sub(was_shown as usize);
@@ -930,6 +977,10 @@ impl Session {
             }
             if count > current || shown != was_shown {
                 s.splice(current..total, count - current + shown as usize, cx);
+            }
+            // Your message slides in where you can see it.
+            if sent {
+                s.scroll_to_end(cx);
             }
         });
         cx.notify();
