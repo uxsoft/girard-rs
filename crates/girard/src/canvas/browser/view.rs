@@ -445,17 +445,23 @@ impl BrowserView {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                 })
             };
+            // Only the page's own URLs leave Girard: DevTools links can point
+            // at the loopback CDP bridge.
+            let open_external = |label: &'static str, url: &str| {
+                let url = super::external_url(url).filter(|_| in_page)?.to_string();
+                Some(
+                    PopupMenuItem::new(label)
+                        .on_click(move |_, _, _| crate::launch::open_url(&url)),
+                )
+            };
             let mut popup = popup;
             if let Some(link) = menu.link_url.clone() {
                 popup = popup
                     .item(open_tab("Open link in new tab".into(), link.clone()))
-                    .when(super::opens_externally(&link), |popup| {
-                        let link = link.clone();
-                        popup.item(
-                            PopupMenuItem::new("Open link in default browser")
-                                .on_click(move |_, _, _| crate::launch::open_url(&link)),
-                        )
-                    })
+                    .when_some(
+                        open_external("Open link in default browser", &link),
+                        PopupMenu::item,
+                    )
                     .item(copy_text("Copy link address", link))
                     .separator();
             }
@@ -466,6 +472,10 @@ impl BrowserView {
             {
                 popup = popup
                     .item(open_tab("Open image in new tab".into(), image.clone()))
+                    .when_some(
+                        open_external("Open image in default browser", &image),
+                        PopupMenu::item,
+                    )
                     .item(copy_text("Copy image address", image))
                     .separator();
             }
@@ -512,13 +522,10 @@ impl BrowserView {
                         .item(act("Reload", true, |page: &WebView, _: &mut App| {
                             page.reload()
                         }))
-                        .when(super::opens_externally(&url), |popup| {
-                            let url = url.clone();
-                            popup.item(
-                                PopupMenuItem::new("Open page in default browser")
-                                    .on_click(move |_, _, _| crate::launch::open_url(&url)),
-                            )
-                        })
+                        .when_some(
+                            open_external("Open page in default browser", &url),
+                            PopupMenu::item,
+                        )
                         .separator();
                 }
                 popup = popup.item(act("Select all", true, |page: &WebView, _: &mut App| {
@@ -604,6 +611,7 @@ impl BrowserView {
             page.is_loading(),
             page.error().is_none() && !page.is_closed(),
         );
+        let external = super::external_url(&page.url()).is_some();
         let devtools = self.devtools.is_some();
         let theme = cx.theme();
         h_flex()
@@ -657,10 +665,14 @@ impl BrowserView {
                 crate::design::compact_button("browser-open-external")
                     .icon(Lucide::ExternalLink)
                     .ghost()
-                    .disabled(!super::opens_externally(&self.url))
+                    .disabled(!external)
                     .accessibility_label("Open in default browser")
                     .tooltip("Open in default browser")
-                    .on_click(cx.listener(|this, _, _, _| crate::launch::open_url(&this.url))),
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(url) = super::external_url(&this.page.read(cx).url()) {
+                            crate::launch::open_url(url);
+                        }
+                    })),
             )
             .when_some(self.owner_label.clone(), |bar, label| {
                 bar.child(

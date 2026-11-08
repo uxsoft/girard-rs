@@ -268,13 +268,15 @@ pub fn search_url(query: &str) -> String {
     format!("https://duckduckgo.com/?q={}", percent_encode(query.trim()))
 }
 
-/// Whether `url` can be handed to the system's default browser: only web
+/// `url` as handed to the system's default browser, if it can be: only web
 /// pages, not data:, about:, devtools: or file: ones.
-pub fn opens_externally(url: &str) -> bool {
-    let lower = url.trim().to_ascii_lowercase();
+pub fn external_url(url: &str) -> Option<&str> {
+    let url = url.trim();
+    let lower = url.to_ascii_lowercase();
     ["http://", "https://"]
         .iter()
         .any(|scheme| lower.starts_with(scheme))
+        .then_some(url)
 }
 
 fn percent_encode(text: &str) -> String {
@@ -333,15 +335,26 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn only_web_pages_open_externally() {
-        assert!(opens_externally("https://example.com/a"));
-        assert!(opens_externally("HTTP://localhost:3000"));
-        assert!(!opens_externally("about:blank"));
-        assert!(!opens_externally("data:text/html,<p>hi</p>"));
-        assert!(!opens_externally(
-            "devtools://devtools/bundled/inspector.html"
-        ));
-        assert!(!opens_externally("file:///tmp/x"));
-        assert!(!opens_externally(""));
+        assert_eq!(
+            external_url("https://example.com/a"),
+            Some("https://example.com/a")
+        );
+        assert_eq!(
+            external_url("HTTP://localhost:3000"),
+            Some("HTTP://localhost:3000")
+        );
+        assert_eq!(
+            external_url("  https://example.com \n"),
+            Some("https://example.com")
+        );
+        assert_eq!(external_url("about:blank"), None);
+        assert_eq!(external_url("data:text/html,<p>hi</p>"), None);
+        assert_eq!(
+            external_url("devtools://devtools/bundled/inspector.html"),
+            None
+        );
+        assert_eq!(external_url("file:///tmp/x"), None);
+        assert_eq!(external_url(""), None);
     }
 
     #[::core::prelude::v1::test]
