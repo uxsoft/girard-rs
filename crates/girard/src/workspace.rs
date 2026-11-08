@@ -229,9 +229,48 @@ pub struct Workspace {
     _subscriptions: Vec<Subscription>,
 }
 
+#[cfg(test)]
+thread_local! {
+    static OFFLINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While it lives, workspaces made on this thread leave the machine alone:
+/// no gateway, provider checks (CLIs, keychain, GitHub) or price download.
+/// For tests that run with the default ones.
+#[cfg(test)]
+pub(crate) struct OfflineWorkspaces(bool);
+
+#[cfg(test)]
+impl OfflineWorkspaces {
+    pub fn new() -> Self {
+        Self(OFFLINE.replace(true))
+    }
+}
+
+#[cfg(test)]
+impl Drop for OfflineWorkspaces {
+    fn drop(&mut self) {
+        OFFLINE.set(self.0);
+    }
+}
+
+/// Whether workspaces made now stay offline (see [`OfflineWorkspaces`]).
+fn offline() -> bool {
+    #[cfg(test)]
+    return OFFLINE.get();
+    #[cfg(not(test))]
+    false
+}
+
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let hub = cx.new(ProviderHub::new);
+        let hub = cx.new(|cx| {
+            #[cfg(test)]
+            if offline() {
+                return ProviderHub::empty(cx);
+            }
+            ProviderHub::new(cx)
+        });
         let mcp = cx.new(McpHub::new);
         let wakeup_store = cx.new(crate::wakeups::WakeupStore::new);
         let automation_store = cx.new(crate::automations::AutomationStore::new);
@@ -301,7 +340,9 @@ impl Workspace {
         subs.push(Self::start_wakeups(&wakeup_store, window, cx));
         subs.push(cx.observe(&automation_store, |_, _, cx| cx.notify()));
         Self::start_usage_checks(cx);
-        Self::start_price_loading(cx);
+        if !offline() {
+            Self::start_price_loading(cx);
+        }
         Self::start_issue_sync(cx);
         Self::start_git_status(cx);
         // Worktrees whose deletion an earlier run didn't finish.

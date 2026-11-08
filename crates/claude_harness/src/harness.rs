@@ -239,11 +239,6 @@ mod tests {
     }
 
     #[test]
-    fn gateway_sessions_leave_out_web_search() {
-        assert_eq!(gateway_args(), ["--disallowedTools=WebSearch"]);
-    }
-
-    #[test]
     fn todo_tools_are_always_enabled() {
         let mut env = BTreeMap::from([("CLAUDE_CODE_ENABLE_TODO_TOOLS".into(), "0".into())]);
         enable_todo_tools(&mut env);

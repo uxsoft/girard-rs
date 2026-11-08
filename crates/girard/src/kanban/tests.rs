@@ -1,7 +1,9 @@
+/// Ticket and project files from before a field existed load with its
+/// default; tickets keep what they set.
 #[test]
-fn ticket_effort_initializes_session_and_old_tickets_default() {
+fn older_files_load_with_defaults() {
     let project = ProjectRecord::new("Project".into(), "/project".into());
-    let ticket = Ticket::new(
+    let mut ticket = Ticket::new(
         &project,
         "Ticket".into(),
         "Prompt".into(),
@@ -10,17 +12,43 @@ fn ticket_effort_initializes_session_and_old_tickets_default() {
             ..Default::default()
         },
     );
+    // A ticket's session starts with its effort.
     let record = SessionRecord::new(&project, ticket.setup.clone());
     assert_eq!(record.setup.effort.as_deref(), Some("high"));
-    let mut json = serde_json::to_value(&ticket).unwrap();
-    json.as_object_mut().unwrap().remove("effort");
-    assert!(
-        serde_json::from_value::<Ticket>(json)
-            .unwrap()
-            .setup
-            .effort
-            .is_none()
-    );
+    ticket.flagged = true;
+    ticket.deletion_pending = true;
+    ticket.stage = Stage::CodeReview;
+    ticket.review = Some(Review::running("reviewer".into()));
+    let loaded: Ticket = serde_json::from_value(serde_json::to_value(&ticket).unwrap()).unwrap();
+    assert!(loaded.flagged && loaded.deletion_pending);
+    assert_eq!(loaded.stage, Stage::CodeReview);
+    assert_eq!(loaded.review, ticket.review);
+    let without = |fields: &[&str]| -> Ticket {
+        let mut json = serde_json::to_value(&ticket).unwrap();
+        for field in fields {
+            assert!(
+                json.as_object_mut().unwrap().remove(*field).is_some(),
+                "{field}"
+            );
+        }
+        serde_json::from_value(json).unwrap()
+    };
+    assert!(without(&["effort"]).setup.effort.is_none());
+    assert!(!without(&["flagged"]).flagged);
+    assert!(!without(&["deletion_pending"]).deletion_pending);
+    let unlinked = without(&["issue", "remote"]);
+    assert!(unlinked.issue.is_none() && !unlinked.remote);
+    assert!(without(&["pull_request"]).pull_request.is_none());
+    assert!(without(&["review"]).review.is_none());
+    for field in ["sync_issues", "pull_requests"] {
+        let mut json = serde_json::to_value(&project).unwrap();
+        assert!(
+            json.as_object_mut().unwrap().remove(field).is_some(),
+            "{field}"
+        );
+        let loaded: ProjectRecord = serde_json::from_value(json).unwrap();
+        assert!(!loaded.sync_issues && !loaded.pull_requests, "{field}");
+    }
 }
 
 #[test]
@@ -59,18 +87,6 @@ fn merge_ready_marker_ends_the_reply() {
 }
 
 #[test]
-fn ticket_flags_default_off_and_round_trip() {
-    let project = ProjectRecord::new("Project".into(), "/project".into());
-    let mut ticket = Ticket::new(&project, "T".into(), "P".into(), AgentSetup::default());
-    let mut json = serde_json::to_value(&ticket).unwrap();
-    json.as_object_mut().unwrap().remove("flagged");
-    assert!(!serde_json::from_value::<Ticket>(json).unwrap().flagged);
-    ticket.flagged = true;
-    let json = serde_json::to_value(&ticket).unwrap();
-    assert!(serde_json::from_value::<Ticket>(json).unwrap().flagged);
-}
-
-#[test]
 fn tickets_keep_their_setup_fields_on_disk() {
     let project = ProjectRecord::new("Project".into(), "/project".into());
     let setup = AgentSetup {
@@ -90,24 +106,6 @@ fn tickets_keep_their_setup_fields_on_disk() {
     assert_eq!(json["execution_mode"], "auto");
     assert!(json.get("mode").is_none() && json.get("setup").is_none());
     assert_eq!(serde_json::from_value::<Ticket>(json).unwrap().setup, setup);
-}
-
-#[test]
-fn tickets_from_before_issue_sync_load_unlinked() {
-    let project = ProjectRecord::new("Project".into(), "/project".into());
-    let ticket = Ticket::new(&project, "T".into(), "P".into(), AgentSetup::default());
-    let mut json = serde_json::to_value(&ticket).unwrap();
-    let fields = json.as_object_mut().unwrap();
-    assert!(fields.remove("issue").is_some() && fields.remove("remote").is_some());
-    let loaded = serde_json::from_value::<Ticket>(json).unwrap();
-    assert!(loaded.issue.is_none() && !loaded.remote);
-    let mut project = serde_json::to_value(&project).unwrap();
-    project.as_object_mut().unwrap().remove("sync_issues");
-    assert!(
-        !serde_json::from_value::<ProjectRecord>(project)
-            .unwrap()
-            .sync_issues
-    );
 }
 
 #[test]
@@ -288,25 +286,6 @@ fn code_review_is_optional_and_forward_only() {
     );
 }
 
-#[test]
-fn tickets_from_before_code_review_load_unreviewed() {
-    let project = ProjectRecord::new("Project".into(), "/project".into());
-    let mut ticket = Ticket::new(&project, "T".into(), "P".into(), AgentSetup::default());
-    let mut json = serde_json::to_value(&ticket).unwrap();
-    assert!(json.as_object_mut().unwrap().remove("review").is_some());
-    assert!(
-        serde_json::from_value::<Ticket>(json)
-            .unwrap()
-            .review
-            .is_none()
-    );
-    ticket.stage = Stage::CodeReview;
-    ticket.review = Some(Review::running("reviewer".into()));
-    let loaded: Ticket = serde_json::from_value(serde_json::to_value(&ticket).unwrap()).unwrap();
-    assert_eq!(loaded.stage, Stage::CodeReview);
-    assert_eq!(loaded.review, ticket.review);
-}
-
 use super::*;
 use crate::store::SessionRecord;
 use git_workflow::head;
@@ -337,13 +316,13 @@ impl Repo {
             root,
             &[
                 "clone",
+                "--config=user.name=Girard test",
+                "--config=user.email=test@example.invalid",
                 remote.to_str().unwrap(),
                 checkout.to_str().unwrap(),
             ],
         )
         .unwrap();
-        git(&checkout, &["config", "user.name", "Girard test"]).unwrap();
-        git(&checkout, &["config", "user.email", "test@example.invalid"]).unwrap();
         std::fs::write(checkout.join("file.txt"), "original\n").unwrap();
         git(&checkout, &["add", "."]).unwrap();
         git(&checkout, &["commit", "-m", "initial"]).unwrap();
@@ -387,7 +366,7 @@ fn mark_for_deletion(t: &mut Ticket) {
 }
 
 #[test]
-fn deletion_discards_dirty_worktree_and_branch_but_preserves_orchestrator() {
+fn deletion_discards_worktrees_in_any_state_but_preserves_orchestrator() {
     let r = Repo::new();
     let mut t = r.ticket();
     prepare(&r.project, &mut t).unwrap();
@@ -418,11 +397,7 @@ fn deletion_discards_dirty_worktree_and_branch_but_preserves_orchestrator() {
     assert_eq!(head(&r.project.path).unwrap(), orchestrator_head);
     assert_eq!(head(&r.remote).unwrap(), orchestrator_head);
     delete_ticket(&r.project, &t).unwrap();
-}
-
-#[test]
-fn deletion_handles_unprepared_and_completed_tickets() {
-    let r = Repo::new();
+    // Tickets that never started, or whose worktree is already gone.
     let mut t = r.ticket();
     mark_for_deletion(&mut t);
     delete_ticket(&r.project, &t).unwrap();
@@ -440,7 +415,7 @@ fn deletion_handles_unprepared_and_completed_tickets() {
 }
 
 #[test]
-fn deletion_protects_orchestrator_and_rejects_unmanaged_resources() {
+fn deletion_refuses_the_orchestrator_and_what_it_does_not_own() {
     let mut r = Repo::new();
     let mut t = r.ticket();
     prepare(&r.project, &mut t).unwrap();
@@ -460,6 +435,20 @@ fn deletion_protects_orchestrator_and_rejects_unmanaged_resources() {
     assert!(t.worktree.exists());
     assert!(r.project.path.exists());
     assert_eq!(store::load_sessions().len(), 1);
+    // A folder git doesn't know as the ticket's worktree.
+    let mut t = r.ticket();
+    std::fs::create_dir_all(&t.worktree).unwrap();
+    std::fs::write(t.worktree.join("keep"), "data").unwrap();
+    mark_for_deletion(&mut t);
+    assert!(delete_ticket(&r.project, &t).is_err());
+    assert!(t.worktree.join("keep").exists());
+    // A worktree switched to another branch.
+    let mut t = r.ticket();
+    prepare(&r.project, &mut t).unwrap();
+    git(&t.worktree, &["switch", "-c", "different"]).unwrap();
+    mark_for_deletion(&mut t);
+    assert!(delete_ticket(&r.project, &t).is_err());
+    assert!(t.worktree.exists());
 }
 
 #[test]
@@ -495,32 +484,6 @@ fn deletion_failure_remains_pending_and_can_retry_after_restart() {
     std::fs::remove_dir(session_path).unwrap();
     delete_ticket(&r.project, &restored).unwrap();
     assert!(load().unwrap().tickets.is_empty());
-}
-
-#[test]
-fn deletion_refuses_unregistered_existing_directory_and_wrong_branch() {
-    let r = Repo::new();
-    let mut t = r.ticket();
-    std::fs::create_dir_all(&t.worktree).unwrap();
-    std::fs::write(t.worktree.join("keep"), "data").unwrap();
-    mark_for_deletion(&mut t);
-    assert!(delete_ticket(&r.project, &t).is_err());
-    assert!(t.worktree.join("keep").exists());
-    let mut t = r.ticket();
-    prepare(&r.project, &mut t).unwrap();
-    git(&t.worktree, &["switch", "-c", "different"]).unwrap();
-    mark_for_deletion(&mut t);
-    assert!(delete_ticket(&r.project, &t).is_err());
-    assert!(t.worktree.exists());
-}
-
-#[test]
-fn old_ticket_metadata_defaults_to_no_deletion() {
-    let r = Repo::new();
-    let mut value = serde_json::to_value(r.ticket()).unwrap();
-    value.as_object_mut().unwrap().remove("deletion_pending");
-    let restored: Ticket = serde_json::from_value(value).unwrap();
-    assert!(!restored.deletion_pending);
 }
 
 #[test]
@@ -1059,32 +1022,9 @@ fn failed_checks_send_the_merge_back_to_the_agent() {
 }
 
 #[test]
-fn pull_request_state_loads_from_older_files() {
+fn pull_request_steps_save_and_ask_for_a_push() {
     let project = ProjectRecord::new("Project".into(), "/project".into());
     let mut ticket = Ticket::new(&project, "T".into(), "P".into(), AgentSetup::default());
-    let mut json = serde_json::to_value(&ticket).unwrap();
-    assert!(
-        json.as_object_mut()
-            .unwrap()
-            .remove("pull_request")
-            .is_some()
-    );
-    assert!(
-        serde_json::from_value::<Ticket>(json)
-            .unwrap()
-            .pull_request
-            .is_none()
-    );
-    let mut project_json = serde_json::to_value(&project).unwrap();
-    project_json
-        .as_object_mut()
-        .unwrap()
-        .remove("pull_requests");
-    assert!(
-        !serde_json::from_value::<ProjectRecord>(project_json)
-            .unwrap()
-            .pull_requests
-    );
     ticket.step = MergeStep::PullRequest;
     let json = serde_json::to_value(&ticket).unwrap();
     assert_eq!(json["step"], "PullRequest");
@@ -1482,8 +1422,16 @@ fn local_repo() -> Repo {
         &["init", "--initial-branch=main", checkout.to_str().unwrap()],
     )
     .unwrap();
-    git(&checkout, &["config", "user.name", "Girard test"]).unwrap();
-    git(&checkout, &["config", "user.email", "test@example.invalid"]).unwrap();
+    // The identity in the repository's own config, without two more gits.
+    let mut config = std::fs::OpenOptions::new()
+        .append(true)
+        .open(checkout.join(".git/config"))
+        .unwrap();
+    std::io::Write::write_all(
+        &mut config,
+        b"[user]\n\tname = Girard test\n\temail = test@example.invalid\n",
+    )
+    .unwrap();
     std::fs::write(checkout.join("file.txt"), "original\n").unwrap();
     git(&checkout, &["add", "."]).unwrap();
     git(&checkout, &["commit", "-m", "initial"]).unwrap();
@@ -1529,15 +1477,40 @@ fn local_project_runs_the_full_workflow() {
     );
 }
 
+/// A local project's ticket follows the local branch: its prompt names no
+/// remote, its fork point moves when it takes the target in, and its merge
+/// integrates what the orchestrator committed since it started.
 #[test]
-fn local_merge_integrates_orchestrator_commits_made_since_start() {
+fn local_tickets_follow_the_local_branch() {
     let r = local_repo();
     let mut t = r.ticket();
     prepare(&r.project, &mut t).unwrap();
+    let prompt = merge_prompt(&r.project, &t).unwrap();
+    assert!(prompt.contains("local branch \"main\""));
+    assert!(prompt.contains("no remote"));
+    assert!(!prompt.contains("on remote"));
+    assert!(prompt.contains("<girard_merge_ready/>"));
+    let idea = project_idea_message("An app", None);
+    assert!(idea.contains("without a remote"));
+    assert!(!idea.contains("can only start"));
     std::fs::write(t.worktree.join("feature.txt"), "ticket").unwrap();
+    git(&t.worktree, &["add", "."]).unwrap();
+    git(&t.worktree, &["commit", "-m", "Ticket work"]).unwrap();
     std::fs::write(r.project.path.join("target.txt"), "target").unwrap();
     git(&r.project.path, &["add", "."]).unwrap();
     git(&r.project.path, &["commit", "-m", "Target advances"]).unwrap();
+    assert_eq!(merge_base(&r.project, &t).unwrap(), t.base.clone().unwrap());
+    // The ticket takes the target in: the fork point moves with it.
+    git(&t.worktree, &["merge", "--no-edit", "main"]).unwrap();
+    assert_eq!(
+        merge_base(&r.project, &t).unwrap(),
+        head(&r.project.path).unwrap()
+    );
+    // More work on both sides, the ticket's uncommitted.
+    std::fs::write(t.worktree.join("more.txt"), "ticket").unwrap();
+    std::fs::write(r.project.path.join("later.txt"), "target").unwrap();
+    git(&r.project.path, &["add", "."]).unwrap();
+    git(&r.project.path, &["commit", "-m", "Target advances again"]).unwrap();
     let advanced = head(&r.project.path).unwrap();
     t.stage = Stage::Merge;
     merge(&r.project, &mut t).unwrap();
@@ -1547,8 +1520,9 @@ fn local_merge_integrates_orchestrator_commits_made_since_start() {
         &["merge-base", "--is-ancestor", &advanced, "HEAD"],
     )
     .unwrap();
-    assert!(r.project.path.join("feature.txt").exists());
-    assert!(r.project.path.join("target.txt").exists());
+    for file in ["feature.txt", "target.txt", "more.txt", "later.txt"] {
+        assert!(r.project.path.join(file).exists(), "{file}");
+    }
 }
 
 #[test]
@@ -1599,41 +1573,6 @@ fn local_target_defaults_to_orchestrator_branch() {
 }
 
 #[test]
-fn local_merge_base_uses_local_branch() {
-    let r = local_repo();
-    let mut t = r.ticket();
-    prepare(&r.project, &mut t).unwrap();
-    std::fs::write(t.worktree.join("feature.txt"), "ticket").unwrap();
-    git(&t.worktree, &["add", "."]).unwrap();
-    git(&t.worktree, &["commit", "-m", "Ticket work"]).unwrap();
-    std::fs::write(r.project.path.join("target.txt"), "target").unwrap();
-    git(&r.project.path, &["add", "."]).unwrap();
-    git(&r.project.path, &["commit", "-m", "Target advances"]).unwrap();
-    assert_eq!(merge_base(&r.project, &t).unwrap(), t.base.clone().unwrap());
-    // The ticket takes the target in: the fork point moves with it.
-    git(&t.worktree, &["merge", "--no-edit", "main"]).unwrap();
-    assert_eq!(
-        merge_base(&r.project, &t).unwrap(),
-        head(&r.project.path).unwrap()
-    );
-}
-
-#[test]
-fn local_merge_prompt_mentions_no_remote() {
-    let r = local_repo();
-    let mut t = r.ticket();
-    prepare(&r.project, &mut t).unwrap();
-    let prompt = merge_prompt(&r.project, &t).unwrap();
-    assert!(prompt.contains("local branch \"main\""));
-    assert!(prompt.contains("no remote"));
-    assert!(!prompt.contains("on remote"));
-    assert!(prompt.contains("<girard_merge_ready/>"));
-    let idea = project_idea_message("An app", None);
-    assert!(idea.contains("without a remote"));
-    assert!(!idea.contains("can only start"));
-}
-
-#[test]
 fn instructions_ask_for_the_markers_girard_reads() {
     for instructions in [MERGE_INSTRUCTIONS, MERGE_PR_INSTRUCTIONS] {
         assert!(strip_merge_ready(instructions.trim_end_matches('.')).is_some());
@@ -1675,11 +1614,16 @@ mod worktree_trash {
             std::os::unix::fs::symlink(&outside, t.worktree.join("link")).unwrap();
             std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o555)).unwrap();
         }
+        let anchor = format!("refs/girard/merges/{}", t.id);
+        git(&r.project.path, &["update-ref", &anchor, "HEAD"]).unwrap();
         mark_for_deletion(&mut t);
         delete_ticket(&r.project, &t).unwrap();
         assert!(!t.worktree.exists());
         let listing = text(&r.project.path, &["worktree", "list", "--porcelain"]).unwrap();
         assert!(!listing.contains(&t.id), "{listing}");
+        // Deletion removes the merge anchor too.
+        let refs = text(&r.project.path, &["for-each-ref", "refs/girard"]).unwrap();
+        assert!(refs.is_empty(), "{refs}");
         assert!(wait_until_empty(&trash::dir()), "the trash wasn't emptied");
         assert!(outside.join("keep").exists());
     }
@@ -1699,7 +1643,8 @@ mod worktree_trash {
 
     #[test]
     fn trash_left_over_is_emptied() {
-        let r = Repo::new();
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().to_path_buf());
         let dir = trash::dir();
         let stuck = dir.join("ticket-1/target/debug");
         std::fs::create_dir_all(&stuck).unwrap();
@@ -1712,20 +1657,6 @@ mod worktree_trash {
         }
         trash::empty(&dir);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
-        drop(r);
-    }
-
-    #[test]
-    fn deletion_removes_the_merge_anchor() {
-        let r = Repo::new();
-        let mut t = r.ticket();
-        prepare(&r.project, &mut t).unwrap();
-        let anchor = format!("refs/girard/merges/{}", t.id);
-        git(&r.project.path, &["update-ref", &anchor, "HEAD"]).unwrap();
-        mark_for_deletion(&mut t);
-        delete_ticket(&r.project, &t).unwrap();
-        let refs = text(&r.project.path, &["for-each-ref", "refs/girard"]).unwrap();
-        assert!(refs.is_empty(), "{refs}");
     }
 }
 

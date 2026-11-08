@@ -285,13 +285,15 @@ On Linux, each agent that runs on this computer (not in a container) starts in a
 
 ```sh
 mise run check            # clippy
-mise run test             # unit tests
+mise run test             # unit tests, with cargo-nextest (docs/testing.md)
 mise run fake-upstream    # offline fake Anthropic API on :8765
 mise run dev              # app wired to the fake upstream (no sign-in needed)
 mise run perf <base-ref>  # headless benches on <base-ref> and this tree, compared in target/perf/compare.md
 cargo run -p claude_harness --example claude_smoke -- --fake http://127.0.0.1:8765   # headless harness test
 cargo run -p claude_harness --example claude_smoke -- --model claude-sonnet-4.5       # same, live via Copilot
 ```
+
+[docs/testing.md](docs/testing.md) covers running the tests: nextest, one crate or test at a time, the opt-in suites, and the shared build caches (sccache and one CEF download) that keep new worktrees from building everything again.
 
 `cargo test -p girard --release harness_live -- --ignored --test-threads=1` runs the live harness suite: every built-in feature, through a headless workspace, on the real harness CLIs and your own subscriptions (Claude Code by default; `GIRARD_LIVE_HARNESSES=claude,codex,copilot` for all three). `harness_live_report` compiles its outcomes into [docs/harness-integration.md](docs/harness-integration.md), which also covers the options.
 
