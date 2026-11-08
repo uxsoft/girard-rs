@@ -141,7 +141,7 @@ impl Workspace {
                 }
                 let busy = this.ticket_session(&ticket, cx).is_some_and(|s| {
                     let s = s.read(cx);
-                    s.is_working() || s.status() == Status::NeedsInput || !s.queue.is_empty()
+                    s.is_busy() || s.status() == Status::NeedsInput || !s.queue.is_empty()
                 });
                 if busy || this.project_merge_busy(&ticket.project_id, Some(&id), cx) {
                     // Check again once the chat or the Orchestrator is free.

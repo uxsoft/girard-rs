@@ -162,6 +162,19 @@ impl Turn {
         Some(id)
     }
 
+    /// A message Girard sends to start a turn: its id when a turn Claude
+    /// Code began on its own already runs (Girard may not know yet), so its
+    /// result doesn't end the turn the message runs in after it.
+    fn send(&mut self, slash_command: bool) -> Option<String> {
+        let running = std::mem::replace(&mut self.running, true);
+        if !running || !self.reports_consumed || slash_command {
+            return None;
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        self.steered.insert(id.clone());
+        Some(id)
+    }
+
     /// A turn began (Claude Code's `init` opens every turn): whether Claude
     /// Code began it on its own, e.g. to act on a finished background task,
     /// rather than for a message Girard sent.
@@ -515,8 +528,14 @@ impl ClaudeProcess {
     }
 
     pub fn send_user_message(&self, text: &str, attachments: &[Attachment]) {
-        self.turn.lock().unwrap_or_else(|e| e.into_inner()).running = true;
-        self.send(user_message(text, attachments));
+        // Held while sending, so the running turn's result can't slip in
+        // between.
+        let mut turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut message = user_message(text, attachments);
+        if let Some(id) = turn.send(text.trim_start().starts_with('/')) {
+            message["uuid"] = json!(id);
+        }
+        self.send(message);
     }
 
     /// Adds a message to the running turn, which takes it in at its next
@@ -825,6 +844,22 @@ mod tests {
         let id = turn.steer().unwrap();
         assert!(turn.finished(Some(&[id])));
         assert!(!turn.running);
+
+        // A message Girard sends as no turn runs starts one.
+        assert_eq!(turn.send(false), None);
+        assert!(!turn.began());
+        assert!(turn.finished(Some(&[])));
+        // Sent as Claude Code's own turn began: that turn's result goes on
+        // into the message's turn, whose result ends it.
+        assert!(turn.began());
+        let sent = turn.send(false).unwrap();
+        assert!(!turn.finished(Some(&[])));
+        assert!(!turn.began(), "the message's turn continues it");
+        assert!(turn.finished(Some(&[sent])));
+        // Slash commands may not report what they took in.
+        assert!(turn.began());
+        assert_eq!(turn.send(true), None);
+        assert!(turn.finished(Some(&[])));
     }
 
     #[test]

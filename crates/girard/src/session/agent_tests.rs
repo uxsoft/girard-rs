@@ -116,6 +116,7 @@ struct Observed {
     elicitation_content: Vec<Option<serde_json::Value>>,
     /// The background tasks Stop ended.
     stopped_tasks: Vec<String>,
+    interrupts: usize,
 }
 struct FakeHarness(HarnessKind, Arc<Mutex<Observed>>);
 struct FakeProcess(
@@ -160,7 +161,9 @@ impl AgentProcess for FakeProcess {
             .push(format!("elicit-{}:{request_id}", action.as_str()));
         observed.elicitation_content.push(content);
     }
-    fn interrupt(&self) {}
+    fn interrupt(&self) {
+        self.0.lock().unwrap().interrupts += 1;
+    }
     fn stop_background_tasks(&self, ids: &[String]) {
         self.0.lock().unwrap().stopped_tasks.extend_from_slice(ids);
     }
@@ -1006,6 +1009,16 @@ fn background_tasks_keep_the_session_working(cx: &mut TestAppContext) {
     };
     let settle = super::events::BACKGROUND_SETTLE + std::time::Duration::from_millis(100);
 
+    let notification = |id: &str, status: &str| Event::System {
+        subtype: "task_notification".into(),
+        raw: serde_json::json!({
+            "task_id": id,
+            "status": status,
+            "summary": format!("Background command \"Run the tests\" {status} (exit code 0)"),
+        }),
+    };
+    let finished_now = || *finished.lock().unwrap();
+
     session.update(cx, |s, cx| {
         s.send("Work", &spawn, cx);
         s.handle_event(Event::BackgroundTasks(vec![task("t1")]), cx);
@@ -1024,25 +1037,15 @@ fn background_tasks_keep_the_session_working(cx: &mut TestAppContext) {
         s.request_stop(cx);
 
         // The task finishes and Claude Code acts on it in a turn of its own.
-        s.handle_event(
-            Event::System {
-                subtype: "task_notification".into(),
-                raw: serde_json::json!({
-                    "task_id": "t1",
-                    "status": "completed",
-                    "summary": "Background command \"Run the tests\" completed (exit code 0)",
-                }),
-            },
-            cx,
-        );
+        s.handle_event(notification("t1", "completed"), cx);
         assert!(matches!(
             s.record.items.last(),
             Some(ChatItem::Notice { text, .. }) if text.contains("completed (exit code 0)")
         ));
         s.handle_event(Event::BackgroundTasks(Vec::new()), cx);
+        assert_eq!(s.status(), Status::Working, "its turn is about to begin");
         s.handle_event(Event::TurnStarted, cx);
         assert!(s.is_busy());
-        assert_eq!(s.status(), Status::Working);
         // Its turn takes messages like any other.
         s.send("Queued", &spawn, cx);
         assert_eq!(s.queue.len(), 1);
@@ -1050,32 +1053,71 @@ fn background_tasks_keep_the_session_working(cx: &mut TestAppContext) {
         assert!(s.is_busy());
         s.handle_event(result(false), cx);
         assert_eq!(s.status(), Status::Idle);
+        s.queue.clear();
     });
     cx.executor().advance_clock(settle);
     cx.run_until_parked();
-    assert_eq!(*finished.lock().unwrap(), 3, "one per turn");
+    assert_eq!(finished_now(), 1, "once, when all the work is done");
     {
         let observed = observed.lock().unwrap();
         assert_eq!(observed.stopped_tasks, ["t1"]);
         assert_eq!(observed.messages.len(), 2);
     }
 
-    // A stopped task gets no turn: its end alone finishes the work.
+    // The list may drop a task before its notification, and may still
+    // hold it at the end of the turn on it: one notice, one finish.
     session.update(cx, |s, cx| {
-        s.queue.clear();
+        s.send("Again", &spawn, cx);
         s.handle_event(Event::BackgroundTasks(vec![task("t2")]), cx);
-        assert_eq!(s.status(), Status::Working);
+        s.handle_event(result(false), cx);
+        s.handle_event(Event::TurnStarted, cx);
+        s.handle_event(Event::BackgroundTasks(Vec::new()), cx);
+        s.handle_event(notification("t2", "completed"), cx);
+        assert!(matches!(
+            s.record.items.last(),
+            Some(ChatItem::Notice { text, .. }) if text.contains("completed (exit code 0)")
+        ));
+        s.handle_event(Event::BackgroundTasks(vec![task("t3")]), cx);
+        s.handle_event(result(false), cx);
         s.handle_event(Event::BackgroundTasks(Vec::new()), cx);
         assert_eq!(s.status(), Status::Working, "a turn may still follow");
     });
+    assert_eq!(finished_now(), 1);
     cx.executor().advance_clock(settle);
     cx.run_until_parked();
-    assert_eq!(*finished.lock().unwrap(), 4);
+    assert_eq!(
+        finished_now(),
+        2,
+        "a stopped task gets no turn: its end finishes the work"
+    );
     session.update(cx, |s, _| assert_eq!(s.status(), Status::Idle));
 
-    // An ended process takes its background tasks with it.
+    // Stop as the last task ends stops the turn Claude Code begins on it.
     session.update(cx, |s, cx| {
-        s.handle_event(Event::BackgroundTasks(vec![task("t3")]), cx);
+        s.send("Once more", &spawn, cx);
+        s.handle_event(Event::BackgroundTasks(vec![task("t4")]), cx);
+        s.handle_event(result(false), cx);
+        s.handle_event(Event::BackgroundTasks(Vec::new()), cx);
+        s.request_stop(cx);
+        assert_eq!(observed.lock().unwrap().interrupts, 0);
+        s.handle_event(Event::TurnStarted, cx);
+        assert_eq!(observed.lock().unwrap().interrupts, 1);
+        s.handle_event(result(false), cx);
+    });
+    assert_eq!(finished_now(), 3);
+
+    // A failed turn shows as one, background work or not.
+    session.update(cx, |s, cx| {
+        s.send("Fail", &spawn, cx);
+        s.handle_event(Event::BackgroundTasks(vec![task("t5")]), cx);
+        s.handle_event(result(true), cx);
+        assert!(s.is_working());
+        assert_eq!(s.status(), Status::Error);
+    });
+
+    // An ended process takes its background tasks with it, and finishes
+    // the turn that waited for them.
+    session.update(cx, |s, cx| {
         s.handle_event(
             Event::Exited {
                 code: Some(0),
@@ -1085,6 +1127,7 @@ fn background_tasks_keep_the_session_working(cx: &mut TestAppContext) {
         );
         assert!(!s.is_working());
     });
+    assert_eq!(finished_now(), 4);
 }
 
 #[gpui_kit::test]

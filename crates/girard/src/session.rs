@@ -172,7 +172,6 @@ pub enum TicketPhase {
 pub struct SessionSummary {
     status: Status,
     busy: bool,
-    background_tasks: usize,
     title: String,
     updated_at: chrono::DateTime<Utc>,
     ticket: Option<TicketPhase>,
@@ -261,6 +260,15 @@ pub struct Session {
     /// The last background task just ended: the session still works while
     /// the turn the harness begins on it has yet to arrive.
     background_settling: bool,
+    /// Background tasks that just ended, whose `task_notification` may
+    /// come after the list that no longer has them; the newest last.
+    ended_background: Vec<agent_core::BackgroundTask>,
+    /// A turn ended while background work ran: its `TurnFinished` waits
+    /// until that work is done too.
+    finish_pending: bool,
+    /// Stop was pressed as the last background task ended: it stops the
+    /// turn the harness begins on it.
+    stop_next_turn: bool,
     /// The running turn's clock and output tokens.
     progress: Option<progress::TurnProgress>,
     /// Redraws the working row while busy.
@@ -410,6 +418,9 @@ impl Session {
             busy: false,
             background_tasks: Vec::new(),
             background_settling: false,
+            ended_background: Vec::new(),
+            finish_pending: false,
+            stop_next_turn: false,
             progress: None,
             _clock: None,
             indicator_shown: false,
@@ -482,7 +493,6 @@ impl Session {
         SessionSummary {
             status: self.status(),
             busy: self.busy,
-            background_tasks: self.background_tasks.len(),
             title: r.title.clone(),
             updated_at: r.updated_at,
             ticket: r.ticket,
@@ -509,10 +519,13 @@ impl Session {
     pub fn status(&self) -> Status {
         if self.has_pending() {
             Status::NeedsInput
-        } else if self.is_working() {
+        } else if self.busy {
             Status::Working
         } else if self.last_error.is_some() {
+            // A failed turn shows, even with background tasks still running.
             Status::Error
+        } else if self.is_working() {
+            Status::Working
         } else {
             Status::Idle
         }
@@ -681,10 +694,14 @@ impl Session {
         self.busy || !self.background_tasks.is_empty() || self.background_settling
     }
 
-    /// Forgets the background tasks, which ended with the process.
-    pub(super) fn end_background(&mut self) {
+    /// Forgets the background tasks, which ended with the process; whether
+    /// a finished turn was waiting for them.
+    pub(super) fn end_background(&mut self) -> bool {
         self.background_tasks.clear();
+        self.ended_background.clear();
         self.background_settling = false;
+        self.stop_next_turn = false;
+        std::mem::take(&mut self.finish_pending)
     }
 
     pub fn background_tasks(&self) -> &[agent_core::BackgroundTask] {

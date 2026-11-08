@@ -340,12 +340,18 @@ The earlier live findings still hold:
 - **Background work keeps the session working.** Claude Code reports the
   background tasks it runs (shell commands, subagents, monitors) in
   `system/background_tasks_changed`; Girard shows the session working while
-  any run, though messages still go out at once. When one finishes, Claude
-  Code sends `task_notification` (shown as a notice) and begins a turn on its
-  own, opened like every turn by a `system/init`: the harness reports it as
-  `Event::TurnStarted`, so it counts, steers and ends like a sent message's
-  turn. Stop between turns sends `stop_task` for each task; a stopped task
-  gets no turn, so the session's work ends with the task.
+  any run (a failed turn still shows its error), though messages still go
+  out at once. When one finishes, Claude Code sends `task_notification`
+  (shown as a notice) and begins a turn on its own, opened like every turn
+  by a `system/init`: the harness reports it as `Event::TurnStarted`, so it
+  counts, steers and ends like a sent message's turn. A message sent as that
+  turn begins carries a `uuid`, so the turn's result doesn't end it.
+  `TurnFinished` waits until the background work has ended too, which is
+  what autopilot, reviews and automations wait for. Merges, ticket moves and
+  project settings only wait for the turn, so a dev server left running
+  doesn't hold them. Stop between turns sends `stop_task` for each task (or
+  stops the turn about to begin on the last one); a stopped task gets no
+  turn, so the session's work ends with the task.
 - **Stop and leftover commands:** a command doesn't outlive Stop on Claude
   Code 2.1.312 (✅ `interrupt_mid`). If the turn doesn't end within
   `STOP_GRACE`, Girard ends the CLI and its process group.

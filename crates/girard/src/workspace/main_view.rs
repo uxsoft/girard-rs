@@ -152,15 +152,8 @@ impl Workspace {
         let s = session.read(cx);
         let busy = s.is_busy();
         let working = s.is_working();
-        // Between turns, what the agent still runs in the background.
-        let background: Vec<String> = if busy {
-            Vec::new()
-        } else {
-            s.background_tasks()
-                .iter()
-                .map(|t| t.description.clone())
-                .collect()
-        };
+        // Working between turns: on what runs in the background.
+        let background = working && !busy;
         let queue = s.queue.clone();
         let status = s.status();
         let automation_id = s.record.automation_id.clone();
@@ -190,28 +183,41 @@ impl Workspace {
         let brand = design::brand(cx);
         // Idle says nothing; the rest pair their word with the sidebar's
         // shapes: a dot while working, a ring while waiting, red on error.
-        let working_label = match background.len() {
-            0 => "Working".to_string(),
-            1 => "1 background task".to_string(),
-            n => format!("{n} background tasks"),
-        };
+        let in_background = status == Status::Working && background;
         let status_badge = match status {
             Status::Idle => None,
-            Status::Working => Some((working_label, div().bg(brand.accent))),
-            Status::NeedsInput => Some((
-                "Needs input".to_string(),
-                div().border_1().border_color(brand.accent),
-            )),
-            Status::Error => Some(("Error".to_string(), div().bg(theme.danger))),
+            Status::Working if in_background => Some(("Background tasks", div().bg(brand.accent))),
+            Status::Working => Some(("Working", div().bg(brand.accent))),
+            Status::NeedsInput => {
+                Some(("Needs input", div().border_1().border_color(brand.accent)))
+            }
+            Status::Error => Some(("Error", div().bg(theme.danger))),
         }
         .map(|(label, dot)| {
-            let tasks = background.join("\n");
+            // Read when it shows: the tasks change without a redraw.
+            let tasks_of = session.downgrade();
             h_flex()
                 .id("session-status")
                 .flex_shrink_0()
-                .when(status == Status::Working && !tasks.is_empty(), |d| {
+                .when(in_background, |d| {
                     d.tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(tasks.clone()).build(window, cx)
+                        let tasks = tasks_of
+                            .upgrade()
+                            .map(|s| {
+                                let s = s.read(cx);
+                                let tasks: Vec<_> = s
+                                    .background_tasks()
+                                    .iter()
+                                    .map(|t| t.description.as_str())
+                                    .collect();
+                                if tasks.is_empty() {
+                                    "Finishing in the background".to_string()
+                                } else {
+                                    tasks.join("\n")
+                                }
+                            })
+                            .unwrap_or_default();
+                        gpui_kit::component::tooltip::Tooltip::new(tasks).build(window, cx)
                     })
                 })
                 .gap_1p5()

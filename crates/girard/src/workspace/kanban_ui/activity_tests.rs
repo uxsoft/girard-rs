@@ -74,6 +74,10 @@ fn ticket_activity_tracks_session_requests(cx: &mut TestAppContext) {
             description: "Review the diff".into(),
         }]);
         assert_eq!(implementing(s), TicketActivity::Working);
+        // A failed turn shows, though the background work goes on.
+        s.preview_status(crate::session::Status::Error);
+        assert_eq!(implementing(s), TicketActivity::Error);
+        s.preview_status(crate::session::Status::Idle);
         s.preview_background_tasks(Vec::new());
         assert_eq!(implementing(s), TicketActivity::Ready);
     });
