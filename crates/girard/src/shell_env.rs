@@ -284,18 +284,10 @@ mod tests {
     }
 
     #[test]
-    fn drops_probe_shell_variables() {
+    fn reads_only_between_the_markers_without_the_probe_shells_variables() {
+        assert!(parse_env(b"PATH=/usr/bin\0").is_empty());
         let out = b"\0GIRARD_ENV\0PWD=/h\0OLDPWD=/\0SHLVL=2\0_=/usr/bin/env\0EDITOR=vi\0";
         assert_eq!(pairs(out), [("EDITOR".into(), "vi".into())]);
-    }
-
-    #[test]
-    fn no_marker_means_nothing() {
-        assert!(parse_env(b"PATH=/usr/bin\0").is_empty());
-    }
-
-    #[test]
-    fn stops_at_the_end_marker() {
         let out = b"Hi\0GIRARD_ENV\0EDITOR=vi\0\0GIRARD_END\0PATH=/late\0";
         assert_eq!(pairs(out), [("EDITOR".into(), "vi".into())]);
     }

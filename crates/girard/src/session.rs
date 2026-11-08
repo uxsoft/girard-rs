@@ -236,6 +236,17 @@ impl From<&str> for QueuedMessage {
     }
 }
 
+/// A transcript row that just arrived, as it settles.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Fresh {
+    pub born: std::time::Instant,
+    /// A new row, which opens to its height and slides in. A card that gave
+    /// way to its summary only fades in where it was.
+    pub opens: bool,
+    /// Your message, sent from the composer: it rises from there, further.
+    pub sent: bool,
+}
+
 pub struct Session {
     pub record: SessionRecord,
     /// Slash commands reported by this session's harness process.
@@ -319,7 +330,19 @@ pub struct Session {
     pub expanded: HashSet<usize>,
     /// Rows that just appeared live, or turned into their summary, and when:
     /// they fade in.
-    pub(crate) fresh: HashMap<usize, std::time::Instant>,
+    pub(crate) fresh: HashMap<usize, Fresh>,
+    /// When the working indicator appeared, as it settles. It isn't an item,
+    /// so its index passes to the next one, and it has its own.
+    pub(crate) indicator_fresh: Option<Fresh>,
+    /// Rows whose growth glides: those streaming in (`None`), and, until it
+    /// settles, any that stopped (when), whose last growth may still be on
+    /// its way.
+    gliding: HashMap<usize, Option<std::time::Instant>>,
+    /// Set while you send from the composer, so the message slides in from
+    /// there and the transcript scrolls to it. Nothing else sets it: queued
+    /// messages going out at a turn's end, and messages from other sessions,
+    /// leave you where you are.
+    yours: bool,
     pub scroller: Entity<MessageScrollerState>,
     /// Text views of messages, thinking and tool calls, which search reads.
     pub(crate) text_views: search::TextViews,
@@ -448,6 +471,9 @@ impl Session {
             stderr_tail: VecDeque::new(),
             expanded: HashSet::new(),
             fresh: HashMap::new(),
+            indicator_fresh: None,
+            gliding: HashMap::new(),
+            yours: false,
             scroller,
             text_views: HashMap::new(),
             part_markdown: HashMap::new(),
@@ -529,6 +555,29 @@ impl Session {
         } else {
             Status::Idle
         }
+    }
+
+    /// Adds `item` live, as you would from the composer, with the agent at
+    /// work.
+    #[cfg(test)]
+    pub(crate) fn preview_arrive(&mut self, item: store::ChatItem, cx: &mut Context<Self>) {
+        self.as_yours(cx, |s, cx| {
+            s.start_busy(cx);
+            s.push(item);
+            s.changed(cx);
+        });
+    }
+
+    /// Streams `text` onto the reply, as the agent would.
+    #[cfg(test)]
+    pub(crate) fn preview_stream(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.handle_event(
+            Event::TextDelta {
+                parent_tool_use_id: None,
+                text: text.into(),
+            },
+            cx,
+        );
     }
 
     /// Makes the session report `status`, for checks of what shows it. Idle
@@ -910,9 +959,24 @@ impl Session {
             .or_else(|| self.record.approved_plan_item.map(|ix| (ix, false, true)))
     }
 
+    /// Runs `send` as your own send from the composer: the message it adds
+    /// rises in from the composer, and the transcript scrolls to show it.
+    /// One it only queues goes out later as any other.
+    pub fn as_yours<R>(
+        &mut self,
+        cx: &mut Context<Self>,
+        send: impl FnOnce(&mut Self, &mut Context<Self>) -> R,
+    ) -> R {
+        self.yours = true;
+        let result = send(self, cx);
+        self.yours = false;
+        result
+    }
+
     /// Notes the rows from `listed` to `count` as just arrived, and the
     /// working indicator when it `appeared`. A batch too large to be live,
-    /// such as a replay, arrives as it is.
+    /// such as a replay, arrives as it is. Returns whether it holds a
+    /// message you sent.
     fn note_fresh(
         &mut self,
         listed: usize,
@@ -920,22 +984,73 @@ impl Session {
         reset: bool,
         appeared: bool,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         /// More rows than a turn adds at once.
         const LIVE_BATCH: usize = 8;
         if reset {
             self.fresh.clear();
-            return;
+            self.indicator_fresh = None;
+            return false;
         }
         let now = crate::motion::now(cx);
-        self.fresh
-            .retain(|_, born| !crate::motion::settled(*born, cx));
+        let slow = crate::motion::slow(cx);
+        let settled = |fresh: &Fresh| crate::motion::settled_over(fresh.born, slow, cx);
+        self.fresh.retain(|_, fresh| !settled(fresh));
+        self.indicator_fresh = self.indicator_fresh.filter(|fresh| !settled(fresh));
+        let mut sent = false;
         if count > listed && count - listed <= LIVE_BATCH {
-            self.fresh.extend((listed..count).map(|ix| (ix, now)));
+            for ix in listed..count {
+                let yours =
+                    self.yours && matches!(self.record.items.get(ix), Some(ChatItem::User { .. }));
+                sent |= yours;
+                let fresh = Fresh {
+                    born: now,
+                    opens: true,
+                    sent: yours,
+                };
+                self.fresh.insert(ix, fresh);
+            }
         }
         if appeared {
-            self.fresh.insert(count, now);
+            // It opens with the message that started the turn, as they
+            // arrive together, so the two glide up as one.
+            self.indicator_fresh = Some(Fresh {
+                born: now,
+                opens: true,
+                sent: false,
+            });
         }
+        sent
+    }
+
+    /// Notes which rows stream in now, keeping one that stopped until its
+    /// last growth has settled.
+    fn note_gliding(&mut self, reset: bool, cx: &mut Context<Self>) {
+        if reset {
+            self.gliding.clear();
+        }
+        let now = crate::motion::now(cx);
+        let slow = crate::motion::slow(cx);
+        let live = [self.streaming_text, self.streaming_thinking];
+        for (ix, ended) in &mut self.gliding {
+            if ended.is_none() && !live.contains(&Some(*ix)) {
+                *ended = Some(now);
+            }
+        }
+        self.gliding
+            .retain(|_, ended| ended.is_none_or(|e| !crate::motion::settled_over(e, slow, cx)));
+        for ix in live.into_iter().flatten() {
+            self.gliding.insert(ix, None);
+        }
+    }
+
+    /// Whether row `ix`'s growth glides: it streams in, or only just
+    /// stopped.
+    pub(crate) fn glides(&self, ix: usize, cx: &App) -> bool {
+        let slow = crate::motion::slow(cx);
+        self.gliding
+            .get(&ix)
+            .is_some_and(|ended| ended.is_none_or(|e| !crate::motion::settled_over(e, slow, cx)))
     }
 
     /// Syncs the virtual list with the transcript and re-renders.
@@ -971,7 +1086,8 @@ impl Session {
             touched.map_or(listed, |t| t.min(listed))
         };
         self.search_items_changed(from..count, reset, cx);
-        self.note_fresh(listed, count, reset, shown && !was_shown, cx);
+        let sent = self.note_fresh(listed, count, reset, shown && !was_shown, cx);
+        self.note_gliding(reset, cx);
         self.scroller.update(cx, |s, cx| {
             let total = s.item_count();
             let current = total.saturating_sub(was_shown as usize);
@@ -986,6 +1102,10 @@ impl Session {
             }
             if count > current || shown != was_shown {
                 s.splice(current..total, count - current + shown as usize, cx);
+            }
+            // Your message slides in where you can see it.
+            if sent {
+                s.scroll_to_end(cx);
             }
         });
         cx.notify();

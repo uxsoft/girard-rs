@@ -88,6 +88,7 @@ impl Session {
         let rows = self.record.items.len() + self.indicator_shown as usize;
         // Rows read back are just there.
         self.fresh.clear();
+        self.gliding.clear();
         self.scroller.update(cx, |s, cx| s.reset(rows, cx));
         cx.notify();
     }
@@ -140,6 +141,7 @@ impl Session {
         self.tool_index.clear();
         self.expanded.clear();
         self.fresh.clear();
+        self.gliding.clear();
         self.streaming_text = None;
         self.streaming_thinking = None;
         self.turn_start = None;
@@ -249,6 +251,7 @@ mod tests {
             assert!(s.fresh.is_empty(), "read back rows are just there");
             s.info("A notice".into(), cx);
             assert_eq!(s.fresh.keys().copied().collect::<Vec<_>>(), [2]);
+            assert!(s.fresh[&2].opens, "a new row opens to its height");
         });
         cx.executor().advance_clock(Duration::from_millis(500));
         session.update(cx, |s, cx| {
@@ -261,6 +264,18 @@ mod tests {
             s.unload_transcript(cx);
             s.ensure_transcript(cx);
             assert!(s.fresh.is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_decided_card_fades_in_where_it_was(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = TestDataDir::new(temp.path().join("data"));
+        let session = cx.new(|cx| Session::new(record(temp.path()), cx));
+        session.update(cx, |s, cx| {
+            s.ensure_transcript(cx);
+            s.after_decision(1, cx);
+            assert!(!s.fresh[&1].opens, "its summary doesn't reopen");
         });
     }
 

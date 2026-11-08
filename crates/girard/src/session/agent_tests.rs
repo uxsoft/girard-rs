@@ -2810,3 +2810,111 @@ fn system_kills_keep_the_conversation_to_resume(cx: &mut TestAppContext) {
         false
     ));
 }
+
+/// Only a send from the composer brings a scrolled-up transcript back to the
+/// end and rises from the composer: a queued message going out at the turn's
+/// end, or one from another session, leaves you reading where you were.
+#[gpui_kit::test]
+fn only_your_sends_scroll_a_scrolled_up_transcript(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Project".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let spawn = fake_spawn(HarnessKind::ClaudeCode, &observed);
+    let record = SessionRecord::new(&project, AgentSetup::default());
+    let session = cx.new(|cx| Session::new(record, cx));
+    session.update(cx, |s, cx| {
+        let following = |s: &Session, cx: &gpui_kit::App| s.scroller.read(cx).is_following_tail();
+        let scroll_up = |s: &mut Session, cx: &mut gpui_kit::Context<Session>| {
+            s.scroller.update(cx, |s, cx| s.scroll_to_item(0, cx));
+            assert!(!following(s, cx));
+        };
+        let last_user = |s: &Session| {
+            s.record
+                .items
+                .iter()
+                .rposition(|i| matches!(i, ChatItem::User { .. }))
+                .unwrap()
+        };
+        s.send("First", &spawn, cx);
+        s.handle_event(result(false), cx);
+
+        scroll_up(s, cx);
+        s.as_yours(cx, |s, cx| s.send("Go", &spawn, cx));
+        assert!(following(s, cx), "your message slides in where you see it");
+        assert!(s.fresh[&last_user(s)].sent);
+        // The working row has its own arrival, not the next item's.
+        let indicator = s.record.items.len();
+        assert!(s.indicator_fresh.is_some());
+        assert!(!s.fresh.contains_key(&indicator));
+
+        // Written while it works, it waits for the turn's end.
+        s.as_yours(cx, |s, cx| s.send("Then this", &spawn, cx));
+        assert_eq!(s.queue.len(), 1);
+        scroll_up(s, cx);
+        s.handle_event(result(false), cx);
+        s.send_queued(&spawn, cx);
+        assert!(matches!(
+            &s.record.items[last_user(s)],
+            ChatItem::User { text, .. } if text == "Then this"
+        ));
+        assert!(
+            !following(s, cx),
+            "a queued message leaves you where you are"
+        );
+        assert!(!s.fresh[&last_user(s)].sent);
+
+        s.handle_event(result(false), cx);
+        scroll_up(s, cx);
+        s.deliver("From another session".into(), Some(&spawn), cx)
+            .unwrap();
+        assert!(
+            !following(s, cx),
+            "a delivered message leaves you where you are"
+        );
+        assert!(!s.fresh[&last_user(s)].sent);
+    });
+}
+
+/// A streaming reply glides as it grows, and keeps gliding a moment after it
+/// stops, so the growth that came with its end eases in too.
+#[gpui_kit::test]
+fn a_reply_glides_until_its_last_growth_settles(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Project".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let spawn = fake_spawn(HarnessKind::ClaudeCode, &observed);
+    let record = SessionRecord::new(&project, AgentSetup::default());
+    let session = cx.new(|cx| Session::new(record, cx));
+    let reply = session.update(cx, |s, cx| {
+        s.send("Go", &spawn, cx);
+        s.handle_events(
+            vec![Event::TextDelta {
+                parent_tool_use_id: None,
+                text: "Hello".into(),
+            }],
+            cx,
+        );
+        let reply = s.record.items.len() - 1;
+        assert!(s.glides(reply, cx));
+        assert!(!s.glides(0, cx), "your message doesn't stream");
+        // The last delta and the turn's end, together.
+        s.handle_events(
+            vec![
+                Event::TextDelta {
+                    parent_tool_use_id: None,
+                    text: " there, and three more lines".into(),
+                },
+                result(false),
+            ],
+            cx,
+        );
+        assert!(!s.is_busy());
+        assert!(s.glides(reply, cx), "its last growth still glides");
+        reply
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    session.update(cx, |s, cx| assert!(!s.glides(reply, cx)));
+}
