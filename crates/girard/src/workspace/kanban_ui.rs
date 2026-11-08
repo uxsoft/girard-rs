@@ -72,7 +72,8 @@ impl ActivitySignals {
     fn from_session(session: Option<&Session>) -> Self {
         Self {
             pending_action: session.is_some_and(Session::has_pending_action),
-            busy: session.is_some_and(|s| s.is_busy()),
+            // Background work keeps it working, unless its turn failed.
+            busy: session.is_some_and(|s| s.is_busy() || s.status() == Status::Working),
             error: session.is_some_and(|s| s.error().is_some()),
             needs_input: session.is_some_and(|s| s.status() == Status::NeedsInput),
             plan_ready: session.is_some_and(|s| s.plan_ready()),

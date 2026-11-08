@@ -1,5 +1,12 @@
 use super::*;
 
+/// How many ended background tasks are kept for a late `task_notification`.
+const ENDED_KEPT: usize = 16;
+
+/// How long the end of the last background task waits for the turn the
+/// harness begins on it before the session's work counts as finished.
+pub(super) const BACKGROUND_SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
+
 #[derive(Clone, Copy)]
 enum StreamKind {
     Text,
@@ -113,6 +120,21 @@ impl Session {
                 self.context = ContextState::Unavailable;
                 self.recovery = recovery::Recovery::Idle;
                 return self.conversation_reset(cx);
+            }
+            Event::TurnStarted => self.harness_turn_started(cx),
+            Event::BackgroundTasks(tasks) => self.background_tasks_changed(tasks, cx),
+            Event::System { subtype, raw } if subtype == "task_notification" => {
+                let id = raw["task_id"].as_str().unwrap_or_default();
+                // It may come before or after the list without the task.
+                let task = match self.ended_background.iter().rposition(|t| t.id == id) {
+                    Some(ix) => Some(self.ended_background.remove(ix)),
+                    None => self.background_tasks.iter().find(|t| t.id == id).cloned(),
+                };
+                let Some(text) = cli_notices::task_notice(task.as_ref(), &raw) else {
+                    return;
+                };
+                self.notice(NoticeKind::Info, text);
+                self.save();
             }
             Event::System { subtype, .. } if subtype == "compact_boundary" => {
                 self.compacted = true;
@@ -567,6 +589,56 @@ in again; the session restarts to load it."
         self.changed(cx);
     }
 
+    fn background_tasks_changed(
+        &mut self,
+        tasks: Vec<agent_core::BackgroundTask>,
+        cx: &mut Context<Self>,
+    ) {
+        let all_ended = !self.background_tasks.is_empty() && tasks.is_empty();
+        let ended = std::mem::take(&mut self.background_tasks)
+            .into_iter()
+            .filter(|t| !tasks.iter().any(|now| now.id == t.id));
+        self.ended_background.extend(ended);
+        let over = self.ended_background.len().saturating_sub(ENDED_KEPT);
+        self.ended_background.drain(..over);
+        self.background_tasks = tasks;
+        if all_ended && !self.busy {
+            // The harness usually acts on what finished in a turn of its
+            // own, which begins moments later; a stopped task gets none.
+            // Until then the session keeps working, so it doesn't flicker
+            // idle (and alert) in between.
+            self.background_settling = true;
+            self._background_settle = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(BACKGROUND_SETTLE).await;
+                this.update(cx, |s, cx| {
+                    if !std::mem::take(&mut s.background_settling) {
+                        return;
+                    }
+                    s.stop_next_turn = false;
+                    // The turn that ended while the work ran is done now.
+                    if !s.is_working() && std::mem::take(&mut s.finish_pending) {
+                        cx.emit(SessionEvent::TurnFinished);
+                    }
+                    s.changed(cx);
+                })
+                .ok();
+            }));
+        }
+    }
+
+    /// A turn the harness began on its own, e.g. on a finished background
+    /// task: the session works until its result, as for a sent message.
+    fn harness_turn_started(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let stop = self.stop_next_turn;
+        self.begin_turn(self.record.items.len(), cx);
+        if stop {
+            self.request_stop(cx);
+        }
+    }
+
     fn turn_finished(&mut self, info: agent_core::ResultInfo, cx: &mut Context<Self>) {
         if !info.is_error && info.subtype != "interrupted" {
             self.capture_plan();
@@ -582,7 +654,12 @@ in again; the session restarts to load it."
         // decide on; steering stopped it on purpose.
         let steering = std::mem::take(&mut self.steering);
         self.queue_ready = steering || !info.is_error && info.subtype != "interrupted";
-        cx.emit(SessionEvent::TurnFinished);
+        // Background work goes on: the turn is finished once it ends.
+        if self.is_working() {
+            self.finish_pending = true;
+        } else {
+            cx.emit(SessionEvent::TurnFinished);
+        }
         self.streaming_text = None;
         self.streaming_thinking = None;
         self.cancel_pending();
@@ -657,6 +734,10 @@ in again; the session restarts to load it."
         }
         let was_busy = self.busy;
         self.end_busy();
+        if self.end_background() {
+            // What the finished turn waited for ended with the process.
+            cx.emit(SessionEvent::TurnFinished);
+        }
         self._stop_timer = None;
         self.steering = false;
         self.recovery = recovery::Recovery::Idle;
