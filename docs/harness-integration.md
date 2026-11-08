@@ -269,22 +269,6 @@ Each item below says which route it applies to.
   1.0.105 sends one ACP `plan` update with no entries at the first `sql`
   call, and none after. The rows are in
   `session-state/<id>/session.db`, checked by driving `copilot --acp` directly.
-- **A server that fails to start isn't reported** (❌
-  `mcp_startup_failure`). The log reader from the earlier ticket finds
-  nothing to read: driven directly, Copilot 1.0.105 logged no line for a
-  stdio server whose command doesn't exist, at any log level. The earlier
-  check against a fake endpoint had seen one, so it's unclear what changed.
-- **Stop right after sending is ignored until Girard kills it** (⚠️
-  `interrupt_early`; ✅ was predicted). While the model's first reply is
-  pending, `session/cancel` doesn't end the turn. Girard kills the CLI after
-  `STOP_GRACE`, and the next turn works.
-- **Effort on a custom endpoint** (BYOK-specific, ❌ `effort_switch`). Copilot
-  checks `--reasoning-effort` against its own catalog even on a custom
-  endpoint, and refuses the session for `claude-sonnet-4.5`. On Copilot's own
-  sign-in Girard takes the levels from that catalog, so this exact failure
-  belongs to the simulation's route. It is real for any custom endpoint that
-  advertises effort. `effort_switch_gateway` is skipped: Copilot's only
-  gateway route is Bedrock.
 - **Predictions that turned out better than expected:**
   - `modes` ✅ (⚠️ was predicted).
   - `attach_image` ✅: the picture arrives inline (⚠️ was predicted).
@@ -295,6 +279,30 @@ Each item below says which route it applies to.
     secrets out of harness processes").
 - **Predictions that held:** `question` ❌, `mcp_trust` ❌, `context_usage` ⚠️
   and `steer` ⚠️ (interrupt and resend).
+- **Fixed since the first run:**
+  - `mcp_startup_failure`: Copilot 1.0.105 says nothing about a stdio
+    server whose command doesn't exist: no log line at any level, nothing on
+    stderr or in the session. Girard now checks before launch that each
+    stdio command resolves (an absolute path that exists, or a name on the
+    PATH the harness or server gets) and reports the others, for every
+    harness. The log watcher stays for servers that fail later.
+  - `interrupt_early`: Girard's bug, not Copilot's. Copilot ends the turn at
+    once for a `session/cancel` sent any time after `session/prompt`, even
+    before the model request goes out, and ignores one sent before the
+    prompt, as ACP intends. The driver sent the prompt from a spawned task
+    but the cancel at once, so a Stop pressed while the CLI was starting got
+    there first. Requests are now written when they're made
+    (`RpcClient::start_request`).
+  - `effort_switch` (BYOK): Copilot refuses `--reasoning-effort` only
+    together with `--model`, which it checks against its own catalog. That
+    catalog is empty on a custom endpoint (`models.list` returns none), so
+    every model was refused. On an endpoint Girard now gives the model only
+    through `COPILOT_MODEL`; the effort is accepted, on resumed sessions
+    too, and reaches the endpoint as `reasoning_effort`. Should Copilot still
+    refuse an effort when the session opens, Girard sets effort back to
+    Default, starts it with none and sends the message again.
+    `effort_switch_gateway` is skipped: Copilot's only gateway route is
+    Bedrock.
 - **Confirmed fixes from earlier tickets:**
   - `slash_clear`: a new ACP session.
   - `token_tally`: from `session.usage_record`.
