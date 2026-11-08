@@ -288,14 +288,16 @@ impl Workspace {
         }
         let agent_tools = agent.as_ref().and_then(|a| a.girard_tools.as_ref());
         let has_project = r.project_id.is_some();
+        // A harness without a question tool of its own gets Girard's.
+        let ask_user = !crate::harnesses::get(r.setup.harness).asks_questions();
         if let Some(peers) = &self.peers {
-            peers.set_session_tools(&r.id, agent_tools.cloned(), has_project);
+            peers.set_session_tools(&r.id, agent_tools.cloned(), has_project, ask_user);
         }
         // Every session but a reviewer gets Girard's tools; one without a
         // project only those that don't need one. A reviewer only reads the
         // ticket's worktree, so it gets none.
         if r.review_of.is_none()
-            && crate::girard_tools::any_enabled_for(agent_tools, has_project, cx)
+            && crate::girard_tools::any_enabled_for(agent_tools, has_project, ask_user, cx)
             && let Some(peers) = &self.peers
         {
             ctx.mcp_servers.push(peers.mcp_server(&r.id));

@@ -13,6 +13,7 @@ use agent_core::{
 use anyhow::Result;
 use chrono::Utc;
 use futures::StreamExt as _;
+use futures::channel::oneshot;
 use gpui_kit::component::message_scroller::MessageScrollerState;
 use gpui_kit::*;
 use serde_json::Value;
@@ -236,6 +237,9 @@ impl From<&str> for QueuedMessage {
     }
 }
 
+/// How an `ask_user` call gets the user's answer, or why there is none.
+type ToolQuestionReply = oneshot::Sender<Result<Value, String>>;
+
 pub struct Session {
     pub record: SessionRecord,
     /// Slash commands reported by this session's harness process.
@@ -280,6 +284,9 @@ pub struct Session {
     /// What the user allowed for the rest of the session, kept across
     /// restarts of its process: see [`decisions::allow_key`].
     always_allowed: HashSet<String>,
+    /// The `ask_user` calls waiting for the user's answer in a question
+    /// card, by its request id.
+    tool_questions: HashMap<String, ToolQuestionReply>,
     last_error: Option<String>,
     /// Recovery from a conversation too large to send.
     recovery: recovery::Recovery,
@@ -408,6 +415,7 @@ impl Session {
             mcp_oauth: HashMap::new(),
             mcp_servers: HashMap::new(),
             always_allowed: HashSet::new(),
+            tool_questions: HashMap::new(),
             last_error: None,
             recovery: recovery::Recovery::Idle,
             compacted: false,
@@ -803,6 +811,7 @@ impl Session {
     }
 
     fn cancel_pending(&mut self) {
+        self.dismiss_tool_questions("The user dismissed the question without answering.");
         if let Some(ix) = self.record.items.cancel_pending() {
             self.touch(ix);
         }

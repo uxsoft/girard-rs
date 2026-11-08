@@ -80,6 +80,7 @@ impl Workspace {
             | ToolCall::ListWakeups
             | ToolCall::CancelWakeup { .. }
             | ToolCall::WebSearch { .. }
+            | ToolCall::AskUser { .. }
             | ToolCall::Mcp(_) => Err("Not a ticket tool.".into()),
         }
     }

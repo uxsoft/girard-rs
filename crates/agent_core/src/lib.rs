@@ -359,6 +359,13 @@ pub trait Harness: Send + Sync {
         true
     }
 
+    /// Whether the agent asks the user questions through a tool of its own
+    /// (an `AskUserQuestion` permission request). If not, sessions get
+    /// Girard's `ask_user` tool.
+    fn asks_questions(&self) -> bool {
+        true
+    }
+
     /// Launches the CLI. Must be called from within a tokio runtime context.
     fn spawn(&self, req: SpawnRequest) -> Result<(Box<dyn AgentProcess>, EventStream)>;
 }

@@ -557,7 +557,7 @@ pub fn remove(id: &str) -> Result<()> {
     }
 }
 pub const PLAN_INSTRUCTIONS: &str = concat!(
-    "This is a Kanban planning session. Investigate, interrogate the user about material uncertainties, and prepare a decision-complete plan. Do not implement. Ask questions through the harness question tool. Once all questions are resolved, return the complete final plan inside ",
+    "This is a Kanban planning session. Investigate, interrogate the user about material uncertainties, and prepare a decision-complete plan. Do not implement. Ask questions through the harness question tool (in Copilot CLI, the girard MCP server's `ask_user` tool). Once all questions are resolved, return the complete final plan inside ",
     crate::plan_text::plan_open!(),
     " and ",
     crate::plan_text::plan_close!(),

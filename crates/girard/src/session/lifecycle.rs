@@ -283,6 +283,11 @@ impl Session {
         if self.process.is_none() {
             return self.force_stop(cx);
         }
+        // Answered at once: the harness may wait for the call before it
+        // ends the turn.
+        for id in self.dismiss_tool_questions("The user stopped the turn instead of answering.") {
+            self.permission_cancelled(id, cx);
+        }
         self.interrupt();
         let turn = self.turn_serial;
         self._stop_timer = Some(cx.spawn(async move |this, cx| {

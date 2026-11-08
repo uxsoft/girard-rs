@@ -17,20 +17,13 @@ pub(in super::super) const ALL: &[Scenario] = &[
         id: "question",
         area: AREA,
         feature: "Question card",
-        mechanism: "`AskUserQuestion` (native for Claude, `requestUserInput` for Codex) → \
-                    `submit_answers`",
-        expected: &[
-            (
-                HarnessKind::Codex,
-                Expect::Fail,
-                "`request_user_input` is refused outside plan mode (\"unavailable in Default mode\"): Girard doesn't turn on Codex's `default_mode_request_user_input` feature (codex_harness/src/launch.rs)",
-            ),
-            (
-                HarnessKind::CopilotCli,
-                Expect::Fail,
-                "Copilot's ACP server has no question request: it sends only `session/update` and `session/request_permission` (CLI 1.0.104); `ask_user` is in its SDK protocol only",
-            ),
-        ],
+        mechanism: "`AskUserQuestion` (native for Claude, `requestUserInput` for Codex, \
+                    Girard's `ask_user` MCP tool for Copilot) → `submit_answers`",
+        expected: &[(
+            HarnessKind::Codex,
+            Expect::Fail,
+            "`request_user_input` is refused outside plan mode (\"unavailable in Default mode\"): Girard doesn't turn on Codex's `default_mode_request_user_input` feature (codex_harness/src/launch.rs)",
+        )],
         run: question,
     },
     Scenario {

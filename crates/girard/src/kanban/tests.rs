@@ -1547,6 +1547,7 @@ fn instructions_ask_for_the_markers_girard_reads() {
         assert!(strip_merge_ready(instructions.trim_end_matches('.')).is_some());
     }
     assert!(PLAN_INSTRUCTIONS.contains("inside <girard_plan> and </girard_plan> tags,"));
+    assert!(PLAN_INSTRUCTIONS.contains("in Copilot CLI, the girard MCP server's `ask_user` tool"));
     let plan = crate::plan_text::parse("<girard_plan>\nDo it\n</girard_plan>", false);
     assert_eq!(plan.plan.as_deref().map(str::trim), Some("Do it"));
 }
