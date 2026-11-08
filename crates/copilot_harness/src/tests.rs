@@ -85,6 +85,45 @@ fn gateway_routes_mark_a_chosen_effort_explicit() {
 use super::*;
 
 #[test]
+fn endpoints_get_the_model_from_the_environment_only() {
+    let req = SpawnRequest {
+        cwd: "/workspace".into(),
+        model: Some("claude-sonnet-4.5".into()),
+        mode: "auto".into(),
+        resume: None,
+        binding: Binding::Endpoint {
+            base_url: "http://127.0.0.1:1/v1".into(),
+            api_key: "key".into(),
+            wire: WireApi::ChatCompletions,
+            small_model: None,
+            provider_name: "Dev".into(),
+            gateway: false,
+        },
+        runtime_dir: "/tmp".into(),
+        env: vec![],
+        tags: vec![],
+        mcp_servers: vec![],
+        read_dirs: Vec::new(),
+        container: None,
+        effort: Some("high".into()),
+        default_effort: None,
+    };
+    let (cmd, ..) = launch_command("copilot".into(), &req).unwrap();
+    let cmd = cmd.as_std();
+    let args: Vec<_> = cmd
+        .get_args()
+        .map(|s| s.to_string_lossy().to_string())
+        .collect();
+    assert!(!args.iter().any(|a| a == "--model"), "{args:?}");
+    assert!(args.windows(2).any(|w| w == ["--reasoning-effort", "high"]));
+    let model = cmd
+        .get_envs()
+        .find(|(name, _)| *name == "COPILOT_MODEL")
+        .and_then(|(_, value)| value);
+    assert_eq!(model, Some(std::ffi::OsStr::new("claude-sonnet-4.5")));
+}
+
+#[test]
 fn maps_tools() {
     let (name, input) = map_tool(&json!({
         "kind": "execute", "title": "Run", "rawInput": {"command": "ls"}
