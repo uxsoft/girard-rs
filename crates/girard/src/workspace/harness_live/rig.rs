@@ -430,6 +430,13 @@ impl LiveRig {
         self.cx.update(|cx| session.read(cx).is_busy())
     }
 
+    /// Whether the session shows working: in a turn, or running background
+    /// tasks.
+    pub fn working(&mut self) -> bool {
+        let session = self.session.clone();
+        self.cx.update(|cx| session.read(cx).is_working())
+    }
+
     /// Waits for the running turn to end.
     pub fn wait_idle(&mut self, timeout: Duration) -> Result<(), String> {
         // A turn starts on the next pump at the latest.

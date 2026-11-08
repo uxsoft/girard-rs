@@ -413,7 +413,7 @@ impl Workspace {
 
 /// Between turns, with nothing asked or queued.
 fn session_idle(session: &Session) -> bool {
-    !session.is_busy() && session.status() != Status::NeedsInput && session.queue.is_empty()
+    !session.is_working() && session.status() != Status::NeedsInput && session.queue.is_empty()
 }
 
 #[cfg(test)]

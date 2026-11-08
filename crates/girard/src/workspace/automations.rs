@@ -30,7 +30,7 @@ impl Workspace {
     /// another run can't start.
     fn automation_busy(session: &Entity<Session>, cx: &App) -> bool {
         let s = session.read(cx);
-        s.is_busy() || s.status() == Status::NeedsInput || !s.queue.is_empty()
+        s.is_working() || s.status() == Status::NeedsInput || !s.queue.is_empty()
     }
 
     /// Starts a run of `automation` in a fresh harness conversation.

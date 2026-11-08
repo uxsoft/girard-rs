@@ -265,6 +265,21 @@ pub struct Session {
     /// (resuming the conversation) once the current turn ends.
     restart_after_turn: bool,
     busy: bool,
+    /// What the harness runs in the background, which keeps the session
+    /// working between turns; it ends with the process.
+    background_tasks: Vec<agent_core::BackgroundTask>,
+    /// The last background task just ended: the session still works while
+    /// the turn the harness begins on it has yet to arrive.
+    background_settling: bool,
+    /// Background tasks that just ended, whose `task_notification` may
+    /// come after the list that no longer has them; the newest last.
+    ended_background: Vec<agent_core::BackgroundTask>,
+    /// A turn ended while background work ran: its `TurnFinished` waits
+    /// until that work is done too.
+    finish_pending: bool,
+    /// Stop was pressed as the last background task ended: it stops the
+    /// turn the harness begins on it.
+    stop_next_turn: bool,
     /// The running turn's clock and output tokens.
     progress: Option<progress::TurnProgress>,
     /// Redraws the working row while busy.
@@ -346,6 +361,9 @@ pub struct Session {
     turn_serial: u64,
     /// Ends the process if it ignores an interrupt; dropped when the turn ends.
     _stop_timer: Option<Task<()>>,
+    /// Ends the session's work once its last background task ended, unless
+    /// the harness takes it up in a turn.
+    _background_settle: Option<Task<()>>,
     _scroller_subscription: Subscription,
     /// Accept chat messages while Girard finishes Git synchronization, but do not
     /// run a harness concurrently with changes to its checkout.
@@ -421,6 +439,11 @@ impl Session {
             process_effort: (None, None),
             restart_after_turn: false,
             busy: false,
+            background_tasks: Vec::new(),
+            background_settling: false,
+            ended_background: Vec::new(),
+            finish_pending: false,
+            stop_next_turn: false,
             progress: None,
             _clock: None,
             indicator_shown: false,
@@ -462,6 +485,7 @@ impl Session {
             _events: None,
             turn_serial: 0,
             _stop_timer: None,
+            _background_settle: None,
             _scroller_subscription: scroller_subscription,
             workflow_running: false,
             todos,
@@ -524,7 +548,10 @@ impl Session {
         } else if self.busy {
             Status::Working
         } else if self.last_error.is_some() {
+            // A failed turn shows, even with background tasks still running.
             Status::Error
+        } else if self.is_working() {
+            Status::Working
         } else {
             Status::Idle
         }
@@ -571,9 +598,16 @@ impl Session {
             }),
             Status::Idle => {
                 self.busy = false;
+                self.end_background();
                 self.last_error = None;
             }
         }
+    }
+
+    /// Makes the session report `tasks` running in the background.
+    #[cfg(test)]
+    pub(crate) fn preview_background_tasks(&mut self, tasks: Vec<agent_core::BackgroundTask>) {
+        self.background_tasks = tasks;
     }
 
     /// Asks the harness for its context breakdown. Harnesses that report
@@ -697,8 +731,30 @@ impl Session {
         complete
     }
 
+    /// Whether a turn runs.
     pub fn is_busy(&self) -> bool {
         self.busy
+    }
+
+    /// Whether the agent is at work: in a turn, or running tasks in the
+    /// background whose results it will act on. Messages still go out right
+    /// away while only background tasks run.
+    pub fn is_working(&self) -> bool {
+        self.busy || !self.background_tasks.is_empty() || self.background_settling
+    }
+
+    /// Forgets the background tasks, which ended with the process; whether
+    /// a finished turn was waiting for them.
+    pub(super) fn end_background(&mut self) -> bool {
+        self.background_tasks.clear();
+        self.ended_background.clear();
+        self.background_settling = false;
+        self.stop_next_turn = false;
+        std::mem::take(&mut self.finish_pending)
+    }
+
+    pub fn background_tasks(&self) -> &[agent_core::BackgroundTask] {
+        &self.background_tasks
     }
 
     /// The harness's pid while it runs on this computer.

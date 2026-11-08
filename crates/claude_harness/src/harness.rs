@@ -197,6 +197,12 @@ impl AgentProcess for ClaudeProcess {
         ClaudeProcess::interrupt(self);
     }
 
+    fn stop_background_tasks(&self, ids: &[String]) {
+        for id in ids {
+            self.stop_task(id);
+        }
+    }
+
     fn steer(&self, text: &str, attachments: &[Attachment]) -> bool {
         ClaudeProcess::steer(self, text, attachments)
     }

@@ -135,6 +135,15 @@ pub(in super::super) const ALL: &[Scenario] = &[
         expected: &[],
         run: token_tally,
     },
+    Scenario {
+        id: "background_shell",
+        area: AREA,
+        feature: "Keep working while a command runs in the background",
+        mechanism: "`background_tasks_changed` → `Event::BackgroundTasks`; the CLI's own turn on \
+                    `task_notification` → `Event::TurnStarted`",
+        expected: &[],
+        run: background_shell,
+    },
 ];
 
 fn start_stream(h: HarnessKind) -> Outcome {
@@ -655,6 +664,53 @@ fn token_tally(h: HarnessKind) -> Outcome {
             } else {
                 Outcome::Pass
             })
+        },
+    )
+}
+
+/// A command left running in the background past the turn: the session
+/// keeps working until the agent has acted on its result.
+fn background_shell(h: HarnessKind) -> Outcome {
+    if h != HarnessKind::ClaudeCode {
+        return Outcome::NotApplicable("no background shell commands".into());
+    }
+    live(
+        "background_shell",
+        h,
+        |s| s.record.setup.mode = free_mode(h).into(),
+        |rig| {
+            rig.auto_allow = true;
+            rig.turn(
+                "Start this shell command in the background (run_in_background) and end your \
+                 turn right away without waiting for it: `python3 -c \"import time; time.sleep(8); print(40 + 2, 'bg', sep='-')\"`. When it \
+                 has finished, reply with exactly what it printed.",
+            )?;
+            ensure!(
+                rig.working(),
+                "the session showed idle while the command ran in the background"
+            );
+            let mut idle = false;
+            let replied = rig.wait_until(Duration::from_secs(120), |r| {
+                let done = r.assistant_text().contains("42-bg");
+                idle |= !done && !r.working();
+                done
+            });
+            ensure!(replied, "no reply after the background command finished");
+            ensure!(
+                !idle,
+                "the session showed idle before the agent acted on the command's result"
+            );
+            rig.wait_idle(Duration::from_secs(60))?;
+            ensure!(
+                rig.wait_until(Duration::from_secs(10), |r| !r.working()),
+                "still working after the follow-up turn"
+            );
+            let noticed = rig.items().iter().any(|i| {
+                matches!(i, ChatItem::Notice { kind: NoticeKind::Info, text, .. }
+                    if text.starts_with("Background command"))
+            });
+            ensure!(noticed, "no notice said the background command finished");
+            Ok(Outcome::Pass)
         },
     )
 }
