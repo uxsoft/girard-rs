@@ -456,8 +456,8 @@ headers, and use `muted.foreground` unless they show status. The app logo
 
 Motion is quiet and quick. It shows where something came from or went, and then stops. The
 helpers are in [`crates/girard/src/motion.rs`](crates/girard/src/motion.rs). They're timed by
-the theme's motion tokens: 120ms (`duration_fast`) and 180ms (`duration_normal`), on
-`easing_move`, with `easing_enter` for arrivals.
+the theme's motion tokens: 120ms (`duration_fast`), 180ms (`duration_normal`) and 280ms
+(`duration_slow`), on `easing_move`, with `easing_enter` for arrivals.
 
 - **Panels slide.** The sidebar collapses to the rail and expands again over 180ms. The canvas
   slides in and out the same way.
@@ -469,13 +469,23 @@ the theme's motion tokens: 120ms (`duration_fast`) and 180ms (`duration_normal`)
   - Letting go past the snap point slides the panel away from where it was dropped, still
     at 35% opacity.
 - **Disclosures unfold.** These open to their height and fade in over 180ms, and the chevron
-  turns as they do:
+  turns as they do (`motion::Grow`, which lays its child out in place and clips it):
   - tool rows, Thinking and "Implementation requested";
   - the sidebar's Done and Automations folds;
   - the todos strip.
+- **The conversation slides.** A transcript row added while you watch (your message, a tool
+  call, the first words of a reply, a card, the working row) opens to its height, so what's
+  above glides up rather than jumping. It fades in while rising the last 12px, over 280ms.
+  - A message you send from the composer rises 24px, as if from there, and scrolls the
+    transcript to the end so you see it arrive. A queued message going out at a turn's end,
+    or one from another session, arrives like any row and leaves you reading where you were.
+  - The working row opens with the message that started the turn, so the two glide up as
+    one.
+  - While a reply or its thinking streams, its row eases to each new height over 180ms, so
+    the conversation glides as the text grows rather than stepping a line at a time. It
+    keeps gliding a moment after it stops, so the growth that came with its end eases in
+    too.
 - **Arrivals rise in.** These fade in while rising the last 4px, over 180ms:
-  - a transcript row added while you watch: your message, a tool call, the first words of a
-    reply, a card, the working row;
   - a card's summary once it's decided;
   - a queued message;
   - a Kanban card that lands in a new column.
@@ -490,12 +500,15 @@ the theme's motion tokens: 120ms (`duration_fast`) and 180ms (`duration_normal`)
   pulses (gpui-kit's `Skeleton`) until it's read.
 
 Never animate:
-- streaming text;
+- streaming text itself: it isn't faded in, though its row's growth glides;
 - startup or first draw (a value's first state is just taken);
 - hover, pressed and selected fills. A fade would rebuild the whole sidebar view each frame
   of every fade, where an instant `.hover()` style costs no rebuild;
 - anything that repeats, except while the work it marks runs: the busy ring on Send (1.4s,
-  ease-out), the spinners and the loading skeleton's pulse.
+  ease-out), the spinners, the loading skeleton's pulse, and the highlight that sweeps the
+  working row's label every 2s while the agent works. "Waiting for you" doesn't sweep. Like
+  the transcript's spinner, the sweep steps with the session's clock (`design::stepped_shimmer`),
+  so it costs no frames of its own.
 
 Every other animation is one-shot. All of them snap when the system asks for reduced
 motion (macOS, Windows, and the XDG portal on Linux).
@@ -508,7 +521,10 @@ Three GPUI traits shape this:
   forgets it. Things that arrive keep their start time in the model.
 - **Frames redraw ancestors.** An animation frame rebuilds its view and every view above it.
   Keep each one short, and keep what it builds per frame small. For example, an unfolding
-  fold draws only its first rows until it settles.
+  fold draws only its first rows until it settles. A view isolated in its own entity doesn't
+  escape this, since its ancestors redraw with it. So whatever loops inside the transcript
+  steps with the session's clock instead of asking for frames. The streaming glide asks for
+  frames only while a row is still easing to its height.
 
 ## Accessibility
 
