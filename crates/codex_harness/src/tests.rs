@@ -579,7 +579,7 @@ async fn stop_waits_for_turn_started_though_turn_start_names_the_turn() {
     driver.send("Go".into(), Vec::new()).await;
     captured_request(&mut incoming).await;
     driver.on_command(Command::Interrupt).await;
-    let early = tokio::time::timeout(std::time::Duration::from_millis(300), incoming.recv()).await;
+    let early = tokio::time::timeout(std::time::Duration::from_millis(100), incoming.recv()).await;
     assert!(early.is_err(), "interrupted too early: {early:?}");
     driver.notification(
         "turn/started",
@@ -601,7 +601,7 @@ async fn stop_while_idle_leaves_the_next_turn_alone() {
         "turn/started",
         &json!({"threadId": "old-thread", "turn": {"id": "turn-1"}}),
     );
-    let next = tokio::time::timeout(std::time::Duration::from_millis(300), incoming.recv()).await;
+    let next = tokio::time::timeout(std::time::Duration::from_millis(100), incoming.recv()).await;
     assert!(next.is_err(), "unexpected request: {next:?}");
     driver.rpc.kill();
 }

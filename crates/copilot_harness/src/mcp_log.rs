@@ -20,7 +20,11 @@ use tokio::sync::mpsc;
 use super::Command;
 
 const FAILED: &str = "MCP server connection failed ";
-const POLL: Duration = Duration::from_millis(500);
+const POLL: Duration = if cfg!(test) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_millis(500)
+};
 
 /// The server and why, from a log line reporting a failed MCP server.
 pub(super) fn failure(line: &str) -> Option<(String, String)> {

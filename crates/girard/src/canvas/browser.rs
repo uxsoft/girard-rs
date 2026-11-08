@@ -270,6 +270,17 @@ pub fn search_url(query: &str) -> String {
     format!("https://duckduckgo.com/?q={}", percent_encode(query.trim()))
 }
 
+/// `url` as handed to the system's default browser, if it can be: only web
+/// pages, not data:, about:, devtools: or file: ones.
+pub fn external_url(url: &str) -> Option<&str> {
+    let url = url.trim();
+    let lower = url.to_ascii_lowercase();
+    ["http://", "https://"]
+        .iter()
+        .any(|scheme| lower.starts_with(scheme))
+        .then_some(url)
+}
+
 fn percent_encode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {
@@ -322,6 +333,30 @@ mod tests {
             "https://duckduckgo.com/?q=what+is+example.com"
         );
         assert_eq!(url_for_input("   "), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn only_web_pages_open_externally() {
+        assert_eq!(
+            external_url("https://example.com/a"),
+            Some("https://example.com/a")
+        );
+        assert_eq!(
+            external_url("HTTP://localhost:3000"),
+            Some("HTTP://localhost:3000")
+        );
+        assert_eq!(
+            external_url("  https://example.com \n"),
+            Some("https://example.com")
+        );
+        assert_eq!(external_url("about:blank"), None);
+        assert_eq!(external_url("data:text/html,<p>hi</p>"), None);
+        assert_eq!(
+            external_url("devtools://devtools/bundled/inspector.html"),
+            None
+        );
+        assert_eq!(external_url("file:///tmp/x"), None);
+        assert_eq!(external_url(""), None);
     }
 
     #[::core::prelude::v1::test]
