@@ -111,6 +111,9 @@ impl BrowserHub {
     ) -> Entity<WebView> {
         let profile = self.profile(scope);
         let page = cx.new(|cx| WebView::new(&profile, url, cx));
+        // The first page starts the engine, which mustn't have replaced the
+        // crash handlers.
+        crate::crash::reinstall_native();
         self.adopt(scope.to_string(), page.clone(), owner, cx);
         page
     }
@@ -245,14 +248,6 @@ impl BrowserHub {
         if !gpui_web::retry_engine() {
             return false;
         }
-        // A connection that failed with the engine is made again.
-        if self
-            .host
-            .as_ref()
-            .is_some_and(|host| matches!(host.peek(), Some(Err(_))))
-        {
-            self.host = None;
-        }
         let failed: Vec<_> = self
             .pages
             .iter()
@@ -294,8 +289,14 @@ impl BrowserHub {
 
     /// Closes a removed scope's pages and deletes its profile.
     pub fn forget(&mut self, scope: &str, cx: &mut Context<Self>) {
-        for entry in self.pages.iter().filter(|e| e.scope == scope) {
-            entry.page.read(cx).close();
+        let pages: Vec<_> = self
+            .pages
+            .iter()
+            .filter(|e| e.scope == scope)
+            .map(|e| e.page.clone())
+            .collect();
+        for page in &pages {
+            self.close(page, cx);
         }
         self.profiles.remove(scope);
         let dir = profile_dir(scope);
@@ -382,4 +383,30 @@ async fn connect(cx: &mut AsyncApp) -> Result<Cdp, String> {
     crate::runtime::on_tokio(async move { Cdp::connect_websocket(&url).await })
         .await
         .map_err(|e| format!("{e:#}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Owner, hub};
+    use gpui_kit::TestAppContext;
+
+    /// Without `gpui_web::init` no page opens, as when the engine fails.
+    #[gpui_kit::test]
+    fn pages_that_never_opened_leave_with_their_tab_or_scope(cx: &mut TestAppContext) {
+        let hub = cx.update(hub);
+        let (a1, _a2, b) = hub.update(cx, |hub, cx| {
+            (
+                hub.open("a", "about:blank", Owner::User, cx),
+                hub.open("a", "about:blank", Owner::User, cx),
+                hub.open("b", "about:blank", Owner::User, cx),
+            )
+        });
+        hub.read_with(cx, |hub, cx| {
+            assert!(a1.read(cx).error().is_some());
+            assert_eq!(hub.pages.len(), 3);
+        });
+        hub.update(cx, |hub, cx| hub.close(&b, cx));
+        hub.update(cx, |hub, cx| hub.forget("a", cx));
+        hub.read_with(cx, |hub, _| assert!(hub.pages.is_empty()));
+    }
 }

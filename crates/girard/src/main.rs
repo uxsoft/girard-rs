@@ -397,8 +397,8 @@ fn main() {
     if let Some(code) = gpui_web::handle_subprocess(true) {
         std::process::exit(code);
     }
-    let terminal = stderr_log::capture();
-    init_tracing(terminal);
+    let stderr_kept = stderr_log::capture();
+    init_tracing(!stderr_kept);
     perf::init(t0);
     perf::mark("tracing_ready");
     // Before any other thread exists: these may replace the process and
@@ -557,9 +557,9 @@ fn main() {
 /// conversation (CLIs' stderr, say), so the file keeps them only when
 /// `RUST_LOG` asks for them. Warnings from every target are always kept, so a
 /// narrow `RUST_LOG` can't hide what GPUI or the browser engine reports.
-/// `terminal` is the original stderr, when [`stderr_log`] copies fd 2: the
-/// file gets the log already.
-fn init_tracing(terminal: Option<std::fs::File>) {
+/// `to_stderr` unless [`stderr_log`] keeps stderr in a file: nobody would
+/// see it there, and the log file has it already.
+fn init_tracing(to_stderr: bool) {
     use tracing_subscriber::{
         EnvFilter, Layer as _, layer::SubscriberExt as _, util::SubscriberInitExt as _,
     };
@@ -580,14 +580,10 @@ fn init_tracing(terminal: Option<std::fs::File>) {
             None
         }
     };
-    let stderr = match terminal {
-        Some(terminal) => tracing_subscriber::fmt::layer()
-            .with_writer(std::sync::Mutex::new(terminal))
-            .boxed(),
-        None => tracing_subscriber::fmt::layer().boxed(),
-    };
+    let stderr = to_stderr
+        .then(|| tracing_subscriber::fmt::layer().with_filter(filter("info,girard=debug")));
     tracing_subscriber::registry()
-        .with(stderr.with_filter(filter("info,girard=debug")))
+        .with(stderr)
         .with(file)
         .init();
 }

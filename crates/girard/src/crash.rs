@@ -34,6 +34,12 @@ pub fn install() {
         if let Err(err) = record(&store::data_dir(), &report, fatal) {
             eprintln!("could not write crash log: {err}");
         }
+        // The panic has its report; the exit unwinding out of main brings
+        // needs none.
+        #[cfg(unix)]
+        if fatal {
+            native::CRASHING.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         previous(info);
     }));
 }
@@ -49,6 +55,15 @@ pub fn mark_quitting() {
 pub fn install_native() {
     #[cfg(unix)]
     native::install(&store::data_dir());
+}
+
+/// Puts the crash signal handlers back if something (the browser engine
+/// starting, say) replaced them.
+pub fn reinstall_native() {
+    #[cfg(unix)]
+    if native::reinstall() {
+        tracing::warn!("crash signal handlers were replaced; installed them again");
+    }
 }
 
 /// Whether the last run crashed; clears the flag.
@@ -116,9 +131,10 @@ fn native_report(what: &str, backtrace: &str) -> String {
 
 #[cfg(unix)]
 mod native {
-    //! A crash signal's handler can't safely do much: it first writes a fixed
-    //! line and the marker with plain system calls, and only then tries the
-    //! full report, which allocates, under an alarm in case that deadlocks.
+    //! A crash signal's handler may only make async-signal-safe calls: on a
+    //! small alternate stack, with the heap perhaps corrupt, it writes one
+    //! line and the marker with plain system calls, then lets the signal end
+    //! the process as before. The core dump keeps the backtrace.
 
     use std::{
         ffi::CString,
@@ -132,8 +148,9 @@ mod native {
 
     /// Set once quitting starts: exiting from then on is expected.
     pub static QUITTING: AtomicBool = AtomicBool::new(false);
-    /// Set by the first crash signal, so a crash while reporting one ends.
-    static CRASHING: AtomicBool = AtomicBool::new(false);
+    /// Set by the first crash signal or fatal panic: it has its report, and
+    /// the exit that follows needs none.
+    pub static CRASHING: AtomicBool = AtomicBool::new(false);
 
     const SIGNALS: [libc::c_int; 5] = [
         libc::SIGSEGV,
@@ -172,28 +189,53 @@ mod native {
         if PATHS.set(paths).is_err() {
             return;
         }
-        // SAFETY: sigaction with a null action only reads the handlers.
-        let previous = SIGNALS.map(|signal| unsafe {
-            let mut old: libc::sigaction = std::mem::zeroed();
-            libc::sigaction(signal, std::ptr::null(), &mut old);
-            old
-        });
-        PREVIOUS.get_or_init(|| Previous(previous));
+        PREVIOUS.get_or_init(|| Previous(SIGNALS.map(current)));
         for signal in SIGNALS {
-            // SAFETY: `handle` writes with system calls first; see the module.
-            unsafe {
-                let mut action: libc::sigaction = std::mem::zeroed();
-                action.sa_sigaction = handle
-                    as extern "C" fn(libc::c_int, *mut libc::siginfo_t, *mut libc::c_void)
-                    as usize;
-                action.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
-                libc::sigemptyset(&mut action.sa_mask);
-                libc::sigaction(signal, &action, std::ptr::null_mut());
-            }
+            set_handler(signal);
         }
         // SAFETY: registers a plain function to run at exit.
         unsafe {
             libc::atexit(at_exit);
+        }
+    }
+
+    /// Puts the handlers back where something replaced them since
+    /// [`install`]; whether any had been.
+    pub fn reinstall() -> bool {
+        if PATHS.get().is_none() {
+            return false;
+        }
+        let mut replaced = false;
+        for signal in SIGNALS {
+            if current(signal).sa_sigaction != handler() {
+                set_handler(signal);
+                replaced = true;
+            }
+        }
+        replaced
+    }
+
+    fn current(signal: libc::c_int) -> libc::sigaction {
+        // SAFETY: sigaction with a null action only reads the handler.
+        unsafe {
+            let mut old: libc::sigaction = std::mem::zeroed();
+            libc::sigaction(signal, std::ptr::null(), &mut old);
+            old
+        }
+    }
+
+    fn handler() -> libc::sighandler_t {
+        handle as extern "C" fn(libc::c_int, *mut libc::siginfo_t, *mut libc::c_void) as usize
+    }
+
+    fn set_handler(signal: libc::c_int) {
+        // SAFETY: `handle` only makes async-signal-safe calls.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = handler();
+            action.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
+            libc::sigemptyset(&mut action.sa_mask);
+            libc::sigaction(signal, &action, std::ptr::null_mut());
         }
     }
 
@@ -208,13 +250,22 @@ mod native {
         }
     }
 
-    /// Appends `bytes` to the file at `path` with system calls only.
+    /// Appends `bytes` to the file at `path` with system calls only,
+    /// starting it over past [`super::MAX_LOG_BYTES`] as `record` does.
     fn append_raw(path: &CString, bytes: &[u8]) {
-        // SAFETY: open, write and close are async-signal-safe.
+        // SAFETY: stat, open, write and close are async-signal-safe.
         unsafe {
+            let mut stat: libc::stat = std::mem::zeroed();
+            let too_big = libc::stat(path.as_ptr(), &mut stat) == 0
+                && stat.st_size as u64 > super::MAX_LOG_BYTES;
+            let mode = if too_big {
+                libc::O_TRUNC
+            } else {
+                libc::O_APPEND
+            };
             let fd = libc::open(
                 path.as_ptr(),
-                libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND | libc::O_CLOEXEC,
+                libc::O_WRONLY | libc::O_CREAT | libc::O_CLOEXEC | mode,
                 0o644,
             );
             if fd >= 0 {
@@ -231,49 +282,87 @@ mod native {
         if !CRASHING.swap(true, Ordering::SeqCst)
             && let Some(paths) = PATHS.get()
         {
-            let line = crash_line(signal);
-            append_raw(&paths.log, &line.0[..line.1]);
+            let mut line = Line::default();
+            crash_line(&mut line, signal);
+            append_raw(&paths.log, line.bytes());
             append_raw(&paths.marker, b"");
-            // SAFETY: a stuck report ends the process when the alarm fires.
-            unsafe {
-                libc::alarm(5);
-            }
-            let report = super::native_report(
-                &format!("native crash: {}", signal_name(signal)),
-                &std::backtrace::Backtrace::force_capture().to_string(),
-            );
-            append_raw(&paths.log, report.as_bytes());
-            // SAFETY: cancels the alarm set above.
-            unsafe {
-                libc::alarm(0);
-            }
         }
-        // SAFETY: restores the handler saved before. A fault comes back when
-        // the instruction runs again; a sent signal is sent again.
+        // SAFETY: a fault comes back when the instruction runs again, to the
+        // handler saved before (Rust's stack overflow check). A sent signal
+        // (`abort`, `kill`) doesn't, so it gets its default action: the
+        // handler before might just return, as Rust's does.
         unsafe {
-            if let Some(previous) = PREVIOUS.get() {
-                libc::sigaction(signal, &previous.0[ix], std::ptr::null_mut());
-            }
             let sent = info.is_null() || (*info).si_code <= 0;
-            if sent || signal == libc::SIGABRT {
+            if sent {
+                libc::signal(signal, libc::SIG_DFL);
                 libc::raise(signal);
+            } else if let Some(previous) = PREVIOUS.get() {
+                libc::sigaction(signal, &previous.0[ix], std::ptr::null_mut());
             }
         }
     }
 
-    /// `"\n=== native crash: <signal>\n"` in a stack buffer.
-    fn crash_line(signal: libc::c_int) -> ([u8; 64], usize) {
-        let mut buf = [0u8; 64];
-        let mut len = 0;
-        for part in [
-            b"\n=== native crash: ".as_slice(),
-            signal_name(signal).as_bytes(),
-            b"\n",
-        ] {
-            buf[len..len + part.len()].copy_from_slice(part);
-            len += part.len();
+    /// A line built on the stack, cut short rather than allocating.
+    struct Line {
+        buf: [u8; 256],
+        len: usize,
+    }
+
+    impl Default for Line {
+        fn default() -> Self {
+            Self {
+                buf: [0; 256],
+                len: 0,
+            }
         }
-        (buf, len)
+    }
+
+    impl Line {
+        fn push(&mut self, bytes: &[u8]) {
+            let n = bytes.len().min(self.buf.len() - self.len);
+            self.buf[self.len..self.len + n].copy_from_slice(&bytes[..n]);
+            self.len += n;
+        }
+
+        fn push_number(&mut self, mut n: u64) {
+            let mut digits = [0u8; 20];
+            let mut i = digits.len();
+            loop {
+                i -= 1;
+                digits[i] = b'0' + (n % 10) as u8;
+                n /= 10;
+                if n == 0 {
+                    break;
+                }
+            }
+            self.push(&digits[i..]);
+        }
+
+        fn bytes(&self) -> &[u8] {
+            &self.buf[..self.len]
+        }
+    }
+
+    /// `=== <unix time> native crash: <signal> in thread '<name>' (girard
+    /// <version>)`, with system calls only.
+    fn crash_line(line: &mut Line, signal: libc::c_int) {
+        // SAFETY: time and prctl(PR_GET_NAME) are plain system calls; the
+        // name buffer is the 16 bytes PR_GET_NAME needs.
+        let (now, name) = unsafe {
+            let mut name = [0u8; 16];
+            libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr());
+            (libc::time(std::ptr::null_mut()), name)
+        };
+        let name_len = name.iter().position(|b| *b == 0).unwrap_or(name.len());
+        line.push(b"=== ");
+        line.push_number(now.max(0) as u64);
+        line.push(b" (unix time) native crash: ");
+        line.push(signal_name(signal).as_bytes());
+        line.push(b" in thread '");
+        line.push(&name[..name_len]);
+        line.push(b"' (girard ");
+        line.push(env!("CARGO_PKG_VERSION").as_bytes());
+        line.push(b"); the core dump has the backtrace (coredumpctl)\n\n");
     }
 
     extern "C" fn at_exit() {
@@ -333,12 +422,37 @@ mod tests {
         ) else {
             return;
         };
+        if how == "panic" {
+            // The panic hook records under the data folder: `dir` here.
+            install();
+        }
         native::install(Path::new(&dir));
         // SAFETY: ends this test process, as the test asks.
         unsafe {
             match how.as_str() {
                 "segv" => libc::raise(libc::SIGSEGV),
+                "fault" => {
+                    // A real fault: a write to a page that allows none.
+                    let page = libc::mmap(
+                        std::ptr::null_mut(),
+                        4096,
+                        libc::PROT_NONE,
+                        libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                        -1,
+                        0,
+                    );
+                    std::ptr::write_volatile(page.cast::<u8>(), 1);
+                    0
+                }
+                "reset" => {
+                    // As a library resetting the handlers would.
+                    libc::signal(libc::SIGSEGV, libc::SIG_DFL);
+                    assert!(native::reinstall());
+                    assert!(!native::reinstall());
+                    libc::raise(libc::SIGSEGV)
+                }
                 "exit" => libc::exit(3),
+                "panic" => panic!("boom on purpose"),
                 _ => {
                     mark_quitting();
                     libc::exit(0)
@@ -351,11 +465,13 @@ mod tests {
     #[test]
     fn native_crashes_and_stray_exits_are_recorded() {
         use std::os::unix::process::ExitStatusExt as _;
-        let run = |how: &str| {
+        let run_with = |how: &str, previous: &[u8]| {
             let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("crash.log"), previous).unwrap();
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "crash::tests::crashing_child", "--ignored"])
                 .env("GIRARD_TEST_CRASH_DIR", dir.path())
+                .env(store::DATA_DIR_VAR, dir.path())
                 .env("GIRARD_TEST_CRASH", how)
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -365,11 +481,34 @@ mod tests {
             let marked = dir.path().join("crash-pending").exists();
             (status, log, marked)
         };
+        let run = |how: &str| run_with(how, b"");
 
         let (status, log, marked) = run("segv");
         // The signal still ends the process as before.
         assert_eq!(status.signal(), Some(libc::SIGSEGV));
+        assert!(log.contains("native crash: SIGSEGV in thread '"), "{log}");
+        assert!(marked);
+
+        let (status, log, marked) = run("fault");
+        assert_eq!(status.signal(), Some(libc::SIGSEGV));
         assert!(log.contains("native crash: SIGSEGV"), "{log}");
+        assert!(marked);
+
+        // Put back after something replaced them.
+        let (status, log, marked) = run("reset");
+        assert_eq!(status.signal(), Some(libc::SIGSEGV));
+        assert!(log.contains("native crash: SIGSEGV"), "{log}");
+        assert!(marked);
+
+        // An oversized log starts over, as for panics.
+        let (_, log, _) = run_with("segv", &vec![b'x'; MAX_LOG_BYTES as usize + 1]);
+        assert!(log.starts_with("=== "), "{}", &log[..log.len().min(80)]);
+
+        // A panic's report is the only one: the exit after it isn't another.
+        let (status, log, marked) = run("panic");
+        assert!(!status.success());
+        assert!(log.contains("boom on purpose"), "{log}");
+        assert!(!log.contains("exit without quitting"), "{log}");
         assert!(marked);
 
         let (status, log, marked) = run("exit");
