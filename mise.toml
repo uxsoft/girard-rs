@@ -9,7 +9,7 @@ claude = "latest"
 sccache = "latest"
 
 [env]
-RUST_LOG = "girard=info,gateway=info,claude_harness=info"
+RUST_LOG = "warn,girard=info,gateway=info,claude_harness=info,gpui_web=info"
 # sccache and the shared CEF download for local builds.
 _.source = "scripts/dev-env.sh"
 

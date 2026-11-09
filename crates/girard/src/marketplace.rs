@@ -4,7 +4,7 @@
 //! adding one turns it into an ordinary [`crate::mcp`] server.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, ensure};
@@ -123,13 +123,13 @@ static LAST_SYNC: Mutex<Option<Instant>> = Mutex::new(None);
 pub fn sync(dir: &Path, force: bool) -> Result<()> {
     let fresh = LAST_SYNC
         .lock()
-        .unwrap()
+        .unwrap_or_else(PoisonError::into_inner)
         .is_some_and(|at| at.elapsed() < FRESH);
     if fresh && !force && dir.join(".git").exists() {
         return Ok(());
     }
     sync_from(dir, REPO_URL)?;
-    *LAST_SYNC.lock().unwrap() = Some(Instant::now());
+    *LAST_SYNC.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
     Ok(())
 }
 
