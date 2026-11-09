@@ -66,6 +66,8 @@ pub struct BrowserView {
     dialog: Option<Dialog>,
     menu: Option<(Point<Pixels>, Entity<PopupMenu>, Subscription)>,
     crashed: bool,
+    /// Whether Try again found the engine can't start in this run.
+    retry_failed: bool,
     /// Where the page area was last laid out.
     page_bounds: Option<Bounds<Pixels>>,
     /// The page's DevTools, docked under it, and their name with
@@ -124,6 +126,7 @@ impl BrowserView {
             dialog: None,
             menu: None,
             crashed: false,
+            retry_failed: false,
             page_bounds: None,
             devtools: None,
             devtools_opening: None,
@@ -597,6 +600,14 @@ impl BrowserView {
         self.page.update(cx, |page, _| page.load_url(&url));
     }
 
+    /// Tries again to start the browser engine and open the page, after
+    /// it couldn't.
+    fn retry(&mut self, cx: &mut Context<Self>) {
+        let retried = super::hub::hub(cx).update(cx, |hub, cx| hub.retry(cx));
+        self.retry_failed = !retried;
+        cx.notify();
+    }
+
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.crashed = false;
         self.page.read(cx).reload();
@@ -801,6 +812,16 @@ impl BrowserView {
             .bg(theme.background)
             .text_sm()
             .text_color(theme.muted_foreground);
+        let external = super::external_url(&self.page.read(cx).url()).is_some();
+        let open_external = crate::design::button("browser-notice-open-external")
+            .label("Open in default browser")
+            .icon(Lucide::ExternalLink)
+            .secondary()
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(url) = super::external_url(&this.page.read(cx).url()) {
+                    crate::launch::open_url(url);
+                }
+            }));
         Some(match error {
             Some(error) => body
                 .child(
@@ -810,6 +831,28 @@ impl BrowserView {
                         .child("The browser couldn't start"),
                 )
                 .child(div().text_xs().text_center().child(error))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .when(!self.retry_failed, |row| {
+                            row.child(
+                                crate::design::button("browser-notice-retry")
+                                    .label("Try again")
+                                    .icon(Lucide::RotateCw)
+                                    .secondary()
+                                    .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
+                            )
+                        })
+                        .when(external, |row| row.child(open_external)),
+                )
+                .when(self.retry_failed, |body| {
+                    body.child(
+                        div()
+                            .text_xs()
+                            .text_center()
+                            .child("Restart Girard to try the built-in browser again."),
+                    )
+                })
                 .into_any_element(),
             None => body
                 .child(
@@ -819,10 +862,15 @@ impl BrowserView {
                         .child("This page crashed"),
                 )
                 .child(
-                    crate::design::button("browser-crashed-reload")
-                        .label("Reload")
-                        .secondary()
-                        .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            crate::design::button("browser-crashed-reload")
+                                .label("Reload")
+                                .secondary()
+                                .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                        )
+                        .when(external, |row| row.child(open_external)),
                 )
                 .into_any_element(),
         })
@@ -965,5 +1013,75 @@ impl Render for BrowserView {
             .children(dialog)
             .child(page)
             .children(menu)
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use gpui_kit::test::TestWindowExt as _;
+
+    /// Without `gpui_web::init` the engine never starts, as when Chromium
+    /// fails to: the tab shows the notice, and Try again says to restart.
+    #[::core::prelude::v1::test]
+    #[ignore = "requires Vulkan; writes isolated screenshots under target/browser-notice-ui-test"]
+    fn browser_notice_ui_preview() {
+        use crate::assets::Assets;
+        use gpui_kit::component::{Theme, ThemeMode};
+        use gpui_kit::{HeadlessAppContext, px, size};
+        use std::sync::Arc;
+
+        let output = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/browser-notice-ui-test");
+        std::fs::create_dir_all(&output).unwrap();
+        for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+            let mut cx = HeadlessAppContext::with_platform(
+                Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+                Arc::new(Assets),
+                gpui_kit::platform::current_headless_renderer,
+            );
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                crate::design::init(cx);
+                Theme::change(mode, None, cx);
+            });
+            let handle = cx
+                .open_window(size(px(720.), px(420.)), |window, cx| {
+                    let view = cx.new(|cx| {
+                        BrowserView::new(
+                            "preview".into(),
+                            None,
+                            None,
+                            Open::Url("https://example.com/".into()),
+                            window,
+                            cx,
+                        )
+                    });
+                    cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+                })
+                .unwrap();
+            let frames = |cx: &mut HeadlessAppContext| {
+                for _ in 0..3 {
+                    cx.run_until_parked();
+                    cx.advance_clock(std::time::Duration::from_millis(250));
+                    cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                        .unwrap();
+                }
+            };
+            frames(&mut cx);
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("failed-{appearance}.png")))
+                .unwrap();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.click("browser-notice-retry", cx)
+            })
+            .unwrap();
+            frames(&mut cx);
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("retry-failed-{appearance}.png")))
+                .unwrap();
+        }
     }
 }

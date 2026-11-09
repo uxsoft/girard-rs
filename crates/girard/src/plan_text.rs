@@ -134,7 +134,9 @@ pub fn parse(text: &str, streaming: bool) -> PlanText {
                     break;
                 }
             }
-            let ch = tail.chars().next().unwrap();
+            let Some(ch) = tail.chars().next() else {
+                break;
+            };
             display.push(ch);
             offset += ch.len_utf8();
         }
