@@ -30,9 +30,9 @@ use futures::channel::mpsc::UnboundedReceiver;
 use serde::{Deserialize, Serialize};
 
 pub use events::{
-    ContentBlock, ContextCategory, ContextKind, ContextSection, ContextUsage, ElicitationAction,
-    ElicitationRequest, Event, ImageData, PermissionDecision, PermissionRequest, ResultInfo,
-    SlashCommand, ToolResult, Usage, todo_write_events,
+    BackgroundTask, ContentBlock, ContextCategory, ContextKind, ContextSection, ContextUsage,
+    ElicitationAction, ElicitationRequest, Event, ImageData, PermissionDecision, PermissionRequest,
+    ResultInfo, SlashCommand, ToolResult, Usage, todo_write_events,
 };
 pub use harness_spec::{CLAUDE_PROVIDER_FLAGS, HarnessSpec};
 pub use mcp::{McpServer, McpTransport, secret_var, unique_keys};
@@ -299,6 +299,9 @@ pub trait AgentProcess: Send {
     ) {
     }
     fn interrupt(&self);
+    /// Stops the background tasks `ids` ([`Event::BackgroundTasks`]).
+    /// Harnesses that report none keep the default.
+    fn stop_background_tasks(&self, _ids: &[String]) {}
     fn set_mode(&self, mode: &str);
     /// Switches the model in place. Returns false when the harness has to be
     /// restarted (and the conversation resumed) to change it.

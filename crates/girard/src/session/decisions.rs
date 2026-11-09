@@ -484,6 +484,15 @@ judgment."
     }
 
     pub(super) fn after_decision(&mut self, ix: usize, cx: &mut Context<Self>) {
+        // The card gives way to its summary, which fades in.
+        self.fresh.insert(
+            ix,
+            super::Fresh {
+                born: crate::motion::now(cx),
+                opens: false,
+                sent: false,
+            },
+        );
         self.touch(ix);
         self.changed(cx);
         self.save();

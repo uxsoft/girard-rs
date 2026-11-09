@@ -411,7 +411,9 @@ impl Workspace {
             presentation: None,
             attachments: std::mem::take(&mut self.composer_attachments),
         };
-        session.update(cx, |s, cx| s.send(message, &ctx, cx));
+        session.update(cx, |s, cx| {
+            s.as_yours(cx, |s, cx| s.send(message, &ctx, cx))
+        });
     }
 
     /// Sends `text` to `session` on the app's behalf, leaving the composer
@@ -434,7 +436,7 @@ impl Workspace {
             return;
         };
         match self.spawn_context(&session, cx) {
-            Ok(ctx) => session.update(cx, |s, cx| s.steer(ix, &ctx, cx)),
+            Ok(ctx) => session.update(cx, |s, cx| s.as_yours(cx, |s, cx| s.steer(ix, &ctx, cx))),
             Err(err) => window.push_notification(err, cx),
         }
     }
@@ -467,15 +469,37 @@ impl Workspace {
 
     pub(super) fn render_queue(
         &self,
+        session: &Entity<Session>,
         queue: &[QueuedMessage],
         theme: &Theme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        // When each card was queued. Cards are matched to the last draw's by
+        // what they say, so removing one anywhere, or one going while another
+        // comes, keeps each card's own time; the first draw of a
+        // conversation's queue arrives as it is.
+        let arrivals = window.use_keyed_state(
+            SharedString::from(format!("queue-arrivals-{}", session.read(cx).id())),
+            cx,
+            |_, _| {
+                queue
+                    .iter()
+                    .map(|message| (message.clone(), None))
+                    .collect()
+            },
+        );
+        let born = arrivals.update(cx, |drawn: &mut Vec<_>, cx| {
+            let now = crate::motion::now(cx);
+            *drawn = queue_arrivals(drawn, queue, now);
+            drawn.iter().map(|(_, born)| *born).collect::<Vec<_>>()
+        });
         queue
             .iter()
             .enumerate()
             .map(|(ix, text)| {
-                v_flex()
+                let t = born[ix].map_or(1., |born| crate::motion::arrival(born, window, cx));
+                crate::motion::arrive(v_flex(), t)
                     .id(SharedString::from(format!("queued-{ix}")))
                     .gap_1()
                     .px_3()
@@ -619,6 +643,7 @@ impl Workspace {
         &self,
         session: &Entity<Session>,
         theme: &Theme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         use crate::todos::TodoStatus;
@@ -633,6 +658,7 @@ impl Workspace {
             return None;
         }
         let id = s.id().to_string();
+        let key = SharedString::from(format!("todos-{id}"));
         let expanded = self.todos_expanded.contains(&id);
         let current = todos
             .iter()
@@ -666,13 +692,12 @@ impl Workspace {
             )
             .child(div().flex_1().min_w_0().truncate().child(current))
             .child(
-                Icon::new(if expanded {
-                    Lucide::ChevronDown
-                } else {
-                    Lucide::ChevronUp
-                })
-                .xsmall()
-                .text_color(theme.muted_foreground),
+                Icon::new(Lucide::ChevronUp)
+                    .xsmall()
+                    .text_color(theme.muted_foreground)
+                    .rotate(percentage(
+                        0.5 * crate::motion::turn(key.clone(), expanded, window, cx),
+                    )),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !this.todos_expanded.remove(&id) {
@@ -681,8 +706,12 @@ impl Workspace {
                 cx.notify();
             }));
 
-        let list =
-            expanded.then(|| {
+        let list = crate::motion::reveal(
+            (ElementId::from(key), "list"),
+            expanded,
+            window,
+            cx,
+            |_, _| {
                 v_flex()
                     .id("todos-list")
                     .max_h(px(200.))
@@ -691,7 +720,9 @@ impl Workspace {
                     .children(todos.iter().map(|todo| {
                         crate::canvas::todo_panel::todo_row(todo, false, theme, accent)
                     }))
-            });
+                    .into_any_element()
+            },
+        );
 
         Some(
             v_flex()
@@ -806,6 +837,30 @@ impl Workspace {
     // MARK: Slash commands
 
     // MARK: Render
+}
+
+/// Each card of `queue` with when it arrived: the time of the first card
+/// left in `drawn` (the last draw's, in order) that says the same, or `now`
+/// for a new one.
+fn queue_arrivals(
+    drawn: &[(QueuedMessage, Option<std::time::Instant>)],
+    queue: &[QueuedMessage],
+    now: std::time::Instant,
+) -> Vec<(QueuedMessage, Option<std::time::Instant>)> {
+    let mut next = 0;
+    queue
+        .iter()
+        .map(|message| {
+            let born = match drawn[next..].iter().position(|(m, _)| m == message) {
+                Some(at) => {
+                    next += at + 1;
+                    drawn[next - 1].1
+                }
+                None => Some(now),
+            };
+            (message.clone(), born)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -988,5 +1043,21 @@ mod tests {
             previous_conversation(&items, None),
             "User: Build it\n\nTool: Bash cargo build\n\nTool: Edit src/a.rs (failed)\n\nAssistant: Done"
         );
+    }
+
+    #[test]
+    fn queued_cards_keep_their_own_arrival() {
+        use crate::session::QueuedMessage;
+        use std::time::{Duration, Instant};
+        let then = Instant::now();
+        let now = then + Duration::from_secs(1);
+        let msg = |text: &str| QueuedMessage::from(text);
+        let drawn = vec![(msg("A"), None), (msg("B"), Some(then))];
+        // C comes while B is steered away: A and C keep theirs, C is new.
+        let next = super::queue_arrivals(&drawn, &[msg("A"), msg("C")], now);
+        assert_eq!(next, [(msg("A"), None), (msg("C"), Some(now))]);
+        // The front goes as another comes, leaving the length as it was.
+        let next = super::queue_arrivals(&drawn, &[msg("B"), msg("D")], now);
+        assert_eq!(next, [(msg("B"), Some(then)), (msg("D"), Some(now))]);
     }
 }

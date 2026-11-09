@@ -114,6 +114,9 @@ struct Observed {
     allowed_inputs: Vec<serde_json::Value>,
     /// The content each answered elicitation carried.
     elicitation_content: Vec<Option<serde_json::Value>>,
+    /// The background tasks Stop ended.
+    stopped_tasks: Vec<String>,
+    interrupts: usize,
 }
 struct FakeHarness(HarnessKind, Arc<Mutex<Observed>>);
 struct FakeProcess(
@@ -158,7 +161,12 @@ impl AgentProcess for FakeProcess {
             .push(format!("elicit-{}:{request_id}", action.as_str()));
         observed.elicitation_content.push(content);
     }
-    fn interrupt(&self) {}
+    fn interrupt(&self) {
+        self.0.lock().unwrap().interrupts += 1;
+    }
+    fn stop_background_tasks(&self, ids: &[String]) {
+        self.0.lock().unwrap().stopped_tasks.extend_from_slice(ids);
+    }
     fn set_mode(&self, mode: &str) {
         self.0.lock().unwrap().controls.push(format!("mode:{mode}"));
     }
@@ -965,6 +973,164 @@ fn stop_kills_a_harness_that_ignores_the_interrupt(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn background_tasks_keep_the_session_working(cx: &mut TestAppContext) {
+    use super::Status;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Test".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let spawn = SpawnContext {
+        effort: None,
+        harness: Arc::new(FakeHarness(HarnessKind::ClaudeCode, observed.clone())),
+        binding: Binding::Native,
+        env: vec![],
+        mcp_servers: vec![],
+        mcp_skipped: vec![],
+        container: None,
+        agent_context: None,
+        read_dirs: Vec::new(),
+        unsupported_modes: Vec::new(),
+    };
+    let session =
+        cx.new(|cx| Session::new(SessionRecord::new(&project, AgentSetup::default()), cx));
+    let finished = Arc::new(Mutex::new(0));
+    let count = finished.clone();
+    let _sub = cx.update(|cx| {
+        cx.subscribe(&session, move |_, event, _| {
+            if matches!(event, SessionEvent::TurnFinished) {
+                *count.lock().unwrap() += 1;
+            }
+        })
+    });
+    let task = |id: &str| agent_core::BackgroundTask {
+        id: id.into(),
+        kind: "local_bash".into(),
+        description: "Run the tests".into(),
+    };
+    let settle = super::events::BACKGROUND_SETTLE + std::time::Duration::from_millis(100);
+
+    let notification = |id: &str, status: &str| Event::System {
+        subtype: "task_notification".into(),
+        raw: serde_json::json!({
+            "task_id": id,
+            "status": status,
+            "summary": format!("Background command \"Run the tests\" {status} (exit code 0)"),
+        }),
+    };
+    let finished_now = || *finished.lock().unwrap();
+
+    session.update(cx, |s, cx| {
+        s.send("Work", &spawn, cx);
+        s.handle_event(Event::BackgroundTasks(vec![task("t1")]), cx);
+        s.handle_event(result(false), cx);
+        // The turn ended, but the test run goes on.
+        assert!(!s.is_busy());
+        assert!(s.is_working());
+        assert_eq!(s.status(), Status::Working);
+        // Messages still go out at once.
+        s.send("More", &spawn, cx);
+        assert!(s.queue.is_empty());
+        assert!(s.is_busy());
+        s.handle_event(result(false), cx);
+        assert_eq!(s.status(), Status::Working);
+        // Stop between turns stops the background tasks.
+        s.request_stop(cx);
+
+        // The task finishes and Claude Code acts on it in a turn of its own.
+        s.handle_event(notification("t1", "completed"), cx);
+        assert!(matches!(
+            s.record.items.last(),
+            Some(ChatItem::Notice { text, .. }) if text.contains("completed (exit code 0)")
+        ));
+        s.handle_event(Event::BackgroundTasks(Vec::new()), cx);
+        assert_eq!(s.status(), Status::Working, "its turn is about to begin");
+        s.handle_event(Event::TurnStarted, cx);
+        assert!(s.is_busy());
+        // Its turn takes messages like any other.
+        s.send("Queued", &spawn, cx);
+        assert_eq!(s.queue.len(), 1);
+        s.handle_event(Event::TurnStarted, cx);
+        assert!(s.is_busy());
+        s.handle_event(result(false), cx);
+        assert_eq!(s.status(), Status::Idle);
+        s.queue.clear();
+    });
+    cx.executor().advance_clock(settle);
+    cx.run_until_parked();
+    assert_eq!(finished_now(), 1, "once, when all the work is done");
+    {
+        let observed = observed.lock().unwrap();
+        assert_eq!(observed.stopped_tasks, ["t1"]);
+        assert_eq!(observed.messages.len(), 2);
+    }
+
+    // The list may drop a task before its notification, and may still
+    // hold it at the end of the turn on it: one notice, one finish.
+    session.update(cx, |s, cx| {
+        s.send("Again", &spawn, cx);
+        s.handle_event(Event::BackgroundTasks(vec![task("t2")]), cx);
+        s.handle_event(result(false), cx);
+        s.handle_event(Event::TurnStarted, cx);
+        s.handle_event(Event::BackgroundTasks(Vec::new()), cx);
+        s.handle_event(notification("t2", "completed"), cx);
+        assert!(matches!(
+            s.record.items.last(),
+            Some(ChatItem::Notice { text, .. }) if text.contains("completed (exit code 0)")
+        ));
+        s.handle_event(Event::BackgroundTasks(vec![task("t3")]), cx);
+        s.handle_event(result(false), cx);
+        s.handle_event(Event::BackgroundTasks(Vec::new()), cx);
+        assert_eq!(s.status(), Status::Working, "a turn may still follow");
+    });
+    assert_eq!(finished_now(), 1);
+    cx.executor().advance_clock(settle);
+    cx.run_until_parked();
+    assert_eq!(
+        finished_now(),
+        2,
+        "a stopped task gets no turn: its end finishes the work"
+    );
+    session.update(cx, |s, _| assert_eq!(s.status(), Status::Idle));
+
+    // Stop as the last task ends stops the turn Claude Code begins on it.
+    session.update(cx, |s, cx| {
+        s.send("Once more", &spawn, cx);
+        s.handle_event(Event::BackgroundTasks(vec![task("t4")]), cx);
+        s.handle_event(result(false), cx);
+        s.handle_event(Event::BackgroundTasks(Vec::new()), cx);
+        s.request_stop(cx);
+        assert_eq!(observed.lock().unwrap().interrupts, 0);
+        s.handle_event(Event::TurnStarted, cx);
+        assert_eq!(observed.lock().unwrap().interrupts, 1);
+        s.handle_event(result(false), cx);
+    });
+    assert_eq!(finished_now(), 3);
+
+    // A failed turn shows as one, background work or not.
+    session.update(cx, |s, cx| {
+        s.send("Fail", &spawn, cx);
+        s.handle_event(Event::BackgroundTasks(vec![task("t5")]), cx);
+        s.handle_event(result(true), cx);
+        assert!(s.is_working());
+        assert_eq!(s.status(), Status::Error);
+    });
+
+    // An ended process takes its background tasks with it, and finishes
+    // the turn that waited for them.
+    session.update(cx, |s, cx| {
+        s.handle_event(
+            Event::Exited {
+                code: Some(0),
+                signal: None,
+            },
+            cx,
+        );
+        assert!(!s.is_working());
+    });
+    assert_eq!(finished_now(), 4);
+}
+
+#[gpui_kit::test]
 fn approving_a_native_plan_leaves_plan_mode_before_resuming(cx: &mut TestAppContext) {
     use crate::store::Decision;
     let temp = tempfile::tempdir().unwrap();
@@ -1040,7 +1206,13 @@ fn context_usage_follows_harness_reports(cx: &mut TestAppContext) {
         );
         assert_eq!(s.context, ContextState::Failed("nope".into()));
         s.context = ContextState::Loading;
-        s.handle_event(Event::Exited { code: Some(0) }, cx);
+        s.handle_event(
+            Event::Exited {
+                code: Some(0),
+                signal: None,
+            },
+            cx,
+        );
         assert_eq!(s.context, ContextState::Unavailable);
         s.handle_event(Event::ContextUsage(Default::default()), cx);
         s.handle_event(Event::ConversationReset, cx);
@@ -2581,6 +2753,170 @@ fn elicitations_and_question_previews_answer_the_harness(cx: &mut TestAppContext
         answered["annotations"],
         json!({"Which layout?": {"preview": "[A]"}})
     );
+}
+
+#[gpui_kit::test]
+fn system_kills_keep_the_conversation_to_resume(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Project".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let claude = fake_spawn(HarnessKind::ClaudeCode, &observed);
+    let mut record = SessionRecord::new(&project, AgentSetup::default());
+    record.harness_session_id = Some("existing-session".into());
+    let session = cx.new(|cx| Session::new(record, cx));
+    session.update(cx, |s, cx| {
+        // SIGKILLed while resuming, as the out-of-memory killer does.
+        s.send("Hello", &claude, cx);
+        s.handle_event(
+            Event::Exited {
+                code: None,
+                signal: Some(9),
+            },
+            cx,
+        );
+        assert_eq!(
+            s.record.harness_session_id.as_deref(),
+            Some("existing-session")
+        );
+        assert!(s.record.items.iter().any(|i| matches!(
+            i,
+            ChatItem::Notice { text, .. } if text.contains("ran out of memory")
+        )));
+        // A resume that fails on its own still starts over.
+        s.send("Again", &claude, cx);
+        s.handle_event(
+            Event::Exited {
+                code: Some(1),
+                signal: None,
+            },
+            cx,
+        );
+        assert!(s.record.harness_session_id.is_none());
+    });
+    assert!(crate::session::events::killed_by_system(
+        Some(137),
+        None,
+        true
+    ));
+    assert!(!crate::session::events::killed_by_system(
+        Some(137),
+        None,
+        false
+    ));
+    assert!(!crate::session::events::killed_by_system(
+        None,
+        Some(15),
+        false
+    ));
+}
+
+/// Only a send from the composer brings a scrolled-up transcript back to the
+/// end and rises from the composer: a queued message going out at the turn's
+/// end, or one from another session, leaves you reading where you were.
+#[gpui_kit::test]
+fn only_your_sends_scroll_a_scrolled_up_transcript(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Project".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let spawn = fake_spawn(HarnessKind::ClaudeCode, &observed);
+    let record = SessionRecord::new(&project, AgentSetup::default());
+    let session = cx.new(|cx| Session::new(record, cx));
+    session.update(cx, |s, cx| {
+        let following = |s: &Session, cx: &gpui_kit::App| s.scroller.read(cx).is_following_tail();
+        let scroll_up = |s: &mut Session, cx: &mut gpui_kit::Context<Session>| {
+            s.scroller.update(cx, |s, cx| s.scroll_to_item(0, cx));
+            assert!(!following(s, cx));
+        };
+        let last_user = |s: &Session| {
+            s.record
+                .items
+                .iter()
+                .rposition(|i| matches!(i, ChatItem::User { .. }))
+                .unwrap()
+        };
+        s.send("First", &spawn, cx);
+        s.handle_event(result(false), cx);
+
+        scroll_up(s, cx);
+        s.as_yours(cx, |s, cx| s.send("Go", &spawn, cx));
+        assert!(following(s, cx), "your message slides in where you see it");
+        assert!(s.fresh[&last_user(s)].sent);
+        // The working row has its own arrival, not the next item's.
+        let indicator = s.record.items.len();
+        assert!(s.indicator_fresh.is_some());
+        assert!(!s.fresh.contains_key(&indicator));
+
+        // Written while it works, it waits for the turn's end.
+        s.as_yours(cx, |s, cx| s.send("Then this", &spawn, cx));
+        assert_eq!(s.queue.len(), 1);
+        scroll_up(s, cx);
+        s.handle_event(result(false), cx);
+        s.send_queued(&spawn, cx);
+        assert!(matches!(
+            &s.record.items[last_user(s)],
+            ChatItem::User { text, .. } if text == "Then this"
+        ));
+        assert!(
+            !following(s, cx),
+            "a queued message leaves you where you are"
+        );
+        assert!(!s.fresh[&last_user(s)].sent);
+
+        s.handle_event(result(false), cx);
+        scroll_up(s, cx);
+        s.deliver("From another session".into(), Some(&spawn), cx)
+            .unwrap();
+        assert!(
+            !following(s, cx),
+            "a delivered message leaves you where you are"
+        );
+        assert!(!s.fresh[&last_user(s)].sent);
+    });
+}
+
+/// A streaming reply glides as it grows, and keeps gliding a moment after it
+/// stops, so the growth that came with its end eases in too.
+#[gpui_kit::test]
+fn a_reply_glides_until_its_last_growth_settles(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Project".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let spawn = fake_spawn(HarnessKind::ClaudeCode, &observed);
+    let record = SessionRecord::new(&project, AgentSetup::default());
+    let session = cx.new(|cx| Session::new(record, cx));
+    let reply = session.update(cx, |s, cx| {
+        s.send("Go", &spawn, cx);
+        s.handle_events(
+            vec![Event::TextDelta {
+                parent_tool_use_id: None,
+                text: "Hello".into(),
+            }],
+            cx,
+        );
+        let reply = s.record.items.len() - 1;
+        assert!(s.glides(reply, cx));
+        assert!(!s.glides(0, cx), "your message doesn't stream");
+        // The last delta and the turn's end, together.
+        s.handle_events(
+            vec![
+                Event::TextDelta {
+                    parent_tool_use_id: None,
+                    text: " there, and three more lines".into(),
+                },
+                result(false),
+            ],
+            cx,
+        );
+        assert!(!s.is_busy());
+        assert!(s.glides(reply, cx), "its last growth still glides");
+        reply
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    session.update(cx, |s, cx| assert!(!s.glides(reply, cx)));
 }
 
 #[gpui_kit::test]

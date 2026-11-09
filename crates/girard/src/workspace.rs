@@ -42,7 +42,7 @@ use crate::{
     send_button::SendButton,
     session::{Session, SessionEvent, SpawnContext, Status},
     settings_dialog::SettingsDialog,
-    store::{self, AgentSetup, ProjectRecord, SessionRecord, Settings, SidebarPanel},
+    store::{self, AgentSetup, ProjectRecord, SessionRecord, Settings},
     usage_panel::{UsagePanel, provider_icon},
 };
 
@@ -107,6 +107,8 @@ pub struct Workspace {
     usage_panels: HashMap<String, Entity<UsagePanel>>,
     /// The context window popover of the active session.
     context_panel: Option<Entity<ContextPanel>>,
+    /// The boards' meter of what the agents use.
+    resource_meter: Entity<kanban_ui::resource_meter::ResourceMeter>,
     projects: Vec<ProjectRecord>,
     workflow: kanban_ui::WorkflowState,
     sessions: Vec<Entity<Session>>,
@@ -118,18 +120,23 @@ pub struct Workspace {
     sidebar_spinning: bool,
     /// Projects whose Done tickets the sidebar lists.
     done_expanded: std::collections::HashSet<String>,
-    /// Projects whose automations the sidebar lists.
-    automations_expanded: std::collections::HashSet<String>,
-    /// What the panel's search field holds.
+    /// What the sidebar's search field holds.
     sidebar_search: Entity<InputState>,
-    /// The field's placeholder, which names what the panel shows.
-    sidebar_search_placeholder: SharedString,
-    /// The search covers all projects rather than the one shown.
-    sidebar_search_all: bool,
-    /// The panel changed, so the next draw empties the field.
-    sidebar_search_stale: bool,
     /// The drag under way on a side panel's edge.
     panel_drag: Option<resize_band::PanelDrag>,
+    /// How far out the sidebar's panel was last drawn, from 0 on the rail to
+    /// 1, mid-slide included.
+    sidebar_reveal: f32,
+    /// The width the sidebar takes in the row, which holds while it slides.
+    sidebar_slot: f32,
+    /// The width a sidebar or canvas let go past its snap point slides
+    /// away from, rather than the saved width it returns to; dimmed, as it
+    /// was dropped.
+    sidebar_closing_from: Option<f32>,
+    canvas_closing_from: Option<f32>,
+    /// The canvas tab shown, and when it was switched to (`None` for the
+    /// first one shown), for its fade.
+    canvas_tab_shown: Option<(String, Option<std::time::Instant>)>,
     /// Counts the workspace's notifications; derived state built in render
     /// remembers the revision it was built at.
     revision: u64,
@@ -165,6 +172,11 @@ pub struct Workspace {
     file_editors: HashMap<String, Entity<crate::canvas::file_editor::FileEditor>>,
     /// Close requests from Markdown and Editor tabs, by tab id.
     canvas_file_events: HashMap<String, Subscription>,
+    /// Tabs closed lately, by canvas scope, for Reopen closed tab.
+    closed_canvas_tabs: HashMap<String, crate::canvas::ClosedTabs>,
+    /// The canvas tab the middle button went down on, closed if it comes up
+    /// there too.
+    canvas_middle_press: Option<String>,
     diff_viewers: HashMap<String, Entity<crate::canvas::diff_viewer::DiffViewer>>,
     /// File explorers of open Files tabs, by tab id.
     file_explorers: HashMap<String, canvas_panel::ExplorerTab>,
@@ -209,9 +221,48 @@ pub struct Workspace {
     _subscriptions: Vec<Subscription>,
 }
 
+#[cfg(test)]
+thread_local! {
+    static OFFLINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While it lives, workspaces made on this thread leave the machine alone:
+/// no gateway, provider checks (CLIs, keychain, GitHub) or price download.
+/// For tests that run with the default ones.
+#[cfg(test)]
+pub(crate) struct OfflineWorkspaces(bool);
+
+#[cfg(test)]
+impl OfflineWorkspaces {
+    pub fn new() -> Self {
+        Self(OFFLINE.replace(true))
+    }
+}
+
+#[cfg(test)]
+impl Drop for OfflineWorkspaces {
+    fn drop(&mut self) {
+        OFFLINE.set(self.0);
+    }
+}
+
+/// Whether workspaces made now stay offline (see [`OfflineWorkspaces`]).
+fn offline() -> bool {
+    #[cfg(test)]
+    return OFFLINE.get();
+    #[cfg(not(test))]
+    false
+}
+
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let hub = cx.new(ProviderHub::new);
+        let hub = cx.new(|cx| {
+            #[cfg(test)]
+            if offline() {
+                return ProviderHub::empty(cx);
+            }
+            ProviderHub::new(cx)
+        });
         let mcp = cx.new(McpHub::new);
         let wakeup_store = cx.new(crate::wakeups::WakeupStore::new);
         let automation_store = cx.new(crate::automations::AutomationStore::new);
@@ -239,6 +290,7 @@ impl Workspace {
             ),
             // Blocks inside the callback: GPUI only waits 200 ms for the returned future.
             cx.on_app_quit(|_, cx| {
+                crate::run_marker::clear_running();
                 store::flush_session_saves();
                 crate::skills::hub(cx)
                     .read(cx)
@@ -280,7 +332,9 @@ impl Workspace {
         subs.push(Self::start_wakeups(&wakeup_store, window, cx));
         subs.push(cx.observe(&automation_store, |_, _, cx| cx.notify()));
         Self::start_usage_checks(cx);
-        Self::start_price_loading(cx);
+        if !offline() {
+            Self::start_price_loading(cx);
+        }
         Self::start_issue_sync(cx);
         Self::start_git_status(cx);
         // Worktrees whose deletion an earlier run didn't finish.
@@ -336,6 +390,19 @@ impl Workspace {
             this.update_in(cx, |this, window, cx| {
                 this.prepare_pending_tickets(window, cx);
                 this.backfill_archive(cx);
+                // Boards left on autopilot carry on with their queues.
+                let projects: Vec<String> = this
+                    .projects
+                    .iter()
+                    .filter(|p| p.autopilot)
+                    .map(|p| p.id.clone())
+                    .collect();
+                // No turn ended since they last ran: count the idle agents'
+                // steps as done, as turning autopilot on does.
+                for project in projects {
+                    this.note_idle_turns(&project, cx);
+                    this.schedule_autopilot(&project, window, cx);
+                }
             })
             .ok();
         })
@@ -365,11 +432,23 @@ impl Workspace {
             });
         }
 
-        if crate::crash::take_pending() {
-            let message = format!(
+        let crashed = crate::crash::take_pending();
+        let unclean = crate::run_marker::take_unclean();
+        let message = if crashed {
+            Some(format!(
                 "Girard closed unexpectedly last time. Details: {}",
                 crate::crash::log_path().display()
-            );
+            ))
+        } else if unclean {
+            Some(format!(
+                "Girard closed unexpectedly last time. No crash was recorded, so it may have \
+                 been killed for using too much memory. Log: {}",
+                crate::log_file::path().display()
+            ))
+        } else {
+            None
+        };
+        if let Some(message) = message {
             // Workspace is constructed before the window's Root exists.
             cx.defer_in(window, move |_, window, cx| {
                 window.push_notification(message, cx)
@@ -410,7 +489,8 @@ impl Workspace {
                 }
             })
             .collect();
-        let sidebar_search = cx.new(|cx| InputState::new(window, cx));
+        let sidebar_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search all projects"));
         subs.push(
             cx.subscribe(&sidebar_search, |_, _, event: &InputEvent, cx| {
                 if let InputEvent::Change = event {
@@ -418,12 +498,27 @@ impl Workspace {
                 }
             }),
         );
+        let resource_meter = {
+            let workspace = cx.weak_entity();
+            let agents = workspace.clone();
+            cx.new(|_| {
+                kanban_ui::resource_meter::ResourceMeter::new(
+                    Rc::new(move |cx| {
+                        agents
+                            .read_with(cx, |w, cx| w.resource_agents(cx))
+                            .unwrap_or_default()
+                    }),
+                    workspace,
+                )
+            })
+        };
         let this = Self {
             hub,
             mcp,
             mcp_revision: 0,
             usage_panels: HashMap::new(),
             context_panel: None,
+            resource_meter,
             projects,
             workflow: kanban_ui::WorkflowState {
                 tickets,
@@ -439,12 +534,13 @@ impl Workspace {
             },
             sidebar_spinning: false,
             done_expanded: Default::default(),
-            automations_expanded: Default::default(),
             sidebar_search,
-            sidebar_search_placeholder: "".into(),
-            sidebar_search_all: false,
-            sidebar_search_stale: false,
             panel_drag: None,
+            sidebar_reveal: if settings.sidebar_collapsed { 0. } else { 1. },
+            sidebar_slot: 0.,
+            sidebar_closing_from: None,
+            canvas_closing_from: None,
+            canvas_tab_shown: None,
             revision: 0,
             delete_reasons_revision: None,
             active,
@@ -464,6 +560,8 @@ impl Workspace {
             markdown_viewers: HashMap::new(),
             file_editors: HashMap::new(),
             canvas_file_events: HashMap::new(),
+            closed_canvas_tabs: HashMap::new(),
+            canvas_middle_press: None,
             diff_viewers: HashMap::new(),
             file_explorers: HashMap::new(),
             terminals: HashMap::new(),
@@ -794,13 +892,13 @@ impl Render for Workspace {
         self.sync_composer_draft(window, cx);
         self.sync_composer_placeholder(window, cx);
         self.drop_abandoned_panel_drag(cx);
-        self.sync_sidebar_search(window, cx);
         // Only what the workspace notifies for changes these; redraws for
         // streaming and spinners reuse them.
         if self.delete_reasons_revision != Some(self.revision) {
             self.refresh_ticket_delete_reasons(cx);
             self.delete_reasons_revision = Some(self.revision);
         }
+        let sidebar_width = self.slot_sidebar();
         let theme = cx.theme().clone();
         // The background leaves holes where web pages show through from
         // under the window.
@@ -873,16 +971,12 @@ impl Render for Workspace {
                     .child(
                         self.sidebar.clone().cached(
                             StyleRefinement::default()
-                                .w(px(if self.settings.sidebar_collapsed {
-                                    design::SIDEBAR_RAIL
-                                } else {
-                                    self.sidebar_width()
-                                }))
+                                .w(px(sidebar_width))
                                 .h_full()
                                 .flex_shrink_0(),
                         ),
                     )
-                    .child(self.render_main(cx))
+                    .child(self.render_main(window, cx))
                     .children(self.render_canvas(window, cx))
                     .child(self.sidebar_resize_handle(cx))
                     .children(self.panel_drag.as_ref().map(|drag| drag.overlay(cx))),
@@ -975,7 +1069,7 @@ mod perf_bench;
 mod processes;
 mod project_settings;
 mod projects;
-mod resize_band;
+pub(crate) mod resize_band;
 mod selection;
 mod sidebar;
 #[cfg(test)]

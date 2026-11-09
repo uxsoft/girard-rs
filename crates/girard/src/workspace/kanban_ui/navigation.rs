@@ -60,10 +60,7 @@ impl Workspace {
     pub(in crate::workspace) fn open_board(&mut self, project_id: &str, cx: &mut Context<Self>) {
         self.settings.active_board = Some(project_id.to_string());
         self.settings.project_last_session.remove(project_id);
-        self.show_panel(
-            crate::store::SidebarPanel::Project(project_id.to_string()),
-            cx,
-        );
+        self.unfold_project(project_id);
         self.remember_target(crate::palette::Target::Project(project_id.to_string()));
         self.switch_chat_search(None, cx);
         self.active = None;
@@ -167,7 +164,7 @@ impl Workspace {
             });
         if ticket.deletion_pending
             || ticket.remote
-            || ticket.stage != Stage::Todo
+            || !ticket.stage.is_unstarted()
             || self.workflow.ticket_operations.contains(&ticket.id)
         {
             return;
@@ -184,7 +181,7 @@ impl Workspace {
                     && !this.workflow.tickets.iter().any(|t| {
                         t.id == saved.0.id
                             && !t.deletion_pending
-                            && t.stage == Stage::Todo
+                            && t.stage.is_unstarted()
                             && (&t.title, &t.prompt) == (&opened.0, &opened.1)
                     })
                 {
@@ -543,7 +540,7 @@ impl Workspace {
         }
         if ticket.remote {
             self.open_remote_ticket(&ticket);
-        } else if ticket.stage == Stage::Todo {
+        } else if ticket.stage.is_unstarted() {
             self.edit_ticket(&ticket.project_id, Some(ticket.id), window, cx);
         } else if let Some(session) = self.ticket_session(&ticket, cx) {
             self.activate(session, window, cx);

@@ -226,11 +226,15 @@ fn subagents(h: HarnessKind) -> Outcome {
             // result then has to come back on its own.
             let ended = rig.items().len();
             let mut later = false;
+            // Whether the session showed idle while the subagent still ran.
+            let mut idle = false;
             rig.wait_until(Duration::from_secs(120), |r| {
                 later = r.items()[ended.min(r.items().len())..].iter().any(
                     |i| matches!(i, ChatItem::Assistant { text, .. } if text.contains("README")),
                 );
-                later || r.assistant_text().contains("README")
+                let done = later || r.assistant_text().contains("README");
+                idle |= !done && !r.working();
+                done
             });
             rig.wait_idle(Duration::from_secs(120))?;
             let tools = rig.tools();
@@ -249,6 +253,10 @@ fn subagents(h: HarnessKind) -> Outcome {
                     ""
                 },
                 tools.iter().map(|t| t.0.clone()).collect::<Vec<_>>()
+            );
+            ensure!(
+                !(background && idle),
+                "the session showed idle while its background subagent ran"
             );
             if !nested {
                 return Ok(Outcome::Partial(format!(

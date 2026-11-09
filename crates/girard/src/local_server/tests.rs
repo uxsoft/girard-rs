@@ -338,7 +338,7 @@ async fn ticket_tools_turn_off_apart_from_intercom() {
     assert_eq!(
         init["result"]["instructions"],
         "Use list_tickets to see this project's Kanban board and edit_ticket to change tickets \
-still in To Do. Only the user moves tickets between columns."
+still in Backlog or To Do. Only the user moves tickets between columns."
     );
 }
 

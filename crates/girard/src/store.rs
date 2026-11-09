@@ -286,8 +286,9 @@ pub struct SessionRecord {
     /// in the skills folder and is listed under Automations.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skills_sync: bool,
-    /// The ticket this session reviews in the Code Review stage; such
-    /// sessions are opened from the ticket, not listed in the sidebar.
+    /// The ticket this session reviews in the Code Review stage. The sidebar
+    /// lists it under the ticket's session, and it is deleted when the
+    /// ticket is Done, which keeps its turns (`Review::days`).
     #[serde(default)]
     pub review_of: Option<String>,
     /// The review returned its findings; the reviewer is read-only since.
@@ -393,6 +394,9 @@ pub struct ProjectRecord {
     /// How ticket worktrees are set up and torn down.
     #[serde(default, skip_serializing_if = "WorktreeConfig::is_empty")]
     pub worktree: WorktreeConfig,
+    /// Girard carries To Do tickets to Done itself, one at a time.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub autopilot: bool,
 }
 
 /// A project's worktree hooks.
@@ -437,6 +441,7 @@ impl ProjectRecord {
             sync_issues: false,
             pull_requests: false,
             worktree: WorktreeConfig::default(),
+            autopilot: false,
         }
     }
 }
@@ -501,13 +506,6 @@ pub fn folder_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-/// What the sidebar's panel shows beside the rail.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SidebarPanel {
-    Project(String),
-    Automations,
-}
-
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Settings {
     #[serde(default)]
@@ -528,9 +526,12 @@ pub struct Settings {
     /// The sidebar is shrunk to its icon rail.
     #[serde(default)]
     pub sidebar_collapsed: bool,
-    /// What the sidebar's panel shows; `None` follows what is open.
+    /// The projects the sidebar's tree lists the sessions of, by id.
     #[serde(default)]
-    pub sidebar_panel: Option<SidebarPanel>,
+    pub sidebar_unfolded: Vec<String>,
+    /// The sidebar's tree lists every automation.
+    #[serde(default)]
+    pub automations_unfolded: bool,
     /// The session each project last showed; a project without one shows its
     /// board.
     #[serde(default)]
@@ -1796,62 +1797,29 @@ mod tests {
     #[test]
     fn session_flags_default_off_and_round_trip() {
         let mut record = session("/p", None);
-        let mut json = serde_json::to_value(&record).unwrap();
-        json.as_object_mut().unwrap().remove("flagged");
-        assert!(
-            !serde_json::from_value::<SessionRecord>(json)
-                .unwrap()
-                .flagged
-        );
-        record.flagged = true;
         let json = serde_json::to_value(&record).unwrap();
-        assert!(
-            serde_json::from_value::<SessionRecord>(json)
-                .unwrap()
-                .flagged
-        );
-    }
-
-    #[test]
-    fn pending_handoffs_are_saved_only_when_set() {
-        let mut record = session("/p", None);
-        let json = serde_json::to_value(&record).unwrap();
+        // A pending handoff is saved only when set.
         assert!(json.get("handoff_pending").is_none());
-        assert!(
-            !serde_json::from_value::<SessionRecord>(json)
-                .unwrap()
-                .handoff_pending
-        );
+        for field in ["flagged", "handoff_pending"] {
+            let mut old = json.clone();
+            old.as_object_mut().unwrap().remove(field);
+            let loaded: SessionRecord = serde_json::from_value(old).unwrap();
+            assert!(!loaded.flagged && !loaded.handoff_pending, "{field}");
+        }
+        record.flagged = true;
         record.handoff_pending = true;
-        let json = serde_json::to_value(&record).unwrap();
-        assert!(
-            serde_json::from_value::<SessionRecord>(json)
-                .unwrap()
-                .handoff_pending
-        );
+        let loaded: SessionRecord =
+            serde_json::from_value(serde_json::to_value(&record).unwrap()).unwrap();
+        assert!(loaded.flagged && loaded.handoff_pending);
     }
 
     #[test]
-    fn sidebar_collapsed_persists_and_defaults_to_expanded() {
+    fn layout_settings_persist_and_default_to_closed() {
         let legacy: Settings = serde_json::from_str(r#"{"last_model":null}"#).unwrap();
-        assert!(!legacy.sidebar_collapsed);
+        assert!(!legacy.sidebar_collapsed && !legacy.canvas_open);
         assert_eq!(legacy.sidebar_width, None);
-        let temp = tempfile::tempdir().unwrap();
-        let _data = TestDataDir::new(temp.path().to_path_buf());
-        save_settings(&Settings {
-            sidebar_collapsed: true,
-            sidebar_width: Some(320.),
-            ..Settings::default()
-        })
-        .unwrap();
-        let loaded = load_settings();
-        assert!(loaded.sidebar_collapsed);
-        assert_eq!(loaded.sidebar_width, Some(320.));
-    }
-
-    #[test]
-    fn last_ticket_persists_and_defaults_to_none() {
-        let legacy: Settings = serde_json::from_str(r#"{"last_model":null}"#).unwrap();
+        assert_eq!(legacy.canvas_width, None);
+        assert!(legacy.canvas_tabs.is_empty());
         assert_eq!(legacy.last_ticket, None);
         let prefs = AgentSetup {
             agent: None,
@@ -1861,27 +1829,14 @@ mod tests {
             effort: Some("high".into()),
             mode: "default".into(),
         };
-        let temp = tempfile::tempdir().unwrap();
-        let _data = TestDataDir::new(temp.path().to_path_buf());
-        save_settings(&Settings {
-            last_ticket: Some(prefs.clone()),
-            ..Settings::default()
-        })
-        .unwrap();
-        assert_eq!(load_settings().last_ticket, Some(prefs));
-    }
-
-    #[test]
-    fn canvas_persists_and_defaults_to_hidden() {
-        let legacy: Settings = serde_json::from_str(r#"{"last_model":null}"#).unwrap();
-        assert!(!legacy.canvas_open);
-        assert_eq!(legacy.canvas_width, None);
-        assert!(legacy.canvas_tabs.is_empty());
-        let temp = tempfile::tempdir().unwrap();
-        let _data = TestDataDir::new(temp.path().to_path_buf());
         let mut tabs = crate::canvas::CanvasTabs::default();
         tabs.add(crate::canvas::CanvasTool::Browser);
+        let temp = tempfile::tempdir().unwrap();
+        let _data = TestDataDir::new(temp.path().to_path_buf());
         save_settings(&Settings {
+            sidebar_collapsed: true,
+            sidebar_width: Some(320.),
+            last_ticket: Some(prefs.clone()),
             canvas_open: true,
             canvas_width: Some(500.),
             canvas_tabs: HashMap::from([("project".to_string(), tabs.clone())]),
@@ -1889,7 +1844,9 @@ mod tests {
         })
         .unwrap();
         let loaded = load_settings();
-        assert!(loaded.canvas_open);
+        assert!(loaded.sidebar_collapsed && loaded.canvas_open);
+        assert_eq!(loaded.sidebar_width, Some(320.));
+        assert_eq!(loaded.last_ticket, Some(prefs));
         assert_eq!(loaded.canvas_width, Some(500.));
         assert_eq!(loaded.canvas_tabs.get("project"), Some(&tabs));
     }

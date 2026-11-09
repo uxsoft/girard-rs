@@ -22,7 +22,7 @@ pub const TICKET_VAR: &str = "GIRARD_TICKET_ID";
 /// How long [`kill`] gives processes to exit after SIGTERM.
 const TERM_GRACE: Duration = Duration::from_secs(3);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ProcessInfo {
     pub pid: u32,
     pub parent: Option<u32>,
@@ -34,6 +34,9 @@ pub struct ProcessInfo {
     pub started: u64,
     /// Resident memory in bytes.
     pub memory: u64,
+    /// Percent of the whole computer's CPU since the previous scan; 0 on
+    /// the first, and from a scanner that doesn't measure CPU.
+    pub cpu: f32,
     pub session: Option<String>,
     pub ticket: Option<String>,
     /// Whether it descends from this Girard: a harness, terminal or script
@@ -60,6 +63,8 @@ pub struct Scanner {
     /// The user namespace Girard runs in; processes in another are in a
     /// container (Linux).
     user_ns: Option<PathBuf>,
+    /// Whether scans measure each process's CPU.
+    cpu: bool,
 }
 
 impl Default for Scanner {
@@ -67,11 +72,21 @@ impl Default for Scanner {
         Self {
             system: System::new(),
             user_ns: user_namespace(std::process::id()),
+            cpu: false,
         }
     }
 }
 
 impl Scanner {
+    /// A scanner whose scans also measure each process's CPU, since the
+    /// previous scan.
+    pub fn with_cpu() -> Self {
+        Self {
+            cpu: true,
+            ..Self::default()
+        }
+    }
+
     /// The current user's processes, without Girard and its own helpers
     /// (the browser's) or anything in a container. Blocking.
     pub fn scan(&mut self) -> Vec<ProcessInfo> {
@@ -82,8 +97,11 @@ impl Scanner {
             .with_user(UpdateKind::OnlyIfNotSet)
             .with_cwd(UpdateKind::Always)
             .with_memory();
+        let kind = if self.cpu { kind.with_cpu() } else { kind };
         self.system
             .refresh_processes_specifics(ProcessesToUpdate::All, kind);
+        // A process's CPU is a share of one core.
+        let cores = if self.cpu { self.cores() as f32 } else { 1. };
         let me = Pid::from_u32(std::process::id());
         let processes = self.system.processes();
         let user = processes.get(&me).and_then(|p| p.user_id()).cloned();
@@ -136,6 +154,7 @@ impl Scanner {
                     exe: p.exe().map(live_path),
                     started: p.start_time(),
                     memory: p.memory(),
+                    cpu: p.cpu_usage() / cores,
                     session: var(SESSION_VAR),
                     ticket: var(TICKET_VAR),
                     girard_child,
@@ -143,6 +162,69 @@ impl Scanner {
             })
             .collect()
     }
+
+    /// The computer's CPU and memory in use. Blocking. Its CPU, like each
+    /// process's, is measured since the previous refresh (a scan with CPU
+    /// counts), so the first reads 0.
+    pub fn machine(&mut self) -> Machine {
+        self.system.refresh_cpu_usage();
+        self.system.refresh_memory();
+        Machine {
+            cpu: self.system.global_cpu_usage(),
+            memory_used: self.system.used_memory(),
+            memory_total: self.system.total_memory(),
+            cores: self.cores(),
+        }
+    }
+
+    /// The logical cores, which process CPU percentages are shares of.
+    fn cores(&mut self) -> usize {
+        if self.system.cpus().is_empty() {
+            self.system.refresh_cpu_usage();
+        }
+        self.system.cpus().len().max(1)
+    }
+}
+
+/// The whole computer's use, as [`Scanner::machine`] reads it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Machine {
+    /// Percent of all cores.
+    pub cpu: f32,
+    pub memory_used: u64,
+    pub memory_total: u64,
+    pub cores: usize,
+}
+
+/// What a session's processes use together.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Usage {
+    /// Percent of the whole computer's CPU.
+    pub cpu: f32,
+    /// Resident memory in bytes.
+    pub memory: u64,
+}
+
+impl std::ops::AddAssign for Usage {
+    fn add_assign(&mut self, other: Self) {
+        self.cpu += other.cpu;
+        self.memory += other.memory;
+    }
+}
+
+/// The use of `processes` by the session their environment names, wherever
+/// they run: a daemon a harness started keeps the tag after it detaches.
+pub fn usage_by_session(processes: &[ProcessInfo]) -> HashMap<String, Usage> {
+    let mut usage = HashMap::<String, Usage>::new();
+    for p in processes {
+        if let Some(session) = &p.session {
+            *usage.entry(session.clone()).or_default() += Usage {
+                cpu: p.cpu,
+                memory: p.memory,
+            };
+        }
+    }
+    usage
 }
 
 /// `path` without the " (deleted)" Linux adds once a directory is removed.
@@ -557,6 +639,7 @@ mod tests {
             exe: None,
             started: u64::from(pid),
             memory: 0,
+            cpu: 0.,
             session: None,
             ticket: None,
             girard_child: true,
@@ -746,6 +829,47 @@ mod tests {
             .map(|r| r.place.as_deref())
             .collect();
         assert_eq!(places, vec![Some("./web"), Some("."), Some("./src")]);
+    }
+
+    #[test]
+    fn sums_use_by_the_session_tag() {
+        let tagged = |pid, session: Option<&str>, cpu, memory, girard_child| ProcessInfo {
+            cpu,
+            memory,
+            session: session.map(str::to_string),
+            girard_child,
+            ..process(pid, None, "/elsewhere")
+        };
+        let usage = usage_by_session(&[
+            tagged(1, Some("a"), 1.5, 100, true),
+            tagged(2, Some("a"), 0.5, 50, true),
+            // Detached from its harness, but still the session's.
+            tagged(3, Some("b"), 2., 10, false),
+            tagged(4, None, 9., 1000, true),
+        ]);
+        assert_eq!(usage.len(), 2);
+        assert_eq!(
+            usage["a"],
+            Usage {
+                cpu: 2.,
+                memory: 150
+            }
+        );
+        assert_eq!(
+            usage["b"],
+            Usage {
+                cpu: 2.,
+                memory: 10
+            }
+        );
+    }
+
+    #[test]
+    fn reads_the_machine() {
+        let machine = Scanner::default().machine();
+        assert!(machine.cores > 0);
+        assert!(machine.memory_total > 0);
+        assert!(machine.memory_used <= machine.memory_total);
     }
 
     #[cfg(unix)]

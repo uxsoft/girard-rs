@@ -1,6 +1,7 @@
 //! The canvas's Browser tool: Chromium embedded through [`gpui_web`], one
 //! profile per canvas scope, shown by [`view::BrowserView`] and shared with
-//! agents through [`proxy`] over the Chrome DevTools Protocol.
+//! agents through [`proxy`] over the Chrome DevTools Protocol. Each tab can
+//! dock the page's own DevTools under it.
 //!
 //! [`hub`] owns the pages; [`cdp`], [`host`] and [`proxy`] are the DevTools
 //! side and stay free of GPUI.
@@ -11,6 +12,7 @@ use std::path::PathBuf;
 use gpui_kit::{App, KeyBinding, NoAction};
 
 pub mod cdp;
+pub mod devtools;
 pub mod host;
 pub mod hub;
 pub mod proxy;
@@ -25,7 +27,8 @@ gpui_kit::actions!(
         BrowserFocusUrl,
         BrowserReload,
         BrowserBack,
-        BrowserForward
+        BrowserForward,
+        BrowserToggleDevTools
     ]
 );
 
@@ -46,6 +49,11 @@ pub const FORWARD_KEYS: &[&str] = if cfg!(target_os = "macos") {
 } else {
     &["alt-right"]
 };
+pub const DEVTOOLS_KEYS: &[&str] = if cfg!(target_os = "macos") {
+    &["f12", "cmd-alt-i"]
+} else {
+    &["f12", "ctrl-shift-i"]
+};
 pub const COPY_KEY: &str = "secondary-c";
 pub const CUT_KEY: &str = "secondary-x";
 pub const PASTE_KEY: &str = "secondary-v";
@@ -60,6 +68,8 @@ pub fn init(cx: &mut App) {
         // The page moves focus within itself; the window's Tab would leave it.
         KeyBinding::new("tab", NoAction, Some(PAGE_CONTEXT)),
         KeyBinding::new("shift-tab", NoAction, Some(PAGE_CONTEXT)),
+        // Web apps submit with it; the page keeps it from moving the ticket.
+        KeyBinding::new(crate::MOVE_TICKET_KEY, NoAction, Some(PAGE_CONTEXT)),
     ];
     bindings.extend(
         RELOAD_KEYS
@@ -75,6 +85,11 @@ pub fn init(cx: &mut App) {
         FORWARD_KEYS
             .iter()
             .map(|key| KeyBinding::new(key, BrowserForward, Some(PAGE_CONTEXT))),
+    );
+    bindings.extend(
+        DEVTOOLS_KEYS
+            .iter()
+            .map(|key| KeyBinding::new(key, BrowserToggleDevTools, Some(CONTEXT))),
     );
     cx.bind_keys(bindings);
 }
@@ -140,6 +155,54 @@ pub fn cef_dir() -> PathBuf {
     browser_dir().join("cef")
 }
 
+/// The built girard binary, which tests run Chromium's subprocesses from
+/// (`cargo build -p girard`, with `--release` for release tests), if there
+/// is one. The test's own profile comes first.
+#[cfg(test)]
+pub fn test_subprocess_binary() -> Option<PathBuf> {
+    let target = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    let profiles = if cfg!(debug_assertions) {
+        ["debug", "release"]
+    } else {
+        ["release", "debug"]
+    };
+    profiles
+        .map(|profile| target.join(profile).join("girard"))
+        .into_iter()
+        .find(|path| path.exists())
+}
+
+/// How agents' browser tools reach the browser: on Unix a pipe, on fds 3
+/// and 4 that `main` reserves first thing; elsewhere a local port.
+pub fn remote_debugging() -> gpui_web::RemoteDebugging {
+    if cfg!(unix) {
+        gpui_web::RemoteDebugging::Pipe
+    } else {
+        gpui_web::RemoteDebugging::Port
+    }
+}
+
+/// Starts the browser engine as the app does, for a test, with its
+/// subprocesses run from `girard`. A test can't reserve the pipe's fds, so
+/// its pipe falls back to a port, as the app's would.
+#[cfg(test)]
+pub fn init_test_runtime(girard: PathBuf, cx: &mut App) {
+    gpui_web::init(
+        gpui_web::RuntimeOptions {
+            root_cache_dir: cef_dir(),
+            download_dir: None,
+            remote_debugging: remote_debugging(),
+            log_level: gpui_web::LogLevel::Warning,
+            log_file: None,
+            user_agent_product: None,
+            system_dns: true,
+            allow_local_network: true,
+            subprocess_path: Some(girard),
+        },
+        cx,
+    );
+}
+
 /// Node.js's `npx`, which runs the agents' browser tools.
 pub fn npx() -> Option<PathBuf> {
     agent_core::find_tool("npx", "GIRARD_NPX_PATH")
@@ -199,10 +262,23 @@ pub fn url_for_input(input: &str) -> Option<String> {
             return Some(format!("https://{input}"));
         }
     }
-    Some(format!(
-        "https://duckduckgo.com/?q={}",
-        percent_encode(input)
-    ))
+    Some(search_url(input))
+}
+
+/// The search for `query`.
+pub fn search_url(query: &str) -> String {
+    format!("https://duckduckgo.com/?q={}", percent_encode(query.trim()))
+}
+
+/// `url` as handed to the system's default browser, if it can be: only web
+/// pages, not data:, about:, devtools: or file: ones.
+pub fn external_url(url: &str) -> Option<&str> {
+    let url = url.trim();
+    let lower = url.to_ascii_lowercase();
+    ["http://", "https://"]
+        .iter()
+        .any(|scheme| lower.starts_with(scheme))
+        .then_some(url)
 }
 
 fn percent_encode(text: &str) -> String {
@@ -257,6 +333,30 @@ mod tests {
             "https://duckduckgo.com/?q=what+is+example.com"
         );
         assert_eq!(url_for_input("   "), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn only_web_pages_open_externally() {
+        assert_eq!(
+            external_url("https://example.com/a"),
+            Some("https://example.com/a")
+        );
+        assert_eq!(
+            external_url("HTTP://localhost:3000"),
+            Some("HTTP://localhost:3000")
+        );
+        assert_eq!(
+            external_url("  https://example.com \n"),
+            Some("https://example.com")
+        );
+        assert_eq!(external_url("about:blank"), None);
+        assert_eq!(external_url("data:text/html,<p>hi</p>"), None);
+        assert_eq!(
+            external_url("devtools://devtools/bundled/inspector.html"),
+            None
+        );
+        assert_eq!(external_url("file:///tmp/x"), None);
+        assert_eq!(external_url(""), None);
     }
 
     #[::core::prelude::v1::test]

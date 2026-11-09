@@ -31,6 +31,8 @@ pub const HEADER_LOGO: f32 = 20.;
 /// Height of the header band: the sidebar, session, board and canvas
 /// headers, side by side, read as one toolbar with one hairline.
 pub const HEADER_HEIGHT: f32 = 44.;
+/// Height of the strip under a ticket conversation's header.
+pub const TICKET_STRIP_HEIGHT: f32 = 40.;
 pub const FOOTER_ICON: f32 = 20.;
 pub const ROW_ICON: f32 = 16.;
 pub const CONTENT_WIDTH: f32 = 948.;
@@ -40,7 +42,12 @@ pub const BUSY_RING: f32 = 40.;
 /// App-owned sizing: component presets depend on rem and do not match Girard's
 /// row grid. Explicit height/minimum width also work for icon-only controls.
 pub fn button(id: impl Into<ElementId>) -> Button {
-    Button::new(id).small().h(px(CONTROL)).min_w(px(CONTROL))
+    control_size(Button::new(id))
+}
+
+/// [`button`]'s sizing, for a button a component builds itself.
+pub fn control_size(button: Button) -> Button {
+    button.small().h(px(CONTROL)).min_w(px(CONTROL))
 }
 
 pub fn compact_button(id: impl Into<ElementId>) -> Button {
@@ -69,6 +76,43 @@ pub fn band_button(id: impl Into<ElementId>, cx: &App) -> Button {
         )
         // A custom variant's own colour comes out at 20%.
         .bg(theme.background)
+}
+
+/// The gray track of a choice between a few modes; its children are
+/// [`segment`]s.
+pub fn segmented(cx: &App) -> Div {
+    gpui_kit::component::h_flex()
+        .h(px(COMPACT_CONTROL))
+        .flex_shrink_0()
+        .p(px(2.))
+        .gap(px(2.))
+        .rounded(px(8.))
+        .bg(cx.theme().sidebar_accent)
+}
+
+/// One mode of a [`segmented`] choice: the chosen one is lifted on the
+/// background.
+pub fn segment(id: impl Into<ElementId>, selected: bool, cx: &App) -> Button {
+    let theme = cx.theme();
+    let (foreground, fill) = if selected {
+        (theme.foreground, theme.background)
+    } else {
+        (theme.muted_foreground, theme.sidebar_accent)
+    };
+    Button::new(id)
+        .xsmall()
+        .h(px(24.))
+        .px_2p5()
+        .rounded(px(6.))
+        .font_semibold()
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .foreground(foreground)
+                .hover(theme.background.opacity(if selected { 1. } else { 0.5 }))
+                .active(theme.background),
+        )
+        // A custom variant's own colour comes out at 20%.
+        .bg(fill)
 }
 
 /// A tooltip of `text`'s lines, wrapped at a readable width. A blank line
@@ -138,6 +182,10 @@ pub fn init(cx: &mut App) {
     }
     cx.set_global(Appearance::load());
     apply(None, cx);
+    // Tests see each change settled at once; those about motion, and the
+    // benches, turn it back on.
+    #[cfg(test)]
+    cx.set_reduce_motion(true);
 }
 
 /// Kept separately from workspace settings so stale workspace saves cannot
@@ -269,8 +317,138 @@ pub fn stepped_spinner(color: Hsla) -> gpui_kit::component::Icon {
         .rotate(percentage(turn))
 }
 
+/// How long the working label's highlight takes to sweep across it.
+const SHIMMER_SWEEP: f32 = 2.;
+/// Half the highlight's width, as a share of the label's.
+const SHIMMER_SPREAD: f32 = 0.3;
+
+/// `text` with a highlight sweeping across it in `highlight` over `base`,
+/// moved by the wall clock like a [`stepped_spinner`]: it steps only when
+/// its view redraws, every [`SPINNER_STEP`] while the view shows a spinner,
+/// rather than asking for a frame every frame. Still, under reduced motion.
+pub fn stepped_shimmer(
+    text: impl Into<SharedString>,
+    base: Hsla,
+    highlight: Hsla,
+    cx: &App,
+) -> StyledText {
+    use std::sync::LazyLock;
+    use std::time::Instant;
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    let text = text.into();
+    if cx.reduce_motion() {
+        let all = 0..text.len();
+        return StyledText::new(text).with_highlights([(all, HighlightStyle::color(highlight))]);
+    }
+    let phase = (START.elapsed().as_secs_f32() / SHIMMER_SWEEP).fract();
+    let chars = text.char_indices().collect::<Vec<_>>();
+    let weights = shimmer_weights(chars.len(), phase);
+    let runs = chars
+        .iter()
+        .zip(weights)
+        .map(|(&(at, c), lit)| {
+            let color = base.blend(highlight.opacity(lit));
+            (at..at + c.len_utf8(), HighlightStyle::color(color))
+        })
+        .collect::<Vec<_>>();
+    StyledText::new(text).with_highlights(runs)
+}
+
+/// How lit each of `len` characters is, from 0 to 1, with the highlight
+/// `phase` of the way through its sweep. It enters from before the first
+/// character and leaves past the last, softening toward its edges.
+fn shimmer_weights(len: usize, phase: f32) -> Vec<f32> {
+    let center = -SHIMMER_SPREAD + phase * (1. + 2. * SHIMMER_SPREAD);
+    (0..len)
+        .map(|ix| {
+            let at = (ix as f32 + 0.5) / len as f32;
+            let near = (1. - (at - center).abs() / SHIMMER_SPREAD).clamp(0., 1.);
+            near * near * (3. - 2. * near)
+        })
+        .collect()
+}
+
+/// Redraws a view [`SPINNER_STEP`] after each drawing that shows a
+/// [`stepped_spinner`]. Only the view's render arms it, so it stops by itself
+/// once the view isn't drawn, and a slow frame only delays the next step,
+/// whose angle comes from the clock anyway.
+#[derive(Default)]
+pub struct SpinTicker {
+    step: Option<gpui_kit::Task<()>>,
+    /// A step is pending; cleared when it fires.
+    pending: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl SpinTicker {
+    /// Call from the view's render with whether it shows a spinner.
+    pub fn spin<V: 'static>(&mut self, spinning: bool, cx: &mut Context<V>) {
+        if !spinning {
+            self.step = None;
+            self.pending.set(false);
+        } else if !self.pending.replace(true) {
+            let pending = self.pending.clone();
+            self.step = Some(cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(SPINNER_STEP).await;
+                pending.set(false);
+                view.update(cx, |_, cx| cx.notify()).ok();
+            }));
+        }
+    }
+
+    /// A step is pending.
+    #[cfg(test)]
+    pub fn armed(&self) -> bool {
+        self.pending.get()
+    }
+}
+
+/// A headless app for screenshot previews: real text and GPU rendering, with
+/// Girard's themes in `mode`.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn preview_cx(mode: ThemeMode) -> HeadlessAppContext {
+    let mut cx = HeadlessAppContext::with_platform(
+        std::sync::Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        std::sync::Arc::new(crate::assets::Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        init(cx);
+        Theme::change(mode, None, cx);
+    });
+    cx
+}
+
+/// The directory a preview saves its screenshots to, `target/<name>`.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn preview_output(name: &str) -> std::path::PathBuf {
+    let output = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target")
+        .join(name);
+    std::fs::create_dir_all(&output).unwrap();
+    output
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_shimmer_sweeps_in_lights_its_middle_and_leaves() {
+        let lit = |phase| super::shimmer_weights(7, phase);
+        assert!(
+            lit(0.).iter().all(|&w| w == 0.),
+            "it starts before the text"
+        );
+        assert!(lit(1.).iter().all(|&w| w == 0.), "and ends past it");
+        let mid = lit(0.5);
+        assert!(mid[3] > 0.9, "the middle is lit at {}", mid[3]);
+        assert!(
+            mid[0] < mid[3] && mid[6] < mid[3],
+            "softer toward its edges"
+        );
+        let early = lit(0.3);
+        assert!(early[1] > early[5], "it moves left to right");
+    }
+
     #[test]
     fn themes_parse() {
         let set: serde_json::Value = serde_json::from_str(super::THEMES).unwrap();

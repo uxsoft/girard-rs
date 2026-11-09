@@ -39,6 +39,7 @@ mod inline_name;
 mod kanban;
 mod launch;
 mod local_server;
+mod log_file;
 mod markdown;
 mod marketplace;
 mod marketplace_settings;
@@ -47,7 +48,9 @@ mod mcp_card;
 mod mcp_oauth;
 mod mcp_probe;
 mod mcp_settings;
+mod memory_watch;
 mod model_picker;
+mod motion;
 mod movable_dialog;
 mod new_project_dialog;
 mod notifications;
@@ -62,6 +65,7 @@ mod question_card;
 mod relocation;
 mod review_card;
 mod rich_copy;
+mod run_marker;
 mod runtime;
 mod sandbox_settings;
 mod sandboxes;
@@ -96,6 +100,7 @@ actions!(
         OpenCommandPalette,
         NewTicket,
         OpenKanban,
+        MoveTicketToNextStage,
         ToggleSidebar,
         ToggleCanvas,
         FindInConversation,
@@ -126,6 +131,9 @@ pub(crate) const NEW_TICKET_KEY: &str = "secondary-n";
 /// Opens the Kanban board of the conversation's project (Cmd+Shift+K on
 /// macOS, Ctrl+Shift+K elsewhere).
 pub(crate) const OPEN_KANBAN_KEY: &str = "secondary-shift-k";
+/// Moves the conversation's ticket to its next stage (Cmd+Shift+Enter on
+/// macOS, Ctrl+Shift+Enter elsewhere).
+pub(crate) const MOVE_TICKET_KEY: &str = "secondary-shift-enter";
 /// Opens the command palette (Cmd+K on macOS, Ctrl+K elsewhere).
 pub(crate) const COMMAND_PALETTE_KEY: &str = "secondary-k";
 
@@ -251,6 +259,39 @@ fn on_workspace_action<A: Action + Clone>(
     });
 }
 
+/// The app's Ctrl chords a focused terminal lets through to its program
+/// outside macOS: shells and TUIs use them.
+pub(crate) const TERMINAL_APP_KEYS: &[&str] = &[
+    TOGGLE_SIDEBAR_KEY,
+    FIND_KEY,
+    FIND_NEXT_KEY,
+    COMMAND_PALETTE_KEY,
+    NEW_TICKET_KEY,
+    FOCUS_COMPOSER_KEY,
+    MOVE_TICKET_KEY,
+];
+
+/// The app's own shortcuts, outside session navigation.
+pub(crate) fn app_bindings() -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new(QUIT_KEY, Quit, None),
+        KeyBinding::new(OPEN_SETTINGS_KEY, OpenSettings, None),
+        // Cmd+N on macOS, Ctrl+N elsewhere; only acts on a visible board.
+        KeyBinding::new(NEW_TICKET_KEY, NewTicket, None),
+        // Only acts in a project conversation.
+        KeyBinding::new(OPEN_KANBAN_KEY, OpenKanban, None),
+        // Only acts in a ticket's conversation; the terminal and web pages
+        // keep it (`TERMINAL_APP_KEYS`, `canvas::browser::init`).
+        KeyBinding::new(MOVE_TICKET_KEY, MoveTicketToNextStage, None),
+        KeyBinding::new(COMMAND_PALETTE_KEY, OpenCommandPalette, None),
+        KeyBinding::new(TOGGLE_SIDEBAR_KEY, ToggleSidebar, None),
+        KeyBinding::new(TOGGLE_CANVAS_KEY, ToggleCanvas, None),
+        KeyBinding::new(FIND_KEY, FindInConversation, None),
+        KeyBinding::new(FIND_NEXT_KEY, FindNext, None),
+        KeyBinding::new(FIND_PREVIOUS_KEY, FindPrevious, None),
+    ]
+}
+
 fn navigation_bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new(PREVIOUS_SESSION_KEY, PreviousSession, None),
@@ -282,6 +323,36 @@ pub(crate) fn register_palette_action(
         cx,
         |w, _: &OpenCommandPalette, window, cx| w.toggle_palette(window, cx),
     );
+}
+
+/// The board, a new ticket, moving a ticket on, the settings dialog, and the
+/// sidebar and canvas.
+pub(crate) fn register_workspace_actions(
+    window: AnyWindowHandle,
+    workspace: &WeakEntity<workspace::Workspace>,
+    cx: &mut App,
+) {
+    on_workspace_action(window, workspace, cx, |w, _: &NewTicket, window, cx| {
+        w.new_ticket(window, cx)
+    });
+    on_workspace_action(window, workspace, cx, |w, _: &OpenKanban, window, cx| {
+        w.open_active_kanban(window, cx)
+    });
+    on_workspace_action(
+        window,
+        workspace,
+        cx,
+        |w, _: &MoveTicketToNextStage, window, cx| w.move_active_ticket_to_next_stage(window, cx),
+    );
+    on_workspace_action(window, workspace, cx, |w, _: &OpenSettings, window, cx| {
+        w.open_settings(window, cx)
+    });
+    on_workspace_action(window, workspace, cx, |w, _: &ToggleSidebar, _, cx| {
+        w.toggle_sidebar(cx)
+    });
+    on_workspace_action(window, workspace, cx, |w, _: &ToggleCanvas, _, cx| {
+        w.toggle_canvas(cx)
+    });
 }
 
 /// Moving between sessions and to the composer.
@@ -325,12 +396,7 @@ fn main() {
     if let Some(code) = gpui_web::handle_subprocess(true) {
         std::process::exit(code);
     }
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,girard=debug".into()),
-        )
-        .init();
+    init_tracing();
     perf::init(t0);
     perf::mark("tracing_ready");
     // Before any other thread exists: these may replace the process and
@@ -338,9 +404,14 @@ fn main() {
     app_bundle::ensure();
     shell_env::load_login_env();
     perf::mark("login_env");
+    // Agents start in systemd scopes of their own; find out early whether
+    // that works, so no spawn waits for it.
+    agent_core::process_tree::warm_up();
     crash::install();
+    run_marker::mark_running();
     // Start the IO runtime before any window exists.
     runtime::rt();
+    memory_watch::start();
     providers::api_cost::set_cache_dir(store::data_dir());
     secrets::set_file_dir(store::data_dir().join("secrets"));
 
@@ -366,34 +437,11 @@ fn main() {
             perf::mark("gpui_init");
 
             cx.on_action(|_: &Quit, cx| cx.quit());
-            cx.bind_keys([
-                KeyBinding::new(QUIT_KEY, Quit, None),
-                KeyBinding::new(OPEN_SETTINGS_KEY, OpenSettings, None),
-                // Cmd+N on macOS, Ctrl+N elsewhere; only acts on a visible board.
-                KeyBinding::new(NEW_TICKET_KEY, NewTicket, None),
-                // Only acts in a project conversation.
-                KeyBinding::new(OPEN_KANBAN_KEY, OpenKanban, None),
-                KeyBinding::new(COMMAND_PALETTE_KEY, OpenCommandPalette, None),
-                KeyBinding::new(TOGGLE_SIDEBAR_KEY, ToggleSidebar, None),
-                KeyBinding::new(TOGGLE_CANVAS_KEY, ToggleCanvas, None),
-                KeyBinding::new(FIND_KEY, FindInConversation, None),
-                KeyBinding::new(FIND_NEXT_KEY, FindNext, None),
-                KeyBinding::new(FIND_PREVIOUS_KEY, FindPrevious, None),
-            ]);
+            cx.bind_keys(app_bindings());
             cx.bind_keys(navigation_bindings());
             // After the app's keys: a context-free binding ties with the
             // terminal's context, and the later binding wins.
-            canvas::terminal::init(
-                cx,
-                &[
-                    TOGGLE_SIDEBAR_KEY,
-                    FIND_KEY,
-                    FIND_NEXT_KEY,
-                    COMMAND_PALETTE_KEY,
-                    NEW_TICKET_KEY,
-                    FOCUS_COMPOSER_KEY,
-                ],
-            );
+            canvas::terminal::init(cx, TERMINAL_APP_KEYS);
             canvas::browser::init(cx);
             canvas::browser::hub::remove_forgotten_profiles();
             shell_env::refresh_in_background();
@@ -401,11 +449,7 @@ fn main() {
                 gpui_web::RuntimeOptions {
                     root_cache_dir: canvas::browser::cef_dir(),
                     download_dir: dirs::download_dir(),
-                    remote_debugging: if cfg!(unix) {
-                        gpui_web::RemoteDebugging::Pipe
-                    } else {
-                        gpui_web::RemoteDebugging::Port
-                    },
+                    remote_debugging: canvas::browser::remote_debugging(),
                     log_level: gpui_web::LogLevel::Warning,
                     log_file: Some(canvas::browser::cef_dir().join("chromium.log")),
                     // Chrome's own user agent: sites look for it.
@@ -491,55 +535,10 @@ fn main() {
                             .ok();
                     }
                     let workspace = workspace.downgrade();
-                    cx.on_action({
-                        let workspace = workspace.clone();
-                        move |_: &NewTicket, cx| {
-                            let workspace = workspace.clone();
-                            window
-                                .update(cx, |_, window, cx| {
-                                    workspace.update(cx, |w, cx| w.new_ticket(window, cx)).ok();
-                                })
-                                .ok();
-                        }
-                    });
-                    cx.on_action({
-                        let workspace = workspace.clone();
-                        move |_: &OpenKanban, cx| {
-                            let workspace = workspace.clone();
-                            window
-                                .update(cx, |_, window, cx| {
-                                    workspace
-                                        .update(cx, |w, cx| w.open_active_kanban(window, cx))
-                                        .ok();
-                                })
-                                .ok();
-                        }
-                    });
-                    cx.on_action({
-                        let workspace = workspace.clone();
-                        move |_: &ToggleSidebar, cx| {
-                            workspace.update(cx, |w, cx| w.toggle_sidebar(cx)).ok();
-                        }
-                    });
                     workspace::register_find_actions(window, workspace.clone(), cx);
-                    cx.on_action({
-                        let workspace = workspace.clone();
-                        move |_: &ToggleCanvas, cx| {
-                            workspace.update(cx, |w, cx| w.toggle_canvas(cx)).ok();
-                        }
-                    });
                     register_navigation_actions(window, &workspace, cx);
                     register_palette_action(window, &workspace, cx);
-                    cx.on_action(move |_: &OpenSettings, cx| {
-                        let workspace = workspace.clone();
-                        window
-                            .update(cx, |_, window, cx| {
-                                workspace
-                                    .update(cx, |w, cx| w.open_settings(window, cx))
-                                    .ok();
-                            })
-                            .ok();
-                    });
+                    register_workspace_actions(window, &workspace, cx);
                 }
                 Err(err) => {
                     tracing::error!("failed to open window: {err:#}");
@@ -548,6 +547,33 @@ fn main() {
             }
             cx.activate(true);
         });
+}
+
+/// Logs to stderr and to [`log_file::path`]. Debug logs can hold the
+/// conversation (CLIs' stderr, say), so the file keeps them only when
+/// `RUST_LOG` asks for them.
+fn init_tracing() {
+    use tracing_subscriber::{
+        EnvFilter, Layer as _, layer::SubscriberExt as _, util::SubscriberInitExt as _,
+    };
+    let filter =
+        |default: &str| EnvFilter::try_from_default_env().unwrap_or_else(|_| default.into());
+    let file = match log_file::LogFile::open(&log_file::path()) {
+        Ok(file) => Some(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(file)
+                .with_filter(filter("info")),
+        ),
+        Err(err) => {
+            eprintln!("could not open {}: {err}", log_file::path().display());
+            None
+        }
+    };
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer().with_filter(filter("info,girard=debug")))
+        .with(file)
+        .init();
 }
 
 #[cfg(test)]

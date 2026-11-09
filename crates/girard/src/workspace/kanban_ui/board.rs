@@ -31,7 +31,7 @@ pub(super) enum CardAction {
 }
 
 impl CardAction {
-    fn label(&self) -> String {
+    pub(super) fn label(&self) -> String {
         match self {
             Self::Delete => "Delete".into(),
             Self::RetryDeletion => "Retry deletion".into(),
@@ -52,7 +52,7 @@ impl CardAction {
     }
 
     /// What the status band's button says: a move names only where it goes.
-    fn step_label(&self) -> String {
+    pub(super) fn step_label(&self) -> String {
         match self {
             Self::Move(stage) => format!("{} →", stage.label()),
             _ => self.label(),
@@ -79,7 +79,8 @@ pub(super) struct CardPresentation {
     pub delete_blocked: Option<String>,
     /// Why it can't move to the next stage.
     pub move_blocked: Option<String>,
-    /// Why In Progress can't skip Code Review and move to Merging.
+    /// Why In Progress can't skip Code Review and move to Merging, or a
+    /// Backlog ticket can't start planning without queueing.
     pub skip_blocked: Option<String>,
     /// Why Retry review can't run.
     pub review_blocked: Option<String>,
@@ -95,6 +96,20 @@ pub(super) struct CardPresentation {
     pub agent: Option<CardAgent>,
     /// Its worktree's git status next to its target, while it is started.
     pub git: Option<crate::kanban::GitStatus>,
+    /// Its place in autopilot's queue, from 1, while autopilot is on.
+    pub queue: Option<usize>,
+    /// Autopilot is working on it.
+    pub autopilot: bool,
+    /// Why it can't be dragged or moved within its column.
+    pub reorder_blocked: Option<String>,
+}
+
+/// Where a card sits in its column, from its row when the list renders: its
+/// menu leaves out moves to where it already is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Edges {
+    pub first: bool,
+    pub last: bool,
 }
 
 /// What the card's agent picker shows.
@@ -130,9 +145,41 @@ pub(super) struct BoardModel {
     pub settings_blocked: Option<String>,
     pub error: Option<String>,
     pub sync: SyncPresentation,
-    pub columns: [Vec<Arc<CardPresentation>>; 6],
+    pub columns: [Vec<Arc<CardPresentation>>; Stage::ALL.len()],
     /// The canvas is shown, for the header's toggle.
     pub canvas_open: bool,
+    /// What autopilot is doing, while it is on.
+    pub autopilot: Option<AutopilotStrip>,
+}
+
+/// The steps autopilot takes a ticket through, as its strip lists them.
+pub(super) const AUTOPILOT_STEPS: [&str; 6] = [
+    "Plan",
+    "Implement",
+    "Review",
+    "Fix findings",
+    "Merge",
+    "Done",
+];
+
+/// The strip under the header while autopilot is on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct AutopilotStrip {
+    /// The ticket it works on; `None` while it waits for To Do tickets.
+    pub ticket: Option<AutopilotTicket>,
+    /// To Do tickets waiting their turn.
+    pub queued: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct AutopilotTicket {
+    pub id: String,
+    pub title: String,
+    /// The step it is on, in [`AUTOPILOT_STEPS`].
+    pub step: usize,
+    /// How many findings went to the agent, once known.
+    pub findings: Option<usize>,
+    pub activity: TicketActivity,
 }
 
 impl CardPresentation {
@@ -166,11 +213,15 @@ impl CardPresentation {
             .actions
             .iter()
             .any(|(action, _)| rank(action).is_some_and(|rank| rank < 2));
+        // Autopilot starts queued tickets itself; the menu still can.
+        let queued = self.queue.is_some();
         self.actions
             .iter()
             .filter(|(action, disabled)| {
-                !disabled && !(held && matches!(action, CardAction::Move(_)))
+                !disabled && !((held || queued) && matches!(action, CardAction::Move(_)))
             })
+            // Back to the Backlog is never the next step.
+            .filter(|(action, _)| *action != CardAction::Move(Stage::Backlog))
             .filter_map(|(action, _)| Some((rank(action)?, action)))
             .min_by_key(|(rank, _)| *rank)
             .map(|(_, action)| action)
@@ -199,6 +250,9 @@ impl CardPresentation {
     fn blocked_to(&self, stage: Stage) -> Option<String> {
         if self.stage.next() == Some(stage) {
             self.move_blocked.clone()
+        } else if stage == Stage::Backlog {
+            self.working
+                .then(|| "Wait for the ticket operation to finish".into())
         } else {
             self.skip_blocked.clone()
         }
@@ -242,6 +296,98 @@ pub(super) struct DragTicket {
     pub card: Arc<CardPresentation>,
 }
 
+/// An In progress spinner's place on screen, as the board last laid it out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SpinnerSlot {
+    bounds: Bounds<Pixels>,
+    /// The part of it that shows, inside its column and the board.
+    clip: Bounds<Pixels>,
+    color: Hsla,
+}
+
+/// Where the board's visible cards want a spinner. The board's render empties
+/// it and its cards' marks fill it as they're laid out, so it stays as is
+/// while the cached board is reused.
+#[derive(Clone, Default)]
+pub(super) struct SpinnerSlots(Rc<RefCell<Vec<SpinnerSlot>>>);
+
+impl SpinnerSlots {
+    /// A spinner's empty place, recorded when it shows.
+    pub(super) fn slot(&self, color: Hsla) -> impl IntoElement {
+        let slots = self.0.clone();
+        canvas(
+            move |bounds, window, _| {
+                let clip = window.content_mask().bounds.intersect(&bounds);
+                if !clip.is_empty() {
+                    slots.borrow_mut().push(SpinnerSlot {
+                        bounds,
+                        clip,
+                        color,
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .size_full()
+    }
+}
+
+/// Turns the board's In progress spinners over it. A view beside the cached
+/// board rather than in it, so turning them redraws only this, not the board.
+pub(super) struct BoardSpinners {
+    slots: SpinnerSlots,
+    ticker: design::SpinTicker,
+}
+
+impl Render for BoardSpinners {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let slots = self.slots.0.clone();
+        let this = cx.weak_entity();
+        // Read once the board is laid out, which may have moved them.
+        div().absolute().inset_0().child(
+            canvas(
+                move |_, window, cx| {
+                    let slots = slots.borrow().clone();
+                    this.update(cx, |this, cx| this.ticker.spin(!slots.is_empty(), cx))
+                        .ok();
+                    slots
+                        .into_iter()
+                        .map(|slot| {
+                            let mut spinner = div()
+                                .size(slot.bounds.size.width)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(design::stepped_spinner(slot.color))
+                                .into_any_element();
+                            window.with_content_mask(
+                                Some(ContentMask { bounds: slot.clip }),
+                                |window| {
+                                    spinner.prepaint_as_root(
+                                        slot.bounds.origin,
+                                        slot.bounds.size.map(AvailableSpace::Definite),
+                                        window,
+                                        cx,
+                                    )
+                                },
+                            );
+                            (slot.clip, spinner)
+                        })
+                        .collect::<Vec<_>>()
+                },
+                |_, spinners, window, cx| {
+                    for (clip, mut spinner) in spinners {
+                        window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                            spinner.paint(window, cx)
+                        });
+                    }
+                },
+            )
+            .size_full(),
+        )
+    }
+}
+
 struct TicketPreview {
     card: Arc<CardPresentation>,
     size: Size<Pixels>,
@@ -250,7 +396,7 @@ struct TicketPreview {
 
 impl Render for TicketPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let surface = card_surface(&self.card, self.focused, None, cx)
+        let surface = card_surface(&self.card, self.focused, None, None, Edges::default(), cx)
             .w(self.size.width)
             .h(self.size.height);
         #[cfg(test)]
@@ -265,6 +411,8 @@ fn card_surface(
     card: &CardPresentation,
     focused: bool,
     workspace: Option<WeakEntity<Workspace>>,
+    spinners: Option<&SpinnerSlots>,
+    edges: Edges,
     cx: &App,
 ) -> Stateful<Div> {
     let theme = cx.theme();
@@ -282,13 +430,17 @@ fn card_surface(
         .border_1()
         .border_color(if focused {
             design::brand(cx).accent
+        } else if card.autopilot {
+            design::brand(cx).accent.opacity(0.55)
         } else {
             theme.border
         })
         .child(card.activity.band(
             &card.id,
+            card.queue,
             card.blocked_note().as_deref(),
             step_button(card, workspace.clone(), cx),
+            spinners,
             cx,
         ))
         .child(
@@ -334,7 +486,7 @@ fn card_surface(
                 .when_some(card.error.clone(), |d, error| {
                     d.child(div().text_xs().text_color(theme.danger).child(error))
                 })
-                .child(meta_row(card, workspace, cx)),
+                .child(meta_row(card, workspace, edges, cx)),
         )
 }
 
@@ -375,13 +527,21 @@ fn step_button(
     Some(without_drag(button).into_any_element())
 }
 
+/// What moving a ticket at `from` to `to` does, as the board's and the
+/// conversation's buttons explain it.
+pub(super) fn move_tooltip(from: Stage, to: Stage) -> &'static str {
+    match to {
+        _ if from.next() == Some(to) => "Move ticket to the next stage",
+        Stage::Backlog => "Take the ticket out of the queue",
+        Stage::Planning => "Start planning without queueing",
+        _ => "Skip code review and merge",
+    }
+}
+
 /// What the button or menu item of `action`, which is enabled, explains.
 fn action_tooltip(card: &CardPresentation, action: &CardAction) -> Option<String> {
     Some(match action {
-        CardAction::Move(stage) if card.stage.next() == Some(*stage) => {
-            "Move ticket to the next stage".into()
-        }
-        CardAction::Move(_) => "Skip code review and merge".into(),
+        CardAction::Move(stage) => move_tooltip(card.stage, *stage).into(),
         CardAction::Answer => "Open the conversation to answer the agent".into(),
         CardAction::RetryReview => "Review the ticket's changes again".into(),
         CardAction::OpenReview => "Open the reviewer's conversation".into(),
@@ -480,14 +640,34 @@ fn menu_entries(card: &CardPresentation) -> MenuEntries {
     }
 }
 
+/// Its menu's moves within the column, and why they can't run.
+#[derive(Debug, PartialEq, Eq)]
+struct ReorderEntries {
+    top: bool,
+    bottom: bool,
+    blocked: Option<String>,
+}
+
+/// A move to where the card already is, or of another computer's ticket, is
+/// left out; one that can't run now says why.
+fn reorder_entries(card: &CardPresentation, edges: Edges) -> ReorderEntries {
+    ReorderEntries {
+        top: !card.remote && !edges.first,
+        bottom: !card.remote && !edges.last,
+        blocked: card.reorder_blocked.clone(),
+    }
+}
+
 /// A card's menu, from its ⋯ button or a right-click: the workflow actions the
-/// band doesn't offer, Flag or Unflag, then its delete action. A disabled item
-/// says why under it.
+/// band doesn't offer, Move to top or bottom of its column, Flag or Unflag,
+/// then its delete action. A disabled item says why under it.
 fn card_menu(
     card: &CardPresentation,
+    edges: Edges,
     workspace: WeakEntity<Workspace>,
 ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
     let (id, flagged) = (card.id.clone(), card.flagged);
+    let reorder = reorder_entries(card, edges);
     // A finished ticket goes at once, without asking.
     let done = card.stage == Stage::Done;
     let MenuEntries { others, delete } = menu_entries(card);
@@ -513,6 +693,35 @@ fn card_menu(
         }
         if !others.is_empty() {
             menu = menu.separator();
+        }
+        for (top, shown, label, icon) in [
+            (true, reorder.top, "Move to top", Lucide::ArrowUpToLine),
+            (
+                false,
+                reorder.bottom,
+                "Move to bottom",
+                Lucide::ArrowDownToLine,
+            ),
+        ] {
+            if !shown {
+                continue;
+            }
+            let (workspace, id) = (workspace.clone(), id.clone());
+            let item = PopupMenuItem::new(label)
+                .icon(Icon::new(icon))
+                .disabled(reorder.blocked.is_some());
+            menu = menu.item(item.on_click(move |_, window, cx| {
+                workspace
+                    .update(cx, |workspace, cx| {
+                        workspace.move_ticket_to_edge(&id, top, window, cx)
+                    })
+                    .ok();
+            }));
+        }
+        if let Some(reason) = &reorder.blocked
+            && (reorder.top || reorder.bottom)
+        {
+            menu = menu.item(PopupMenuItem::label(reason.clone()));
         }
         let (flag_workspace, flag_id) = (workspace.clone(), id.clone());
         menu = menu.item(crate::workspace::flags::flag_menu_item(
@@ -550,6 +759,7 @@ fn card_menu(
 fn meta_row(
     card: &CardPresentation,
     workspace: Option<WeakEntity<Workspace>>,
+    edges: Edges,
     cx: &App,
 ) -> impl IntoElement {
     let theme = cx.theme();
@@ -563,7 +773,7 @@ fn meta_row(
         .tooltip("More actions");
     let more = match workspace.clone() {
         Some(workspace) => more
-            .dropdown_menu_with_anchor(Anchor::TopRight, card_menu(card, workspace))
+            .dropdown_menu_with_anchor(Anchor::TopRight, card_menu(card, edges, workspace))
             .into_any_element(),
         None => more.into_any_element(),
     };
@@ -723,10 +933,10 @@ struct DropTarget {
 pub(crate) struct Board {
     model: BoardModel,
     workspace: WeakEntity<Workspace>,
-    lists: [ListState; 6],
+    lists: [ListState; Stage::ALL.len()],
     focus: HashMap<String, FocusHandle>,
-    column_bounds: [Rc<Cell<Bounds<Pixels>>>; 6],
-    list_bounds: [Rc<Cell<Bounds<Pixels>>>; 6],
+    column_bounds: [Rc<Cell<Bounds<Pixels>>>; Stage::ALL.len()],
+    list_bounds: [Rc<Cell<Bounds<Pixels>>>; Stage::ALL.len()],
     scroll: ScrollHandle,
     target: Option<DropTarget>,
     drag: Option<DragTicket>,
@@ -735,6 +945,15 @@ pub(crate) struct Board {
     /// The repository's remotes and their branches, for the settings'
     /// pickers; loaded each time the popover opens.
     remote_branches: Rc<RefCell<Option<RepoBranches>>>,
+    /// Cards that just landed in their column, and when: they fade in.
+    arrived: HashMap<String, std::time::Instant>,
+    /// What the agents use, shared by every board.
+    meter: Entity<resource_meter::ResourceMeter>,
+    /// Where its visible cards want a spinner, and the view that turns them.
+    spinner_slots: SpinnerSlots,
+    spinners: Entity<BoardSpinners>,
+    #[cfg(test)]
+    renders: usize,
     _theme: Subscription,
 }
 
@@ -742,8 +961,10 @@ impl Board {
     pub(super) fn new(
         model: BoardModel,
         workspace: WeakEntity<Workspace>,
+        meter: Entity<resource_meter::ResourceMeter>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let spinner_slots = SpinnerSlots::default();
         let mut board = Self {
             model: model.clone(),
             workspace,
@@ -757,19 +978,43 @@ impl Board {
             scrolling: false,
             drag_generation: 0,
             remote_branches: Rc::default(),
+            arrived: HashMap::new(),
+            meter,
+            spinner_slots: spinner_slots.clone(),
+            spinners: cx.new(|_| BoardSpinners {
+                slots: spinner_slots,
+                ticker: design::SpinTicker::default(),
+            }),
+            #[cfg(test)]
+            renders: 0,
             _theme: cx.observe_global::<Theme>(|_, cx| cx.notify()),
         };
         for column in &mut board.model.columns {
             column.clear();
         }
         board.set_model(model, cx);
+        // The board's first cards are just there.
+        board.arrived.clear();
         board
+    }
+
+    /// The cached board, with its spinners turning over it.
+    pub(super) fn element(board: &Entity<Self>, cx: &App) -> AnyElement {
+        div()
+            .relative()
+            .size_full()
+            .child(board.clone().cached(StyleRefinement::default().size_full()))
+            .child(board.read(cx).spinners.clone())
+            .into_any_element()
     }
 
     pub(super) fn set_model(&mut self, model: BoardModel, cx: &mut Context<Self>) {
         if self.model == model {
             return;
         }
+        let now = crate::motion::now(cx);
+        self.arrived
+            .retain(|_, born| !crate::motion::settled(*born, cx));
         for (index, cards) in model.columns.iter().enumerate() {
             let previous = &self.model.columns[index];
             if previous == cards {
@@ -779,6 +1024,9 @@ impl Board {
                 self.focus
                     .entry(card.id.clone())
                     .or_insert_with(|| cx.focus_handle());
+                if !previous.iter().any(|before| before.id == card.id) {
+                    self.arrived.insert(card.id.clone(), now);
+                }
             }
             // Keep unchanged rows measured; preserve the visible ticket as anchor.
             let top = self.lists[index].logical_scroll_top();
@@ -953,7 +1201,14 @@ impl Board {
     }
 
     #[cfg(test)]
-    pub(super) fn test_scroll_position(&self) -> (Point<Pixels>, [(usize, Pixels); 6]) {
+    pub(super) fn test_model(&self) -> &BoardModel {
+        &self.model
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_scroll_position(
+        &self,
+    ) -> (Point<Pixels>, [(usize, Pixels); Stage::ALL.len()]) {
         (
             self.scroll.offset(),
             std::array::from_fn(|index| {
@@ -961,6 +1216,12 @@ impl Board {
                 (top.item_ix, top.offset_in_item)
             }),
         )
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_scroll_board(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        self.scroll.set_offset(point(-x, px(0.)));
+        cx.notify();
     }
 
     #[cfg(test)]
@@ -978,9 +1239,14 @@ impl Board {
     fn render_card(
         &self,
         card: Arc<CardPresentation>,
-        window: &Window,
+        edges: Edges,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let arrival = self
+            .arrived
+            .get(&card.id)
+            .map_or(1., |born| crate::motion::arrival(*born, window, cx));
         let focus = self.focus[&card.id].clone();
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let bounds_capture = bounds.clone();
@@ -990,6 +1256,8 @@ impl Board {
             &card,
             focus.is_focused(window),
             Some(self.workspace.clone()),
+            Some(&self.spinner_slots),
+            edges,
             cx,
         )
         .track_focus(&focus)
@@ -1012,7 +1280,7 @@ impl Board {
             .absolute()
             .size_full(),
         );
-        if !card.working && !card.remote && self.model.error.is_none() {
+        if !card.working && card.reorder_blocked.is_none() {
             let board = cx.weak_entity();
             let drag = DragTicket {
                 project: self.model.project.clone(),
@@ -1056,10 +1324,10 @@ impl Board {
         });
         #[cfg(test)]
         let surface = surface.test_support().track_focus(&self.focus[&card.id]);
-        div()
+        crate::motion::arrive(div(), arrival)
             .relative()
             .pb_2()
-            .child(surface.context_menu(card_menu(&card, self.workspace.clone())))
+            .child(surface.context_menu(card_menu(&card, edges, self.workspace.clone())))
             .when(insert_before, |d| {
                 d.child(
                     div()
@@ -1136,6 +1404,136 @@ impl Board {
             })
     }
 
+    /// Manual or Autopilot: who moves the board's tickets on.
+    fn render_mode(&self, cx: &mut Context<Self>) -> Div {
+        let on = self.model.autopilot.is_some();
+        let segment = |autopilot: bool, cx: &mut Context<Self>| {
+            let (workspace, project) = (self.workspace.clone(), self.model.project.clone());
+            design::segment(
+                if autopilot {
+                    "board-mode-autopilot"
+                } else {
+                    "board-mode-manual"
+                },
+                on == autopilot,
+                cx,
+            )
+            .tooltip(if autopilot {
+                "Works through To Do one ticket at a time"
+            } else {
+                "You move tickets between columns"
+            })
+            .on_click(move |_, window, cx| {
+                workspace
+                    .update(cx, |w, cx| w.set_autopilot(&project, autopilot, window, cx))
+                    .ok();
+            })
+        };
+        let brand = design::brand(cx);
+        let manual = segment(false, cx).label("Manual");
+        let autopilot = segment(true, cx)
+            .when(on, |b| {
+                b.text_color(brand.accent_text)
+                    .child(div().size(px(7.)).rounded_full().bg(brand.accent))
+            })
+            .label("Autopilot");
+        design::segmented(cx).child(manual).child(autopilot)
+    }
+
+    /// The strip under the header while autopilot is on: the ticket it works
+    /// on, where that ticket is, and how many wait their turn.
+    fn render_autopilot(&self, strip: &AutopilotStrip, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = cx.theme();
+        let brand = design::brand(cx);
+        let tile = div()
+            .size(px(24.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(theme.radius)
+            .bg(brand.accent_soft)
+            .child(
+                Icon::new(Lucide::Bot)
+                    .xsmall()
+                    .text_color(brand.accent_text),
+            );
+        let mut row = h_flex()
+            .id("autopilot-strip")
+            .h(px(design::HEADER_HEIGHT))
+            .flex_shrink_0()
+            .gap_2p5()
+            .pl_4()
+            .pr_3()
+            .overflow_hidden()
+            .bg(theme.background)
+            .border_b_1()
+            .border_color(theme.border)
+            .text_sm()
+            .child(tile)
+            .child(div().flex_shrink_0().font_semibold().child("Autopilot"));
+        match &strip.ticket {
+            Some(ticket) => {
+                row = row
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(theme.muted_foreground)
+                            .child("·"),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .max_w(px(280.))
+                            .truncate()
+                            .font_medium()
+                            .child(ticket.title.clone()),
+                    )
+                    .child(
+                        ticket_steps(Some(ticket.step), ticket.findings, ticket.activity, cx)
+                            .ml_2(),
+                    );
+            }
+            None => {
+                row = row.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.muted_foreground)
+                        .child("Waiting for tickets: move them from Backlog to To Do"),
+                );
+            }
+        }
+        row = row.child(div().flex_1()).child(
+            div()
+                .flex_shrink_0()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(format!("{} queued in To Do", strip.queued)),
+        );
+        if let Some(ticket) = &strip.ticket {
+            // Waiting for an answer, or stuck on an error: both need you.
+            let waiting = matches!(
+                ticket.activity,
+                TicketActivity::Waiting | TicketActivity::Error
+            );
+            let (workspace, id) = (self.workspace.clone(), ticket.id.clone());
+            let button = design::compact_button("autopilot-open")
+                .label("Open conversation")
+                .on_click(move |_, window, cx| {
+                    workspace
+                        .update(cx, |w, cx| w.open_ticket(&id, window, cx))
+                        .ok();
+                });
+            row = row.child(if waiting {
+                button.primary()
+            } else {
+                button.secondary()
+            });
+        }
+        row
+    }
+
     /// The sync button, whose cloud tells the GitHub issue sync's state, and
     /// its popover to turn the sync on or off.
     fn render_sync(&mut self, cx: &mut Context<Self>) -> Popover {
@@ -1163,6 +1561,67 @@ impl Board {
                 )
             })
     }
+}
+
+/// A ticket's steps in [`AUTOPILOT_STEPS`]: done ones checked, the current
+/// one tinted with what the ticket is doing, the rest muted, joined by short
+/// lines. No `step` mutes them all; one past the last checks them all.
+pub(super) fn ticket_steps(
+    step: Option<usize>,
+    findings: Option<usize>,
+    activity: TicketActivity,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    let brand = design::brand(cx);
+    let mut steps = h_flex().flex_shrink_0();
+    for (ix, name) in AUTOPILOT_STEPS.iter().enumerate() {
+        let label: SharedString = match (ix, findings) {
+            (3, Some(1)) => "Fix 1 finding".into(),
+            (3, Some(n)) if n > 0 => format!("Fix {n} findings").into(),
+            _ => (*name).into(),
+        };
+        if ix > 0 {
+            steps = steps.child(div().w(px(18.)).h(px(1.)).bg(
+                if step.is_some_and(|step| ix <= step) {
+                    theme.muted_foreground.opacity(0.5)
+                } else {
+                    theme.border
+                },
+            ));
+        }
+        let chip = h_flex()
+            .h(px(24.))
+            .px_2()
+            .gap_1()
+            .rounded(theme.radius)
+            .text_xs()
+            .font_medium();
+        let chip = if step.is_some_and(|step| ix < step) {
+            chip.text_color(theme.foreground)
+                .child(Icon::new(Lucide::Check).xsmall().text_color(theme.success))
+                .child(label)
+        } else if step == Some(ix) {
+            let dot = div().size(px(7.)).rounded_full();
+            let (mark, suffix) = match activity {
+                TicketActivity::Waiting => (
+                    dot.border_1().border_color(brand.accent).into_any_element(),
+                    " · waiting for you",
+                ),
+                TicketActivity::Error => (dot.bg(theme.danger).into_any_element(), " · needs you"),
+                _ => (Icon::new(Lucide::Loader).xsmall().into_any_element(), ""),
+            };
+            chip.bg(brand.accent_soft)
+                .text_color(brand.accent_text)
+                .font_semibold()
+                .child(mark)
+                .child(format!("{label}{suffix}"))
+        } else {
+            chip.text_color(theme.muted_foreground).child(label)
+        };
+        steps = steps.child(chip);
+    }
+    steps
 }
 
 /// The issue sync's cloud and its color: checked when synced, alert when the
@@ -1198,6 +1657,12 @@ impl Render for Board {
                 cx.set_active_drag_cursor_style(cursor, window);
             }
         }
+        #[cfg(test)]
+        {
+            self.renders += 1;
+        }
+        // Its cards record their spinners again as they're laid out.
+        self.spinner_slots.0.borrow_mut().clear();
         let theme = cx.theme().clone();
         // The project, then the board, as the session header's crumbs.
         let crumbs = h_flex()
@@ -1239,7 +1704,30 @@ impl Render for Board {
         let header = crate::design::header_bar(cx)
             .pl_2()
             .pr_2()
+            .relative()
+            .child({
+                // The meter shows as much as the header has room for.
+                let meter = self.meter.clone();
+                canvas(
+                    move |bounds, _, cx| {
+                        meter.update(cx, |meter, cx| meter.fit(bounds.size.width, cx));
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full()
+            })
             .child(crumbs)
+            .child(self.meter.clone())
+            .child(self.render_mode(cx))
+            .child(
+                div()
+                    .w(px(1.))
+                    .h(px(18.))
+                    .mx_1()
+                    .flex_shrink_0()
+                    .bg(theme.border),
+            )
             .child(self.render_settings(cx))
             .child({
                 let (workspace, project) = (self.workspace.clone(), self.model.project.clone());
@@ -1284,6 +1772,7 @@ impl Render for Board {
             let append = self.target.as_ref().is_some_and(|target| {
                 target.stage == stage && target.blocked.is_none() && target.before.is_none()
             });
+            let backlog = stage == Stage::Backlog;
             let mut column = v_flex()
                 .id(SharedString::from(format!("column-{}", stage.label())))
                 .relative()
@@ -1292,6 +1781,20 @@ impl Render for Board {
                 .h_full()
                 .flex_shrink_0()
                 .gap_3()
+                // Set apart from the columns autopilot works through: a fill
+                // outset like the drop highlight's, and a wider gap after it.
+                .when(backlog, |d| {
+                    d.mr_3().child(
+                        div()
+                            .absolute()
+                            .top(px(-6.))
+                            .bottom(px(-6.))
+                            .left(px(-6.))
+                            .right(px(-6.))
+                            .rounded_lg()
+                            .bg(theme.sidebar),
+                    )
+                })
                 // Outset into the column gap so the fill clears the title and cards,
                 // which stay aligned; painted first, behind them.
                 .when(highlight, |d| {
@@ -1319,6 +1822,13 @@ impl Render for Board {
                         .h(px(design::CONTROL))
                         .flex_shrink_0()
                         .gap_2()
+                        .when(backlog, |d| {
+                            d.child(
+                                Icon::new(Lucide::Inbox)
+                                    .xsmall()
+                                    .text_color(theme.muted_foreground),
+                            )
+                        })
                         .child(div().text_sm().font_semibold().child(stage.label()))
                         .child(
                             div()
@@ -1327,7 +1837,7 @@ impl Render for Board {
                                 .child(count.to_string()),
                         ),
                 );
-            if stage == Stage::Todo {
+            if backlog {
                 let workspace = self.workspace.clone();
                 let project = self.model.project.clone();
                 column = column.child(
@@ -1376,10 +1886,13 @@ impl Render for Board {
                             .p_3()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(if stage == Stage::Todo {
-                                "Add a ticket to prepare work"
-                            } else {
-                                "No tickets"
+                            .child(match stage {
+                                Stage::Backlog => "Add a ticket to prepare work",
+                                Stage::Todo if self.model.autopilot.is_some() => {
+                                    "Move tickets here for autopilot to work through"
+                                }
+                                Stage::Todo => "Move tickets here to queue them",
+                                _ => "No tickets",
                             }),
                     )
                 })
@@ -1388,11 +1901,12 @@ impl Render for Board {
                         list(self.lists[index].clone(), move |ix, window, cx| {
                             board
                                 .update(cx, |board, cx| {
-                                    board.render_card(
-                                        board.model.columns[index][ix].clone(),
-                                        window,
-                                        cx,
-                                    )
+                                    let column = &board.model.columns[index];
+                                    let edges = Edges {
+                                        first: ix == 0,
+                                        last: ix + 1 == column.len(),
+                                    };
+                                    board.render_card(column[ix].clone(), edges, window, cx)
                                 })
                                 .unwrap_or_else(|_| div().into_any_element())
                         })
@@ -1449,15 +1963,15 @@ impl Render for Board {
                 }
             }))
             .child(header)
+            .when_some(self.model.autopilot.clone(), |d, strip| d.child(self.render_autopilot(&strip, cx)))
             // A notice: tinted with the status color, as in the transcript.
             .when_some(self.model.error.clone(), |d, error| d.child(div().mx_4().mt_3().px_3().py_2()
                 .rounded(theme.radius).border_1().border_color(theme.danger.opacity(0.5)).bg(theme.danger.opacity(0.08))
                 .text_sm().text_color(theme.foreground)
                 .child(format!("{error}. Project sessions are locked to preserve existing data. Repair the metadata and restart Girard."))))
-            // A flex row, so the columns keep their content width. Vertical wheel
-            // stays with the column lists instead of sliding the board sideways.
-            .child(div().id("kanban-scroll").relative().flex().flex_1().min_h_0().overflow_x_scroll().restrict_scroll_to_axis()
-                .track_scroll(&self.scroll).horizontal_scrollbar(&self.scroll)
+            // A scrolling div offsets all its children, absolute ones too, so the
+            // bar and the blocked notice sit beside the scroll area, not in it.
+            .child(div().id("kanban-viewport").relative().flex().flex_1().min_h_0()
                 .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DragTicket>, window, cx| {
                     this.drag_moved(event.drag(cx).clone(), window, cx);
                 }))
@@ -1475,7 +1989,12 @@ impl Render for Board {
                         }).ok();
                     }
                 }))
-                .child(columns)
+                // A flex row, so the columns keep their content width. Vertical wheel
+                // stays with the column lists instead of sliding the board sideways.
+                .child(div().id("kanban-scroll").size_full().flex().overflow_x_scroll().restrict_scroll_to_axis()
+                    .track_scroll(&self.scroll).child(columns))
+                .child(div().debug_selector(|| "board-scrollbar".into()).absolute().inset_0()
+                    .horizontal_scrollbar(&self.scroll))
                 .when_some(self.target.as_ref().and_then(|t| t.blocked.clone()), |d, reason| {
                     d.cursor(CursorStyle::OperationNotAllowed).child(h_flex().absolute().bottom_3().left_4().gap_2().px_3().py_2()
                         .rounded(theme.radius_lg).border_1().border_color(theme.border).bg(theme.popover).shadow_md()
@@ -1609,6 +2128,11 @@ fn git_row(card_id: &str, git: &crate::kanban::GitStatus, cx: &App) -> Option<St
 mod tests {
     use super::*;
 
+    /// A meter showing nothing, which samples nothing.
+    fn test_meter(cx: &mut App) -> Entity<resource_meter::ResourceMeter> {
+        cx.new(|_| resource_meter::ResourceMeter::fixed(Default::default()))
+    }
+
     #[::core::prelude::v1::test]
     fn git_parts_leave_out_zeros_and_name_conflicts() {
         let text = |git: &crate::kanban::GitStatus| {
@@ -1673,6 +2197,9 @@ mod tests {
             pull_request: None,
             agent: None,
             git: None,
+            queue: None,
+            autopilot: false,
+            reorder_blocked: None,
         })
     }
 
@@ -1978,6 +2505,42 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn the_menu_moves_a_card_only_where_it_is_not() {
+        let mut presented = (*card("ticket", Stage::Todo)).clone();
+        let at = |first, last| Edges { first, last };
+        let entries = |card: &CardPresentation, edges| {
+            let ReorderEntries {
+                top,
+                bottom,
+                blocked,
+            } = reorder_entries(card, edges);
+            (top, bottom, blocked)
+        };
+        assert_eq!(entries(&presented, at(false, false)), (true, true, None));
+        assert_eq!(entries(&presented, at(true, false)), (false, true, None));
+        assert_eq!(entries(&presented, at(false, true)), (true, false, None));
+        // Alone in its column, it has nowhere to go.
+        assert_eq!(entries(&presented, at(true, true)), (false, false, None));
+
+        // A blocked move stays, disabled, and says why.
+        presented.reorder_blocked = Some("Wait for the ticket operation to finish".into());
+        assert_eq!(
+            entries(&presented, at(true, false)),
+            (
+                false,
+                true,
+                Some("Wait for the ticket operation to finish".into())
+            )
+        );
+
+        // Another computer's ticket keeps its place without offering moves.
+        presented.remote = true;
+        presented.reorder_blocked = Some(REMOTE_TICKET.into());
+        let ReorderEntries { top, bottom, .. } = reorder_entries(&presented, at(false, false));
+        assert!(!top && !bottom);
+    }
+
+    #[::core::prelude::v1::test]
     fn a_move_names_only_where_it_goes_on_the_band() {
         let action = CardAction::Move(Stage::CodeReview);
         assert_eq!(action.step_label(), "Code Review →");
@@ -2002,6 +2565,7 @@ mod tests {
             sync: Default::default(),
             columns: Default::default(),
             canvas_open: false,
+            autopilot: None,
         };
         model.columns[stage.index()].push(card.clone());
         (
@@ -2050,18 +2614,18 @@ mod tests {
         Arc::make_mut(live).move_blocked = Some("Answer pending questions".into());
         assert!(model.drop_blocked(&drag, Stage::InProgress).is_some());
         assert!(model.drop_blocked(&drag, Stage::Planning).is_none());
-        Arc::make_mut(&mut model.columns[1][0]).working = true;
+        Arc::make_mut(&mut model.columns[Stage::Planning.index()][0]).working = true;
         assert!(model.drop_blocked(&drag, Stage::Planning).is_some());
-        Arc::make_mut(&mut model.columns[1][0]).working = false;
+        Arc::make_mut(&mut model.columns[Stage::Planning.index()][0]).working = false;
         model.error = Some("Locked".into());
         assert!(model.drop_blocked(&drag, Stage::Planning).is_some());
         model.error = None;
         drag.project = "another-project".into();
         assert!(model.drop_blocked(&drag, Stage::Planning).is_some());
         drag.project = model.project.clone();
-        Arc::make_mut(&mut model.columns[1][0]).stage = Stage::InProgress;
+        Arc::make_mut(&mut model.columns[Stage::Planning.index()][0]).stage = Stage::InProgress;
         assert!(model.drop_blocked(&drag, Stage::InProgress).is_some());
-        model.columns[1].clear();
+        model.columns[Stage::Planning.index()].clear();
         assert!(model.drop_blocked(&drag, Stage::Planning).is_some());
     }
 
@@ -2080,12 +2644,182 @@ mod tests {
     }
 
     // A separate module: the glob import above shadows `#[test]`.
-    mod scrolling {
+    mod arrivals {
         use super::super::Board;
-        use super::{card, model};
+        use super::{card, model, test_meter};
+        use crate::kanban::Stage;
+        use gpui_kit::{AppContext as _, WeakEntity};
+        use std::time::Duration;
+
+        /// A card fades in where it lands, but not the board's first cards.
+        #[gpui_kit::test]
+        fn cards_arrive_in_the_column_they_move_to(cx: &mut gpui_kit::TestAppContext) {
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                crate::design::init(cx);
+            });
+            let (model, _) = model(Stage::Todo);
+            let board = cx.new(|cx| {
+                let meter = test_meter(cx);
+                Board::new(model.clone(), WeakEntity::new_invalid(), meter, cx)
+            });
+            board.read_with(cx, |board, _| assert!(board.arrived.is_empty()));
+
+            let mut moved = model.clone();
+            moved.columns[Stage::Todo.index()].clear();
+            moved.columns[Stage::Planning.index()] = vec![card("ticket", Stage::Planning)];
+            board.update(cx, |board, cx| board.set_model(moved.clone(), cx));
+            board.read_with(cx, |board, _| {
+                assert_eq!(board.arrived.keys().collect::<Vec<_>>(), ["ticket"]);
+            });
+
+            cx.executor().advance_clock(Duration::from_millis(500));
+            let mut added = moved;
+            added.columns[Stage::Todo.index()] = vec![card("other", Stage::Todo)];
+            board.update(cx, |board, cx| board.set_model(added, cx));
+            board.read_with(cx, |board, _| {
+                assert_eq!(
+                    board.arrived.keys().collect::<Vec<_>>(),
+                    ["other"],
+                    "a settled card is let go"
+                );
+            });
+        }
+    }
+
+    // A separate module: the glob import above shadows `#[test]`.
+    mod scrolling {
+        use super::super::{Board, TicketActivity};
+        use super::{card, model, test_meter};
         use crate::kanban::Stage;
         use gpui_kit::test::TestWindowExt as _;
         use gpui_kit::{AppContext as _, ScrollDelta, WeakEntity, point, px, size};
+        use std::{cell::Cell, rc::Rc, sync::Arc};
+
+        /// Shows the board as the workspace does, or another view in its place.
+        struct Shell {
+            board: gpui_kit::Entity<Board>,
+            shown: bool,
+        }
+
+        impl gpui_kit::Render for Shell {
+            fn render(
+                &mut self,
+                _: &mut gpui_kit::Window,
+                cx: &mut gpui_kit::Context<Self>,
+            ) -> impl gpui_kit::IntoElement {
+                use gpui_kit::{ParentElement as _, Styled as _, prelude::FluentBuilder as _};
+                gpui_kit::div()
+                    .size_full()
+                    .when(self.shown, |d| d.child(Board::element(&self.board, cx)))
+            }
+        }
+
+        /// The board is cached, and its spinners turn in a view over it: only
+        /// visible ones, only while it's drawn, and without redrawing it.
+        #[gpui_kit::test]
+        fn spinners_turn_over_the_board_without_redrawing_it(cx: &mut gpui_kit::TestAppContext) {
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                crate::design::init(cx);
+            });
+            let with_card = |stage: Stage, activity| {
+                let (mut model, _) = model(Stage::InProgress);
+                let mut card = (*card("ticket", stage)).clone();
+                card.activity.activity = activity;
+                model.columns[Stage::InProgress.index()].clear();
+                model.columns[stage.index()] = vec![Arc::new(card)];
+                model
+            };
+            let working = with_card(Stage::InProgress, TicketActivity::Working);
+            let mut shell = None;
+            let (_, cx) = cx.add_window_view(|window, cx| {
+                let board =
+                    cx.new(|cx| Board::new(working, WeakEntity::new_invalid(), test_meter(cx), cx));
+                let view = cx.new(|_| Shell { board, shown: true });
+                shell = Some(view.clone());
+                gpui_kit::base::Root::new(view, window, cx)
+            });
+            let shell = shell.unwrap();
+            let board = cx.update(|_, cx| shell.read(cx).board.clone());
+            let spinners = cx.update(|_, cx| board.read(cx).spinners.clone());
+            cx.simulate_resize(size(px(1900.), px(500.)));
+            cx.update(|window, cx| window.render_frame(cx));
+            let recorded = cx.update(|_, cx| board.read(cx).spinner_slots.clone());
+            let slots = || recorded.0.borrow().clone();
+            let slot = slots();
+            assert_eq!(slot.len(), 1);
+            let column =
+                cx.update(|_, cx| board.read(cx).column_bounds[Stage::InProgress.index()].get());
+            assert!(
+                column.contains(&slot[0].bounds.center()),
+                "{slot:?} in {column:?}"
+            );
+            let armed = |cx: &mut gpui_kit::VisualTestContext| {
+                cx.update(|_, cx| spinners.read(cx).ticker.armed())
+            };
+            assert!(armed(cx));
+
+            let redraws = Rc::new(Cell::new(0));
+            let _observe = cx.update(|_, cx| {
+                let redraws = redraws.clone();
+                cx.observe(&spinners, move |_, _| redraws.set(redraws.get() + 1))
+            });
+            let renders = cx.update(|_, cx| board.read(cx).renders);
+            let step = |cx: &mut gpui_kit::VisualTestContext, steps| {
+                for _ in 0..steps {
+                    cx.executor().advance_clock(crate::design::SPINNER_STEP);
+                    cx.run_until_parked();
+                    // A frame as the app draws one: `render_frame` refreshes,
+                    // which would redraw the cached board too.
+                    cx.update(|window, cx| window.draw(cx).clear(cx));
+                }
+            };
+            step(cx, 3);
+            assert!(redraws.get() >= 3, "they turn: {}", redraws.get());
+            assert_eq!(
+                cx.update(|_, cx| board.read(cx).renders),
+                renders,
+                "the board stays"
+            );
+
+            // Hidden behind another view, they stop until it's back.
+            let show = |cx: &mut gpui_kit::VisualTestContext, shown| {
+                cx.update(|_, cx| {
+                    shell.update(cx, |shell, cx| {
+                        shell.shown = shown;
+                        cx.notify();
+                    })
+                });
+                cx.update(|window, cx| window.render_frame(cx));
+            };
+            show(cx, false);
+            step(cx, 2);
+            assert!(!armed(cx));
+            let before = redraws.get();
+            step(cx, 3);
+            assert_eq!(redraws.get(), before, "nothing turns while hidden");
+            show(cx, true);
+            assert!(armed(cx));
+
+            // Scrolled out of sight, a working card doesn't keep them turning.
+            cx.simulate_resize(size(px(700.), px(500.)));
+            let done = with_card(Stage::Done, TicketActivity::Working);
+            cx.update(|_, cx| board.update(cx, |board, cx| board.set_model(done, cx)));
+            cx.update(|window, cx| window.render_frame(cx));
+            step(cx, 2);
+            assert!(slots().is_empty());
+            assert!(!armed(cx));
+
+            // Nor once it's idle.
+            cx.simulate_resize(size(px(1900.), px(500.)));
+            let idle = with_card(Stage::InProgress, TicketActivity::Idle);
+            cx.update(|_, cx| board.update(cx, |board, cx| board.set_model(idle, cx)));
+            cx.update(|window, cx| window.render_frame(cx));
+            step(cx, 2);
+            assert!(slots().is_empty());
+            assert!(!armed(cx));
+        }
 
         /// The regression: the columns row was stretched to the viewport, so the
         /// board never measured overflow and couldn't scroll sideways.
@@ -2103,7 +2837,8 @@ mod tests {
                 .collect();
             let mut board = None;
             let (_, cx) = cx.add_window_view(|window, cx| {
-                let view = cx.new(|cx| Board::new(model, WeakEntity::new_invalid(), cx));
+                let view =
+                    cx.new(|cx| Board::new(model, WeakEntity::new_invalid(), test_meter(cx), cx));
                 board = Some(view.clone());
                 gpui_kit::base::Root::new(view, window, cx)
             });
@@ -2112,7 +2847,12 @@ mod tests {
             cx.update(|window, cx| window.render_frame(cx));
             cx.update(|window, cx| {
                 assert!(board.read(cx).scroll.max_offset().x > px(0.));
-                assert!(board.read(cx).lists[0].max_offset_for_scrollbar().y > px(0.));
+                assert!(
+                    board.read(cx).lists[Stage::Todo.index()]
+                        .max_offset_for_scrollbar()
+                        .y
+                        > px(0.)
+                );
                 // A vertical wheel scrolls only the column under the pointer.
                 let before = board.read(cx).test_scroll_position();
                 window.scroll(
@@ -2122,18 +2862,29 @@ mod tests {
                 );
                 window.render_frame(cx);
                 let after = board.read(cx).test_scroll_position();
-                assert!(after.1[0] > before.1[0], "{before:?} -> {after:?}");
+                assert!(
+                    after.1[Stage::Todo.index()] > before.1[Stage::Todo.index()],
+                    "{before:?} -> {after:?}"
+                );
                 assert_eq!(after.0.x, px(0.));
+            });
+            let bar = cx.debug_bounds("board-scrollbar").unwrap();
+            assert_eq!(bar, cx.update(|_, cx| board.read(cx).scroll.bounds()));
+            cx.update(|window, cx| {
                 // A horizontal wheel scrolls the board.
                 window.scroll(
-                    "column-Planning",
+                    "column-Backlog",
                     ScrollDelta::Pixels(point(px(-200.), px(0.))),
                     cx,
                 );
                 window.render_frame(cx);
                 assert!(board.read(cx).test_scroll_position().0.x < px(0.));
             });
-            cx.simulate_resize(size(px(1900.), px(500.)));
+            // The regression: the bar was a child of the scrolled row, so it slid
+            // away with the columns.
+            assert_eq!(cx.debug_bounds("board-scrollbar").unwrap(), bar);
+            // Wide enough for all seven columns.
+            cx.simulate_resize(size(px(2100.), px(500.)));
             cx.update(|window, cx| {
                 window.render_frame(cx);
                 assert_eq!(board.read(cx).scroll.max_offset().x, px(0.));
@@ -2154,7 +2905,8 @@ mod tests {
                 .collect();
             let mut board = None;
             let (_, cx) = cx.add_window_view(|window, cx| {
-                let view = cx.new(|cx| Board::new(model, WeakEntity::new_invalid(), cx));
+                let view =
+                    cx.new(|cx| Board::new(model, WeakEntity::new_invalid(), test_meter(cx), cx));
                 board = Some(view.clone());
                 gpui_kit::base::Root::new(view, window, cx)
             });
@@ -2164,7 +2916,10 @@ mod tests {
             let bar = cx.debug_bounds("column-scrollbar-To Do").unwrap();
             let (column, next) = cx.update(|_, cx| {
                 let board = board.read(cx);
-                (board.column_bounds[0].get(), board.column_bounds[1].get())
+                (
+                    board.column_bounds[Stage::Todo.index()].get(),
+                    board.column_bounds[Stage::Planning.index()].get(),
+                )
             });
             // The thumb sits 4px in from the bar's end, 6-8px wide: past the
             // cards and short of the next column.
@@ -2173,6 +2928,124 @@ mod tests {
                 "{bar:?} vs {column:?}"
             );
             assert!(bar.right() - px(4.) <= next.left(), "{bar:?} vs {next:?}");
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    #[ignore = "requires Vulkan; writes isolated screenshots under target/resource-meter-ui-test"]
+    fn resource_meter_ui_preview() {
+        use super::super::resource_meter::{AgentRow, Reading, ResourceMeter};
+        use crate::assets::Assets;
+        use gpui_kit::component::{Theme, ThemeMode};
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AppContext as _, HeadlessAppContext, WeakEntity, px, size};
+        use std::sync::Arc;
+
+        const MB: u64 = 1 << 20;
+        let output = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/resource-meter-ui-test");
+        std::fs::create_dir_all(&output).unwrap();
+        let row =
+            |id: &str, title: &str, detail: &str, working, cpu, memory, shares: (f32, f32)| {
+                AgentRow {
+                    id: id.into(),
+                    title: title.to_string().into(),
+                    detail: detail.to_string().into(),
+                    working,
+                    cpu: Some(cpu),
+                    memory,
+                    cpu_share: shares.0,
+                    memory_share: shares.1,
+                }
+            };
+        let reading = Reading {
+            working: 3,
+            agents_cpu: Some(15.5),
+            machine_cpu: Some(38.),
+            agents_memory: 3 * 1024 * MB,
+            memory_used: 18 * 1024 * MB,
+            memory_total: 32 * 1024 * MB,
+            rows: vec![
+                row(
+                    "a",
+                    "Kanban resource meter",
+                    "Working · girard · Claude Code",
+                    true,
+                    9.4,
+                    1270 * MB,
+                    (1., 1.),
+                ),
+                row(
+                    "b",
+                    "Fix PR sync retries",
+                    "Working · girard · Codex",
+                    true,
+                    4.1,
+                    820 * MB,
+                    (0.44, 0.64),
+                ),
+                row(
+                    "c",
+                    "Migrate auth to OAuth",
+                    "Working · infra · Copilot CLI · container",
+                    true,
+                    2.,
+                    610 * MB,
+                    (0.22, 0.48),
+                ),
+                row(
+                    "d",
+                    "Release notes v0.1.13",
+                    "Idle · girard · Claude Code",
+                    false,
+                    0.,
+                    340 * MB,
+                    (0., 0.26),
+                ),
+            ],
+        };
+        for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+            let mut cx = HeadlessAppContext::with_platform(
+                Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+                Arc::new(Assets),
+                gpui_kit::platform::current_headless_renderer,
+            );
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                crate::design::init(cx);
+                Theme::change(mode, None, cx);
+            });
+            let (model, _) = model(Stage::Todo);
+            let reading = reading.clone();
+            let handle = cx
+                .open_window(size(px(1100.), px(460.)), |window, cx| {
+                    let meter = cx.new(|_| ResourceMeter::fixed(reading));
+                    let view = cx.new(|cx| Board::new(model, WeakEntity::new_invalid(), meter, cx));
+                    cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+                })
+                .unwrap();
+            let settle = |cx: &mut HeadlessAppContext| {
+                for _ in 0..4 {
+                    cx.run_until_parked();
+                    cx.advance_clock(std::time::Duration::from_millis(200));
+                    cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                        .unwrap();
+                }
+            };
+            settle(&mut cx);
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("header-{appearance}.png")))
+                .unwrap();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.click("board-resources", cx)
+            })
+            .unwrap();
+            settle(&mut cx);
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("popover-{appearance}.png")))
+                .unwrap();
         }
     }
 
@@ -2232,7 +3105,8 @@ mod tests {
             model.pull_requests = true;
             let handle = cx
                 .open_window(size(px(900.), px(420.)), |window, cx| {
-                    let view = cx.new(|cx| Board::new(model, WeakEntity::new_invalid(), cx));
+                    let view = cx
+                        .new(|cx| Board::new(model, WeakEntity::new_invalid(), test_meter(cx), cx));
                     cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
                 })
                 .unwrap();
@@ -2273,7 +3147,8 @@ mod tests {
             local.pull_requests = true;
             let handle = cx
                 .open_window(size(px(900.), px(420.)), |window, cx| {
-                    let view = cx.new(|cx| Board::new(local, WeakEntity::new_invalid(), cx));
+                    let view = cx
+                        .new(|cx| Board::new(local, WeakEntity::new_invalid(), test_meter(cx), cx));
                     cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
                 })
                 .unwrap();
@@ -2311,7 +3186,9 @@ mod tests {
             synced.sync.status = "Synced 2 min ago".into();
             let handle = cx
                 .open_window(size(px(900.), px(420.)), |window, cx| {
-                    let view = cx.new(|cx| Board::new(synced, WeakEntity::new_invalid(), cx));
+                    let view = cx.new(|cx| {
+                        Board::new(synced, WeakEntity::new_invalid(), test_meter(cx), cx)
+                    });
                     cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
                 })
                 .unwrap();
@@ -2339,7 +3216,7 @@ mod tests {
 
     mod header {
         use super::super::Board;
-        use super::model;
+        use super::{model, test_meter};
         use crate::kanban::Stage;
         use gpui_kit::test::TestWindowExt as _;
         use gpui_kit::{AppContext as _, WeakEntity, px, size};
@@ -2395,7 +3272,8 @@ mod tests {
             let (mut model, _) = model(Stage::Todo);
             model.sync.on = true;
             let (_, cx) = cx.add_window_view(|window, cx| {
-                let view = cx.new(|cx| Board::new(model, WeakEntity::new_invalid(), cx));
+                let view =
+                    cx.new(|cx| Board::new(model, WeakEntity::new_invalid(), test_meter(cx), cx));
                 gpui_kit::base::Root::new(view, window, cx)
             });
             cx.simulate_resize(size(px(1200.), px(500.)));
@@ -2403,6 +3281,7 @@ mod tests {
                 window.render_frame(cx);
                 let middle = px(crate::design::HEADER_HEIGHT / 2.);
                 for id in [
+                    "board-resources",
                     "board-settings",
                     "board-worktree-setup",
                     "board-sync",

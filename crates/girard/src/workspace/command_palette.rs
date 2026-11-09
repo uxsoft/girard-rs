@@ -9,8 +9,8 @@ use crate::canvas::CanvasTool;
 use crate::palette::{self, Entry, PaletteAction, Section, Target};
 use crate::session::Status;
 use crate::{
-    FIND_KEY, FOCUS_COMPOSER_KEY, NEW_TICKET_KEY, OPEN_KANBAN_KEY, OPEN_SETTINGS_KEY,
-    TOGGLE_CANVAS_KEY, TOGGLE_SIDEBAR_KEY,
+    FIND_KEY, FOCUS_COMPOSER_KEY, MOVE_TICKET_KEY, NEW_TICKET_KEY, OPEN_KANBAN_KEY,
+    OPEN_SETTINGS_KEY, TOGGLE_CANVAS_KEY, TOGGLE_SIDEBAR_KEY,
 };
 
 /// The search field over the palette's entries, shown in a dialog.
@@ -110,6 +110,7 @@ fn target_icon(target: &Target) -> Icon {
             PaletteAction::RunAutomation { .. } => Icon::new(Lucide::Play),
             PaletteAction::OpenCanvasTool(tool) => tool.icon(),
             PaletteAction::OpenKanban => Icon::new(Lucide::Columns3),
+            PaletteAction::MoveTicketToNextStage => Icon::new(Lucide::ArrowRight),
             PaletteAction::ToggleSidebar => Icon::new(IconName::PanelLeftOpen),
             PaletteAction::ToggleCanvas => Icon::new(IconName::PanelRightOpen),
             PaletteAction::FindInConversation => Icon::new(Lucide::Search),
@@ -319,7 +320,8 @@ impl Workspace {
         let project_name = |id: &str| self.project(id).map(|p| p.name.clone()).unwrap_or_default();
         let mut projects: Vec<&ProjectRecord> = self.projects.iter().collect();
         projects.sort_by_cached_key(|p| p.name.to_lowercase());
-        let panel = self.sidebar_panel(cx);
+        let open = self.open_project(cx);
+        let automation_open = self.automation_open(cx);
         let current = self.palette_project(cx).map(|p| p.id.clone());
         let in_session = self.active.is_some() && self.settings.active_board.is_none();
 
@@ -374,6 +376,16 @@ impl Workspace {
         }
         if in_session && current.is_some() {
             entries.push(action(PaletteAction::OpenKanban, "Open Kanban").keys(&[OPEN_KANBAN_KEY]));
+        }
+        // Only a move that can run now: the strip says why one can't.
+        if let Some((_, next, None)) = self.active_ticket_move(cx) {
+            entries.push(
+                action(
+                    PaletteAction::MoveTicketToNextStage,
+                    &format!("Move ticket to {}", next.label()),
+                )
+                .keys(&[MOVE_TICKET_KEY]),
+            );
         }
         entries.push(
             action(
@@ -481,14 +493,14 @@ impl Workspace {
                 )
                 .status(summary.status, summary.waiting);
                 entry.icon = self.project_icon(&project.id);
-                entry.current = panel == Some(SidebarPanel::Project(project.id.clone()));
+                entry.current = !automation_open && open.as_deref() == Some(project.id.as_str());
                 entry
             })
             .collect();
         let summary = self.automations_summary(cx);
         let mut automations = Entry::new(Target::Automations, "Automations", "All projects")
             .status(summary.status, summary.waiting);
-        automations.current = panel == Some(SidebarPanel::Automations);
+        automations.current = automation_open;
         places.push(automations);
         places.sort_by_key(|entry| entry.current);
         entries.extend(places);
@@ -535,8 +547,8 @@ impl Workspace {
                 }
             }
             Target::Ticket(id) => self.open_ticket(&id, window, cx),
-            Target::Project(id) => self.select_panel(SidebarPanel::Project(id), window, cx),
-            Target::Automations => self.select_panel(SidebarPanel::Automations, window, cx),
+            Target::Project(id) => self.go_to_project(&id, window, cx),
+            Target::Automations => self.show_automations(window, cx),
             Target::Action(action) => match action {
                 PaletteAction::OpenSettings => self.open_settings(window, cx),
                 PaletteAction::NewTicket { project } => {
@@ -555,6 +567,9 @@ impl Workspace {
                     cx.notify();
                 }
                 PaletteAction::OpenKanban => self.open_active_kanban(window, cx),
+                PaletteAction::MoveTicketToNextStage => {
+                    self.move_active_ticket_to_next_stage(window, cx)
+                }
                 PaletteAction::ToggleSidebar => self.toggle_sidebar(cx),
                 PaletteAction::ToggleCanvas => self.toggle_canvas(cx),
                 PaletteAction::FindInConversation => self.open_chat_search(window, cx),

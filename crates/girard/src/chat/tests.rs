@@ -262,11 +262,7 @@ fn copied_selection_has_markdown_and_html(cx: &mut TestAppContext) {
 #[ignore = "requires Vulkan; writes isolated screenshots under target/plan-ui-test"]
 fn plan_ui_preview() {
     use crate::session::SessionEvent;
-    use gpui_kit::{
-        HeadlessAppContext,
-        component::{Theme, ThemeMode},
-        test::TestWindowExt as _,
-    };
+    use gpui_kit::{component::ThemeMode, test::TestWindowExt as _};
     use std::{
         sync::{
             Arc,
@@ -275,24 +271,12 @@ fn plan_ui_preview() {
         time::Duration,
     };
 
-    let output = std::env::current_dir()
-        .unwrap()
-        .join("../../target/plan-ui-test");
-    std::fs::create_dir_all(&output).unwrap();
+    let output = design::preview_output("plan-ui-test");
     let temp = tempfile::tempdir().unwrap();
     let _data = crate::store::TestDataDir::new(temp.path().into());
     for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
         for approved in [false, true] {
-            let mut cx = HeadlessAppContext::with_platform(
-                Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-                Arc::new(crate::assets::Assets),
-                gpui_kit::platform::current_headless_renderer,
-            );
-            cx.update(|cx| {
-                gpui_kit::init(cx);
-                design::init(cx);
-                Theme::change(mode, None, cx);
-            });
+            let mut cx = design::preview_cx(mode);
             let mut session = None;
             let handle = cx.open_window(size(px(760.), px(560.)), |window, cx| {
                 let project = ProjectRecord::new("Test".into(), temp.path().into());
@@ -573,6 +557,128 @@ fn clicking_a_tool_image_opens_the_conversation_gallery(cx: &mut TestAppContext)
         window.render_frame(cx);
         assert!(!window.has_active_dialog(cx));
     });
+}
+
+/// The jump-to-latest button shows only while the reader is scrolled up, and
+/// takes them back to the newest message, following it again.
+#[gpui_kit::test]
+fn jump_button_shows_while_scrolled_up_and_returns_to_the_latest(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::design::init(cx);
+    });
+    let project = ProjectRecord::new("Test".into(), "/tmp".into());
+    let mut record = SessionRecord::new(&project, AgentSetup::default());
+    for n in 0..30 {
+        record.items.push(ChatItem::Assistant {
+            presentation: None,
+            text: format!("Response {n}.\n\n{}", "A long line of text. ".repeat(40)),
+        });
+    }
+    let mut session = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| Session::new(record, cx));
+        session = Some(view.clone());
+        let fixture = cx.new(|_| TranscriptFixture { session: view });
+        gpui_kit::base::Root::new(fixture, window, cx)
+    });
+    let session = session.unwrap();
+    cx.simulate_resize(size(px(800.), px(600.)));
+    let scroller = cx.update(|_, cx| session.read(cx).scroller.clone());
+    let jump = cx.update(|_, cx| {
+        let root = ElementId::from(SharedString::from(format!(
+            "scroller-{}",
+            session.read(cx).record.id
+        )));
+        ElementId::from((root, "jump-to-latest"))
+    });
+    let settle = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(JUMP_TRANSITION + std::time::Duration::from_millis(50));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+        });
+    };
+
+    settle(cx);
+    cx.update(|window, _| assert!(window.try_find(jump.clone()).is_none()));
+
+    scroller.update(cx, |s, cx| {
+        s.scroll_to_item(0, cx);
+    });
+    settle(cx);
+    cx.update(|window, cx| {
+        assert!(scroller.read(cx).is_scrolled_up());
+        let button = window.find(jump.clone());
+        assert_ne!(button.disabled(), Some(true));
+        // Sized like Girard's other controls, not the kit's rem-based default.
+        let bounds = button.bounds();
+        assert_eq!(bounds.size, size(px(design::CONTROL), px(design::CONTROL)));
+        // Filled and shadowed, not the transcript's own background.
+        let style = jump_button_style(cx);
+        let theme = cx.theme();
+        assert_ne!(theme.secondary, theme.background);
+        assert_eq!(style.background, Some(theme.secondary.into()));
+        assert!(style.box_shadow.is_some_and(|shadows| !shadows.is_empty()));
+        window.click(jump.clone(), cx);
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| assert!(scroller.read(cx).is_following_tail()));
+    settle(cx);
+    cx.update(|window, _| assert!(window.try_find(jump.clone()).is_none()));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/jump-button-ui-test"]
+fn jump_button_preview() {
+    use gpui_kit::{component::ThemeMode, test::TestWindowExt as _};
+
+    let output = design::preview_output("jump-button-ui-test");
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = design::preview_cx(mode);
+        let mut session = None;
+        let handle = cx
+            .open_window(size(px(760.), px(560.)), |window, cx| {
+                let project = ProjectRecord::new("Test".into(), "/tmp".into());
+                let mut record = SessionRecord::new(&project, AgentSetup::default());
+                for n in 0..20 {
+                    record.items.push(ChatItem::Assistant {
+                        presentation: None,
+                        text: format!(
+                            "## Step {n}\n\n{}",
+                            "The agent explains what it changed and why. ".repeat(12)
+                        ),
+                    });
+                }
+                let view = cx.new(|cx| Session::new(record, cx));
+                session = Some(view.clone());
+                let fixture = cx.new(|_| TranscriptFixture { session: view });
+                cx.new(|cx| gpui_kit::base::Root::new(fixture, window, cx))
+            })
+            .unwrap();
+        let session = session.unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        let scroller = cx.update(|cx| session.read(cx).scroller.clone());
+        // Partway up, so text sits behind the button.
+        cx.update(|cx| scroller.update(cx, |s, cx| s.scroll_to_item(10, cx)));
+        cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.advance_clock(JUMP_TRANSITION + std::time::Duration::from_millis(50));
+        cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("jump-button-{appearance}.png")))
+            .unwrap();
+    }
 }
 
 #[::core::prelude::v1::test]

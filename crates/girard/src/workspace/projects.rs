@@ -8,7 +8,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.settings.active_board = None;
-        self.follow_session_into_panel(&session, cx);
+        self.follow_session_into_tree(&session, cx);
         let id = session.read(cx).id().to_string();
         self.remember_target(self.session_target(&id));
         self.settings.active_session = Some(id);
@@ -33,6 +33,8 @@ impl Workspace {
         self.projects.iter().find(|p| p.id == id)
     }
 
+    /// The project's sessions, newest first, without its automations and
+    /// code reviewers (the sidebar's `project_rows` nests those).
     pub(super) fn project_sessions(&self, project_id: &str, cx: &App) -> Vec<Entity<Session>> {
         let mut sessions: Vec<_> = self
             .sessions
@@ -105,9 +107,9 @@ impl Workspace {
         let Some(name) = self.project(&project_id).map(|p| p.name.clone()) else {
             return;
         };
-        // The name to edit is in the panel's header, which a rail tile's menu
-        // may be for another project than, with the panel collapsed.
-        self.show_panel(SidebarPanel::Project(project_id.clone()), cx);
+        // The name to edit is in the project's row of the tree, which a rail
+        // tile's menu asks for with the sidebar collapsed, and a search hides.
+        self.end_sidebar_search(window, cx);
         if self.settings.sidebar_collapsed {
             self.settings.sidebar_collapsed = false;
         }
@@ -257,7 +259,8 @@ impl Workspace {
             self.delete_automation_now(&automation, window, cx);
         }
         let mut failures = Vec::new();
-        // Its reviewers too, which `project_sessions` leaves out.
+        // Its reviewers too, which `project_sessions`
+        // leaves out.
         let sessions: Vec<_> = self
             .sessions
             .iter()
@@ -309,11 +312,7 @@ impl Workspace {
             self.settings.active_board = None;
         }
         self.settings.project_last_session.remove(project_id);
-        if self.settings.sidebar_panel.as_ref()
-            == Some(&SidebarPanel::Project(project_id.to_string()))
-        {
-            self.settings.sidebar_panel = None;
-        }
+        self.settings.sidebar_unfolded.retain(|id| id != project_id);
         self.save_settings();
         self.forget_canvas_tabs(project_id, cx);
         self.projects.retain(|p| p.id != project_id);
@@ -675,6 +674,10 @@ impl Workspace {
             window.push_notification("Orchestrator cannot be deleted", cx);
             return;
         }
+        if self.review_ticket(&session.read(cx).record).is_some() {
+            window.push_notification("A code review goes with its ticket.", cx);
+            return;
+        }
         if let Some(ticket) = self
             .workflow
             .tickets
@@ -720,6 +723,7 @@ impl Workspace {
             return;
         }
         if self.session_is_orchestrator(session.read(cx))
+            || self.review_ticket(&session.read(cx).record).is_some()
             || !session.read(cx).deletion_idle()
             || self
                 .workflow
@@ -738,8 +742,10 @@ impl Workspace {
             let r = &session.read(cx).record;
             (r.id.clone(), r.project_id.clone())
         };
-        let entry = self.session_archive_entry(&session, cx);
-        if let Err(error) = crate::archive::upsert(&[entry]) {
+        // A code review left without its ticket was counted with the ticket.
+        let entry = (session.read(cx).record.review_of.is_none())
+            .then(|| self.session_archive_entry(&session, cx));
+        if let Err(error) = crate::archive::upsert(entry.as_slice()) {
             session.update(cx, |s, cx| s.restore_after_delete_failure(cx));
             window.push_notification(format!("Cannot keep the session's usage: {error:#}"), cx);
             return;
@@ -753,7 +759,7 @@ impl Workspace {
             if let Some(project) = project_id.filter(|p| self.project(p).is_some()) {
                 self.open_board(&project, cx);
             } else {
-                self.open_after_deleting(window, cx);
+                self.open_after_deleting(None, window, cx);
             }
         }
         self.save_settings();
@@ -762,7 +768,7 @@ impl Workspace {
 
     /// Drops a deleted session and what Girard keeps for it. Returns whether
     /// it was the active one, which leaves nothing active.
-    fn forget_session(
+    pub(super) fn forget_session(
         &mut self,
         session: &Entity<Session>,
         id: &str,

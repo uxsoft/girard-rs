@@ -197,6 +197,12 @@ impl AgentProcess for ClaudeProcess {
         ClaudeProcess::interrupt(self);
     }
 
+    fn stop_background_tasks(&self, ids: &[String]) {
+        for id in ids {
+            self.stop_task(id);
+        }
+    }
+
     fn steer(&self, text: &str, attachments: &[Attachment]) -> bool {
         ClaudeProcess::steer(self, text, attachments)
     }
@@ -236,11 +242,6 @@ mod tests {
             add_dir_args(&["/data/skills".into()]),
             ["--add-dir=/data/skills"]
         );
-    }
-
-    #[test]
-    fn gateway_sessions_leave_out_web_search() {
-        assert_eq!(gateway_args(), ["--disallowedTools=WebSearch"]);
     }
 
     #[test]

@@ -228,6 +228,43 @@ fn kanban_ui_preview() {
                 .unwrap()
                 .save(output.join(format!("kanban-{appearance}-{width}.png")))
                 .unwrap();
+            // On autopilot: the toggle, its strip and To Do's queue.
+            let set_autopilot = |cx: &mut HeadlessAppContext, on: bool| {
+                cx.update_window(handle.into(), |_, window, cx| {
+                    workspace.as_ref().unwrap().update(cx, |w, cx| {
+                        w.projects[0].autopilot = on;
+                        w.revision += 1;
+                        cx.notify();
+                    });
+                    window.render_frame(cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+            };
+            set_autopilot(&mut cx, true);
+            cx.update(|cx| {
+                let w = workspace.as_ref().unwrap().read(cx);
+                let board = w.workflow.board_views.values().next().unwrap().read(cx);
+                let strip = board
+                    .test_model()
+                    .autopilot
+                    .clone()
+                    .expect("the strip shows");
+                assert_eq!(strip.queued, 2);
+                let ticket = strip.ticket.expect("its ticket");
+                // The most finished ticket: Merging's.
+                assert_eq!(ticket.title, "Persist window layout");
+                let todo = &board.test_model().columns[Stage::Todo.index()];
+                assert_eq!(
+                    todo.iter().map(|c| c.queue).collect::<Vec<_>>(),
+                    [Some(1), Some(2)]
+                );
+            });
+            cx.capture_screenshot(handle.into())
+                .unwrap()
+                .save(output.join(format!("autopilot-{appearance}-{width}.png")))
+                .unwrap();
+            set_autopilot(&mut cx, false);
             // The step button shows its shape on hover.
             if width == 1540. {
                 cx.update_window(handle.into(), |_, window, cx| {
@@ -284,13 +321,9 @@ fn kanban_ui_preview() {
                 .unwrap();
                 cx.run_until_parked();
             }
+            // Merging is off-screen right of the Backlog's extra column.
             let preview_stages = if width == 1540. {
-                vec![
-                    Stage::Todo,
-                    Stage::Planning,
-                    Stage::InProgress,
-                    Stage::Merge,
-                ]
+                vec![Stage::Todo, Stage::Planning, Stage::InProgress]
             } else {
                 vec![Stage::Todo]
             };
@@ -540,14 +573,18 @@ fn kanban_ui_preview() {
                             .unwrap()
                             .clone();
 
+                        // Seven columns overflow the window: bring Merging
+                        // into view.
+                        let board = workspace.read(cx).workflow.board_views[&project.id].clone();
+                        board.update(cx, |b, cx| b.test_scroll_board(px(560.), cx));
                         window.render_frame(cx);
                         let from = window
                             .find(SharedString::from(format!("ticket-{}", progress.id)))
                             .bounds()
                             .origin
                             + point(px(18.), px(64.));
-                        // Six columns overflow the window: drop on Merging's visible
-                        // part, clear of the edge that scrolls the board.
+                        // Drop on Merging's visible part, clear of the edge that
+                        // scrolls the board.
                         let to = window.find("column-Merging").bounds().origin
                             + point(px(40.), px(300.));
                         window.drag(from, to, cx);
@@ -1071,6 +1108,8 @@ fn code_review_moves_and_findings() {
             let reviewer_id = reviewer.id.clone();
             let reviewer = cx.new(|cx| Session::new(reviewer, cx));
             w.sessions.push(reviewer.clone());
+            // The reviewer stays out of `project_sessions`; the sidebar nests
+            // it under its ticket.
             assert!(!w.project_sessions(&project.id, cx).contains(&reviewer));
 
             let t = w.ticket_mut(&id).unwrap();
@@ -1348,7 +1387,7 @@ fn only_idle_to_do_tickets_change_their_agent() {
     ticket.remote = true;
     assert!(!super::ticket_agent_editable(&ticket, false));
     ticket.remote = false;
-    for stage in Stage::ALL.into_iter().filter(|s| *s != Stage::Todo) {
+    for stage in Stage::ALL.into_iter().filter(|s| !s.is_unstarted()) {
         ticket.stage = stage;
         assert!(!super::ticket_agent_editable(&ticket, false), "{stage:?}");
     }
@@ -1730,4 +1769,390 @@ fn resetting_the_orchestrator_replaces_it_unless_merging() {
         store::load_projects()[0].orchestrator_session_id.as_deref(),
         Some(new.as_str())
     );
+}
+
+/// Reaching Done deletes the ticket's reviewer and keeps its turns on the
+/// ticket, for the archive to count once the conversation is gone.
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan"]
+fn done_deletes_the_reviewer_and_keeps_its_days() {
+    use crate::kanban::Review;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Girard".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let mut ticket = Ticket::new(
+        &project,
+        "Review me".into(),
+        "Do it".into(),
+        AgentSetup::default(),
+    );
+    ticket.stage = Stage::Merge;
+    ticket.prepared = true;
+    ticket.initial_sent = true;
+    let mut record = SessionRecord::new(&project, AgentSetup::default());
+    record.id = ticket.session_id.clone();
+    store::save_session(&record).unwrap();
+    let footer = store::ChatItem::Result {
+        is_error: false,
+        duration_ms: 1000,
+        num_turns: 1,
+        input_tokens: 10,
+        output_tokens: 5,
+        cached_tokens: 0,
+        at: Some(chrono::Utc::now()),
+        model: Some("m".into()),
+        harness: None,
+        timing: None,
+    };
+    let mut reviewer = SessionRecord::new(&project, AgentSetup::default());
+    reviewer.title = "Review: Review me".into();
+    reviewer.review_of = Some(ticket.id.clone());
+    reviewer.items = crate::transcript::Transcript::from(vec![footer.clone(), footer]);
+    store::save_session(&reviewer).unwrap();
+    ticket.review = Some(Review::running(reviewer.id.clone()));
+    ticket.save().unwrap();
+
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(crate::assets::Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::design::init(cx);
+    });
+    let mut workspace = None;
+    let handle = cx
+        .open_window(size(px(1100.), px(700.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let workspace = workspace.unwrap();
+    let (id, reviewer_id) = (ticket.id.clone(), reviewer.id.clone());
+    // A ticket that leaves Done while the reviewer's count runs keeps it,
+    // stopped and read-only but not cut off.
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            w.ticket_mut(&id).unwrap().set_stage(Stage::Done);
+            w.retire_reviewer(&id, window, cx);
+            w.ticket_mut(&id).unwrap().set_stage(Stage::Merge);
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let w = workspace.read(cx);
+        let reviewer = w.session_by_id(&reviewer_id, cx).expect("kept");
+        let r = &reviewer.read(cx).record;
+        assert!(
+            r.review_done && !r.workflow_blocked,
+            "read-only, not detached"
+        );
+        assert!(
+            w.workflow.tickets[0]
+                .review
+                .as_ref()
+                .unwrap()
+                .days
+                .is_empty()
+        );
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            let reviewer = w.session_by_id(&reviewer_id, cx).expect("kept until Done");
+            w.activate(reviewer, window, cx);
+            let t = w.ticket_mut(&id).unwrap();
+            t.set_stage(Stage::Done);
+            t.save().unwrap();
+            let ticket = t.clone();
+            w.finish_done_session(&ticket, window, cx);
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let w = workspace.read(cx);
+        assert!(
+            w.session_by_id(&reviewer_id, cx).is_none(),
+            "gone from the app"
+        );
+        assert!(
+            !store::load_sessions().iter().any(|r| r.id == reviewer_id),
+            "and from disk"
+        );
+        let active = w.active.as_ref().expect("its ticket opens in its place");
+        assert_eq!(active.read(cx).id(), ticket.session_id);
+        let t = w.workflow.tickets.iter().find(|t| t.id == id).unwrap();
+        let review = t.review.as_ref().unwrap();
+        assert_eq!(review.days.iter().map(|d| d.turns).sum::<u32>(), 2);
+        // Archived again without the reviewer, its turns still count.
+        let entry = w.ticket_archive_entry(t, cx);
+        assert_eq!(entry.days, review.days);
+    });
+    let saved = crate::kanban::load().unwrap().tickets;
+    let saved = saved.iter().find(|t| t.id == id).unwrap();
+    assert_eq!(saved.review.as_ref().unwrap().days.len(), 1);
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan"]
+fn autopilot_runs_one_ticket_at_a_time() {
+    use crate::code_review::CodeReviewPrefs;
+    use crate::kanban::{Review, ReviewStatus};
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    // Off at startup: switched on below, without counting idle agents done.
+    let project = ProjectRecord::new("Girard".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    // No harness here can run, so starting a ticket fails.
+    let setup = AgentSetup {
+        agent: None,
+        effort: None,
+        harness: HarnessKind::Codex,
+        provider: "missing".into(),
+        model: None,
+        mode: "auto".into(),
+    };
+    let queued = |title: &str| {
+        let mut ticket = Ticket::new(&project, title.into(), "Do it".into(), setup.clone());
+        ticket.stage = Stage::Todo;
+        ticket.save().unwrap();
+        ticket.id
+    };
+    let (first, second) = (queued("First"), queued("Second"));
+    let backlog = Ticket::new(&project, "Later".into(), "".into(), setup.clone());
+    backlog.save().unwrap();
+    // The ticket autopilot is on: implemented, its agent idle.
+    let mut current = Ticket::new(&project, "Current".into(), "Do it".into(), setup.clone());
+    current.stage = Stage::InProgress;
+    current.prepared = true;
+    current.initial_sent = true;
+    let mut record = SessionRecord::new(&project, setup.clone());
+    record.id = current.session_id.clone();
+    record.ticket = Some(Stage::InProgress.phase());
+    store::save_session(&record).unwrap();
+    current.save().unwrap();
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(crate::assets::Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::design::init(cx);
+        cx.set_global(CodeReviewPrefs { agent: None });
+    });
+    let mut workspace = None;
+    let handle = cx
+        .open_window(size(px(1100.), px(700.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let workspace = workspace.unwrap();
+    let id = current.id.clone();
+    let stage = |w: &Workspace, id: &str| {
+        w.workflow
+            .tickets
+            .iter()
+            .find(|t| t.id == id)
+            .unwrap()
+            .stage
+    };
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            // "First" on top of To Do.
+            w.store_board_order(&project.id, Some((&first, Stage::Todo, Some(&second))), cx)
+                .unwrap();
+            w.projects[0].autopilot = true;
+            // One ticket is started, so none of the queue is; and after a
+            // restart, In Progress waits for a turn of its agent.
+            w.run_autopilot(&project.id, window, cx);
+            assert_eq!(stage(w, &id), Stage::InProgress);
+            assert_eq!(stage(w, &first), Stage::Todo);
+
+            // The strip and the queue.
+            let snapshot = w.autopilot_snapshot(&project.id, cx);
+            assert!(snapshot.on && !snapshot.reviewer);
+            // Most finished first: the rightmost column, then each top down.
+            let stages: Vec<Stage> = snapshot.tickets.iter().map(|t| t.stage).collect();
+            assert_eq!(
+                stages,
+                [Stage::InProgress, Stage::Todo, Stage::Todo, Stage::Backlog]
+            );
+            assert_eq!(snapshot.tickets[1].id, first);
+            assert_eq!(super::autopilot::focus(&snapshot).unwrap().id, id);
+            let ticket = w
+                .workflow
+                .tickets
+                .iter()
+                .find(|t| t.id == id)
+                .unwrap()
+                .clone();
+            assert_eq!(super::autopilot::step(&ticket), 1);
+
+            // At startup, as on turning autopilot on, an idle agent's step
+            // counts as done; so does a finished turn.
+            w.note_idle_turns(&project.id, cx);
+            let snapshot = w.autopilot_snapshot(&project.id, cx);
+            assert!(
+                snapshot
+                    .tickets
+                    .iter()
+                    .any(|t| t.id == id && t.finished_here)
+            );
+            w.workflow.autopilot_turns.clear();
+            // Without a reviewer, review is skipped.
+            w.note_ticket_turn(&ticket);
+            let actions = super::autopilot::decide(&w.autopilot_snapshot(&project.id, cx));
+            assert_eq!(
+                actions,
+                Some(super::autopilot::Action::Move(id.clone(), Stage::Merge))
+            );
+
+            // In Code Review, found findings go to the agent, and none at all
+            // move it to Merging.
+            let t = w.ticket_mut(&id).unwrap();
+            t.stage = Stage::CodeReview;
+            t.review = Some(Review::running("reviewer".into()));
+            t.review.as_mut().unwrap().status = ReviewStatus::Dismissed;
+            let actions = super::autopilot::decide(&w.autopilot_snapshot(&project.id, cx));
+            assert_eq!(
+                actions,
+                Some(super::autopilot::Action::Move(id.clone(), Stage::Merge))
+            );
+
+            // Done: the top of To Do starts next, the Backlog never. Starting
+            // fails without a usable model, which pauses autopilot.
+            let t = w.ticket_mut(&id).unwrap();
+            t.stage = Stage::Done;
+            w.run_autopilot(&project.id, window, cx);
+            assert_eq!(stage(w, &first), Stage::Todo);
+            assert_eq!(stage(w, &second), Stage::Todo);
+            assert_eq!(stage(w, &backlog.id), Stage::Backlog);
+            assert!(!w.project(&project.id).unwrap().autopilot);
+            assert!(!store::load_projects()[0].autopilot);
+            assert!(super::autopilot::decide(&w.autopilot_snapshot(&project.id, cx)).is_none());
+
+            // Only a ticket that can plan joins the queue; leaving it needs
+            // nothing.
+            let ticket = w
+                .workflow
+                .tickets
+                .iter()
+                .find(|t| t.id == backlog.id)
+                .unwrap()
+                .clone();
+            assert_eq!(
+                w.move_block_reason(&ticket, Stage::Todo, None, false, false, cx)
+                    .as_deref(),
+                Some("Choose an installed harness and a connected provider/model before queueing")
+            );
+            w.transition_ticket(&backlog.id, Stage::Todo, window, cx);
+            assert_eq!(stage(w, &backlog.id), Stage::Backlog);
+            w.transition_ticket(&first, Stage::Backlog, window, cx);
+            assert_eq!(stage(w, &first), Stage::Backlog);
+
+            // A Backlog ticket starting without queueing holds the queue
+            // while it prepares there.
+            w.set_autopilot(&project.id, true, window, cx);
+            w.workflow.ticket_operations.insert(first.clone());
+            assert_eq!(w.autopilot_focus(&project.id).unwrap().id, first);
+            assert!(super::autopilot::decide(&w.autopilot_snapshot(&project.id, cx)).is_none());
+            w.workflow.ticket_operations.remove(&first);
+        })
+    })
+    .unwrap();
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan"]
+fn the_card_menu_moves_a_ticket_to_the_top_or_bottom() {
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Girard".into(), temp.path().into());
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let queued = |title: &str| {
+        let mut ticket = Ticket::new(&project, title.into(), "P".into(), AgentSetup::default());
+        ticket.stage = Stage::Todo;
+        ticket.save().unwrap();
+        ticket.id
+    };
+    for title in ["A", "B", "C"] {
+        queued(title);
+    }
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(crate::assets::Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::design::init(cx);
+    });
+    let mut workspace = None;
+    let handle = cx
+        .open_window(size(px(1100.), px(700.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            workspace = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let workspace = workspace.unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        workspace.update(cx, |w, cx| {
+            let todo = |w: &Workspace| {
+                w.workflow.board_orders[&project.id]
+                    .column(Stage::Todo)
+                    .to_vec()
+            };
+            w.store_board_order(&project.id, None, cx).unwrap();
+            let [a, b, c] = <[String; 3]>::try_from(todo(w)).unwrap();
+
+            // Idle cards can move.
+            w.render_board(&project.id, cx);
+            let board = w.workflow.board_views[&project.id].clone();
+            assert!(
+                board.read(cx).test_model().columns[Stage::Todo.index()]
+                    .iter()
+                    .all(|card| card.reorder_blocked.is_none())
+            );
+
+            w.move_ticket_to_edge(&c, true, window, cx);
+            assert_eq!(todo(w), [c.clone(), a.clone(), b.clone()]);
+            w.move_ticket_to_edge(&c, false, window, cx);
+            assert_eq!(todo(w), [a.clone(), b.clone(), c.clone()]);
+            assert_eq!(
+                kanban::order::BoardOrder::load(&project.id).unwrap(),
+                w.workflow.board_orders[&project.id]
+            );
+            // Again is a no-op.
+            w.move_ticket_to_edge(&c, false, window, cx);
+            w.move_ticket_to_edge(&a, true, window, cx);
+            assert_eq!(todo(w), [a.clone(), b.clone(), c.clone()]);
+
+            // A ticket being deleted keeps its place, and its card says why.
+            w.ticket_mut(&b).unwrap().deletion_pending = true;
+            let ticket = w.workflow.tickets.iter().find(|t| t.id == b).unwrap();
+            assert_eq!(
+                w.reorder_block_reason(ticket),
+                Some("Finish ticket deletion before moving tickets")
+            );
+            w.move_ticket_to_edge(&b, true, window, cx);
+            assert_eq!(todo(w), [a.clone(), b.clone(), c.clone()]);
+            // So does every ticket while the workflow metadata is broken.
+            w.ticket_mut(&b).unwrap().deletion_pending = false;
+            w.workflow.workflow_error = Some("broken".into());
+            w.move_ticket_to_edge(&c, true, window, cx);
+            assert_eq!(todo(w), [a.clone(), b.clone(), c.clone()]);
+        });
+    })
+    .unwrap();
 }
