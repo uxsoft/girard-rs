@@ -90,6 +90,14 @@ pub struct AgentSettings {
 
 /// The ids of the Girard tools an agent can allow: those of project sessions,
 /// and groups without tools of their own.
+/// The tool groups an agent's list can narrow: not the Questions group, which
+/// stands in for a harness's own question tool ([`crate::local_server::agent_allows`]).
+fn listed_groups() -> impl Iterator<Item = &'static crate::local_server::ToolGroup> {
+    TOOL_GROUPS
+        .iter()
+        .filter(|g| g.id != crate::local_server::QUESTIONS_GROUP)
+}
+
 fn tool_ids(group: &crate::local_server::ToolGroup) -> Vec<String> {
     if group.tools.is_empty() {
         vec![group.id.to_string()]
@@ -351,7 +359,7 @@ impl AgentSettings {
     /// Every id `section` can list, for turning "All" off.
     fn all_ids(&self, section: Section, cx: &App) -> BTreeSet<String> {
         match section {
-            Section::Tools => TOOL_GROUPS.iter().flat_map(tool_ids).collect(),
+            Section::Tools => listed_groups().flat_map(tool_ids).collect(),
             Section::Mcp => self
                 .mcp
                 .read(cx)
@@ -667,8 +675,7 @@ impl AgentSettings {
     /// The checklist items of `section`.
     fn items(&self, section: Section, cx: &mut Context<Self>) -> Vec<Item> {
         match section {
-            Section::Tools => TOOL_GROUPS
-                .iter()
+            Section::Tools => listed_groups()
                 .flat_map(|group| {
                     let group_note = (!crate::girard_tools::enabled(group.id, cx))
                         .then_some("Off in Girard tools");

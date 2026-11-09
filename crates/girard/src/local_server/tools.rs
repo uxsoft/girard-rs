@@ -62,6 +62,8 @@ pub const QUESTIONS_GROUP: &str = "questions";
 /// Most questions `ask_user` takes in one call, and options per question.
 const MAX_QUESTIONS: usize = 4;
 const MAX_OPTIONS: usize = 4;
+/// Longest option preview `ask_user` takes, in characters.
+const MAX_PREVIEW_CHARS: usize = 4000;
 
 pub const TOOL_GROUPS: [ToolGroup; 9] = [
     ToolGroup {
@@ -623,6 +625,12 @@ fn ask_user_schema() -> Value {
                                         "type": "string",
                                         "description": "What choosing it means.",
                                     },
+                                    "preview": {
+                                        "type": "string",
+                                        "description": "Optional: what the option would look \
+                                            like, such as an ASCII mockup or a code snippet, shown \
+                                            in monospace beside the options.",
+                                    },
                                 },
                                 "required": ["label"],
                             },
@@ -653,6 +661,8 @@ fn parse_ask_user(args: &Value) -> Result<ToolCall, String> {
     if questions.len() > MAX_QUESTIONS {
         return Err(format!("Ask at most {MAX_QUESTIONS} questions at a time."));
     }
+    // Answers are keyed by question text, so no two may share it.
+    let mut texts: Vec<String> = Vec::new();
     let questions = questions
         .iter()
         .enumerate()
@@ -664,6 +674,12 @@ fn parse_ask_user(args: &Value) -> Result<ToolCall, String> {
             let text = text_arg(question, "question", 1000)
                 .map_err(|e| e.replace("`question`", &format!("`{}`", at("question"))))?
                 .ok_or_else(|| format!("`{}` is required.", at("question")))?;
+            if texts.contains(&text) {
+                return Err(format!(
+                    "`questions[{q}]` repeats the question \"{text}\"; give each question its own text."
+                ));
+            }
+            texts.push(text.clone());
             let header = text_arg(question, "header", 50)
                 .map_err(|e| e.replace("`header`", &format!("`{}`", at("header"))))?
                 .unwrap_or_default();
@@ -702,7 +718,23 @@ fn parse_ask_user(args: &Value) -> Result<ToolCall, String> {
                             e.replace("`description`", &format!("`{}`", at("description")))
                         })?
                         .unwrap_or_default();
-                    Ok(json!({ "label": label, "description": description }))
+                    let mut parsed = json!({ "label": label, "description": description });
+                    // Kept as written: a mockup's leading spaces matter.
+                    match option.get("preview") {
+                        None | Some(Value::Null) => {}
+                        Some(Value::String(preview)) if preview.trim().is_empty() => {}
+                        Some(Value::String(preview)) => {
+                            if preview.chars().count() > MAX_PREVIEW_CHARS {
+                                return Err(format!(
+                                    "`{}` is longer than {MAX_PREVIEW_CHARS} characters.",
+                                    at("preview")
+                                ));
+                            }
+                            parsed["preview"] = preview.trim_end().into();
+                        }
+                        Some(_) => return Err(format!("`{}` must be text.", at("preview"))),
+                    }
+                    Ok(parsed)
                 })
                 .collect::<Result<Vec<_>, String>>()?;
             Ok(json!({

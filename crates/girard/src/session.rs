@@ -811,7 +811,11 @@ impl Session {
     }
 
     fn cancel_pending(&mut self) {
-        self.dismiss_tool_questions("The user dismissed the question without answering.");
+        // Stop answers its own; what is left ended with the turn or the
+        // process, the user's card untouched.
+        self.dismiss_tool_questions(
+            "The question closed without an answer: the turn or the agent process ended.",
+        );
         if let Some(ix) = self.record.items.cancel_pending() {
             self.touch(ix);
         }

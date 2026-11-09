@@ -70,21 +70,16 @@ pub fn any_enabled(cx: &App) -> bool {
 /// Whether any tool is on and allowed by an agent's `allowed` list (`None`
 /// for no agent), counting only those that don't need a project for a
 /// session without one, and the Questions group only for an `ask_user`
-/// session (see [`crate::local_server::SessionScope`]).
+/// session ([`crate::local_server::allows`]).
 pub fn any_enabled_for(
     allowed: Option<&BTreeSet<String>>,
     has_project: bool,
     ask_user: bool,
     cx: &App,
 ) -> bool {
-    let scope = crate::local_server::SessionScope {
-        allowed: allowed.cloned(),
-        no_project: !has_project,
-        ask_user,
-    };
     enabled_tools(&disabled(cx))
         .into_iter()
-        .any(|tool| crate::local_server::session_allows(&scope, tool))
+        .any(|tool| crate::local_server::allows(allowed, has_project, ask_user, tool))
 }
 
 pub fn set_enabled(id: &str, on: bool, window: &mut Window, cx: &mut App) {

@@ -556,13 +556,28 @@ pub fn remove(id: &str) -> Result<()> {
         result => result.context("Removing ticket metadata"),
     }
 }
-pub const PLAN_INSTRUCTIONS: &str = concat!(
-    "This is a Kanban planning session. Investigate, interrogate the user about material uncertainties, and prepare a decision-complete plan. Do not implement. Ask questions through the harness question tool (in Copilot CLI, the girard MCP server's `ask_user` tool). Once all questions are resolved, return the complete final plan inside ",
-    crate::plan_text::plan_open!(),
-    " and ",
-    crate::plan_text::plan_close!(),
-    " tags, and use the native plan proposal mechanism if available. Remain in plan mode until your plan is approved. Approval of your plan proposal means the user has moved the ticket to In Progress in Girard; then implement the approved plan immediately. While implementing, track the plan's steps with your native to-do tool (TodoWrite, or TaskCreate/TaskUpdate, in Claude Code; the plan tool in Codex; the `todos` table of the sql tool in Copilot CLI), keeping exactly one step in progress and marking each completed as you finish it; Girard shows that list to the user. You cannot see the board, so never refuse or delay because of the ticket's column. Every subsequent planning discussion requires a new final plan."
-);
+/// The planning instructions, asking questions as `$ask` says.
+macro_rules! plan_instructions {
+    ($ask:literal) => {
+        concat!(
+            "This is a Kanban planning session. Investigate, interrogate the user about material uncertainties, and prepare a decision-complete plan. Do not implement. ",
+            $ask,
+            " Once all questions are resolved, return the complete final plan inside ",
+            crate::plan_text::plan_open!(),
+            " and ",
+            crate::plan_text::plan_close!(),
+            " tags, and use the native plan proposal mechanism if available. Remain in plan mode until your plan is approved. Approval of your plan proposal means the user has moved the ticket to In Progress in Girard; then implement the approved plan immediately. While implementing, track the plan's steps with your native to-do tool (TodoWrite, or TaskCreate/TaskUpdate, in Claude Code; the plan tool in Codex; the `todos` table of the sql tool in Copilot CLI), keeping exactly one step in progress and marking each completed as you finish it; Girard shows that list to the user. You cannot see the board, so never refuse or delay because of the ticket's column. Every subsequent planning discussion requires a new final plan."
+        )
+    };
+}
+/// The instructions of a planning session whose harness has a question tool
+/// of its own.
+pub const PLAN_INSTRUCTIONS: &str =
+    plan_instructions!("Ask questions through the harness question tool.");
+/// The instructions of a planning session offered Girard's `ask_user` tool,
+/// because its harness has no question tool of its own.
+pub const PLAN_INSTRUCTIONS_ASK_USER: &str =
+    plan_instructions!("Ask questions through the girard MCP server's `ask_user` tool.");
 /// What a merge preparation reply ends with once the ticket is ready to
 /// merge; the instructions ask for it.
 pub const MERGE_READY: &str = merge_ready!();

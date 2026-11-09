@@ -1,6 +1,10 @@
 use super::*;
 use agent_core::ElicitationAction;
 
+/// What a code review hears when it proposes a plan or asks a question.
+pub(super) const REVIEW_ASKS: &str = "This is a code review: report your findings and stop. \
+Don't propose a plan or ask questions; nobody answers them.";
+
 impl Session {
     pub fn respond_permission(
         &mut self,
@@ -313,23 +317,16 @@ impl Session {
 
     /// Shows the questions of an `ask_user` call (Girard's question tool,
     /// for harnesses without one) in a question card. The answer, or why
-    /// there is none, comes through the returned receiver. Sessions nobody
-    /// watches don't ask.
+    /// there is none, comes through the returned receiver. Like a harness's
+    /// own `AskUserQuestion`, only a code review is refused.
     pub fn ask_tool_question(
         &mut self,
         request_id: String,
         input: Value,
         cx: &mut Context<Self>,
     ) -> Result<oneshot::Receiver<Result<Value, String>>, String> {
-        if self.record.review_of.is_some()
-            || self.record.automation_id.is_some()
-            || self.record.skills_sync
-        {
-            return Err(
-                "Nobody is watching this session to answer. Decide yourself and say what you \
-assumed."
-                    .into(),
-            );
+        if self.record.review_of.is_some() {
+            return Err(REVIEW_ASKS.into());
         }
         let n = input["questions"].as_array().map_or(0, Vec::len);
         let (reply, answer) = oneshot::channel();

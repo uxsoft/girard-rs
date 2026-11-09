@@ -2668,7 +2668,7 @@ fn ask_user_questions_answer_the_tool_call(cx: &mut TestAppContext) {
     assert!(matches!(expired.try_recv(), Ok(Some(Err(e))) if e.contains("didn't answer in time")));
     assert!(abandoned.try_recv().is_err(), "nobody waits for it");
 
-    // The process ending dismisses the card.
+    // The process ending closes the card.
     let mut dismissed = session.update(cx, |s, cx| {
         let rx = s
             .ask_tool_question("ask-5".into(), input.clone(), cx)
@@ -2680,20 +2680,45 @@ fn ask_user_questions_answer_the_tool_call(cx: &mut TestAppContext) {
     assert_eq!(
         dismissed.try_recv().unwrap(),
         Some(Err(
-            "The user dismissed the question without answering.".into()
+            "The question closed without an answer: the turn or the agent process ended.".into()
         ))
     );
     // None of it went to the harness's own permission requests.
     assert!(observed.lock().unwrap().allowed_inputs.is_empty());
 
-    // Nobody answers an automation run's questions.
+    // As with a harness's own questions, an automation run asks and a code
+    // review doesn't.
     session.update(cx, |s, cx| {
         s.record.automation_id = Some("nightly".into());
-        let items = s.record.items.len();
         assert!(
             s.ask_tool_question("ask-6".into(), input.clone(), cx)
-                .is_err()
+                .is_ok()
+        );
+        assert_eq!(decision(s, last_question(s)), Decision::Pending);
+        s.record.review_of = Some("ticket".into());
+        let items = s.record.items.len();
+        assert_eq!(
+            s.ask_tool_question("ask-7".into(), input.clone(), cx)
+                .err()
+                .as_deref(),
+            Some(super::decisions::REVIEW_ASKS)
         );
         assert_eq!(s.record.items.len(), items);
     });
+    // The picked option's preview goes back with the answer.
+    let mut previewed = session.update(cx, |s, cx| {
+        s.record.review_of = None;
+        let mut input = input.clone();
+        input["questions"][0]["options"][1]["preview"] = "[blue]".into();
+        let rx = s.ask_tool_question("ask-8".into(), input, cx).unwrap();
+        s.submit_answers(last_question(s), vec!["Blue".into()], cx);
+        rx
+    });
+    assert_eq!(
+        previewed.try_recv().unwrap(),
+        Some(Ok(json!({
+            "answers": {"Which color do you prefer?": "Blue"},
+            "annotations": {"Which color do you prefer?": {"preview": "[blue]"}},
+        })))
+    );
 }

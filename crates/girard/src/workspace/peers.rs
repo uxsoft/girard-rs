@@ -185,7 +185,7 @@ impl Workspace {
     }
 
     /// Shows an `ask_user` call's questions in the caller's question card
-    /// and answers once the user has, or the question was dismissed, the
+    /// and answers once the user has, or the question closed, the
     /// harness gave up on the call, or it waited too long.
     fn question_call(
         &mut self,
@@ -222,7 +222,7 @@ impl Workspace {
                 let _gone = gone;
                 answer
                     .await
-                    .unwrap_or_else(|_| Err("The question was dismissed without an answer.".into()))
+                    .unwrap_or_else(|_| Err("The question closed without an answer.".into()))
             }
             .boxed(),
         )

@@ -99,14 +99,17 @@ pub struct SessionScope {
 pub type SessionTools = Arc<RwLock<HashMap<String, SessionScope>>>;
 
 /// Whether an agent's `allowed` list (`None` for no agent) lets `tool` (a
-/// tool name, or a group id) through.
+/// tool name, or a group id) through. The Questions group stands in for a
+/// harness's own question tool, which agents' lists don't limit either, so
+/// it always gets through.
 pub fn agent_allows(allowed: Option<&BTreeSet<String>>, tool: &str) -> bool {
-    allowed.is_none_or(|allowed| {
-        allowed.contains(tool)
-            || TOOL_GROUPS
-                .iter()
-                .any(|g| g.has(tool) && allowed.contains(g.id))
-    })
+    without_native_questions(tool)
+        || allowed.is_none_or(|allowed| {
+            allowed.contains(tool)
+                || TOOL_GROUPS
+                    .iter()
+                    .any(|g| g.has(tool) && allowed.contains(g.id))
+        })
 }
 
 /// Whether `tool` (a tool name, or a group id) only works in a project's
@@ -127,9 +130,26 @@ pub fn without_native_questions(tool: &str) -> bool {
 
 /// Whether a session with `scope` may use `tool` (a tool name, or a group id).
 pub fn session_allows(scope: &SessionScope, tool: &str) -> bool {
-    agent_allows(scope.allowed.as_ref(), tool)
-        && !(scope.no_project && needs_project(tool))
-        && (scope.ask_user || !without_native_questions(tool))
+    allows(
+        scope.allowed.as_ref(),
+        !scope.no_project,
+        scope.ask_user,
+        tool,
+    )
+}
+
+/// [`session_allows`] for the parts of a [`SessionScope`]: an agent's
+/// `allowed` list, whether the session has a project, and whether its
+/// harness lacks a question tool of its own (`ask_user`).
+pub fn allows(
+    allowed: Option<&BTreeSet<String>>,
+    has_project: bool,
+    ask_user: bool,
+    tool: &str,
+) -> bool {
+    agent_allows(allowed, tool)
+        && (has_project || !needs_project(tool))
+        && (ask_user || !without_native_questions(tool))
 }
 
 /// Whether sessions get the browser tools: the group is on and Node.js's

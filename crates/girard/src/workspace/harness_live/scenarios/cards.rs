@@ -19,11 +19,9 @@ pub(in super::super) const ALL: &[Scenario] = &[
         feature: "Question card",
         mechanism: "`AskUserQuestion` (native for Claude, `requestUserInput` for Codex, \
                     Girard's `ask_user` MCP tool for Copilot) → `submit_answers`",
-        expected: &[(
-            HarnessKind::Codex,
-            Expect::Fail,
-            "`request_user_input` is refused outside plan mode (\"unavailable in Default mode\"): Girard doesn't turn on Codex's `default_mode_request_user_input` feature (codex_harness/src/launch.rs)",
-        )],
+        // Codex's `request_user_input` works outside plan mode with its
+        // `default_mode_request_user_input` feature, which Girard turns on.
+        expected: &[],
         run: question,
     },
     Scenario {

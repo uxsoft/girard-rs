@@ -222,8 +222,10 @@ Each item below says which route it applies to.
     search at all.
 - **Question card only in plan mode** (any route; ✅ was predicted).
   `request_user_input` answers "unavailable in Default mode" unless Codex's
-  `default_mode_request_user_input` feature is on, and Girard doesn't turn it
-  on.
+  `default_mode_request_user_input` feature is on. Girard didn't turn it on
+  then; it does since 2026-11-09 (`codex_harness/src/launch.rs`). No run has
+  confirmed it yet: Codex 0.167 refuses the simulation's gateway sessions
+  ("This chat uses girard, but your current provider is openai").
 - **No to-do list on gateway models** (gateway-specific; ✅ was predicted).
   Codex has no metadata for `claude-haiku-4.5` ("Defaulting to fallback
   metadata"). It then offers neither `update_plan` nor `apply_patch`, and
@@ -374,7 +376,7 @@ These were fixed in the suite, not in Girard:
 |---|---|---|---|---|---|
 | P1 | No MCP tools (Girard's, the browser's, the user's) and no subagents behind the gateway | Codex (gateway routes) | Responses `namespace` tools are dropped (`gateway/src/wire/responses.rs`, `tool_of`) | Flatten each namespace into function tools (`<namespace>__<name>`), remember them in `ClientContext`, and send calls back as `function_call`s with `namespace` | the 15 Codex rows from `girard_tools_trusted` to `automation_no_project` |
 | P1 | Girard's read-only tools show as Read or Grep, with their names lost | Copilot | ACP kinds `read`/`search` are mapped to Claude's tool names for MCP tools too (`copilot_harness/src/items.rs:61-66`) | Keep the title for MCP tools (titles start with a server key Girard passed) | `girard_tools_trusted`, `intercom`, `tickets`, `web_search`, `skills_tools`, `wakeups`, `automation` (Copilot) |
-| P2 | No question card outside plan mode | Codex | `request_user_input` needs the `default_mode_request_user_input` feature, which Girard doesn't enable | Turn the feature on at launch | `question` (Codex) |
+| P2 | No question card outside plan mode | Codex | `request_user_input` needs the `default_mode_request_user_input` feature, which Girard didn't enable | Turned on at launch (2026-11-09); confirm with a run once Codex takes the gateway sessions again | `question` (Codex) |
 | P2 | No to-do list | Copilot | The ACP `plan` update is empty (CLI 1.0.105); the rows are in `session.db` | Read the `todos` table after `sql` calls; report upstream | `todos` (Copilot) |
 | P2 | No to-do list or `apply_patch` on gateway models | Codex (gateway routes) | No model metadata for gateway models: fallback tools only | Describe gateway models with `model_catalog_json` | `todos` (Codex) |
 | P2 | Plan mode can change files with one click | Claude Code (Codex if the model escalates) | Claude Code asks via `can_use_tool` in plan mode rather than refusing edits; Copilot blocks them, Codex's sandbox refuses unescalated writes | Deny file-changing requests automatically in plan mode, ticket planning especially | `plan_refuses_writes` (Claude) |

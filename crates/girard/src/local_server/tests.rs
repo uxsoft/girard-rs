@@ -1226,7 +1226,7 @@ async fn ask_user_is_only_for_harnesses_without_questions() {
             "multiSelect": false,
             "options": [
                 { "label": "Red", "description": "The color red." },
-                { "label": "Blue", "description": "The color blue.", "preview": "ignored" },
+                { "label": "Blue", "description": "The color blue.", "preview": "  [blue]  \n", "icon": "x" },
             ],
         }],
     });
@@ -1261,7 +1261,8 @@ async fn ask_user_is_only_for_harnesses_without_questions() {
     let echoed: Value =
         serde_json::from_str(asked["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(echoed["caller"], "s1");
-    // Unknown keys are dropped; the card reads what is left.
+    // Unknown keys are dropped; the card reads what is left. A preview keeps
+    // its leading spaces.
     assert_eq!(
         echoed["ask"],
         json!({
@@ -1271,11 +1272,27 @@ async fn ask_user_is_only_for_harnesses_without_questions() {
                 "multiSelect": false,
                 "options": [
                     { "label": "Red", "description": "The color red." },
-                    { "label": "Blue", "description": "The color blue." },
+                    { "label": "Blue", "description": "The color blue.", "preview": "  [blue]" },
                 ],
             }],
         })
     );
+    // An agent's narrowed list, written before the group existed, still
+    // lets it through.
+    let narrowed = SessionScope {
+        allowed: Some(BTreeSet::from(["tickets".into()])),
+        no_project: false,
+        ask_user: true,
+    };
+    let list = rpc(call(6, "tools/list", json!({})), &narrowed)
+        .await
+        .unwrap();
+    assert_eq!(
+        tool_names(&list),
+        ["list_tickets", "create_ticket", "edit_ticket", "ask_user"]
+    );
+    let asked = rpc(ask(), &narrowed).await.unwrap();
+    assert!(asked["result"]["isError"].is_null(), "{asked}");
 }
 
 #[::core::prelude::v1::test]
@@ -1309,6 +1326,17 @@ fn ask_user_checks_its_questions() {
     assert_eq!(
         error(json!({ "questions": [{ "options": two() }] })),
         "`questions[0].question` is required."
+    );
+    // Answers are keyed by question text.
+    assert_eq!(
+        error(json!({ "questions": [question(two()), question(two())] })),
+        "`questions[1]` repeats the question \"Which?\"; give each question its own text."
+    );
+    assert_eq!(
+        error(
+            json!({ "questions": [question(vec![option("A"), json!({ "label": "B", "preview": 1 })])] })
+        ),
+        "`questions[0].options[1].preview` must be text."
     );
     let Ok(ToolCall::AskUser { questions }) = parse(&json!({ "questions": [question(two())] }))
     else {
