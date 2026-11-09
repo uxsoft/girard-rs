@@ -122,6 +122,11 @@ fn plans_are_captured_from_replies() {
 }
 
 #[test]
+fn questions_go_through_girards_tool() {
+    assert!(!CopilotHarness.asks_questions());
+}
+
+#[test]
 fn joins_tool_content() {
     let c = json!([
         {"type": "content", "content": {"type": "text", "text": "out"}},
