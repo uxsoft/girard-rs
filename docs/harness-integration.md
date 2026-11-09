@@ -91,9 +91,9 @@ says so in the notes.
 
 | Harness | CLI | Model | Last run | ✅ | ⚠️ | ❌ | ➖ | ⏸ |
 |---|---|---|---|---|---|---|---|---|
-| Claude Code | 2.1.319 (Claude Code) | claude-haiku-4.5 via dev (simulated) | 2026-11-08 | 39 | 2 | 1 | 0 | 1 |
+| Claude Code | 2.1.319 (Claude Code) | claude-haiku-4.5 via dev (simulated) | 2026-11-09 | 39 | 2 | 1 | 0 | 1 |
 | Codex | codex-cli 0.167.0 | claude-haiku-4.5 via dev (simulated) | 2026-11-08 | 4 | 0 | 38 | 1 | 0 |
-| Copilot CLI | GitHub Copilot CLI 1.0.107. | claude-haiku-4.5 via dev (simulated) | 2026-11-08 | 28 | 3 | 10 | 1 | 1 |
+| Copilot CLI | GitHub Copilot CLI 1.0.107. | claude-haiku-4.5 via dev (simulated) | 2026-11-09 | 28 | 3 | 10 | 1 | 1 |
 
 **Simulated:** the model was the suite's scripted fake (`harness_live/fixtures/fake_model.py`), which answers each scenario's prompt with the tool calls and replies a capable model would make. The CLIs, Girard and its gateway were real.
 
@@ -300,10 +300,12 @@ Each item below says which route it applies to.
 - **Fixed since the first run:**
   - `mcp_startup_failure`: Copilot 1.0.105 says nothing about a stdio
     server whose command doesn't exist: no log line at any level, nothing on
-    stderr or in the session. Girard now checks before launch that each
-    stdio command resolves (an absolute path that exists, or a name on the
-    PATH the harness or server gets) and reports the others, for every
-    harness. The log watcher stays for servers that fail later.
+    stderr or in the session. As it starts Copilot, Girard now checks off
+    the UI thread that each stdio command resolves (an absolute path that
+    exists, or a name on the PATH the harness or server gets) and reports
+    the others. Claude Code and Codex report these themselves
+    (`HarnessSpec::reports_missing_mcp_commands`). The log watcher stays
+    for servers that fail later.
   - `interrupt_early`: Girard's bug, not Copilot's. Copilot ends the turn at
     once for a `session/cancel` sent any time after `session/prompt`, even
     before the model request goes out, and ignores one sent before the
@@ -318,7 +320,9 @@ Each item below says which route it applies to.
     through `COPILOT_MODEL`; the effort is accepted, on resumed sessions
     too, and reaches the endpoint as `reasoning_effort`. Should Copilot still
     refuse an effort when the session opens, Girard sets effort back to
-    Default, starts it with none and sends the message again.
+    Default and sends the message again. From then on it starts that
+    harness, provider and model with no effort, not even the model's
+    default, until the user picks one (`SessionRecord::no_effort`).
     `effort_switch_gateway` is skipped: Copilot's only gateway route is
     Bedrock.
 - **Confirmed fixes from earlier tickets:**
@@ -417,11 +421,8 @@ These were fixed in the suite, not in Girard:
 | P2 | No to-do list | Copilot | The ACP `plan` update is empty (CLI 1.0.105); the rows are in `session.db` | Read the `todos` table after `sql` calls; report upstream | `todos` (Copilot) |
 | P2 | No to-do list or `apply_patch` on gateway models | Codex (gateway routes) | No model metadata for gateway models: fallback tools only | Describe gateway models with `model_catalog_json` | `todos` (Codex) |
 | P2 | Plan mode can change files with one click | Claude Code (Codex if the model escalates) | Claude Code asks via `can_use_tool` in plan mode rather than refusing edits; Copilot blocks them, Codex's sandbox refuses unescalated writes | Deny file-changing requests automatically in plan mode, ticket planning especially | `plan_refuses_writes` (Claude) |
-| P2 | MCP startup failures aren't reported | Copilot | CLI 1.0.105 logs nothing for a stdio server whose command doesn't exist | Check stdio commands before launch, for every harness; keep the log watcher | `mcp_startup_failure` (Copilot) |
 | P2 | A shell command outlives Stop | Codex | Unified exec keeps the process after `turn/interrupt` | End the turn's exec sessions or their process group on Stop; report upstream | `interrupt_mid` (Codex) |
 | P2 | Secrets access | Copilot | MCP secrets go in plain text to a private file until the session opens (`copilot_harness/src/launch.rs`) | Env references or a launcher; extend `mcp_stdio_secret` to look for the file | `mcp_stdio_secret` (Copilot, once extended) |
-| P3 | Stop right after sending waits for the kill | Copilot | `session/cancel` doesn't end a prompt whose first reply is pending | Hold the cancel until the turn has started, or report upstream | `interrupt_early` (Copilot) |
-| P3 | An explicit effort on a custom endpoint kills the session | Copilot (BYOK) | Copilot checks the effort against its own catalog | Offer and pass an effort only when Copilot's catalog has one for the model | `effort_switch` (Copilot, simulated) |
 | — | Context totals without a breakdown; subagent calls not nested | Codex, Copilot | Their protocols carry neither (Codex: no breakdown; Copilot ACP: no parent on tool calls) | Upstream | — |
 
 Fixed earlier and confirmed by the simulated run:
@@ -434,11 +435,19 @@ Fixed earlier and confirmed by the simulated run:
   stream-json.
 - Copilot clears with a new ACP session, and its token use comes from
   `session.usage_record` with per-turn footers.
+- Copilot's stdio MCP servers whose command is missing are reported, its
+  early Stop reaches it after the prompt, and an endpoint's effort reaches
+  the endpoint (see "Fixed since the first run" under Copilot CLI). In one
+  of six `interrupt_early` runs on 1.0.107 (2026-11-09), Copilot still
+  didn't end the turn within `STOP_GRACE`: it hadn't asked the model yet,
+  and Girard's cancel came after the prompt. Driven directly, it ended
+  every such turn at once (16 tries), so the cause is unknown.
 - In Progress keeps the skills index.
 
 Not confirmed:
 
-- Copilot's MCP failure log (see above).
+- Copilot's MCP failure log (see above): it reports servers that fail
+  later, which no scenario makes happen.
 - Codex's subagent nesting, which can't run until its tools get through the
   gateway.
 
