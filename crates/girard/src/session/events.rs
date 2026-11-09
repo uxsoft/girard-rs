@@ -448,8 +448,7 @@ in again; the session restarts to load it."
                 p.respond_permission(
                     &req.request_id,
                     PermissionDecision::Deny {
-                        message: "This is a code review: report your findings and stop. Don't propose a plan or ask questions; nobody answers them."
-                            .into(),
+                        message: super::decisions::REVIEW_ASKS.into(),
                         interrupt: false,
                     },
                 );

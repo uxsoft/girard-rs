@@ -2,7 +2,7 @@
 //! and delivering messages between them. The MCP Servers tools are answered
 //! in `peer_mcp`.
 
-use futures::StreamExt as _;
+use futures::{FutureExt as _, StreamExt as _, channel::oneshot};
 use serde_json::{Value, json};
 
 use super::peer_mcp::PeerReply;
@@ -68,6 +68,7 @@ impl Workspace {
         };
         match call {
             ToolCall::Mcp(call) => self.mcp_call(&caller_session, call, cx),
+            ToolCall::AskUser { questions } => self.question_call(&caller_session, questions, cx),
             ToolCall::WebSearch { query, max_results } => {
                 PeerReply::Later(crate::search_tool::search_call(
                     crate::search_tool::provider(cx),
@@ -177,10 +178,54 @@ impl Workspace {
                 self.ticket_call(&project_id, call, cx)
             }
             // Answered later, in `peer_call`.
-            ToolCall::Mcp(_) | ToolCall::WebSearch { .. } => {
+            ToolCall::Mcp(_) | ToolCall::WebSearch { .. } | ToolCall::AskUser { .. } => {
                 Err("This tool is not available to your session.".into())
             }
         }
+    }
+
+    /// Shows an `ask_user` call's questions in the caller's question card
+    /// and answers once the user has, or the question closed, the
+    /// harness gave up on the call, or it waited too long.
+    fn question_call(
+        &mut self,
+        caller: &Entity<Session>,
+        questions: Value,
+        cx: &mut Context<Self>,
+    ) -> PeerReply {
+        let request_id = format!("ask-{}", uuid::Uuid::new_v4().simple());
+        let answer = match caller.update(cx, |s, cx| {
+            s.ask_tool_question(request_id.clone(), questions, cx)
+        }) {
+            Ok(answer) => answer,
+            Err(err) => return PeerReply::Now(Err(err)),
+        };
+        let (gone, abandoned) = oneshot::channel::<()>();
+        let session = caller.downgrade();
+        cx.spawn(async move |_, cx| {
+            let timer = cx
+                .background_executor()
+                .timer(local_server::DECISION_TIMEOUT);
+            let expired = matches!(
+                futures::future::select(abandoned, timer).await,
+                futures::future::Either::Right(_)
+            );
+            session
+                .update(cx, |s, cx| s.end_tool_question(&request_id, expired, cx))
+                .ok();
+        })
+        .detach();
+        PeerReply::Later(
+            async move {
+                // Dropped with this future when the call ends, answered or
+                // not; an unanswered question then ends too.
+                let _gone = gone;
+                answer
+                    .await
+                    .unwrap_or_else(|_| Err("The question closed without an answer.".into()))
+            }
+            .boxed(),
+        )
     }
 
     /// Lets the session that created skill `name` use it: its agent's

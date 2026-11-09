@@ -55,8 +55,17 @@ impl ToolGroup {
 pub const BROWSER_GROUP: &str = "browser";
 /// The web search group, whose settings also pick the search provider.
 pub const SEARCH_GROUP: &str = "search";
+/// The group offered only to sessions whose harness has no question tool of
+/// its own.
+pub const QUESTIONS_GROUP: &str = "questions";
 
-pub const TOOL_GROUPS: [ToolGroup; 8] = [
+/// Most questions `ask_user` takes in one call, and options per question.
+const MAX_QUESTIONS: usize = 4;
+const MAX_OPTIONS: usize = 4;
+/// Longest option preview `ask_user` takes, in characters.
+const MAX_PREVIEW_CHARS: usize = 4000;
+
+pub const TOOL_GROUPS: [ToolGroup; 9] = [
     ToolGroup {
         id: "intercom",
         project_only: true,
@@ -209,6 +218,29 @@ viewer.",
             tools.contains(&"open_markdown").then(|| {
                 "Use open_markdown to show the user a Markdown file you wrote, such as a report, \
 plan or document, in Girard's canvas next to the conversation."
+                    .into()
+            })
+        },
+    },
+    ToolGroup {
+        id: QUESTIONS_GROUP,
+        project_only: false,
+        name: "Questions",
+        description: "Let agents whose harness has no question tool of its own \
+(GitHub Copilot CLI) ask you multiple-choice questions in a card.",
+        tools: &[Tool {
+            name: "ask_user",
+            description: "Ask the user 1 to 4 multiple-choice questions, shown as a card in the \
+    conversation. The user picks options or types an answer of their own. Waits for the answer and \
+    returns it keyed by question: the chosen option labels, comma-separated when several are \
+    picked, or the user's own text.",
+            schema: ask_user_schema,
+            parse: parse_ask_user,
+        }],
+        instructions: |tools| {
+            tools.contains(&"ask_user").then(|| {
+                "Use ask_user to ask the user questions with choices instead of asking in plain \
+text: Girard shows them in a card and waits for the answer."
                     .into()
             })
         },
@@ -555,6 +587,167 @@ fn parse_send(args: &Value) -> Result<ToolCall, String> {
         ));
     }
     Ok(ToolCall::Send { to, message })
+}
+
+fn ask_user_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "questions": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": MAX_QUESTIONS,
+                "description": "The questions, asked one after another.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "question": {
+                            "type": "string",
+                            "description": "The complete question, ending with a question mark.",
+                        },
+                        "header": {
+                            "type": "string",
+                            "description": "A very short label shown above it, like \"Auth method\".",
+                        },
+                        "options": {
+                            "type": "array",
+                            "minItems": 2,
+                            "maxItems": MAX_OPTIONS,
+                            "description": "The choices. The user can also type an answer of their own.",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "label": {
+                                        "type": "string",
+                                        "description": "The choice, in 1 to 5 words.",
+                                    },
+                                    "description": {
+                                        "type": "string",
+                                        "description": "What choosing it means.",
+                                    },
+                                    "preview": {
+                                        "type": "string",
+                                        "description": "Optional: what the option would look \
+                                            like, such as an ASCII mockup or a code snippet, shown \
+                                            in monospace beside the options.",
+                                    },
+                                },
+                                "required": ["label"],
+                            },
+                        },
+                        "multiSelect": {
+                            "type": "boolean",
+                            "description": "Whether the user may pick several options.",
+                        },
+                    },
+                    "required": ["question", "options"],
+                },
+            },
+        },
+        "required": ["questions"],
+    })
+}
+
+/// The questions as the question card reads them, with only the keys it
+/// knows.
+fn parse_ask_user(args: &Value) -> Result<ToolCall, String> {
+    let questions = match args.get("questions") {
+        Some(Value::Array(questions)) if !questions.is_empty() => questions,
+        Some(Value::Array(_)) | None | Some(Value::Null) => {
+            return Err("`questions` needs at least one question.".into());
+        }
+        Some(_) => return Err("`questions` must be a list of questions.".into()),
+    };
+    if questions.len() > MAX_QUESTIONS {
+        return Err(format!("Ask at most {MAX_QUESTIONS} questions at a time."));
+    }
+    // Answers are keyed by question text, so no two may share it.
+    let mut texts: Vec<String> = Vec::new();
+    let questions = questions
+        .iter()
+        .enumerate()
+        .map(|(q, question)| {
+            let at = |key: &str| format!("questions[{q}].{key}");
+            if !question.is_object() {
+                return Err(format!("`questions[{q}]` must be an object."));
+            }
+            let text = text_arg(question, "question", 1000)
+                .map_err(|e| e.replace("`question`", &format!("`{}`", at("question"))))?
+                .ok_or_else(|| format!("`{}` is required.", at("question")))?;
+            if texts.contains(&text) {
+                return Err(format!(
+                    "`questions[{q}]` repeats the question \"{text}\"; give each question its own text."
+                ));
+            }
+            texts.push(text.clone());
+            let header = text_arg(question, "header", 50)
+                .map_err(|e| e.replace("`header`", &format!("`{}`", at("header"))))?
+                .unwrap_or_default();
+            let multi = match question.get("multiSelect") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(multi)) => *multi,
+                Some(_) => return Err(format!("`{}` must be true or false.", at("multiSelect"))),
+            };
+            let options = match question.get("options") {
+                Some(Value::Array(options)) => options,
+                _ => return Err(format!("`{}` must be a list of options.", at("options"))),
+            };
+            if !(2..=MAX_OPTIONS).contains(&options.len()) {
+                return Err(format!(
+                    "`{}` needs 2 to {MAX_OPTIONS} options.",
+                    at("options")
+                ));
+            }
+            let mut labels: Vec<String> = Vec::new();
+            let options = options
+                .iter()
+                .enumerate()
+                .map(|(o, option)| {
+                    let at = |key: &str| format!("questions[{q}].options[{o}].{key}");
+                    let label = text_arg(option, "label", 200)
+                        .map_err(|e| e.replace("`label`", &format!("`{}`", at("label"))))?
+                        .ok_or_else(|| format!("`{}` is required.", at("label")))?;
+                    if labels.contains(&label) {
+                        return Err(format!(
+                            "`questions[{q}]` has two options labelled \"{label}\"."
+                        ));
+                    }
+                    labels.push(label.clone());
+                    let description = text_arg(option, "description", 1000)
+                        .map_err(|e| {
+                            e.replace("`description`", &format!("`{}`", at("description")))
+                        })?
+                        .unwrap_or_default();
+                    let mut parsed = json!({ "label": label, "description": description });
+                    // Kept as written: a mockup's leading spaces matter.
+                    match option.get("preview") {
+                        None | Some(Value::Null) => {}
+                        Some(Value::String(preview)) if preview.trim().is_empty() => {}
+                        Some(Value::String(preview)) => {
+                            if preview.chars().count() > MAX_PREVIEW_CHARS {
+                                return Err(format!(
+                                    "`{}` is longer than {MAX_PREVIEW_CHARS} characters.",
+                                    at("preview")
+                                ));
+                            }
+                            parsed["preview"] = preview.trim_end().into();
+                        }
+                        Some(_) => return Err(format!("`{}` must be text.", at("preview"))),
+                    }
+                    Ok(parsed)
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            Ok(json!({
+                "question": text,
+                "header": header,
+                "options": options,
+                "multiSelect": multi,
+            }))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(ToolCall::AskUser {
+        questions: json!({ "questions": questions }),
+    })
 }
 
 fn parse_list_tickets(args: &Value) -> Result<ToolCall, String> {
