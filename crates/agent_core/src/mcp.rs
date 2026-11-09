@@ -98,10 +98,11 @@ pub fn unique_keys(servers: &[McpServer]) -> Vec<String> {
 }
 
 /// The stdio servers among `servers` whose command can't be found, by
-/// [`unique_keys`], and why. Some harnesses say nothing about such a server
-/// (Copilot CLI 1.0.105), so Girard checks before launch. A command is
-/// looked up on the server's own `PATH`, else the harness's (`env`), else
-/// this process's, and a relative path against `cwd`.
+/// [`unique_keys`], and why, for harnesses that say nothing about such a
+/// server ([`crate::HarnessSpec::reports_missing_mcp_commands`]). It looks
+/// at the file system: run it off the UI thread. A command is looked up on
+/// the server's own `PATH`, else the harness's (`env`), else this
+/// process's, and a relative path against `cwd`.
 pub fn missing_commands(
     servers: &[McpServer],
     env: &[(String, String)],
@@ -124,8 +125,8 @@ pub fn missing_commands(
             else {
                 return None;
             };
-            let command = command.trim();
-            let why = if command.is_empty() {
+            // As the harness will run it: a stray space is part of the name.
+            let why = if command.trim().is_empty() {
                 "it has no command".to_string()
             } else if which::which_in(command, path_in(own).or(harness_path.clone()), cwd).is_ok() {
                 return None;
@@ -192,6 +193,7 @@ mod tests {
             stdio("shell", "sh", vec![]),
             stdio("nameless", "girard-no-such-command", vec![]),
             stdio("blank", " ", vec![]),
+            stdio("spaced", "sh ", vec![]),
             // The server's own PATH has no `sh`.
             stdio("own-path", "sh", empty_path.clone()),
             http,
@@ -209,6 +211,7 @@ mod tests {
                     "`girard-no-such-command` isn't on PATH".to_string()
                 ),
                 ("blank".to_string(), "it has no command".to_string()),
+                ("spaced".to_string(), "`sh ` isn't on PATH".to_string()),
                 ("own-path".to_string(), "`sh` isn't on PATH".to_string()),
             ]
         );

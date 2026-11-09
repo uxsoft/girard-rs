@@ -1,5 +1,19 @@
 use super::*;
 
+/// Whether `error`, from starting a process launched with an `effort` or
+/// not, is Copilot refusing that effort. It checks `--reasoning-effort` when
+/// the session opens ("Model 'x' does not support reasoning effort
+/// configuration", CLI 1.0.105), so any failure to open the session that
+/// speaks of effort counts, whatever its wording.
+pub(super) fn refused_effort(error: &str, effort: bool) -> bool {
+    let error = error.to_lowercase();
+    effort
+        && ["session/new failed", "session/load failed"]
+            .iter()
+            .any(|step| error.contains(step))
+        && error.contains("effort")
+}
+
 impl agent_core::rpc::Driver for Driver {
     type Command = Command;
 
@@ -38,8 +52,8 @@ impl Driver {
         }
         if let Err(e) = started {
             let e = format!("{e:#}");
-            // Copilot checks `--reasoning-effort` when the session opens.
-            if e.contains("does not support reasoning effort") {
+            let effort = req.effort.is_some() || req.default_effort.is_some();
+            if refused_effort(&e, effort) {
                 self.emit(Event::EffortRefused(e.clone()));
             }
             self.emit(Event::Stderr(e));

@@ -697,3 +697,30 @@ async fn a_refused_effort_is_reported_as_such() {
     assert!(matches!(&events[1], Event::Stderr(_)));
     assert!(matches!(events.last(), Some(Event::Exited { .. })));
 }
+
+#[test]
+fn any_wording_of_a_refused_effort_counts() {
+    use driver::refused_effort;
+    let open =
+        |why: &str| format!("session/new failed: Request sessions.open failed with message: {why}");
+    for why in [
+        "session construction failed: Model 'm' does not support reasoning effort configuration.",
+        "Reasoning effort is not supported for this model",
+        "invalid value for --reasoning-effort: high",
+    ] {
+        assert!(refused_effort(&open(why), true), "{why}");
+    }
+    assert!(refused_effort(
+        "session/load failed: Effort 'xhigh' is not available",
+        true
+    ));
+    // Launched without one, it can't have been refused.
+    assert!(!refused_effort(
+        &open("Reasoning effort is not supported"),
+        false
+    ));
+    // Other failures to start.
+    assert!(!refused_effort(&open("Model 'm' is not available"), true));
+    assert!(!refused_effort("initialize failed: effort", true));
+    assert!(!refused_effort("Copilot CLI exited during start-up", true));
+}
