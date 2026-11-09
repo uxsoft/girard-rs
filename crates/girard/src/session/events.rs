@@ -718,49 +718,61 @@ in again; the session restarts to load it."
     }
 
     /// The harness refused the effort it was started with for this model:
-    /// back to Default, launched with no effort at all, and the turn's
-    /// message sent again (once; no effort can't be refused).
+    /// back to Default, launched with no effort at all from now on, and the
+    /// turn's message sent again (once; no effort can't be refused). A start
+    /// without a message (a prestart) has nothing to send.
     fn effort_refused_retry(&mut self, turn_start: Option<usize>, cx: &mut Context<Self>) {
-        self.record.setup.effort = None;
-        self.launch_without_effort = true;
+        let chosen = self.record.setup.effort.take().is_some();
+        self.record.no_effort = Some(self.effort_key());
+        // Taken out of the transcript: sending it again shows it again.
+        let message = turn_start
+            .filter(|&ix| {
+                matches!(
+                    self.record.items.get(ix),
+                    Some(ChatItem::User { .. } | ChatItem::ImplementationRequest { .. })
+                )
+            })
+            .map(|ix| match self.record.items.remove(ix) {
+                ChatItem::User {
+                    text,
+                    presentation,
+                    attachments,
+                } => (
+                    QueuedMessage {
+                        text,
+                        presentation,
+                        attachments,
+                    },
+                    false,
+                ),
+                ChatItem::ImplementationRequest { text } => (text.into(), true),
+                _ => unreachable!("filtered above"),
+            });
         let model = self
             .record
             .setup
             .model
             .clone()
             .unwrap_or_else(|| "this model".into());
+        let what = if chosen {
+            "effort is back to Default and it starts without one"
+        } else {
+            "it starts without one, not even the model's default"
+        };
+        let resent = if message.is_some() {
+            " The message was sent again."
+        } else {
+            ""
+        };
         self.notice(
             NoticeKind::Info,
             format!(
-                "{} doesn't accept a reasoning effort for {model}, so effort is back to Default and the message was sent again.",
+                "{} doesn't accept a reasoning effort for {model}, so {what}.{resent}",
                 self.harness_label()
             ),
         );
-        // Taken out of the transcript: sending it again shows it again.
-        let message = turn_start.and_then(|ix| {
-            let Some(ChatItem::User {
-                text,
-                presentation,
-                attachments,
-            }) = self.record.items.get(ix).cloned()
-            else {
-                return None;
-            };
-            let after: Vec<ChatItem> = (ix + 1..self.record.items.len())
-                .filter_map(|i| self.record.items.get(i).cloned())
-                .collect();
-            self.record.items.truncate(ix);
-            for item in after {
-                self.record.items.push(item);
-            }
-            Some(QueuedMessage {
-                text,
-                presentation,
-                attachments,
-            })
-        });
         if let Some(message) = message {
-            self.queue.insert(0, message);
+            self.resend = Some(message);
             self.queue_ready = true;
             cx.emit(SessionEvent::SendQueued);
         }
@@ -806,10 +818,11 @@ in again; the session restarts to load it."
                 self.record.setup.harness.id()
             );
         }
+        // Launched with an effort: the retry without one can't be refused.
         if self.effort_refused.take().is_some()
             && !self.killing
             && !self.got_init
-            && !self.launch_without_effort
+            && self.process_effort != (None, None)
         {
             self.effort_refused_retry(turn_start, cx);
         } else if !self.killing && (was_busy || killed || code.is_some_and(|c| c != 0)) {

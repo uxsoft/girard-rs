@@ -264,10 +264,9 @@ pub struct Session {
     /// The harness refused the effort the running process was started with
     /// (why), which it exits on.
     effort_refused: Option<String>,
-    /// The harness refused an effort for this model: launch it with none,
-    /// not even the model's default, until the user picks one or another
-    /// model.
-    launch_without_effort: bool,
+    /// The turn's message to send again, before the queue, and whether it
+    /// was an implementation request: its turn never reached the harness.
+    resend: Option<(QueuedMessage, bool)>,
     /// The model changed in a way the running process can't follow; restart
     /// (resuming the conversation) once the current turn ends.
     restart_after_turn: bool,
@@ -445,7 +444,7 @@ impl Session {
             process_harness,
             process_effort: (None, None),
             effort_refused: None,
-            launch_without_effort: false,
+            resend: None,
             restart_after_turn: false,
             busy: false,
             background_tasks: Vec::new(),

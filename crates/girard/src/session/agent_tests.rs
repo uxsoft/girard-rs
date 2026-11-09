@@ -915,34 +915,41 @@ fn a_stdio_server_whose_command_is_missing_is_reported_at_launch(cx: &mut TestAp
         tool_timeout_secs: None,
         trusted: false,
     };
-    let spawn = SpawnContext {
+    let spawn = |kind| SpawnContext {
         effort: None,
-        harness: Arc::new(FakeHarness(HarnessKind::CopilotCli, observed.clone())),
+        harness: Arc::new(FakeHarness(kind, observed.clone())),
         binding: Binding::Native,
         env: vec![],
-        mcp_servers: vec![server],
+        mcp_servers: vec![server.clone()],
         mcp_skipped: vec![],
         container: None,
         agent_context: None,
         read_dirs: Vec::new(),
         unsupported_modes: Vec::new(),
     };
-    let mut record = SessionRecord::new(&project, AgentSetup::default());
-    record.setup.harness = HarnessKind::CopilotCli;
-    let session = cx.new(|cx| Session::new(record, cx));
+    let notices = |s: &Session| {
+        s.record
+            .items
+            .iter()
+            .filter(|i| {
+                matches!(i,
+                ChatItem::Notice { kind: store::NoticeKind::Error, text, .. }
+                if text.contains("MCP server broken is unavailable"))
+            })
+            .count()
+    };
+    let session_for = |kind, cx: &mut TestAppContext| {
+        let mut record = SessionRecord::new(&project, AgentSetup::default());
+        record.setup.harness = kind;
+        cx.new(|cx| Session::new(record, cx))
+    };
+
+    // Copilot CLI says nothing about it: Girard looks, off the UI thread.
+    let session = session_for(HarnessKind::CopilotCli, cx);
+    let copilot = spawn(HarnessKind::CopilotCli);
+    session.update(cx, |s, cx| s.send("Work", &copilot, cx));
+    cx.run_until_parked();
     session.update(cx, |s, cx| {
-        s.send("Work", &spawn, cx);
-        let notices = |s: &Session| {
-            s.record
-                .items
-                .iter()
-                .filter(|i| {
-                    matches!(i,
-                    ChatItem::Notice { kind: store::NoticeKind::Error, text, .. }
-                    if text.contains("MCP server broken is unavailable"))
-                })
-                .count()
-        };
         assert_eq!(notices(s), 1, "reported before the harness says anything");
         assert!(s.record.items.iter().any(|i| matches!(i,
             ChatItem::Notice { text, .. }
@@ -963,6 +970,13 @@ fn a_stdio_server_whose_command_is_missing_is_reported_at_launch(cx: &mut TestAp
     });
     // The server still goes to the harness.
     assert_eq!(observed.lock().unwrap().requests[0].mcp_servers.len(), 1);
+
+    // Codex reports it itself.
+    let session = session_for(HarnessKind::Codex, cx);
+    let codex = spawn(HarnessKind::Codex);
+    session.update(cx, |s, cx| s.send("Work", &codex, cx));
+    cx.run_until_parked();
+    session.read_with(cx, |s, _| assert_eq!(notices(s), 0));
 }
 
 #[gpui_kit::test]
@@ -971,12 +985,12 @@ fn a_refused_effort_is_dropped_and_the_message_sent_again(cx: &mut TestAppContex
     let _data = TestDataDir::new(temp.path().join("data"));
     let project = ProjectRecord::new("Test".into(), temp.path().into());
     let observed = Arc::new(Mutex::new(Observed::default()));
-    let spawn = SpawnContext {
+    let spawn_for = |kind| SpawnContext {
         effort: Some(agent_core::EffortCapabilities::new(
             &["medium", "high"],
             Some("medium"),
         )),
-        harness: Arc::new(FakeHarness(HarnessKind::CopilotCli, observed.clone())),
+        harness: Arc::new(FakeHarness(kind, observed.clone())),
         binding: Binding::Native,
         env: vec![],
         mcp_servers: vec![],
@@ -986,23 +1000,16 @@ fn a_refused_effort_is_dropped_and_the_message_sent_again(cx: &mut TestAppContex
         read_dirs: Vec::new(),
         unsupported_modes: Vec::new(),
     };
-    let mut record = SessionRecord::new(&project, AgentSetup::default());
-    record.setup.harness = HarnessKind::CopilotCli;
-    record.setup.model = Some("claude-sonnet-4.5".into());
-    record.setup.effort = Some("high".into());
-    let session = cx.new(|cx| Session::new(record, cx));
-    let resend = Arc::new(Mutex::new(0));
-    let count = resend.clone();
-    let _sub = cx.update(|cx| {
-        cx.subscribe(&session, move |_, event, _| {
-            if matches!(event, SessionEvent::SendQueued) {
-                *count.lock().unwrap() += 1;
-            }
-        })
-    });
+    let spawn = spawn_for(HarnessKind::CopilotCli);
+    let new_session = |effort: Option<&str>, cx: &mut TestAppContext| {
+        let mut record = SessionRecord::new(&project, AgentSetup::default());
+        record.setup.harness = HarnessKind::CopilotCli;
+        record.setup.model = Some("claude-sonnet-4.5".into());
+        record.setup.effort = effort.map(str::to_string);
+        cx.new(|cx| Session::new(record, cx))
+    };
     let why = "session/new failed: Model 'claude-sonnet-4.5' does not support reasoning effort configuration.";
-    session.update(cx, |s, cx| {
-        s.send("Work", &spawn, cx);
+    let refuse = |s: &mut Session, cx: &mut gpui_kit::Context<Session>| {
         s.handle_event(Event::EffortRefused(why.into()), cx);
         s.handle_event(Event::Stderr(why.into()), cx);
         s.handle_event(
@@ -1012,10 +1019,54 @@ fn a_refused_effort_is_dropped_and_the_message_sent_again(cx: &mut TestAppContex
             },
             cx,
         );
+    };
+    let info = |s: &Session| {
+        s.record
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                ChatItem::Notice {
+                    kind: store::NoticeKind::Info,
+                    text,
+                    ..
+                } => Some(text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let errors = |s: &Session| {
+        s.record
+            .items
+            .iter()
+            .filter(|i| {
+                matches!(
+                    i,
+                    ChatItem::Notice {
+                        kind: store::NoticeKind::Error,
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+
+    let session = new_session(Some("high"), cx);
+    let resend = Arc::new(Mutex::new(0));
+    let count = resend.clone();
+    let _sub = cx.update(|cx| {
+        cx.subscribe(&session, move |_, event, _| {
+            if matches!(event, SessionEvent::SendQueued) {
+                *count.lock().unwrap() += 1;
+            }
+        })
+    });
+    session.update(cx, |s, cx| {
+        s.send("Work", &spawn, cx);
+        refuse(s, cx);
         assert_eq!(s.record.setup.effort, None);
+        assert!(s.record.no_effort.is_some(), "kept with the session");
         assert!(!s.is_busy());
-        assert_eq!(s.queue.len(), 1);
-        assert_eq!(s.queue[0].text, "Work");
+        assert!(matches!(&s.resend, Some((m, false)) if m.text == "Work"));
         assert!(s.can_continue_queue(), "the message goes again at once");
         assert!(
             !s.record
@@ -1024,18 +1075,19 @@ fn a_refused_effort_is_dropped_and_the_message_sent_again(cx: &mut TestAppContex
                 .any(|i| matches!(i, ChatItem::User { .. })),
             "shown again once sent"
         );
-        assert!(!s.record.items.iter().any(|i| matches!(
-            i,
-            ChatItem::Notice {
-                kind: store::NoticeKind::Error,
-                ..
-            }
-        )));
-        assert!(s.record.items.iter().any(|i| matches!(i,
-            ChatItem::Notice { kind: store::NoticeKind::Info, text, .. }
-            if text.contains("effort is back to Default"))));
+        assert_eq!(errors(s), 0);
+        assert!(
+            info(s)
+                .iter()
+                .any(|t| t.contains("effort is back to Default")
+                    && t.ends_with("The message was sent again."))
+        );
         s.send_queued(&spawn, cx);
         assert!(s.is_busy());
+        assert!(s.resend.is_none());
+        assert!(
+            matches!(s.record.items.last(), Some(ChatItem::User { text, .. }) if text == "Work")
+        );
     });
     assert_eq!(*resend.lock().unwrap(), 1);
     {
@@ -1054,11 +1106,59 @@ fn a_refused_effort_is_dropped_and_the_message_sent_again(cx: &mut TestAppContex
         s.handle_event(result(false), cx);
         // Picking an effort again passes it again.
         s.set_effort(Some("high".into()), cx);
+        assert!(s.record.no_effort.is_none());
         s.send("Harder", &spawn, cx);
+        s.handle_event(result(false), cx);
     });
-    let observed = observed.lock().unwrap();
-    assert_eq!(observed.requests.len(), 3);
-    assert_eq!(observed.requests[2].effort.as_deref(), Some("high"));
+    assert_eq!(
+        observed.lock().unwrap().requests[2].effort.as_deref(),
+        Some("high")
+    );
+
+    // Another harness takes its model's default effort again.
+    session.update(cx, |s, cx| {
+        refuse(s, cx);
+        s.record.no_effort = Some(s.effort_key());
+        s.set_harness(HarnessKind::ClaudeCode, "test".into(), cx);
+        s.ensure_started(&spawn_for(HarnessKind::ClaudeCode), cx)
+            .unwrap();
+    });
+    assert_eq!(
+        observed
+            .lock()
+            .unwrap()
+            .requests
+            .last()
+            .unwrap()
+            .default_effort
+            .as_deref(),
+        Some("medium")
+    );
+
+    // A refused implementation request is sent again as one.
+    let session = new_session(Some("high"), cx);
+    session.update(cx, |s, cx| {
+        s.dispatch_message("Implement it".to_string().into(), true, &spawn, cx);
+        refuse(s, cx);
+        assert!(matches!(&s.resend, Some((m, true)) if m.text == "Implement it"));
+        s.send_queued(&spawn, cx);
+        assert!(matches!(s.record.items.last(),
+            Some(ChatItem::ImplementationRequest { text }) if text == "Implement it"));
+    });
+
+    // Refused at a prestart (typing `/`): nothing was sent, so nothing is
+    // sent again, and the user's Default stays as it was.
+    let session = new_session(None, cx);
+    session.update(cx, |s, cx| {
+        s.ensure_started(&spawn, cx).unwrap();
+        refuse(s, cx);
+        assert!(s.resend.is_none());
+        assert!(!s.can_continue_queue());
+        let notes = info(s);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].ends_with("it starts without one, not even the model's default."));
+        assert!(s.record.no_effort.is_some());
+    });
 }
 
 #[gpui_kit::test]
