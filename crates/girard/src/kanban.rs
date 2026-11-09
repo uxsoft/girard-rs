@@ -113,13 +113,18 @@ pub fn merge_prompt(project: &ProjectRecord, ticket: &Ticket) -> Result<String> 
 
 /// The message that starts implementing `ticket`; the approved plan follows it.
 pub fn implement_prefix(project: &ProjectRecord, ticket: &Ticket) -> String {
+    // The ticket's files, to reopen even in a fresh conversation.
+    let files = attachments::files_note(ticket)
+        .map(|note| format!("{note}\n\n"))
+        .unwrap_or_default();
     if !via_pull_request(project, ticket) {
-        return IMPLEMENT_PREFIX.into();
+        return format!("{files}{IMPLEMENT_PREFIX}");
     }
-    format!(
-        "The ticket is now In Progress in Girard. It merges through a GitHub pull request from branch {:?} on remote {:?}. Commit each finished piece of work with a descriptive message and push it with `git push {} HEAD:{}`. Never force-push, rebase pushed commits, or push to any other branch. Implement the approved plan:\n",
-        ticket.branch, project.remote, project.remote, ticket.branch
-    )
+    files
+        + &format!(
+            "The ticket is now In Progress in Girard. It merges through a GitHub pull request from branch {:?} on remote {:?}. Commit each finished piece of work with a descriptive message and push it with `git push {} HEAD:{}`. Never force-push, rebase pushed commits, or push to any other branch. Implement the approved plan:\n",
+            ticket.branch, project.remote, project.remote, ticket.branch
+        )
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -272,6 +277,10 @@ pub struct Ticket {
     /// The user chose to remove the worktree without its teardown.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skip_teardown: bool,
+    /// Files and pictures for its agent, sent with the first planning
+    /// message; kept on this computer only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<TicketAttachment>,
 }
 /// The ticket entered `stage` at `at`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -443,6 +452,7 @@ impl Ticket {
             usage: BTreeMap::new(),
             worktree_setup: None,
             skip_teardown: false,
+            attachments: Vec::new(),
             stages: vec![StageEntry {
                 stage: Stage::Backlog,
                 at: Utc::now(),
@@ -629,9 +639,15 @@ fn migrate_to_backlog(tickets: &mut [Ticket], marker: &Path) {
 }
 pub fn remove(id: &str) -> Result<()> {
     match std::fs::remove_file(ticket_path(id)) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        result => result.context("Removing ticket metadata"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        result => result.context("Removing ticket metadata")?,
     }
+    // Its files go with it when they can; any left over are swept at the
+    // next start, as no ticket owns them then.
+    if let Err(error) = attachments::remove_all(id) {
+        tracing::warn!("removing a deleted ticket's files: {error:#}");
+    }
+    Ok(())
 }
 /// The planning instructions, asking questions as `$ask` says.
 macro_rules! plan_instructions {
@@ -665,10 +681,21 @@ pub fn strip_merge_ready(text: &str) -> Option<&str> {
     text.strip_suffix(MERGE_READY)
 }
 
+/// A ticket's message to its agent: `text` with the ticket's attachments.
+pub fn ticket_message(ticket: &Ticket, text: String) -> crate::session::QueuedMessage {
+    crate::session::QueuedMessage {
+        text,
+        presentation: None,
+        attachments: ticket.attachments.iter().map(|a| a.file.clone()).collect(),
+    }
+}
+
 /// Starts the implementation message sent when a ticket moves to In Progress.
 pub const IMPLEMENT_PREFIX: &str =
     "The ticket is now In Progress in Girard. Implement the approved plan:\n";
 
+pub mod attachments;
+pub use attachments::TicketAttachment;
 mod deletion;
 pub mod review;
 pub use deletion::{delete_ticket, issue_to_close, uncommitted_files};

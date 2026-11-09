@@ -2156,3 +2156,123 @@ fn the_card_menu_moves_a_ticket_to_the_top_or_bottom() {
     })
     .unwrap();
 }
+
+/// A ticket with a picture and two files: its card on the board, then its
+/// dialog with the attachment tray.
+#[::core::prelude::v1::test]
+#[ignore = "requires Vulkan; writes isolated screenshots under target/ticket-attachments-test"]
+fn ticket_attachments_preview() {
+    let output = std::env::current_dir()
+        .unwrap()
+        .join("../../target/ticket-attachments-test");
+    std::fs::create_dir_all(&output).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let mut project = ProjectRecord::new("Girard".into(), temp.path().into());
+    project.target_branch = Some("main".into());
+    let mut orchestrator = SessionRecord::new(&project, AgentSetup::default());
+    orchestrator.project_orchestrator = true;
+    orchestrator.title = "Orchestrator".into();
+    project.orchestrator_session_id = Some(orchestrator.id.clone());
+    store::save_session(&orchestrator).unwrap();
+    store::save_projects(&[project.clone()]).unwrap();
+    let setup = AgentSetup {
+        agent: None,
+        effort: None,
+        harness: HarnessKind::Codex,
+        provider: "chatgpt".into(),
+        model: Some("gpt-5.4".into()),
+        mode: "auto".into(),
+    };
+    let files = temp.path().join("files");
+    std::fs::create_dir_all(&files).unwrap();
+    let picture = files.join("login-flow.png");
+    image::RgbImage::from_fn(1440, 900, |x, y| {
+        if (200..1240).contains(&x) && (300..700).contains(&y) {
+            image::Rgb([255, 255, 255])
+        } else {
+            image::Rgb([227, 234, 244])
+        }
+    })
+    .save(&picture)
+    .unwrap();
+    std::fs::write(files.join("girard-crash.log"), "panic\n".repeat(8000)).unwrap();
+    std::fs::write(files.join("attachments-spec.pdf"), vec![b'%'; 212 * 1024]).unwrap();
+    let mut attached = Ticket::new(
+        &project,
+        "Attach files to Tickets".into(),
+        "Add the ability to attach files to tickets. The login screenshot shows where the \
+         button jumps; the log has the panic from the last run."
+            .into(),
+        setup.clone(),
+    );
+    attached.stage = Stage::Todo;
+    for name in ["login-flow.png", "girard-crash.log", "attachments-spec.pdf"] {
+        attached
+            .attachments
+            .push(kanban::attachments::import_path(&attached.id, &files.join(name)).unwrap());
+    }
+    attached.save().unwrap();
+    let mut plain = Ticket::new(
+        &project,
+        "Faster board scrolling".into(),
+        "Scroll the board without dropping frames.".into(),
+        setup,
+    );
+    plain.stage = Stage::Todo;
+    plain.save().unwrap();
+    store::save_settings(&Settings {
+        active_board: Some(project.id.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+    for (appearance, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+            Arc::new(crate::assets::Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::design::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let mut workspace = None;
+        let handle = cx
+            .open_window(size(px(1240.), px(820.)), |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                workspace = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
+            .unwrap();
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        cx.advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.clear_notifications(cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("board-{appearance}.png")))
+            .unwrap();
+        let (project_id, id) = (project.id.clone(), attached.id.clone());
+        cx.update_window(handle.into(), |_, window, cx| {
+            workspace.update(cx, |w, cx| w.edit_ticket(&project_id, Some(id), window, cx));
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("ticket-attach").is_some());
+        })
+        .unwrap();
+        cx.capture_screenshot(handle.into())
+            .unwrap()
+            .save(output.join(format!("dialog-{appearance}.png")))
+            .unwrap();
+    }
+}

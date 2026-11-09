@@ -734,6 +734,7 @@ impl Workspace {
                         queue: None,
                         autopilot: false,
                         reorder_blocked: self.reorder_block_reason(ticket).map(str::to_owned),
+                        attachments: 0,
                     }),
                 );
                 continue;
@@ -825,6 +826,7 @@ impl Workspace {
                     queue: None,
                     autopilot: false,
                     reorder_blocked: self.reorder_block_reason(ticket).map(str::to_owned),
+                    attachments: ticket.attachments.len(),
                 }),
             );
         }

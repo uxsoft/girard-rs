@@ -16,14 +16,32 @@ fn echo() -> ToolSender {
                     let stages: Vec<_> = stages.into_iter().map(Stage::id).collect();
                     json!({ "caller": req.caller, "stages": stages })
                 }
-                ToolCall::CreateTicket { title, description } => {
-                    json!({ "caller": req.caller, "title": title, "description": description })
+                ToolCall::CreateTicket {
+                    title,
+                    description,
+                    attachments,
+                } => {
+                    let mut value =
+                        json!({ "caller": req.caller, "title": title, "description": description });
+                    if !attachments.is_empty() {
+                        value["attachments"] = json!(attachments);
+                    }
+                    value
                 }
                 ToolCall::EditTicket {
                     id,
                     title,
                     description,
-                } => json!({ "id": id, "title": title, "description": description }),
+                    add_attachments,
+                    remove_attachments,
+                } => {
+                    let mut value = json!({ "id": id, "title": title, "description": description });
+                    if !add_attachments.is_empty() || !remove_attachments.is_empty() {
+                        value["add"] = json!(add_attachments);
+                        value["remove"] = json!(remove_attachments);
+                    }
+                    value
+                }
                 ToolCall::OpenMarkdown { path } => json!({ "caller": req.caller, "path": path }),
                 ToolCall::ListSkills => json!({ "caller": req.caller, "call": "list_skills" }),
                 ToolCall::SaveSkill {
@@ -376,6 +394,21 @@ async fn forwards_and_checks_ticket_calls() {
         json!({ "id": "t1", "title": "New", "description": null })
     );
 
+    let attached = tool(
+        "create_ticket",
+        json!({ "title": "t", "description": "d", "attachments": [" shot.png "] }),
+    )
+    .await;
+    assert_eq!(text(&attached)["attachments"], json!(["shot.png"]));
+    // Attachments alone are an edit.
+    let detached = tool(
+        "edit_ticket",
+        json!({ "id": "t1", "remove_attachments": ["shot.png"] }),
+    )
+    .await;
+    assert_eq!(text(&detached)["add"], json!([]));
+    assert_eq!(text(&detached)["remove"], json!(["shot.png"]));
+
     for (name, args) in [
         ("list_tickets", json!({ "stages": ["doing"] })),
         ("list_tickets", json!({ "stages": "todo" })),
@@ -395,6 +428,16 @@ async fn forwards_and_checks_ticket_calls() {
         ("edit_ticket", json!({ "id": "t1" })),
         ("edit_ticket", json!({ "title": "t" })),
         ("edit_ticket", json!({ "id": "t1", "description": 5 })),
+        (
+            "create_ticket",
+            json!({ "title": "t", "description": "d", "attachments": "a.png" }),
+        ),
+        (
+            "create_ticket",
+            json!({ "title": "t", "description": "d", "attachments": [""] }),
+        ),
+        ("edit_ticket", json!({ "id": "t1", "add_attachments": [1] })),
+        ("edit_ticket", json!({ "id": "t1", "add_attachments": [] })),
     ] {
         let bad = tool(name, args.clone()).await;
         assert_eq!(bad["result"]["isError"], true, "{name} {args}");

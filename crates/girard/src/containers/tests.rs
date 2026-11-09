@@ -105,6 +105,7 @@ fn leaves_out_mounts_the_sandbox_switched_off() {
     );
     assert!(all.contains(&Mount::ro(home.join(".gitconfig"))));
     assert!(all.contains(&Mount::ro(crate::store::images_dir())));
+    assert!(all.contains(&Mount::ro(crate::kanban::attachments::files_dir())));
     let mut off = SandboxMounts::default();
     for kind in [
         MountKind::Git,
