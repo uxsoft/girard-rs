@@ -6807,3 +6807,108 @@ fn claude_signals_ui_preview() {
         assert_eq!(opened.path, Some(temp.path().join("src/parse.rs")));
     }
 }
+
+/// An agent's create_ticket with files answers once they're copied, off the
+/// main thread; edit_ticket then detaches one by name.
+#[test]
+fn agents_attach_files_to_tickets() {
+    use super::peer_mcp::PeerReply;
+    use crate::{local_server::ToolCall, session::Session, store};
+    use futures::FutureExt as _;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = store::TestDataDir::new(temp.path().join("data"));
+    let _offline = super::OfflineWorkspaces::new();
+    let project = store::ProjectRecord::new("Girard".into(), temp.path().join("girard"));
+    std::fs::create_dir_all(&project.path).unwrap();
+    std::fs::write(project.path.join("crash.log"), "panic").unwrap();
+    std::fs::write(project.path.join("notes.txt"), "notes").unwrap();
+    std::fs::write(temp.path().join("secret.txt"), "key").unwrap();
+    store::save_projects(std::slice::from_ref(&project)).unwrap();
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(Assets),
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        design::init(cx);
+    });
+    let mut parts = None;
+    let handle = cx
+        .open_window(size(px(1000.), px(700.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            let caller = view.update(cx, |w, cx| {
+                let mut record = store::SessionRecord::new(&project, store::AgentSetup::default());
+                record.cwd = project.path.clone();
+                let id = record.id.clone();
+                let session = cx.new(|cx| Session::new(record, cx));
+                w._subscriptions
+                    .extend(Workspace::watch_session(&session, window, cx));
+                w.sessions.push(session);
+                id
+            });
+            parts = Some((view.clone(), caller));
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    let (workspace, caller) = parts.unwrap();
+    cx.run_until_parked();
+    let call = |cx: &mut HeadlessAppContext, call: ToolCall| {
+        cx.update_window(handle.into(), |_, _, cx| {
+            workspace.update(cx, |w, cx| w.peer_call(&caller, call, cx))
+        })
+        .unwrap()
+    };
+
+    let reply = call(
+        &mut cx,
+        ToolCall::CreateTicket {
+            title: "Crash".into(),
+            description: "Fix the crash.".into(),
+            attachments: vec!["crash.log".into(), "notes.txt".into(), "crash.log".into()],
+        },
+    );
+    let PeerReply::Later(mut answer) = reply else {
+        panic!("files are copied before the call is answered");
+    };
+    cx.run_until_parked();
+    let entry = (&mut answer).now_or_never().unwrap().unwrap();
+    let attached = entry["attachments"].as_array().unwrap();
+    assert_eq!(attached.len(), 2, "{entry}");
+    assert_eq!(attached[0]["name"], "crash.log");
+    let notes = std::path::PathBuf::from(attached[1]["path"].as_str().unwrap());
+    assert!(notes.exists());
+
+    // Nothing to copy: answered at once.
+    let id = entry["id"].as_str().unwrap().to_string();
+    let reply = call(
+        &mut cx,
+        ToolCall::EditTicket {
+            id: id.clone(),
+            title: None,
+            description: None,
+            add_attachments: Vec::new(),
+            remove_attachments: vec!["notes.txt".into()],
+        },
+    );
+    let PeerReply::Now(Ok(entry)) = reply else {
+        panic!("a removal answers at once");
+    };
+    assert_eq!(entry["attachments"].as_array().unwrap().len(), 1);
+    assert!(!notes.exists(), "the detached copy goes");
+
+    // Outside the working directory: refused before anything is copied.
+    let reply = call(
+        &mut cx,
+        ToolCall::EditTicket {
+            id,
+            title: None,
+            description: None,
+            add_attachments: vec!["../secret.txt".into()],
+            remove_attachments: Vec::new(),
+        },
+    );
+    let PeerReply::Now(Err(error)) = reply else {
+        panic!("files outside the working directory are refused");
+    };
+    assert!(error.contains("outside your working directory"), "{error}");
+}

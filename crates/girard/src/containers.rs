@@ -170,7 +170,8 @@ pub enum MountKind {
     Git,
     /// Girard's per-process files: harness settings and the gateway secret.
     Runtime,
-    /// Images Girard saved for the model to see.
+    /// Images Girard saved for the model to see, and the files attached to
+    /// tickets.
     Images,
     /// The global skills the agent may use, one folder each.
     Skills,
@@ -202,7 +203,7 @@ impl MountKind {
             Self::Session => "Session folder",
             Self::Git => "Git repository",
             Self::Runtime => "Girard runtime files",
-            Self::Images => "Saved images",
+            Self::Images => "Saved images and ticket files",
             Self::Skills => "Global skills",
             Self::GitConfig => "Git config",
             Self::Harness => "Harness sign-in folder",
@@ -230,7 +231,7 @@ impl MountKind {
         match self {
             Self::Git => "git fails in ticket worktrees, whose history lives in the main checkout",
             Self::GitConfig => "commits lack your name and email",
-            Self::Images => "the agent can't open attached or saved images",
+            Self::Images => "the agent can't open attached files or saved images",
             Self::Skills => "the agent can't use global skills",
             Self::Harness => {
                 "the agent signs in inside the sandbox; the sign-in is kept in its home volume"
@@ -246,7 +247,7 @@ impl MountKind {
             Self::Session => "the session's folder",
             Self::Git => "its git repository",
             Self::Runtime => "Girard's runtime files",
-            Self::Images => "saved images",
+            Self::Images => "saved images and ticket files",
             Self::Skills => "the agent's global skills",
             Self::GitConfig => "your git config",
             Self::Harness => "the harness's sign-in folder",
@@ -537,6 +538,7 @@ pub fn mounts(
     mounts.push(Mount::ro(crate::store::runtime_dir()));
     if on(MountKind::Images) {
         mounts.push(Mount::ro(crate::store::images_dir()));
+        mounts.push(Mount::ro(crate::kanban::attachments::files_dir()));
     }
     if on(MountKind::Skills) {
         // Podman can't bind a folder that isn't there.

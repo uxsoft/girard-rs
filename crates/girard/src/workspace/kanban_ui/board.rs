@@ -102,6 +102,8 @@ pub(super) struct CardPresentation {
     pub autopilot: bool,
     /// Why it can't be dragged or moved within its column.
     pub reorder_blocked: Option<String>,
+    /// How many files are attached to it.
+    pub attachments: usize,
 }
 
 /// Where a card sits in its column, from its row when the list renders: its
@@ -834,6 +836,14 @@ fn meta_row(
                 .when_some(pull_request, |d, pull_request| {
                     d.child(div().flex_shrink_0().child("·"))
                         .child(pull_request)
+                })
+                .when(card.attachments > 0, |d| {
+                    let count = card.attachments;
+                    let after = card.agent.is_some()
+                        || !card.metadata.is_empty()
+                        || card.pull_request.is_some();
+                    d.when(after, |d| d.child(div().flex_shrink_0().child("·")))
+                        .child(attachment_count(id, count))
                 }),
         )
         .child(
@@ -852,6 +862,23 @@ fn meta_row(
 
 /// Leaves a long agent name room for the usage and menu beside it.
 const AGENT_MAX_WIDTH: f32 = 160.;
+
+/// A paperclip and how many files the card's ticket carries.
+fn attachment_count(id: &str, count: usize) -> impl IntoElement {
+    let text = match count {
+        1 => "1 attachment".to_string(),
+        n => format!("{n} attachments"),
+    };
+    h_flex()
+        .id(SharedString::from(format!("ticket-attachments-{id}")))
+        .flex_shrink_0()
+        .gap_0p5()
+        .child(Icon::new(Lucide::Paperclip).xsmall())
+        .child(count.to_string())
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(text.clone()).build(window, cx)
+        })
+}
 
 /// Who runs the ticket: the card's picker in To Do, where the drag preview
 /// shows its button alone, and otherwise plain text.
@@ -2200,6 +2227,7 @@ mod tests {
             queue: None,
             autopilot: false,
             reorder_blocked: None,
+            attachments: 0,
         })
     }
 

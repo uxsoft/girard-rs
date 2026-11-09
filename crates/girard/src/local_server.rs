@@ -170,14 +170,21 @@ pub enum ToolCall {
     ListTickets {
         stages: Vec<Stage>,
     },
+    /// `attachments` are file paths, which may be relative to the
+    /// caller's working directory.
     CreateTicket {
         title: String,
         description: String,
+        attachments: Vec<String>,
     },
+    /// `add_attachments` are file paths as for [`Self::CreateTicket`];
+    /// `remove_attachments` are attachment names.
     EditTicket {
         id: String,
         title: Option<String>,
         description: Option<String>,
+        add_attachments: Vec<String>,
+        remove_attachments: Vec<String>,
     },
     /// Shows a file in the caller's canvas; `path` may be relative to the
     /// caller's working directory.
