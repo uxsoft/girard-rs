@@ -21,7 +21,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const WORDS: titled_doc::Words = titled_doc::Words {
     title: "title",
@@ -49,6 +49,8 @@ pub struct TicketDialog {
     opened_attachments: Vec<TicketAttachment>,
     /// The file copies this dialog made, deleted unless the ticket is saved.
     imported: Vec<PathBuf>,
+    /// How many files or pictures are being imported.
+    importing: usize,
     saved: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -137,6 +139,7 @@ impl TicketDialog {
             opened: ticket.setup.clone(),
             opened_attachments: ticket.attachments.clone(),
             imported: Vec::new(),
+            importing: 0,
             saved: false,
             _subscriptions: vec![subscription, edited],
             ticket,
@@ -213,34 +216,40 @@ impl TicketDialog {
         .detach();
     }
 
-    /// Attaches copies of the files at `paths`.
-    pub fn add_paths(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Attaches copies of the files at `paths`, as many as the ticket has
+    /// room for; files it already has a copy of are skipped.
+    pub fn add_paths(
+        &mut self,
+        mut paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.make_room(&mut paths, cx) {
+            return;
+        }
         let id = self.ticket.id.clone();
+        let mut known: Vec<PathBuf> = self
+            .ticket
+            .attachments
+            .iter()
+            .filter_map(|a| a.source.clone())
+            .collect();
         self.import(
+            paths.len(),
             move || {
                 paths
                     .iter()
-                    .map(|p| ticket_files::import_path(&id, p))
-                    .collect()
-            },
-            window,
-            cx,
-        );
-    }
-
-    fn add_images(&mut self, images: Vec<Image>, window: &mut Window, cx: &mut Context<Self>) {
-        self.import(
-            move || {
-                images
-                    .iter()
-                    .map(|image| {
-                        crate::attachments::import_clipboard_image(image).map(|file| {
-                            // Named once it joins the others.
-                            TicketAttachment {
-                                name: String::new(),
-                                file,
+                    .filter_map(|path| {
+                        // Checked before copying, so a file dropped twice
+                        // isn't copied twice.
+                        let source = std::fs::canonicalize(path).ok();
+                        if let Some(source) = source {
+                            if known.contains(&source) {
+                                return None;
                             }
-                        })
+                            known.push(source);
+                        }
+                        Some(ticket_files::import_path(&id, path))
                     })
                     .collect()
             },
@@ -249,20 +258,67 @@ impl TicketDialog {
         );
     }
 
-    /// Runs `import` off the main thread and adds what it brings.
+    fn add_images(&mut self, mut images: Vec<Image>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.make_room(&mut images, cx) {
+            return;
+        }
+        self.import(
+            images.len(),
+            move || {
+                images
+                    .iter()
+                    .map(|image| {
+                        crate::attachments::import_clipboard_image(image).map(ticket_files::pasted)
+                    })
+                    .collect()
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Cuts `items` to the attachments the ticket still has room for, counting
+    /// imports under way, and says so when some don't fit; `false` when none
+    /// do.
+    fn make_room<T>(&mut self, items: &mut Vec<T>, cx: &mut Context<Self>) -> bool {
+        let room = MAX_ATTACHMENTS.saturating_sub(self.ticket.attachments.len() + self.importing);
+        if items.len() > room {
+            items.truncate(room);
+            self.error = Some(format!(
+                "A ticket can carry up to {MAX_ATTACHMENTS} attachments."
+            ));
+            cx.notify();
+        }
+        !items.is_empty()
+    }
+
+    /// Runs `import` of `count` items off the main thread and adds what it
+    /// brings.
     fn import(
         &mut self,
+        count: usize,
         import: impl FnOnce() -> Vec<anyhow::Result<TicketAttachment>> + Send + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.importing += count;
         cx.spawn_in(window, async move |this, cx| {
             let results = cx
                 .background_executor()
                 .spawn(async move { import() })
                 .await;
-            this.update(cx, |this, cx| this.take_imports(results, cx))
-                .ok();
+            let copies: Vec<PathBuf> = results
+                .iter()
+                .filter_map(|r| r.as_ref().ok()?.owned_copy().map(Path::to_path_buf))
+                .collect();
+            let taken = this.update(cx, |this, cx| {
+                this.importing = this.importing.saturating_sub(count);
+                this.take_imports(results, cx)
+            });
+            // The dialog closed meanwhile: nothing keeps the copies.
+            if taken.is_err() {
+                ticket_files::discard(&copies);
+            }
         })
         .detach();
     }
@@ -273,35 +329,25 @@ impl TicketDialog {
         cx: &mut Context<Self>,
     ) {
         let mut errors = Vec::new();
-        let mut dropped = false;
         for result in results {
             let attachment = match result {
-                Ok(attachment) if attachment.name.is_empty() => {
-                    ticket_files::name_pasted(&self.ticket.attachments, attachment.file)
-                }
                 Ok(attachment) => attachment,
                 Err(error) => {
                     errors.push(format!("{error:#}"));
                     continue;
                 }
             };
-            let copy = matches!(attachment.file, crate::store::SavedAttachment::File { .. })
-                .then(|| attachment.path().to_path_buf());
-            if self.ticket.attachments.contains(&attachment) {
-                continue;
+            let copy = attachment.owned_copy().map(Path::to_path_buf);
+            // Already attached (the same picture, or a copy of the same file),
+            // or past the limit through another import.
+            let fits = self.ticket.attachments.len() < MAX_ATTACHMENTS;
+            if fits && ticket_files::push_unique(&mut self.ticket.attachments, attachment) {
+                self.imported.extend(copy);
+            } else if let Some(copy) = copy
+                && !self.imported.contains(&copy)
+            {
+                ticket_files::discard(&[copy]);
             }
-            if self.ticket.attachments.len() >= MAX_ATTACHMENTS {
-                dropped = true;
-                ticket_files::discard(copy.as_slice());
-                continue;
-            }
-            self.imported.extend(copy);
-            self.ticket.attachments.push(attachment);
-        }
-        if dropped {
-            errors.push(format!(
-                "A ticket can carry up to {MAX_ATTACHMENTS} attachments."
-            ));
         }
         if !errors.is_empty() {
             self.error = Some(errors.join(" "));
@@ -309,9 +355,17 @@ impl TicketDialog {
         cx.notify();
     }
 
-    /// The ticket was stored: its copies stay.
-    pub fn mark_saved(&mut self) {
+    /// The ticket was stored with `kept`: the copies this dialog made and
+    /// the user took out again go now, the others stay.
+    pub fn mark_saved(&mut self, kept: &[TicketAttachment]) {
         self.saved = true;
+        let saved = ticket_files::copies(kept);
+        let unsaved: Vec<PathBuf> = self
+            .imported
+            .drain(..)
+            .filter(|copy| !saved.contains(copy))
+            .collect();
+        ticket_files::discard(&unsaved);
     }
 
     /// The attachments, between the document and the footer.
@@ -933,14 +987,19 @@ mod tests {
         let id = cx.update(|_, cx| view.read(cx).ticket.id.clone());
         let attachment = crate::kanban::attachments::import_path(&id, &source).unwrap();
         let copy = attachment.path().to_path_buf();
+        // The same file dropped twice comes back as two copies.
+        let again = crate::kanban::attachments::import_path(&id, &source).unwrap();
+        let second = again.path().to_path_buf();
         view.update(cx, |dialog, cx| {
-            dialog.take_imports(vec![Ok(attachment.clone()), Ok(attachment)], cx)
+            dialog.take_imports(vec![Ok(attachment), Ok(again)], cx)
         });
         cx.update(|_, cx| {
             let dialog = view.read(cx);
             assert_eq!(dialog.ticket.attachments.len(), 1, "the same file once");
             assert!(dialog.has_unsaved_changes(cx));
         });
+        assert!(copy.exists());
+        assert!(!second.exists(), "the second copy goes at once");
 
         press(cx, "escape");
         assert_eq!(
@@ -957,6 +1016,33 @@ mod tests {
         }
         cx.run_until_parked();
         assert!(!copy.exists(), "a ticket that wasn't saved keeps no copies");
+    }
+
+    #[gpui_kit::test]
+    fn only_the_room_left_is_imported(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().into());
+        let (view, cx) = open(cx, defaults());
+        view.update(cx, |dialog, cx| {
+            let max = crate::kanban::attachments::MAX_ATTACHMENTS;
+            for n in 0..max - 2 {
+                dialog
+                    .ticket
+                    .attachments
+                    .push(crate::kanban::attachments::pasted(
+                        store::SavedAttachment::File {
+                            path: format!("/x/{n}.png").into(),
+                        },
+                    ));
+            }
+            dialog.importing = 1;
+            let mut dropped: Vec<u32> = (0..200).collect();
+            assert!(dialog.make_room(&mut dropped, cx));
+            assert_eq!(dropped, [0], "one place left besides the import under way");
+            assert!(dialog.error.as_deref().unwrap().contains("up to"));
+            dialog.importing = 2;
+            assert!(!dialog.make_room(&mut vec![1], cx), "no room at all");
+        });
     }
 
     #[gpui_kit::test]

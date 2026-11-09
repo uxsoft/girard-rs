@@ -1063,6 +1063,8 @@ fn attachments_go_with_the_ticket_and_its_messages() {
     ticket.attachments.push(TicketAttachment {
         name: "crash.log".into(),
         file: file.clone(),
+        size: Some(5),
+        source: None,
     });
     let back: Ticket = serde_json::from_value(serde_json::to_value(&ticket).unwrap()).unwrap();
     assert_eq!(back.attachments, ticket.attachments);

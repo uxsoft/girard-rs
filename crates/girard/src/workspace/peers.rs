@@ -62,7 +62,12 @@ impl Workspace {
         Some(server)
     }
 
-    fn peer_call(&mut self, caller: &str, call: ToolCall, cx: &mut Context<Self>) -> PeerReply {
+    pub(super) fn peer_call(
+        &mut self,
+        caller: &str,
+        call: ToolCall,
+        cx: &mut Context<Self>,
+    ) -> PeerReply {
         let Some(caller_session) = self.session_by_id(caller, cx) else {
             return PeerReply::Now(Err("Your session is no longer open in Girard.".into()));
         };
@@ -75,6 +80,16 @@ impl Workspace {
                     max_results,
                 ))
             }
+            // Writes that attach files answer once they're copied.
+            ToolCall::ListTickets { .. }
+            | ToolCall::CreateTicket { .. }
+            | ToolCall::EditTicket { .. } => match project_of(&caller_session, cx) {
+                Ok(project_id) => {
+                    let cwd = caller_session.read(cx).record.cwd.clone();
+                    self.ticket_call(&project_id, &cwd, call, cx)
+                }
+                Err(error) => PeerReply::Now(Err(error)),
+            },
             call => PeerReply::Now(self.peer_call_now(&caller_session, caller, call, cx)),
         }
     }
@@ -170,15 +185,12 @@ impl Workspace {
             ToolCall::List | ToolCall::Send { .. } => {
                 self.intercom_call(caller_session, caller, call, cx)
             }
-            ToolCall::ListTickets { .. }
+            // Answered in `peer_call`.
+            ToolCall::Mcp(_)
+            | ToolCall::WebSearch { .. }
+            | ToolCall::ListTickets { .. }
             | ToolCall::CreateTicket { .. }
             | ToolCall::EditTicket { .. } => {
-                let project_id = project_of(caller_session, cx)?;
-                let cwd = caller_session.read(cx).record.cwd.clone();
-                self.ticket_call(&project_id, &cwd, call, cx)
-            }
-            // Answered later, in `peer_call`.
-            ToolCall::Mcp(_) | ToolCall::WebSearch { .. } => {
                 Err("This tool is not available to your session.".into())
             }
         }

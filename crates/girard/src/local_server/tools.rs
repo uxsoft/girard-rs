@@ -164,7 +164,7 @@ haven't started. Moving tickets stays with you.",
                             "remove_attachments": {
                                 "type": "array",
                                 "items": { "type": "string" },
-                                "description": "Names of attached files to remove, as list_tickets shows them.",
+                                "description": "Attached files to remove, by the name or path list_tickets shows.",
                             },
                         },
                         "required": ["id"],

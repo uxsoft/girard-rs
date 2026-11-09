@@ -638,11 +638,16 @@ fn migrate_to_backlog(tickets: &mut [Ticket], marker: &Path) {
     }
 }
 pub fn remove(id: &str) -> Result<()> {
-    attachments::remove_all(id)?;
     match std::fs::remove_file(ticket_path(id)) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        result => result.context("Removing ticket metadata"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        result => result.context("Removing ticket metadata")?,
     }
+    // Its files go with it when they can; any left over are swept at the
+    // next start, as no ticket owns them then.
+    if let Err(error) = attachments::remove_all(id) {
+        tracing::warn!("removing a deleted ticket's files: {error:#}");
+    }
+    Ok(())
 }
 pub const PLAN_INSTRUCTIONS: &str = concat!(
     "This is a Kanban planning session. Investigate, interrogate the user about material uncertainties, and prepare a decision-complete plan. Do not implement. Ask questions through the harness question tool. Once all questions are resolved, return the complete final plan inside ",

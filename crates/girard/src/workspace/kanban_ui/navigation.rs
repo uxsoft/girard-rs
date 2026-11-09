@@ -194,21 +194,21 @@ impl Workspace {
                     return;
                 }
                 let mut ticket = saved.0.clone();
+                let mut before = Vec::new();
                 // Its issue may have been created, or its flag changed, while
                 // the dialog was open.
                 if let Some(t) = this.workflow.tickets.iter().find(|t| t.id == ticket.id) {
                     ticket.issue = t.issue.clone();
                     ticket.flagged = t.flagged;
+                    before = t.attachments.clone();
                 }
                 if let Err(error) = ticket.save() {
                     window.push_notification(format!("Could not save ticket: {error:#}"), cx);
                     return;
                 }
-                view.update(cx, |dialog, _| dialog.mark_saved());
+                view.update(cx, |dialog, _| dialog.mark_saved(&ticket.attachments));
                 // The files the user took out.
-                if let Err(error) = kanban::attachments::prune(&ticket.id, &ticket.attachments) {
-                    tracing::warn!("removing a ticket's detached files: {error:#}");
-                }
+                kanban::attachments::remove_detached(&before, &ticket.attachments);
                 if !editing {
                     this.settings.last_ticket = Some(ticket.setup.clone());
                     this.save_settings();

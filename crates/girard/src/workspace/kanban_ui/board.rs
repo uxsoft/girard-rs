@@ -863,8 +863,6 @@ fn meta_row(
 /// Leaves a long agent name room for the usage and menu beside it.
 const AGENT_MAX_WIDTH: f32 = 160.;
 
-/// Who runs the ticket: the card's picker in To Do, where the drag preview
-/// shows its button alone, and otherwise plain text.
 /// A paperclip and how many files the card's ticket carries.
 fn attachment_count(id: &str, count: usize) -> impl IntoElement {
     let text = match count {
@@ -882,6 +880,8 @@ fn attachment_count(id: &str, count: usize) -> impl IntoElement {
         })
 }
 
+/// Who runs the ticket: the card's picker in To Do, where the drag preview
+/// shows its button alone, and otherwise plain text.
 fn agent_label(
     card_id: &str,
     agent: &CardAgent,
