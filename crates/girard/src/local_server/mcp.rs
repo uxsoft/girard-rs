@@ -16,6 +16,7 @@ use super::{
     ToolRequest, ToolSender, agent_allows, browser_tools_on, enabled_now, needs_project,
     session_allows,
     tools::{Tool, instructions, tool},
+    without_native_questions,
 };
 
 /// What a session without a project hears when calling a project's tool.
@@ -144,6 +145,8 @@ pub async fn handle_session_rpc(
                         Err("This session's agent doesn't allow this tool.".into())
                     } else if scope.no_project && needs_project(name) {
                         Err(NEEDS_PROJECT.into())
+                    } else if !scope.ask_user && without_native_questions(name) {
+                        Err("Your harness has a question tool of its own; use it.".into())
                     } else {
                         match (tool.parse)(&args) {
                             Ok(call) => request(caller, call, tx).await,

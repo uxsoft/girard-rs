@@ -137,7 +137,10 @@ pub(super) fn command(
     binary: PathBuf,
     req: &SpawnRequest,
 ) -> Result<(tokio::process::Command, String)> {
-    let mut config = Vec::new();
+    // Codex refuses `request_user_input` outside plan mode without this
+    // feature, leaving the agent no question tool (as of CLI 0.167, where
+    // the feature is still "under development").
+    let mut config = vec!["features.default_mode_request_user_input=true".to_string()];
     let mut cmd_env = Vec::new();
     let model_provider = match &req.binding {
         Binding::Native => "openai".to_string(),
@@ -237,6 +240,17 @@ mod launch_tests {
         assert!(!sets_effort_in_place(&request(gateway(), None)));
         assert!(sets_effort_in_place(&request(gateway(), Some("high"))));
         assert!(sets_effort_in_place(&request(Binding::Native, None)));
+    }
+
+    #[test]
+    fn questions_work_outside_plan_mode() {
+        for binding in [Binding::Native, gateway()] {
+            assert!(
+                args(binding)
+                    .iter()
+                    .any(|a| a == "features.default_mode_request_user_input=true")
+            );
+        }
     }
 
     #[test]

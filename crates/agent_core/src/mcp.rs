@@ -97,6 +97,49 @@ pub fn unique_keys(servers: &[McpServer]) -> Vec<String> {
     keys
 }
 
+/// The stdio servers among `servers` whose command can't be found, by
+/// [`unique_keys`], and why, for harnesses that say nothing about such a
+/// server ([`crate::HarnessSpec::reports_missing_mcp_commands`]). It looks
+/// at the file system: run it off the UI thread. A command is looked up on
+/// the server's own `PATH`, else the harness's (`env`), else this
+/// process's, and a relative path against `cwd`.
+pub fn missing_commands(
+    servers: &[McpServer],
+    env: &[(String, String)],
+    cwd: &std::path::Path,
+) -> Vec<(String, String)> {
+    let path_in = |vars: &[(String, String)]| {
+        vars.iter()
+            .rev()
+            .find(|(name, _)| name == "PATH")
+            .map(|(_, value)| std::ffi::OsString::from(value))
+    };
+    let harness_path = path_in(env).or_else(|| std::env::var_os("PATH"));
+    servers
+        .iter()
+        .zip(unique_keys(servers))
+        .filter_map(|(server, key)| {
+            let McpTransport::Stdio {
+                command, env: own, ..
+            } = &server.transport
+            else {
+                return None;
+            };
+            // As the harness will run it: a stray space is part of the name.
+            let why = if command.trim().is_empty() {
+                "it has no command".to_string()
+            } else if which::which_in(command, path_in(own).or(harness_path.clone()), cwd).is_ok() {
+                return None;
+            } else if command.contains(['/', '\\']) {
+                format!("`{command}` doesn't exist or isn't executable")
+            } else {
+                format!("`{command}` isn't on PATH")
+            };
+            Some((key, why))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,5 +162,65 @@ mod tests {
             unique_keys(&[s("Docs"), s("docs"), s("x")]),
             ["docs", "docs-2", "x"]
         );
+    }
+
+    #[test]
+    fn finds_stdio_commands_that_dont_resolve() {
+        let stdio = |name: &str, command: &str, env: Vec<(String, String)>| McpServer {
+            name: name.into(),
+            transport: McpTransport::Stdio {
+                command: command.into(),
+                args: vec![],
+                env,
+            },
+            tool_timeout_secs: None,
+            trusted: false,
+        };
+        let http = McpServer {
+            name: "remote".into(),
+            transport: McpTransport::Http {
+                url: "https://x".into(),
+                headers: vec![],
+            },
+            tool_timeout_secs: None,
+            trusted: false,
+        };
+        let dir = std::env::temp_dir().join(format!("girard-mcp-cmd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let empty_path = vec![("PATH".to_string(), dir.display().to_string())];
+        let servers = [
+            stdio("gone", "/nonexistent/live-mcp-server", vec![]),
+            stdio("shell", "sh", vec![]),
+            stdio("nameless", "girard-no-such-command", vec![]),
+            stdio("blank", " ", vec![]),
+            stdio("spaced", "sh ", vec![]),
+            // The server's own PATH has no `sh`.
+            stdio("own-path", "sh", empty_path.clone()),
+            http,
+        ];
+        let missing = missing_commands(&servers, &[], &dir);
+        assert_eq!(
+            missing,
+            [
+                (
+                    "gone".to_string(),
+                    "`/nonexistent/live-mcp-server` doesn't exist or isn't executable".to_string()
+                ),
+                (
+                    "nameless".to_string(),
+                    "`girard-no-such-command` isn't on PATH".to_string()
+                ),
+                ("blank".to_string(), "it has no command".to_string()),
+                ("spaced".to_string(), "`sh ` isn't on PATH".to_string()),
+                ("own-path".to_string(), "`sh` isn't on PATH".to_string()),
+            ]
+        );
+        // The harness's PATH replaces this process's.
+        let missing = missing_commands(&servers[1..2], &empty_path, &dir);
+        assert_eq!(
+            missing,
+            [("shell".to_string(), "`sh` isn't on PATH".to_string())]
+        );
+        std::fs::remove_dir_all(dir).ok();
     }
 }

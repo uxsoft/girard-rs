@@ -1,6 +1,10 @@
 use super::*;
 use agent_core::ElicitationAction;
 
+/// What a code review hears when it proposes a plan or asks a question.
+pub(super) const REVIEW_ASKS: &str = "This is a code review: report your findings and stop. \
+Don't propose a plan or ask questions; nobody answers them.";
+
 impl Session {
     pub fn respond_permission(
         &mut self,
@@ -261,6 +265,7 @@ impl Session {
         if *decision != Decision::Pending || given.len() != answers.len() {
             return;
         }
+        let request_id = request_id.clone();
         self.record.final_plan = None;
         *answers = given.into_iter().map(Some).collect();
         {
@@ -292,9 +297,15 @@ impl Session {
                 updated["annotations"] = Value::Object(annotations);
             }
             *decision = Decision::Allowed;
-            if let Some(p) = &self.process {
+            if let Some(reply) = self.tool_questions.remove(&request_id) {
+                let mut answer = serde_json::json!({ "answers": updated["answers"] });
+                if let Some(annotations) = updated.get("annotations") {
+                    answer["annotations"] = annotations.clone();
+                }
+                reply.send(Ok(answer)).ok();
+            } else if let Some(p) = &self.process {
                 p.respond_permission(
-                    request_id,
+                    &request_id,
                     PermissionDecision::Allow {
                         updated_input: updated,
                     },
@@ -302,6 +313,64 @@ impl Session {
             }
         }
         self.after_decision(ix, cx);
+    }
+
+    /// Shows the questions of an `ask_user` call (Girard's question tool,
+    /// for harnesses without one) in a question card. The answer, or why
+    /// there is none, comes through the returned receiver. Like a harness's
+    /// own `AskUserQuestion`, only a code review is refused.
+    pub fn ask_tool_question(
+        &mut self,
+        request_id: String,
+        input: Value,
+        cx: &mut Context<Self>,
+    ) -> Result<oneshot::Receiver<Result<Value, String>>, String> {
+        if self.record.review_of.is_some() {
+            return Err(REVIEW_ASKS.into());
+        }
+        let n = input["questions"].as_array().map_or(0, Vec::len);
+        let (reply, answer) = oneshot::channel();
+        self.tool_questions.insert(request_id.clone(), reply);
+        self.record.final_plan = None;
+        let ix = self.push(ChatItem::Question {
+            request_id,
+            input,
+            answers: vec![None; n],
+            decision: Decision::Pending,
+        });
+        self.after_decision(ix, cx);
+        Ok(answer)
+    }
+
+    /// Ends `ask_user` question `request_id` the user didn't answer: the
+    /// harness gave up on the call, or it waited too long (`expired`).
+    pub fn end_tool_question(&mut self, request_id: &str, expired: bool, cx: &mut Context<Self>) {
+        let Some(reply) = self.tool_questions.remove(request_id) else {
+            return;
+        };
+        if expired {
+            reply
+                .send(Err(
+                    "The user didn't answer in time. Ask again, or continue with your best \
+judgment."
+                        .into(),
+                ))
+                .ok();
+        }
+        self.permission_cancelled(request_id.to_string(), cx);
+        self.save();
+    }
+
+    /// Answers every waiting `ask_user` call with the error `why`, returning
+    /// their request ids.
+    pub(super) fn dismiss_tool_questions(&mut self, why: &str) -> Vec<String> {
+        self.tool_questions
+            .drain()
+            .map(|(id, reply)| {
+                reply.send(Err(why.to_string())).ok();
+                id
+            })
+            .collect()
     }
 
     /// Shows an MCP server's request for input. Sessions nobody watches

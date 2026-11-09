@@ -77,6 +77,7 @@ def from_messages(body):
         system = "\n".join(b.get("text", "") for b in system)
     tools = {t["name"]: t.get("input_schema") or {} for t in body.get("tools") or [] if "name" in t}
     entries = []
+    steered_marker = r"The user sent a new message while you were working:\n(.*?)(?:\n\n|$)"
     for m in body.get("messages") or []:
         entry = {"role": m.get("role"), "text": "", "images": [], "calls": [], "results": []}
         content = m.get("content")
@@ -84,7 +85,7 @@ def from_messages(body):
             # Claude Code's mid-turn context, a message the user sent while
             # the turn ran among it.
             text, _ = flatten_anthropic(content)
-            steered = re.search(r"The user sent a new message while you were working:\n(.*?)(?:\n\n|$)", text, re.S)
+            steered = re.search(steered_marker, text, re.S)
             if steered:
                 entries.append({**entry, "role": "user", "text": steered.group(1)})
             entries.append({**entry, "text": text})
@@ -115,6 +116,12 @@ def from_messages(body):
                     )
             entry["text"] = "\n".join(texts)
         entries.append(entry)
+        # Claude Code 2.1.319 puts a message sent mid-turn in the next tool
+        # result, as a reminder.
+        for result in entry["results"]:
+            steered = re.search(steered_marker, result["text"], re.S)
+            if steered:
+                entries.append({"role": "user", "text": steered.group(1), "images": [], "calls": [], "results": []})
     return Conversation(body.get("model", ""), system, tools, entries)
 
 

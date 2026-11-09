@@ -85,6 +85,45 @@ fn gateway_routes_mark_a_chosen_effort_explicit() {
 use super::*;
 
 #[test]
+fn endpoints_get_the_model_from_the_environment_only() {
+    let req = SpawnRequest {
+        cwd: "/workspace".into(),
+        model: Some("claude-sonnet-4.5".into()),
+        mode: "auto".into(),
+        resume: None,
+        binding: Binding::Endpoint {
+            base_url: "http://127.0.0.1:1/v1".into(),
+            api_key: "key".into(),
+            wire: WireApi::ChatCompletions,
+            small_model: None,
+            provider_name: "Dev".into(),
+            gateway: false,
+        },
+        runtime_dir: "/tmp".into(),
+        env: vec![],
+        tags: vec![],
+        mcp_servers: vec![],
+        read_dirs: Vec::new(),
+        container: None,
+        effort: Some("high".into()),
+        default_effort: None,
+    };
+    let (cmd, ..) = launch_command("copilot".into(), &req).unwrap();
+    let cmd = cmd.as_std();
+    let args: Vec<_> = cmd
+        .get_args()
+        .map(|s| s.to_string_lossy().to_string())
+        .collect();
+    assert!(!args.iter().any(|a| a == "--model"), "{args:?}");
+    assert!(args.windows(2).any(|w| w == ["--reasoning-effort", "high"]));
+    let model = cmd
+        .get_envs()
+        .find(|(name, _)| *name == "COPILOT_MODEL")
+        .and_then(|(_, value)| value);
+    assert_eq!(model, Some(std::ffi::OsStr::new("claude-sonnet-4.5")));
+}
+
+#[test]
 fn maps_tools() {
     let (name, input) = map_tool(&json!({
         "kind": "execute", "title": "Run", "rawInput": {"command": "ls"}
@@ -119,6 +158,11 @@ fn plans_are_captured_from_replies() {
     // Girard turns a `<proposed_plan>` reply into the plan card instead.
     assert!(!CopilotHarness.proposes_plans());
     assert_eq!(CopilotHarness.plan_mode().as_deref(), Some("plan"));
+}
+
+#[test]
+fn questions_go_through_girards_tool() {
+    assert!(!CopilotHarness.asks_questions());
 }
 
 #[test]
@@ -582,4 +626,106 @@ async fn watched_failures_of_our_servers_are_reported_once() {
     assert!(more.is_err(), "reported twice, or a built-in server");
     watching.abort();
     std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
+async fn stop_right_after_send_reaches_copilot_after_the_prompt() {
+    let dir = std::env::temp_dir().join(format!("girard-copilot-order-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sent = dir.join("stdin");
+    let mut command = tokio::process::Command::new("sh");
+    command.arg("-c").arg(format!("cat > '{}'", sent.display()));
+    let (rpc, _incoming) = RpcClient::spawn(command).unwrap();
+    let (events, _stream) = fmpsc::unbounded();
+    let (commands, _commands) = mpsc::unbounded_channel();
+    let mut driver = test_driver(&rpc, events, commands);
+    // As queued behind start-up: handled together, before anything yields.
+    driver.on_command(Command::Process(ProcessCommand::Send(
+        "Work".into(),
+        vec![],
+    )));
+    driver.on_command(Command::Process(ProcessCommand::Interrupt));
+    let methods = || {
+        std::fs::read_to_string(&sent)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter_map(|m| m["method"].as_str().map(str::to_string))
+            .collect::<Vec<_>>()
+    };
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    while methods().len() < 2 && Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(methods(), ["session/prompt", "session/cancel"]);
+    rpc.kill();
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
+async fn a_refused_effort_is_reported_as_such() {
+    // Answers `initialize`, then refuses the session as Copilot does.
+    let script = r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{}}'; read l; echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Request sessions.open failed with message: session construction failed: Model '"'"'m'"'"' does not support reasoning effort configuration."}}'; cat > /dev/null"#;
+    let mut command = tokio::process::Command::new("sh");
+    command.arg("-c").arg(script);
+    let (rpc, incoming) = RpcClient::spawn(command).unwrap();
+    let (events, mut stream) = fmpsc::unbounded();
+    let (commands, commands_rx) = mpsc::unbounded_channel();
+    let mut driver = test_driver(&rpc, events, commands);
+    driver.session_id.clear();
+    let req = SpawnRequest {
+        cwd: "/workspace".into(),
+        model: Some("m".into()),
+        mode: "agent".into(),
+        resume: None,
+        binding: Binding::Native,
+        runtime_dir: "/tmp".into(),
+        env: vec![],
+        tags: vec![],
+        mcp_servers: vec![],
+        read_dirs: Vec::new(),
+        container: None,
+        effort: Some("high".into()),
+        default_effort: None,
+    };
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        driver.run(req, incoming, commands_rx),
+    )
+    .await
+    .unwrap();
+    let events = drain(&mut stream);
+    assert!(
+        matches!(&events[0], Event::EffortRefused(why) if why.contains("does not support reasoning effort")),
+        "{events:?}"
+    );
+    assert!(matches!(&events[1], Event::Stderr(_)));
+    assert!(matches!(events.last(), Some(Event::Exited { .. })));
+}
+
+#[test]
+fn any_wording_of_a_refused_effort_counts() {
+    use driver::refused_effort;
+    let open =
+        |why: &str| format!("session/new failed: Request sessions.open failed with message: {why}");
+    for why in [
+        "session construction failed: Model 'm' does not support reasoning effort configuration.",
+        "Reasoning effort is not supported for this model",
+        "invalid value for --reasoning-effort: high",
+    ] {
+        assert!(refused_effort(&open(why), true), "{why}");
+    }
+    assert!(refused_effort(
+        "session/load failed: Effort 'xhigh' is not available",
+        true
+    ));
+    // Launched without one, it can't have been refused.
+    assert!(!refused_effort(
+        &open("Reasoning effort is not supported"),
+        false
+    ));
+    // Other failures to start.
+    assert!(!refused_effort(&open("Model 'm' is not available"), true));
+    assert!(!refused_effort("initialize failed: effort", true));
+    assert!(!refused_effort("Copilot CLI exited during start-up", true));
 }

@@ -47,13 +47,9 @@ pub(in super::super) const ALL: &[Scenario] = &[
         id: "mcp_startup_failure",
         area: AREA,
         feature: "A server that fails to start is reported",
-        mechanism: "`Init.mcp_problems`, or a later `McpProblems` (Codex's startup status, \
-                    Copilot's log) → error notice",
-        expected: &[(
-            HarnessKind::CopilotCli,
-            Expect::Fail,
-            "Copilot CLI 1.0.105 logs nothing for a stdio server whose command doesn't exist, so Girard's log watcher has nothing to report (copilot_harness/src/mcp_log.rs)",
-        )],
+        mechanism: "`Init.mcp_problems`, a later `McpProblems` (Codex's startup status, \
+                    Copilot's log), or Girard's check that stdio commands resolve → error notice",
+        expected: &[],
         run: mcp_startup_failure,
     },
     Scenario {

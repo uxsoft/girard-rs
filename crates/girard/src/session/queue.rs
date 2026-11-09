@@ -73,16 +73,21 @@ impl Session {
         !self.busy
             && !self.workflow_running
             && !self.preparing_container()
-            && !self.queue.is_empty()
+            && (self.resend.is_some() || !self.queue.is_empty())
     }
 
-    /// Sends the next queued message.
+    /// Sends the next queued message: first a message whose turn never
+    /// reached the harness.
     pub fn send_queued(&mut self, spawn: &SpawnContext, cx: &mut Context<Self>) {
         self.ensure_transcript(cx);
-        if self.can_send_queued() {
-            let text = self.queue.remove(0);
-            self.dispatch(text, spawn, cx);
+        if !self.can_send_queued() {
+            return;
         }
+        if let Some((message, implementation)) = self.resend.take() {
+            return self.dispatch_message(message, implementation, spawn, cx);
+        }
+        let text = self.queue.remove(0);
+        self.dispatch(text, spawn, cx);
     }
 
     /// Sends queued message `ix` now: into the running turn when the harness

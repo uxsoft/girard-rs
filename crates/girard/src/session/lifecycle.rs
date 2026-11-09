@@ -21,10 +21,7 @@ impl Session {
             "Effort capabilities are temporarily unavailable. Reconnect the provider or choose another model before sending."
         );
         self.revalidate_effort(spawn.effort.as_ref(), cx);
-        let effort = (
-            self.record.setup.effort.clone(),
-            spawn.effort.as_ref().and_then(|c| c.default.clone()),
-        );
+        let effort = self.launch_effort(spawn);
         if effort != self.process_effort
             && let Some(process) = &self.process
         {
@@ -40,10 +37,32 @@ impl Session {
         Ok(())
     }
 
+    /// The session's effort and the model's default, as the harness is
+    /// given them.
+    fn launch_effort(&self, spawn: &SpawnContext) -> (Option<String>, Option<String>) {
+        if self.record.no_effort.as_ref() == Some(&self.effort_key()) {
+            return (None, None);
+        }
+        (
+            self.record.setup.effort.clone(),
+            spawn.effort.as_ref().and_then(|c| c.default.clone()),
+        )
+    }
+
+    /// What [`store::SessionRecord::no_effort`] is kept for.
+    pub(super) fn effort_key(&self) -> (agent_core::HarnessKind, String, Option<String>) {
+        let setup = &self.record.setup;
+        (setup.harness, setup.provider.clone(), setup.model.clone())
+    }
+
     /// Effort is a conversation preference; a running turn keeps its old setting.
     pub fn set_effort(&mut self, effort: Option<String>, cx: &mut Context<Self>) {
         if self.read_only() || self.record.setup.effort == effort {
             return;
+        }
+        // Picked by the user: tried again even where it was refused.
+        if effort.is_some() {
+            self.record.no_effort = None;
         }
         self.record.setup.effort = effort;
         // Restarting also clears launch-time flags and gateway headers when returning to Default.
@@ -148,9 +167,27 @@ impl Session {
             let (name, value) = crate::kanban::review::CLAUDE_REVIEW_ENV;
             env.push((name.into(), value.into()));
         }
+        // A server whose command is missing, for a harness that never says
+        // so; a container's commands are its own.
+        let check_commands = (spawn.container.is_none()
+            && !self
+                .record
+                .setup
+                .harness
+                .spec()
+                .reports_missing_mcp_commands
+            && !spawn.mcp_servers.is_empty())
+        .then(|| {
+            (
+                spawn.mcp_servers.clone(),
+                env.clone(),
+                self.record.cwd.clone(),
+            )
+        });
+        let (effort, default_effort) = self.launch_effort(spawn);
         let req = SpawnRequest {
-            effort: self.record.setup.effort.clone(),
-            default_effort: spawn.effort.as_ref().and_then(|c| c.default.clone()),
+            effort,
+            default_effort,
             cwd: self.record.cwd.clone(),
             model: self.record.setup.model.clone(),
             mode: spawn.harness.normalize_mode(&self.record.setup.mode),
@@ -206,13 +243,46 @@ impl Session {
         self.restart_after_turn = false;
         self.killing = false;
         self.got_init = false;
+        self.effort_refused = None;
         self.mcp_reported.clear();
         self.mcp_oauth = mcp_oauth;
         self.mcp_servers = mcp_servers;
         self.stderr_tail.clear();
         self.events_generation += 1;
         self._events = Some(Self::spawn_event_loop(events, cx));
+        if let Some((servers, env, cwd)) = check_commands {
+            self.check_mcp_commands(servers, env, cwd, cx);
+        }
         Ok(())
+    }
+
+    /// Reports the stdio servers whose command can't be found, looked up off
+    /// the UI thread, while the process started with them still runs.
+    fn check_mcp_commands(
+        &mut self,
+        servers: Vec<agent_core::McpServer>,
+        env: Vec<(String, String)>,
+        cwd: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let generation = self.events_generation;
+        let missing =
+            cx.background_spawn(async move { agent_core::missing_commands(&servers, &env, &cwd) });
+        cx.spawn(async move |this, cx| {
+            let missing = missing.await;
+            if missing.is_empty() {
+                return;
+            }
+            this.update(cx, |s, cx| {
+                if s.events_generation == generation && s.process.is_some() {
+                    s.report_mcp_problems(missing);
+                    s.changed(cx);
+                    s.save();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Hands the harness's events to [`Self::handle_events`]: each that
@@ -290,6 +360,11 @@ impl Session {
         }
         if self.process.is_none() {
             return self.force_stop(cx);
+        }
+        // Answered at once: the harness may wait for the call before it
+        // ends the turn.
+        for id in self.dismiss_tool_questions("The user stopped the turn instead of answering.") {
+            self.permission_cancelled(id, cx);
         }
         self.interrupt();
         let turn = self.turn_serial;
