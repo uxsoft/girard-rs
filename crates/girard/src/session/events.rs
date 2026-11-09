@@ -149,6 +149,10 @@ impl Session {
             Event::Result(info) => {
                 return self.turn_finished(info, cx);
             }
+            Event::EffortRefused(why) => {
+                self.effort_refused = Some(why);
+                return;
+            }
             Event::Stderr(line) => {
                 tracing::debug!("{} stderr: {line}", self.record.setup.harness.id());
                 if self.stderr_tail.len() >= 12 {
@@ -249,7 +253,7 @@ impl Session {
     /// Reports MCP servers the harness couldn't use. Harnesses connect to
     /// them once per process and may repeat a failure (init repeats every
     /// turn), so each is reported once.
-    fn report_mcp_problems(&mut self, problems: Vec<(String, String)>) {
+    pub(super) fn report_mcp_problems(&mut self, problems: Vec<(String, String)>) {
         for (name, why) in problems {
             if !self.mcp_reported.insert(name.clone()) {
                 continue;
@@ -712,6 +716,67 @@ in again; the session restarts to load it."
         self.changed(cx);
     }
 
+    /// The harness refused the effort it was started with for this model:
+    /// back to Default, launched with no effort at all from now on, and the
+    /// turn's message sent again (once; no effort can't be refused). A start
+    /// without a message (a prestart) has nothing to send.
+    fn effort_refused_retry(&mut self, turn_start: Option<usize>, cx: &mut Context<Self>) {
+        let chosen = self.record.setup.effort.take().is_some();
+        self.record.no_effort = Some(self.effort_key());
+        // Taken out of the transcript: sending it again shows it again.
+        let message = turn_start
+            .filter(|&ix| {
+                matches!(
+                    self.record.items.get(ix),
+                    Some(ChatItem::User { .. } | ChatItem::ImplementationRequest { .. })
+                )
+            })
+            .map(|ix| match self.record.items.remove(ix) {
+                ChatItem::User {
+                    text,
+                    presentation,
+                    attachments,
+                } => (
+                    QueuedMessage {
+                        text,
+                        presentation,
+                        attachments,
+                    },
+                    false,
+                ),
+                ChatItem::ImplementationRequest { text } => (text.into(), true),
+                _ => unreachable!("filtered above"),
+            });
+        let model = self
+            .record
+            .setup
+            .model
+            .clone()
+            .unwrap_or_else(|| "this model".into());
+        let what = if chosen {
+            "effort is back to Default and it starts without one"
+        } else {
+            "it starts without one, not even the model's default"
+        };
+        let resent = if message.is_some() {
+            " The message was sent again."
+        } else {
+            ""
+        };
+        self.notice(
+            NoticeKind::Info,
+            format!(
+                "{} doesn't accept a reasoning effort for {model}, so {what}.{resent}",
+                self.harness_label()
+            ),
+        );
+        if let Some(message) = message {
+            self.resend = Some(message);
+            self.queue_ready = true;
+            cx.emit(SessionEvent::SendQueued);
+        }
+    }
+
     fn process_exited(&mut self, code: Option<i32>, signal: Option<i32>, cx: &mut Context<Self>) {
         tracing::info!(
             "session {} {} exited: code={code:?} signal={signal:?}",
@@ -719,6 +784,7 @@ in again; the session restarts to load it."
             self.record.setup.harness.id()
         );
         let in_container = self.process_in_container;
+        let turn_start = self.turn_start;
         self.process = None;
         self.turn_start = None;
         self._events = None;
@@ -751,7 +817,14 @@ in again; the session restarts to load it."
                 self.record.setup.harness.id()
             );
         }
-        if !self.killing && (was_busy || killed || code.is_some_and(|c| c != 0)) {
+        // Launched with an effort: the retry without one can't be refused.
+        if self.effort_refused.take().is_some()
+            && !self.killing
+            && !self.got_init
+            && self.process_effort != (None, None)
+        {
+            self.effort_refused_retry(turn_start, cx);
+        } else if !self.killing && (was_busy || killed || code.is_some_and(|c| c != 0)) {
             let tail = self
                 .stderr_tail
                 .iter()

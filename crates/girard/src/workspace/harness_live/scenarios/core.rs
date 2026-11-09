@@ -38,11 +38,7 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "Stop right after sending",
         mechanism: "`AgentProcess::interrupt`, killed after `STOP_GRACE`",
-        expected: &[(
-            HarnessKind::CopilotCli,
-            Expect::Partial,
-            "Copilot CLI 1.0.105 doesn't end the turn on `session/cancel` while the model's first reply is pending; Girard kills it after `STOP_GRACE`",
-        )],
+        expected: &[],
         run: interrupt_early,
     },
     Scenario {
@@ -83,11 +79,7 @@ pub(in super::super) const ALL: &[Scenario] = &[
         area: AREA,
         feature: "Change reasoning effort",
         mechanism: "`AgentProcess::set_effort`, else restart and resume",
-        expected: &[(
-            HarnessKind::CopilotCli,
-            Expect::Fail,
-            "on a custom endpoint (BYOK) Copilot CLI checks the effort against its own catalog and refuses the session for a model it lists without one (CLI 1.0.105); Girard offers the endpoint's levels",
-        )],
+        expected: &[],
         run: effort_switch,
     },
     Scenario {

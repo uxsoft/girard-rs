@@ -251,32 +251,51 @@ impl RpcClient {
 
     /// Sends a request and waits for its result.
     pub async fn request(&self, method: &str, params: Value) -> Result<Value> {
+        self.start_request(method, params).await
+    }
+
+    /// Sends a request now, before anything sent after this call, and
+    /// returns the wait for its result. A request made in a spawned task
+    /// could go out after a later notification (a cancel overtaking the
+    /// prompt it cancels).
+    pub fn start_request(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> impl Future<Output = Result<Value>> + Send + use<> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
-        {
+        let registered = {
             // Registration and closure share one lock: no request can be inserted
             // after the reader has drained pending requests on shutdown.
             let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
             if pending.closed {
-                return Err(anyhow!("the agent process exited"));
+                false
+            } else {
+                pending.requests.insert(id, tx);
+                true
             }
-            pending.requests.insert(id, tx);
+        };
+        if registered {
+            let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+            if self.out.send(msg.to_string()).is_err() {
+                close_pending(&self.pending);
+            }
         }
-        let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        if self.out.send(msg.to_string()).is_err() {
-            close_pending(&self.pending);
+        let method = method.to_string();
+        async move {
+            anyhow::ensure!(registered, "the agent process exited");
+            rx.await
+                .map_err(|_| anyhow!("the agent process exited"))?
+                .with_context(|| format!("{method} failed"))
         }
-        rx.await
-            .map_err(|_| anyhow!("the agent process exited"))?
-            .with_context(|| format!("{method} failed"))
     }
 
     /// Sends a request whose result we don't wait for.
-    pub fn request_detached(self: &Arc<Self>, method: &str, params: Value) {
-        let this = self.clone();
-        let method = method.to_string();
+    pub fn request_detached(&self, method: &str, params: Value) {
+        let reply = self.start_request(method, params);
         tokio::spawn(async move {
-            if let Err(e) = this.request(&method, params).await {
+            if let Err(e) = reply.await {
                 tracing::warn!("{e:#}");
             }
         });
