@@ -265,6 +265,12 @@ pub struct Session {
     /// process ends.
     process_harness: agent_core::HarnessKind,
     process_effort: (Option<String>, Option<String>),
+    /// The harness refused the effort the running process was started with
+    /// (why), which it exits on.
+    effort_refused: Option<String>,
+    /// The turn's message to send again, before the queue, and whether it
+    /// was an implementation request: its turn never reached the harness.
+    resend: Option<(QueuedMessage, bool)>,
     /// The model changed in a way the running process can't follow; restart
     /// (resuming the conversation) once the current turn ends.
     restart_after_turn: bool,
@@ -444,6 +450,8 @@ impl Session {
             process_provider: String::new(),
             process_harness,
             process_effort: (None, None),
+            effort_refused: None,
+            resend: None,
             restart_after_turn: false,
             busy: false,
             background_tasks: Vec::new(),

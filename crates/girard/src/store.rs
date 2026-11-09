@@ -303,6 +303,11 @@ pub struct SessionRecord {
     /// gets the chat so far, until its conversation starts.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub handoff_pending: bool,
+    /// The harness, provider and model whose harness refused any reasoning
+    /// effort: on them it starts with none, not even the model's default,
+    /// until the user picks one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_effort: Option<(HarnessKind, String, Option<String>)>,
     /// Every harness conversation the session has had, cleared ones and
     /// earlier review attempts included, for its token use.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -363,6 +368,7 @@ impl SessionRecord {
             setup,
             harness_session_id: None,
             handoff_pending: false,
+            no_effort: None,
             conversations: Vec::new(),
             usage: None,
             created_at: now,
