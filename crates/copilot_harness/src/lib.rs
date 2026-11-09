@@ -74,6 +74,11 @@ impl Harness for CopilotHarness {
         false
     }
 
+    /// ACP has no question request (as of Copilot CLI 1.0.105).
+    fn asks_questions(&self) -> bool {
+        false
+    }
+
     fn spawn(&self, req: SpawnRequest) -> Result<(Box<dyn AgentProcess>, EventStream)> {
         let binary = match &req.container {
             Some(_) => HarnessKind::CopilotCli.spec().binary.into(),

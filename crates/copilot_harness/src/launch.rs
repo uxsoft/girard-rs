@@ -12,15 +12,17 @@ pub(super) fn launch_command(
         .current_dir(&req.cwd)
         .envs(req.env.iter().cloned())
         .envs(req.tags.iter().cloned());
-    // Effort is validated at startup, before ACP session/set_model can run.
-    if let Some(model) = &req.model {
-        cmd.args(["--model", model]);
-    }
     if let Some(effort) = req.effort.as_ref().or(req.default_effort.as_ref()) {
         cmd.args(["--reasoning-effort", effort]);
     }
     match &req.binding {
-        Binding::Native => {}
+        // Effort is validated at startup against the model given here,
+        // before ACP session/set_model can run.
+        Binding::Native => {
+            if let Some(model) = &req.model {
+                cmd.args(["--model", model]);
+            }
+        }
         Binding::Endpoint {
             base_url,
             api_key,
@@ -37,6 +39,11 @@ pub(super) fn launch_command(
                 .env("COPILOT_PROVIDER_TYPE", "openai")
                 .env("COPILOT_PROVIDER_API_KEY", api_key)
                 .env("COPILOT_PROVIDER_WIRE_API", wire);
+            // Not `--model`: with `--reasoning-effort`, that checks the
+            // model against Copilot's own catalog, which is empty on a
+            // custom endpoint, and refuses every session (CLI 1.0.105).
+            // `COPILOT_MODEL` alone selects it, and the effort reaches the
+            // endpoint.
             if let Some(model) = &req.model {
                 cmd.env("COPILOT_MODEL", model);
             }

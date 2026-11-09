@@ -30,7 +30,7 @@ mod mcp;
 mod mcp_tools;
 mod tools;
 pub use mcp_tools::{McpCall, McpChange};
-pub use tools::{BROWSER_GROUP, SEARCH_GROUP, TOOL_GROUPS, ToolGroup};
+pub use tools::{BROWSER_GROUP, QUESTIONS_GROUP, SEARCH_GROUP, TOOL_GROUPS, ToolGroup};
 #[cfg(test)]
 use {
     mcp::{handle_rpc, handle_session_rpc},
@@ -88,21 +88,28 @@ pub struct SessionScope {
     pub allowed: Option<BTreeSet<String>>,
     /// The session belongs to no project, so it can't use the project's tools.
     pub no_project: bool,
+    /// The session's harness has no question tool of its own, so it gets
+    /// the Questions group.
+    pub ask_user: bool,
 }
 
 /// Each session's scope, by session id. Sessions without an entry belong to
-/// a project and may use every tool turned on in settings.
+/// a project, have a harness with a question tool of its own, and may use
+/// every other tool turned on in settings.
 pub type SessionTools = Arc<RwLock<HashMap<String, SessionScope>>>;
 
 /// Whether an agent's `allowed` list (`None` for no agent) lets `tool` (a
-/// tool name, or a group id) through.
+/// tool name, or a group id) through. The Questions group stands in for a
+/// harness's own question tool, which agents' lists don't limit either, so
+/// it always gets through.
 pub fn agent_allows(allowed: Option<&BTreeSet<String>>, tool: &str) -> bool {
-    allowed.is_none_or(|allowed| {
-        allowed.contains(tool)
-            || TOOL_GROUPS
-                .iter()
-                .any(|g| g.has(tool) && allowed.contains(g.id))
-    })
+    without_native_questions(tool)
+        || allowed.is_none_or(|allowed| {
+            allowed.contains(tool)
+                || TOOL_GROUPS
+                    .iter()
+                    .any(|g| g.has(tool) && allowed.contains(g.id))
+        })
 }
 
 /// Whether `tool` (a tool name, or a group id) only works in a project's
@@ -113,9 +120,36 @@ pub fn needs_project(tool: &str) -> bool {
         .any(|g| g.project_only && (g.id == tool || g.has(tool)))
 }
 
+/// Whether `tool` (a tool name, or a group id) is only for sessions whose
+/// harness has no question tool of its own.
+pub fn without_native_questions(tool: &str) -> bool {
+    TOOL_GROUPS
+        .iter()
+        .any(|g| g.id == QUESTIONS_GROUP && (g.id == tool || g.has(tool)))
+}
+
 /// Whether a session with `scope` may use `tool` (a tool name, or a group id).
 pub fn session_allows(scope: &SessionScope, tool: &str) -> bool {
-    agent_allows(scope.allowed.as_ref(), tool) && !(scope.no_project && needs_project(tool))
+    allows(
+        scope.allowed.as_ref(),
+        !scope.no_project,
+        scope.ask_user,
+        tool,
+    )
+}
+
+/// [`session_allows`] for the parts of a [`SessionScope`]: an agent's
+/// `allowed` list, whether the session has a project, and whether its
+/// harness lacks a question tool of its own (`ask_user`).
+pub fn allows(
+    allowed: Option<&BTreeSet<String>>,
+    has_project: bool,
+    ask_user: bool,
+    tool: &str,
+) -> bool {
+    agent_allows(allowed, tool)
+        && (has_project || !needs_project(tool))
+        && (ask_user || !without_native_questions(tool))
 }
 
 /// Whether sessions get the browser tools: the group is on and Node.js's
@@ -176,6 +210,12 @@ pub enum ToolCall {
     ListWakeups,
     CancelWakeup {
         id: String,
+    },
+    /// Shows `questions` (`{"questions": [...]}`, as `AskUserQuestion`
+    /// takes them) in the caller's question card and answers once the user
+    /// has.
+    AskUser {
+        questions: Value,
     },
     /// Searches the web with the provider chosen in settings.
     WebSearch {
@@ -258,18 +298,20 @@ impl LocalServer {
 
     /// Limits session `session_id` to the Girard tools its agent allows
     /// (`None` for no limit) and, without a project, to those that don't
-    /// need one.
+    /// need one. `ask_user` sessions, whose harness has no question tool of
+    /// its own, also get the Questions group.
     pub fn set_session_tools(
         &self,
         session_id: &str,
         allowed: Option<BTreeSet<String>>,
         has_project: bool,
+        ask_user: bool,
     ) {
         let mut map = self
             .session_tools
             .write()
             .unwrap_or_else(|e| e.into_inner());
-        if allowed.is_none() && has_project {
+        if allowed.is_none() && has_project && !ask_user {
             map.remove(session_id);
         } else {
             map.insert(
@@ -277,6 +319,7 @@ impl LocalServer {
                 SessionScope {
                     allowed,
                     no_project: !has_project,
+                    ask_user,
                 },
             );
         }

@@ -77,6 +77,7 @@ mod shell_env;
 mod shortcuts;
 mod skill_settings;
 mod skills;
+mod stderr_log;
 mod store;
 mod text;
 mod ticket_dialog;
@@ -396,7 +397,8 @@ fn main() {
     if let Some(code) = gpui_web::handle_subprocess(true) {
         std::process::exit(code);
     }
-    init_tracing();
+    let stderr_kept = stderr_log::capture();
+    init_tracing(!stderr_kept);
     perf::init(t0);
     perf::mark("tracing_ready");
     // Before any other thread exists: these may replace the process and
@@ -408,6 +410,7 @@ fn main() {
     // that works, so no spawn waits for it.
     agent_core::process_tree::warm_up();
     crash::install();
+    crash::install_native();
     run_marker::mark_running();
     // Start the IO runtime before any window exists.
     runtime::rt();
@@ -542,6 +545,7 @@ fn main() {
                 }
                 Err(err) => {
                     tracing::error!("failed to open window: {err:#}");
+                    crash::mark_quitting();
                     cx.quit();
                 }
             }
@@ -551,13 +555,19 @@ fn main() {
 
 /// Logs to stderr and to [`log_file::path`]. Debug logs can hold the
 /// conversation (CLIs' stderr, say), so the file keeps them only when
-/// `RUST_LOG` asks for them.
-fn init_tracing() {
+/// `RUST_LOG` asks for them. Warnings from every target are always kept, so a
+/// narrow `RUST_LOG` can't hide what GPUI or the browser engine reports.
+/// `to_stderr` unless [`stderr_log`] keeps stderr in a file: nobody would
+/// see it there, and the log file has it already.
+fn init_tracing(to_stderr: bool) {
     use tracing_subscriber::{
         EnvFilter, Layer as _, layer::SubscriberExt as _, util::SubscriberInitExt as _,
     };
-    let filter =
-        |default: &str| EnvFilter::try_from_default_env().unwrap_or_else(|_| default.into());
+    let filter = |default: &str| {
+        log_directives(std::env::var("RUST_LOG").ok().as_deref(), default)
+            .parse::<EnvFilter>()
+            .unwrap_or_else(|_| default.into())
+    };
     let file = match log_file::LogFile::open(&log_file::path()) {
         Ok(file) => Some(
             tracing_subscriber::fmt::layer()
@@ -570,15 +580,42 @@ fn init_tracing() {
             None
         }
     };
+    let stderr = to_stderr
+        .then(|| tracing_subscriber::fmt::layer().with_filter(filter("info,girard=debug")));
     tracing_subscriber::registry()
-        .with(tracing_subscriber::fmt::layer().with_filter(filter("info,girard=debug")))
+        .with(stderr)
         .with(file)
         .init();
 }
 
+/// The filter directives for `RUST_LOG`, or `default` without one: warnings
+/// from every target first, so `RUST_LOG`'s own directives refine them.
+fn log_directives(rust_log: Option<&str>, default: &str) -> String {
+    match rust_log.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(rust_log) => format!("warn,{rust_log}"),
+        None => default.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{MenuItem, app_menus};
+    use super::{MenuItem, app_menus, log_directives};
+
+    #[test]
+    fn rust_log_keeps_every_targets_warnings() {
+        assert_eq!(log_directives(None, "info"), "info");
+        assert_eq!(log_directives(Some(" "), "info"), "info");
+        assert_eq!(
+            log_directives(Some("girard=info"), "info"),
+            "warn,girard=info"
+        );
+        let filter: tracing_subscriber::EnvFilter =
+            log_directives(Some("girard=info"), "info").parse().unwrap();
+        assert_eq!(
+            filter.max_level_hint(),
+            Some(tracing::level_filters::LevelFilter::INFO)
+        );
+    }
 
     #[test]
     fn app_menus_include_edit_menu() {

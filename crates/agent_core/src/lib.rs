@@ -35,7 +35,7 @@ pub use events::{
     ResultInfo, SlashCommand, ToolResult, Usage, todo_write_events,
 };
 pub use harness_spec::{CLAUDE_PROVIDER_FLAGS, HarnessSpec};
-pub use mcp::{McpServer, McpTransport, secret_var, unique_keys};
+pub use mcp::{McpServer, McpTransport, missing_commands, secret_var, unique_keys};
 pub use tools::find_tool;
 
 /// Headers harnesses send to Girard's local gateway.
@@ -359,6 +359,13 @@ pub trait Harness: Send + Sync {
     /// Whether the agent proposes its plan as an `ExitPlanMode` permission
     /// request. If not, Girard turns a plan in the reply into a plan card.
     fn proposes_plans(&self) -> bool {
+        true
+    }
+
+    /// Whether the agent asks the user questions through a tool of its own
+    /// (an `AskUserQuestion` permission request). If not, sessions get
+    /// Girard's `ask_user` tool.
+    fn asks_questions(&self) -> bool {
         true
     }
 

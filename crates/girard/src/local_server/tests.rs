@@ -61,6 +61,7 @@ fn echo() -> ToolSender {
                     json!({ "query": query, "max_results": max_results })
                 }
                 ToolCall::Mcp(call) => json!({ "caller": req.caller, "mcp": format!("{call:?}") }),
+                ToolCall::AskUser { questions } => json!({ "caller": req.caller, "ask": questions }),
             };
             req.reply.send(Ok(value)).ok();
         }
@@ -1028,6 +1029,7 @@ async fn agents_narrow_a_sessions_tools() {
     let scope = SessionScope {
         allowed: Some(allowed.clone()),
         no_project: false,
+        ask_user: false,
     };
     let list = handle_session_rpc(call(1, "tools/list", json!({})), "s1", &tx, &none(), &scope)
         .await
@@ -1113,18 +1115,25 @@ async fn the_server_applies_each_sessions_agent() {
         "agent",
         Some(BTreeSet::from(["list_sessions".to_string()])),
         true,
+        false,
     );
     assert_eq!(tool_names(&list("agent").await), ["list_sessions"]);
     assert_eq!(tool_names(&list("free").await).len(), everything);
-    server.set_session_tools("agent", None, true);
+    server.set_session_tools("agent", None, true, false);
     assert_eq!(tool_names(&list("agent").await).len(), everything);
     // Without a project, the project's tools go.
-    server.set_session_tools("solo", None, false);
+    server.set_session_tools("solo", None, false, false);
     let solo = list("solo").await;
     let solo = tool_names(&solo);
     assert!(solo.contains(&"list_wakeups") && !solo.contains(&"list_tickets"));
-    server.set_session_tools("solo", None, true);
+    server.set_session_tools("solo", None, true, false);
     assert_eq!(tool_names(&list("solo").await).len(), everything);
+    // A harness without a question tool of its own gets ask_user too.
+    assert!(!tool_names(&list("free").await).contains(&"ask_user"));
+    server.set_session_tools("copilot", None, true, true);
+    let copilot = list("copilot").await;
+    assert!(tool_names(&copilot).contains(&"ask_user"));
+    assert_eq!(tool_names(&copilot).len(), everything + 1);
 }
 
 #[::core::prelude::v1::test]
@@ -1157,6 +1166,7 @@ async fn sessions_without_a_project_get_only_project_free_tools() {
     let solo = SessionScope {
         allowed: None,
         no_project: true,
+        ask_user: false,
     };
     let list = handle_session_rpc(call(1, "tools/list", json!({})), "s1", &tx, &none(), &solo)
         .await
@@ -1216,6 +1226,7 @@ async fn sessions_without_a_project_get_only_project_free_tools() {
     let narrowed = SessionScope {
         allowed: Some(BTreeSet::from(["list_sessions".into(), "wakeups".into()])),
         no_project: true,
+        ask_user: false,
     };
     let list = handle_session_rpc(
         call(5, "tools/list", json!({})),
@@ -1230,4 +1241,151 @@ async fn sessions_without_a_project_get_only_project_free_tools() {
         tool_names(&list),
         ["schedule_wakeup", "list_wakeups", "cancel_wakeup"]
     );
+}
+
+#[tokio::test]
+async fn ask_user_is_only_for_harnesses_without_questions() {
+    let tx = echo();
+    let native = SessionScope::default();
+    let copilot = SessionScope {
+        ask_user: true,
+        ..Default::default()
+    };
+    let disabled = none();
+    let rpc = |message, scope| handle_session_rpc(message, "s1", &tx, &disabled, scope);
+    let list = rpc(call(1, "tools/list", json!({})), &native)
+        .await
+        .unwrap();
+    assert!(!tool_names(&list).contains(&"ask_user"));
+    let init = rpc(call(2, "initialize", json!({})), &native)
+        .await
+        .unwrap();
+    let text = init["result"]["instructions"].as_str().unwrap();
+    assert!(!text.contains("ask_user"), "{text}");
+    let question = json!({
+        "questions": [{
+            "question": "Which color do you prefer?",
+            "header": "Color",
+            "multiSelect": false,
+            "options": [
+                { "label": "Red", "description": "The color red." },
+                { "label": "Blue", "description": "The color blue.", "preview": "  [blue]  \n", "icon": "x" },
+            ],
+        }],
+    });
+    let ask = || {
+        call(
+            3,
+            "tools/call",
+            json!({ "name": "ask_user", "arguments": question }),
+        )
+    };
+    let refused = rpc(ask(), &native).await.unwrap();
+    assert_eq!(refused["result"]["isError"], true);
+    assert_eq!(
+        refused["result"]["content"][0]["text"],
+        "Your harness has a question tool of its own; use it."
+    );
+
+    let list = rpc(call(4, "tools/list", json!({})), &copilot)
+        .await
+        .unwrap();
+    assert!(tool_names(&list).contains(&"ask_user"));
+    let init = rpc(call(5, "initialize", json!({})), &copilot)
+        .await
+        .unwrap();
+    let text = init["result"]["instructions"].as_str().unwrap();
+    assert!(
+        text.contains("Use ask_user to ask the user questions"),
+        "{text}"
+    );
+    let asked = rpc(ask(), &copilot).await.unwrap();
+    assert!(asked["result"]["isError"].is_null(), "{asked}");
+    let echoed: Value =
+        serde_json::from_str(asked["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(echoed["caller"], "s1");
+    // Unknown keys are dropped; the card reads what is left. A preview keeps
+    // its leading spaces.
+    assert_eq!(
+        echoed["ask"],
+        json!({
+            "questions": [{
+                "question": "Which color do you prefer?",
+                "header": "Color",
+                "multiSelect": false,
+                "options": [
+                    { "label": "Red", "description": "The color red." },
+                    { "label": "Blue", "description": "The color blue.", "preview": "  [blue]" },
+                ],
+            }],
+        })
+    );
+    // An agent's narrowed list, written before the group existed, still
+    // lets it through.
+    let narrowed = SessionScope {
+        allowed: Some(BTreeSet::from(["tickets".into()])),
+        no_project: false,
+        ask_user: true,
+    };
+    let list = rpc(call(6, "tools/list", json!({})), &narrowed)
+        .await
+        .unwrap();
+    assert_eq!(
+        tool_names(&list),
+        ["list_tickets", "create_ticket", "edit_ticket", "ask_user"]
+    );
+    let asked = rpc(ask(), &narrowed).await.unwrap();
+    assert!(asked["result"]["isError"].is_null(), "{asked}");
+}
+
+#[::core::prelude::v1::test]
+fn ask_user_checks_its_questions() {
+    let parse = tools::tool("ask_user").unwrap().parse;
+    let option = |label: &str| json!({ "label": label });
+    let question = |options: Vec<Value>| json!({ "question": "Which?", "options": options });
+    let two = || vec![option("A"), option("B")];
+    let error = |args: Value| parse(&args).unwrap_err();
+    assert_eq!(error(json!({})), "`questions` needs at least one question.");
+    assert_eq!(
+        error(json!({ "questions": [] })),
+        "`questions` needs at least one question."
+    );
+    assert_eq!(
+        error(json!({ "questions": vec![question(two()); 5] })),
+        "Ask at most 4 questions at a time."
+    );
+    assert_eq!(
+        error(json!({ "questions": [question(vec![option("A")])] })),
+        "`questions[0].options` needs 2 to 4 options."
+    );
+    assert_eq!(
+        error(json!({ "questions": [question(vec![option("A"), option("A")])] })),
+        "`questions[0]` has two options labelled \"A\"."
+    );
+    assert_eq!(
+        error(json!({ "questions": [question(vec![option("A"), json!({ "label": 3 })])] })),
+        "`questions[0].options[1].label` must be text."
+    );
+    assert_eq!(
+        error(json!({ "questions": [{ "options": two() }] })),
+        "`questions[0].question` is required."
+    );
+    // Answers are keyed by question text.
+    assert_eq!(
+        error(json!({ "questions": [question(two()), question(two())] })),
+        "`questions[1]` repeats the question \"Which?\"; give each question its own text."
+    );
+    assert_eq!(
+        error(
+            json!({ "questions": [question(vec![option("A"), json!({ "label": "B", "preview": 1 })])] })
+        ),
+        "`questions[0].options[1].preview` must be text."
+    );
+    let Ok(ToolCall::AskUser { questions }) = parse(&json!({ "questions": [question(two())] }))
+    else {
+        panic!()
+    };
+    assert_eq!(questions["questions"][0]["header"], "");
+    assert_eq!(questions["questions"][0]["multiSelect"], false);
+    assert_eq!(questions["questions"][0]["options"][1]["description"], "");
 }

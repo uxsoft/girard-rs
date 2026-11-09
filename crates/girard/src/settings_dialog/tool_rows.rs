@@ -251,7 +251,10 @@ impl SettingsDialog {
 /// Which browser the canvas runs and whether Node.js can run the agents'
 /// browser tools.
 pub(super) fn browser_status() -> SharedString {
-    let browser = format!("built-in Chromium {}", gpui_web::chromium_version());
+    let browser = match gpui_web::engine_error() {
+        Some(error) => format!("built-in Chromium failed to start ({error})"),
+        None => format!("built-in Chromium {}", gpui_web::chromium_version()),
+    };
     let node = if crate::canvas::browser::npx().is_some() {
         "npx found"
     } else {

@@ -20,6 +20,8 @@ tokio.workspace = true
 tracing.workspace = true
 shlex = "1.3"
 uuid.workspace = true
+# Finds the commands of stdio MCP servers (mcp::missing_commands).
+which = "8"
 
 [target.'cfg(unix)'.dependencies]
 # Ends a harness's process group and tree (process_tree).

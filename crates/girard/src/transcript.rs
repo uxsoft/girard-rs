@@ -339,6 +339,10 @@ impl Transcript {
         self.changed()[ix] = Arc::new(item);
     }
 
+    pub fn remove(&mut self, ix: usize) -> ChatItem {
+        Arc::unwrap_or_clone(self.changed().remove(ix))
+    }
+
     pub fn pop(&mut self) -> Option<ChatItem> {
         self.changed().pop().map(Arc::unwrap_or_clone)
     }

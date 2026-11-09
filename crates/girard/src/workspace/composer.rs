@@ -136,14 +136,17 @@ fn earlier_chat(r: &store::SessionRecord) -> Option<String> {
 
 /// The instructions for `r`'s role: its ticket `phase` (which may be the
 /// one it's entering) or an automation run. A code review has none: it runs
-/// the harness's own review command.
+/// the harness's own review command. `ask_user` says the session is offered
+/// Girard's question tool, in place of a harness's own.
 fn instructions(
     r: &store::SessionRecord,
     phase: Option<crate::session::TicketPhase>,
     via_pr: bool,
+    ask_user: bool,
 ) -> Option<&'static str> {
     use crate::session::TicketPhase;
     match phase {
+        Some(TicketPhase::Planning) if ask_user => Some(crate::kanban::PLAN_INSTRUCTIONS_ASK_USER),
         Some(TicketPhase::Planning) => Some(crate::kanban::PLAN_INSTRUCTIONS),
         Some(TicketPhase::Implementing) if via_pr => Some(crate::kanban::PR_IMPLEMENT_INSTRUCTIONS),
         Some(TicketPhase::Merging) if via_pr => Some(crate::kanban::MERGE_PR_INSTRUCTIONS),
@@ -288,17 +291,25 @@ impl Workspace {
         }
         let agent_tools = agent.as_ref().and_then(|a| a.girard_tools.as_ref());
         let has_project = r.project_id.is_some();
+        // A harness without a question tool of its own gets Girard's.
+        let ask_user = !crate::harnesses::get(r.setup.harness).asks_questions();
         if let Some(peers) = &self.peers {
-            peers.set_session_tools(&r.id, agent_tools.cloned(), has_project);
+            peers.set_session_tools(&r.id, agent_tools.cloned(), has_project, ask_user);
         }
         // Every session but a reviewer gets Girard's tools; one without a
         // project only those that don't need one. A reviewer only reads the
         // ticket's worktree, so it gets none.
+        let mut offers_ask_user = false;
         if r.review_of.is_none()
-            && crate::girard_tools::any_enabled_for(agent_tools, has_project, cx)
+            && crate::girard_tools::any_enabled_for(agent_tools, has_project, ask_user, cx)
             && let Some(peers) = &self.peers
         {
             ctx.mcp_servers.push(peers.mcp_server(&r.id));
+            // Agents' lists always let it through (`agent_allows`); settings
+            // may still turn it off.
+            offers_ask_user = ask_user
+                && crate::girard_tools::enabled(crate::local_server::QUESTIONS_GROUP, cx)
+                && crate::girard_tools::enabled("ask_user", cx);
         }
         // Chrome DevTools in the canvas browser of the session's project.
         if r.review_of.is_none()
@@ -319,7 +330,7 @@ impl Workspace {
                 .find(|t| t.session_id == r.id)
                 .zip(r.project_id.as_deref().and_then(|p| self.project(p)))
                 .is_some_and(|(t, p)| crate::kanban::via_pull_request(p, t));
-        ctx.agent_context = instructions(r, phase, via_pr).map(str::to_string);
+        ctx.agent_context = instructions(r, phase, via_pr, offers_ask_user).map(str::to_string);
         // The port its worktree scripts get, for the dev servers it starts.
         if r.review_of.is_none()
             && let Some(ticket) = self.workflow.tickets.iter().find(|t| t.session_id == r.id)
@@ -992,16 +1003,20 @@ mod tests {
         // Moving to In Progress: the record is still planning.
         r.ticket = Some(TicketPhase::Planning);
         assert_eq!(
-            instructions(&r, Some(TicketPhase::Implementing), true),
+            instructions(&r, Some(TicketPhase::Implementing), true, false),
             Some(crate::kanban::PR_IMPLEMENT_INSTRUCTIONS)
         );
         assert_eq!(
-            instructions(&r, Some(TicketPhase::Implementing), false),
+            instructions(&r, Some(TicketPhase::Implementing), false, false),
             None
         );
         assert_eq!(
-            instructions(&r, r.ticket, false),
+            instructions(&r, r.ticket, false, false),
             Some(crate::kanban::PLAN_INSTRUCTIONS)
+        ); // A harness without a question tool of its own hears of `ask_user`.
+        assert_eq!(
+            instructions(&r, r.ticket, false, true),
+            Some(crate::kanban::PLAN_INSTRUCTIONS_ASK_USER)
         );
     }
 

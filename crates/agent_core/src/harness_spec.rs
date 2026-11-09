@@ -34,6 +34,9 @@ pub struct HarnessSpec {
     /// The config folder in the home folder, when [`Self::config_env`]
     /// isn't set.
     pub config_default: &'static str,
+    /// The CLI reports a stdio MCP server whose command doesn't exist;
+    /// otherwise Girard checks for it ([`crate::missing_commands`]).
+    pub reports_missing_mcp_commands: bool,
 }
 
 /// Claude Code's switches to Bedrock, Vertex and Foundry, which Girard
@@ -57,6 +60,8 @@ const CLAUDE_CODE: HarnessSpec = HarnessSpec {
     preferred_family: Some(ClaudeFamily::Opus),
     config_env: "CLAUDE_CONFIG_DIR",
     config_default: ".claude",
+    // In `system/init`'s `mcp_servers`.
+    reports_missing_mcp_commands: true,
 };
 
 const CODEX: HarnessSpec = HarnessSpec {
@@ -71,6 +76,8 @@ const CODEX: HarnessSpec = HarnessSpec {
     preferred_family: None,
     config_env: "CODEX_HOME",
     config_default: ".codex",
+    // In its MCP startup status.
+    reports_missing_mcp_commands: true,
 };
 
 const COPILOT_CLI: HarnessSpec = HarnessSpec {
@@ -87,6 +94,8 @@ const COPILOT_CLI: HarnessSpec = HarnessSpec {
     preferred_family: None,
     config_env: "COPILOT_HOME",
     config_default: ".copilot",
+    // Not even in its log (CLI 1.0.105).
+    reports_missing_mcp_commands: false,
 };
 
 impl HarnessKind {

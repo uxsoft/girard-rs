@@ -1612,7 +1612,19 @@ fn instructions_ask_for_the_markers_girard_reads() {
     for instructions in [MERGE_INSTRUCTIONS, MERGE_PR_INSTRUCTIONS] {
         assert!(strip_merge_ready(instructions.trim_end_matches('.')).is_some());
     }
-    assert!(PLAN_INSTRUCTIONS.contains("inside <girard_plan> and </girard_plan> tags,"));
+    for plan in [PLAN_INSTRUCTIONS, PLAN_INSTRUCTIONS_ASK_USER] {
+        assert!(plan.contains("inside <girard_plan> and </girard_plan> tags,"));
+    }
+    // Only a session offered `ask_user` hears of it.
+    assert!(
+        PLAN_INSTRUCTIONS
+            .contains("Do not implement. Ask questions through the harness question tool. Once")
+    );
+    assert!(!PLAN_INSTRUCTIONS.contains("ask_user"));
+    assert!(
+        PLAN_INSTRUCTIONS_ASK_USER
+            .contains("Ask questions through the girard MCP server's `ask_user` tool. Once")
+    );
     let plan = crate::plan_text::parse("<girard_plan>\nDo it\n</girard_plan>", false);
     assert_eq!(plan.plan.as_deref().map(str::trim), Some("Do it"));
 }

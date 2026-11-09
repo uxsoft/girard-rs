@@ -67,10 +67,21 @@ impl Workspace {
             .collect();
         let host = hub.update(cx, |hub, cx| hub.host(cx));
         cx.spawn(async move |_, _| {
-            for ready in ready {
-                ready.await?;
+            let result = async {
+                for ready in ready {
+                    ready.await?;
+                }
+                host.await
             }
-            host.await
+            .await;
+            // Agents can't press the button themselves; they can ask.
+            result.map_err(|err| match gpui_web::engine_error() {
+                Some(_) => format!(
+                    "{err} Ask the user to press Try again in Girard's browser tab, or to \
+                     restart Girard."
+                ),
+                None => err,
+            })
         })
     }
 
