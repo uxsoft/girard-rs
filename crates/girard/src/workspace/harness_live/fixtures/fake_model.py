@@ -121,7 +121,7 @@ def from_messages(body):
         for result in entry["results"]:
             steered = re.search(steered_marker, result["text"], re.S)
             if steered:
-                entries.append({**entry, "role": "user", "text": steered.group(1), "calls": [], "results": []})
+                entries.append({"role": "user", "text": steered.group(1), "images": [], "calls": [], "results": []})
     return Conversation(body.get("model", ""), system, tools, entries)
 
 
