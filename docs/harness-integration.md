@@ -93,7 +93,7 @@ says so in the notes.
 |---|---|---|---|---|---|---|---|---|
 | Claude Code | 2.1.319 (Claude Code) | claude-haiku-4.5 via dev (simulated) | 2026-11-09 | 39 | 2 | 1 | 0 | 1 |
 | Codex | codex-cli 0.167.0 | claude-haiku-4.5 via dev (simulated) | 2026-11-08 | 4 | 0 | 38 | 1 | 0 |
-| Copilot CLI | GitHub Copilot CLI 1.0.107. | claude-haiku-4.5 via dev (simulated) | 2026-11-09 | 28 | 3 | 10 | 1 | 1 |
+| Copilot CLI | GitHub Copilot CLI 1.0.107. | claude-haiku-4.5 via dev (simulated) | 2026-11-09 | 29 | 3 | 9 | 1 | 1 |
 
 **Simulated:** the model was the suite's scripted fake (`harness_live/fixtures/fake_model.py`), which answers each scenario's prompt with the tool calls and replies a capable model would make. The CLIs, Girard and its gateway were real.
 
@@ -133,7 +133,7 @@ says so in the notes.
 
 | Feature | Scenario | Mechanism | Claude Code | Codex | Copilot CLI | Notes |
 |---|---|---|:-:|:-:|:-:|---|
-| Question card | `question` | `AskUserQuestion` (native for Claude, `requestUserInput` for Codex) → `submit_answers` | ✅ | ❌ | ❌ | **Codex:** no question card; tools: []; reply:  — why: `request_user_input` is refused outside plan mode ("unavailable in Default mode"): Girard doesn't turn on Codex's `default_mode_request_user_input` feature (codex_harness/src/launch.rs)<br>**Copilot:** no question card; tools: []; reply: Which color do you prefer: Red or Blue? — why: Copilot's ACP server has no question request: it sends only `session/update` and `session/request_permission` (CLI 1.0.104); `ask_user` is in its SDK protocol only |
+| Question card | `question` | `AskUserQuestion` (native for Claude, `requestUserInput` for Codex, Girard's `ask_user` MCP tool for Copilot) → `submit_answers` | ✅ | ❌ | ✅ | **Codex:** no question card; tools: []; reply:  |
 | To-do list above the composer | `todos` | `TodoWrite`/`TaskCreate`, Codex `turn/plan/updated`, ACP `plan` | ✅ | ❌ | ✅ | **Codex:** no to-do list; tools: [] — why: behind Girard's gateway Codex has no metadata for the model and offers no `update_plan` tool (CLI 0.165, "Defaulting to fallback metadata")<br>**Copilot:** differs from the code analysis (❌ Copilot CLI 1.0.105 sends one empty ACP `plan` update at the first `sql` call and none after, though the rows are in its `session.db`) |
 | Attach a picture | `attach_image` | `Attachment` → base64 block, `localImage`, or ACP image | ✅ | ❌ | ✅ | **Codex:** the agent didn't see the picture:  |
 | Attach a file | `attach_file` | file paths listed in the message | ✅ | ❌ | ✅ | **Codex:** the agent didn't read the file:  |
@@ -196,8 +196,8 @@ two full runs agreed on 124 of 126 cells. Since then:
 - **Codex 0.167 refuses every turn behind the gateway**, so its column is
   almost all ❌ (see Codex below). The Codex findings are from 0.165.
 - **Copilot CLI's** `mcp_startup_failure`, `interrupt_early` and
-  `effort_switch` were fixed (see Copilot CLI below), and `todos` now passes
-  on 1.0.107.
+  `effort_switch` were fixed, `question` passes through Girard's `ask_user`
+  tool (see Copilot CLI below), and `todos` now passes on 1.0.107.
 - **`code_review` fails on every harness:** the scripted model doesn't
   answer the native reviews (`/code-review`, `review/start`, `/review`).
 - **Claude Code 2.1.319** refuses Auto on Haiku 4.5 (⚠️ `modes`). It also
@@ -240,8 +240,10 @@ Each item below says which route it applies to.
     search at all.
 - **Question card only in plan mode** (any route; ✅ was predicted).
   `request_user_input` answers "unavailable in Default mode" unless Codex's
-  `default_mode_request_user_input` feature is on, and Girard doesn't turn it
-  on.
+  `default_mode_request_user_input` feature is on. Girard didn't turn it on
+  then; it does since 2026-11-09 (`codex_harness/src/launch.rs`). No run has
+  confirmed it yet: Codex 0.167 refuses the simulation's gateway sessions
+  ("This chat uses girard, but your current provider is openai").
 - **No to-do list on gateway models** (gateway-specific; ✅ was predicted).
   Codex has no metadata for `claude-haiku-4.5` ("Defaulting to fallback
   metadata"). It then offers neither `update_plan` nor `apply_patch`, and
@@ -295,7 +297,7 @@ Each item below says which route it applies to.
   - `mcp_stdio_secret` ✅ (⚠️ was predicted). The scenario checks command
     lines only, and the plaintext MCP file is still written (see "Keep MCP
     secrets out of harness processes").
-- **Predictions that held:** `question` ❌, `mcp_trust` ❌, `context_usage` ⚠️
+- **Predictions that held:** `mcp_trust` ❌, `context_usage` ⚠️
   and `steer` ⚠️ (interrupt and resend).
 - **Fixed since the first run:**
   - `mcp_startup_failure`: Copilot 1.0.105 says nothing about a stdio
@@ -331,6 +333,12 @@ Each item below says which route it applies to.
   - `plan_approve` and `plan_reject`: `<proposed_plan>` cards.
   - `skills_index`, `perm_always`, `browser` and both MCP secret scenarios
     pass.
+- **Also fixed:** `question` ✅ (re-run on 2026-11-08 with CLI
+  1.0.107). Copilot's ACP still has no question request, so Copilot sessions
+  get Girard's own `ask_user` tool (`girard-ask_user` to the model). It shows
+  the question card and returns the answer as the tool result. Copilot
+  honours the girard server's `timeout` (one hour) over its 60 s default: an
+  answer given after 75 s still reached the agent.
 - **Autopilot:** in autopilot, Copilot keeps asking the model to call
   `task_complete` until it does. The scripted model does, as a real one would.
 
@@ -416,8 +424,7 @@ These were fixed in the suite, not in Girard:
 |---|---|---|---|---|---|
 | P1 | No MCP tools (Girard's, the browser's, the user's) and no subagents behind the gateway | Codex (gateway routes) | Responses `namespace` tools are dropped (`gateway/src/wire/responses.rs`, `tool_of`) | Flatten each namespace into function tools (`<namespace>__<name>`), remember them in `ClientContext`, and send calls back as `function_call`s with `namespace` | the 15 Codex rows from `girard_tools_trusted` to `automation_no_project` |
 | P1 | Girard's read-only tools show as Read or Grep, with their names lost | Copilot | ACP kinds `read`/`search` are mapped to Claude's tool names for MCP tools too (`copilot_harness/src/items.rs:61-66`) | Keep the title for MCP tools (titles start with a server key Girard passed) | `girard_tools_trusted`, `intercom`, `tickets`, `web_search`, `skills_tools`, `wakeups`, `automation` (Copilot) |
-| P1 | No question card | Copilot | ACP has no question request (CLI 1.0.105) | An `ask_user` tool on Girard's MCP server for harnesses without a question tool, showing the question card | `question` (Copilot) |
-| P2 | No question card outside plan mode | Codex | `request_user_input` needs the `default_mode_request_user_input` feature, which Girard doesn't enable | Turn the feature on at launch | `question` (Codex) |
+| P2 | No question card outside plan mode | Codex | `request_user_input` needs the `default_mode_request_user_input` feature, which Girard didn't enable | Turned on at launch (2026-11-09); confirm with a run once Codex takes the gateway sessions again | `question` (Codex) |
 | P2 | No to-do list | Copilot | The ACP `plan` update is empty (CLI 1.0.105); the rows are in `session.db` | Read the `todos` table after `sql` calls; report upstream | `todos` (Copilot) |
 | P2 | No to-do list or `apply_patch` on gateway models | Codex (gateway routes) | No model metadata for gateway models: fallback tools only | Describe gateway models with `model_catalog_json` | `todos` (Codex) |
 | P2 | Plan mode can change files with one click | Claude Code (Codex if the model escalates) | Claude Code asks via `can_use_tool` in plan mode rather than refusing edits; Copilot blocks them, Codex's sandbox refuses unescalated writes | Deny file-changing requests automatically in plan mode, ticket planning especially | `plan_refuses_writes` (Claude) |
@@ -504,11 +511,8 @@ These are To Do tickets, each naming the scenarios that must pass afterwards:
 - "Gateway: carry Codex's namespace tools (MCP servers, subagents)"
 - "Copilot CLI: Girard's tools show as Read or Grep, and the to-do list stays
   empty"
-- "Copilot CLI: question cards through Girard's own ask_user tool"
 - "Codex: question cards outside plan mode, tools on gateway models, commands
   that outlive Stop"
-- "Copilot CLI: unreported MCP failures, Stop before the first reply, effort
-  on custom endpoints"
 - "Plan mode: don't let one click change files" (Claude Code; Copilot blocks
   such writes, and Codex's sandbox refused them in the simulated run)
 - "Keep MCP secrets out of harness processes", for Copilot's plaintext MCP

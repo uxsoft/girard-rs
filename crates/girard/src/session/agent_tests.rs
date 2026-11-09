@@ -3180,3 +3180,143 @@ fn a_reply_glides_until_its_last_growth_settles(cx: &mut TestAppContext) {
         .advance_clock(std::time::Duration::from_millis(400));
     session.update(cx, |s, cx| assert!(!s.glides(reply, cx)));
 }
+
+#[gpui_kit::test]
+fn ask_user_questions_answer_the_tool_call(cx: &mut TestAppContext) {
+    use crate::store::Decision;
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let _data = TestDataDir::new(temp.path().join("data"));
+    let project = ProjectRecord::new("Project".into(), temp.path().into());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let spawn = fake_spawn(HarnessKind::CopilotCli, &observed);
+    let mut record = SessionRecord::new(&project, AgentSetup::default());
+    record.setup.harness = HarnessKind::CopilotCli;
+    let session = cx.new(|cx| Session::new(record, cx));
+    let input = json!({"questions": [{
+        "question": "Which color do you prefer?",
+        "header": "Color",
+        "multiSelect": false,
+        "options": [
+            {"label": "Red", "description": "The color red."},
+            {"label": "Blue", "description": "The color blue."}
+        ]
+    }]});
+    let last_question = |s: &Session| {
+        s.record
+            .items
+            .iter()
+            .rposition(|i| matches!(i, ChatItem::Question { .. }))
+            .unwrap()
+    };
+    let decision = |s: &Session, ix: usize| match &s.record.items[ix] {
+        ChatItem::Question { decision, .. } => *decision,
+        _ => panic!(),
+    };
+    let mut answered = session.update(cx, |s, cx| {
+        s.send("Ask me", &spawn, cx);
+        let rx = s
+            .ask_tool_question("ask-1".into(), input.clone(), cx)
+            .unwrap();
+        assert!(s.has_pending_action());
+        let ix = last_question(s);
+        s.submit_answers(ix, vec!["Blue".into()], cx);
+        assert_eq!(decision(s, ix), Decision::Allowed);
+        rx
+    });
+    assert_eq!(
+        answered.try_recv().unwrap(),
+        Some(Ok(
+            json!({"answers": {"Which color do you prefer?": "Blue"}})
+        ))
+    );
+
+    // Stop answers the call at once, before the harness ends the turn.
+    let mut stopped = session.update(cx, |s, cx| {
+        let rx = s
+            .ask_tool_question("ask-2".into(), input.clone(), cx)
+            .unwrap();
+        s.request_stop(cx);
+        assert_eq!(decision(s, last_question(s)), Decision::Cancelled);
+        s.handle_event(result(false), cx);
+        rx
+    });
+    assert_eq!(
+        stopped.try_recv().unwrap(),
+        Some(Err("The user stopped the turn instead of answering.".into()))
+    );
+
+    // Waiting too long, or the harness giving up, ends the card.
+    let (mut expired, mut abandoned) = session.update(cx, |s, cx| {
+        s.send("Again", &spawn, cx);
+        let expired = s
+            .ask_tool_question("ask-3".into(), input.clone(), cx)
+            .unwrap();
+        s.end_tool_question("ask-3", true, cx);
+        assert_eq!(decision(s, last_question(s)), Decision::Cancelled);
+        let abandoned = s
+            .ask_tool_question("ask-4".into(), input.clone(), cx)
+            .unwrap();
+        s.end_tool_question("ask-4", false, cx);
+        assert_eq!(decision(s, last_question(s)), Decision::Cancelled);
+        // Ending an answered question changes nothing.
+        s.end_tool_question("ask-1", true, cx);
+        (expired, abandoned)
+    });
+    assert!(matches!(expired.try_recv(), Ok(Some(Err(e))) if e.contains("didn't answer in time")));
+    assert!(abandoned.try_recv().is_err(), "nobody waits for it");
+
+    // The process ending closes the card.
+    let mut dismissed = session.update(cx, |s, cx| {
+        let rx = s
+            .ask_tool_question("ask-5".into(), input.clone(), cx)
+            .unwrap();
+        s.stop(cx);
+        assert_eq!(decision(s, last_question(s)), Decision::Cancelled);
+        rx
+    });
+    assert_eq!(
+        dismissed.try_recv().unwrap(),
+        Some(Err(
+            "The question closed without an answer: the turn or the agent process ended.".into()
+        ))
+    );
+    // None of it went to the harness's own permission requests.
+    assert!(observed.lock().unwrap().allowed_inputs.is_empty());
+
+    // As with a harness's own questions, an automation run asks and a code
+    // review doesn't.
+    session.update(cx, |s, cx| {
+        s.record.automation_id = Some("nightly".into());
+        assert!(
+            s.ask_tool_question("ask-6".into(), input.clone(), cx)
+                .is_ok()
+        );
+        assert_eq!(decision(s, last_question(s)), Decision::Pending);
+        s.record.review_of = Some("ticket".into());
+        let items = s.record.items.len();
+        assert_eq!(
+            s.ask_tool_question("ask-7".into(), input.clone(), cx)
+                .err()
+                .as_deref(),
+            Some(super::decisions::REVIEW_ASKS)
+        );
+        assert_eq!(s.record.items.len(), items);
+    });
+    // The picked option's preview goes back with the answer.
+    let mut previewed = session.update(cx, |s, cx| {
+        s.record.review_of = None;
+        let mut input = input.clone();
+        input["questions"][0]["options"][1]["preview"] = "[blue]".into();
+        let rx = s.ask_tool_question("ask-8".into(), input, cx).unwrap();
+        s.submit_answers(last_question(s), vec!["Blue".into()], cx);
+        rx
+    });
+    assert_eq!(
+        previewed.try_recv().unwrap(),
+        Some(Ok(json!({
+            "answers": {"Which color do you prefer?": "Blue"},
+            "annotations": {"Which color do you prefer?": {"preview": "[blue]"}},
+        })))
+    );
+}
