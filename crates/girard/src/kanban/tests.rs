@@ -1041,6 +1041,39 @@ fn pull_request_steps_save_and_ask_for_a_push() {
     );
 }
 
+#[test]
+fn attachments_go_with_the_ticket_and_its_messages() {
+    let project = ProjectRecord::new("Project".into(), "/project".into());
+    let mut ticket = Ticket::new(&project, "T".into(), "P".into(), AgentSetup::default());
+    // Tickets from before attachments load, and none are written.
+    let mut json = serde_json::to_value(&ticket).unwrap();
+    assert!(json.get("attachments").is_none());
+    json.as_object_mut().unwrap().remove("attachments");
+    assert!(
+        serde_json::from_value::<Ticket>(json)
+            .unwrap()
+            .attachments
+            .is_empty()
+    );
+    assert!(ticket_message(&ticket, "P".into()).attachments.is_empty());
+
+    let file = store::SavedAttachment::File {
+        path: "/data/ticket-files/t/crash.log".into(),
+    };
+    ticket.attachments.push(TicketAttachment {
+        name: "crash.log".into(),
+        file: file.clone(),
+    });
+    let back: Ticket = serde_json::from_value(serde_json::to_value(&ticket).unwrap()).unwrap();
+    assert_eq!(back.attachments, ticket.attachments);
+    let message = ticket_message(&ticket, "Plan it".into());
+    assert_eq!(message.text, "Plan it");
+    assert_eq!(message.attachments, [file]);
+    let prefix = implement_prefix(&project, &ticket);
+    assert!(prefix.starts_with("Attached files:\n- /data/ticket-files/t/crash.log\n\n"));
+    assert!(prefix.ends_with(IMPLEMENT_PREFIX));
+}
+
 mod worktree_hooks {
     use super::*;
     use hooks::{CopyMatcher, Hook, OutputTail, Script};

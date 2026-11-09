@@ -2,32 +2,48 @@
 //! project, add tickets to the Backlog and edit them until they start.
 //! Moving tickets through the board is left to the user.
 
+use std::path::{Path, PathBuf};
+
 use serde_json::{Value, json};
 
 use super::*;
 use crate::{
-    kanban::{Stage, Ticket},
+    kanban::{
+        Stage, Ticket, TicketAttachment,
+        attachments::{self as ticket_files, MAX_ATTACHMENTS},
+    },
     local_server::ToolCall,
 };
 
 impl Workspace {
+    /// Answers a ticket tool for a session of project `project_id` working
+    /// in `cwd`, where the files it attaches must be.
     pub(super) fn ticket_call(
         &mut self,
         project_id: &str,
+        cwd: &Path,
         call: ToolCall,
         cx: &mut Context<Self>,
     ) -> Result<Value, String> {
         match call {
             ToolCall::ListTickets { stages } => Ok(self.list_tickets(project_id, &stages)),
-            ToolCall::CreateTicket { title, description } => {
+            ToolCall::CreateTicket {
+                title,
+                description,
+                attachments,
+            } => {
                 self.check_ticket_writes(project_id)?;
                 let project = self
                     .project(project_id)
                     .ok_or("Your project is no longer open in Girard.")?;
-                let ticket = Ticket::new(project, title, description, self.new_ticket_defaults(cx));
-                ticket
-                    .save()
-                    .map_err(|error| format!("Could not save ticket: {error:#}"))?;
+                let mut ticket =
+                    Ticket::new(project, title, description, self.new_ticket_defaults(cx));
+                let paths = caller_files(&attachments, cwd)?;
+                ticket.attachments = import_files(&ticket.id, &paths)?;
+                if let Err(error) = ticket.save() {
+                    let _ = ticket_files::remove_all(&ticket.id);
+                    return Err(format!("Could not save ticket: {error:#}"));
+                }
                 let entry = ticket_entry(&ticket, true);
                 self.workflow.tickets.push(ticket);
                 if let Err(error) = self.store_board_order(project_id, None, cx) {
@@ -41,6 +57,8 @@ impl Workspace {
                 id,
                 title,
                 description,
+                add_attachments,
+                remove_attachments,
             } => {
                 self.check_ticket_writes(project_id)?;
                 let mut ticket = self
@@ -60,9 +78,29 @@ impl Workspace {
                 if let Some(description) = description {
                     ticket.prompt = description;
                 }
-                ticket
-                    .save()
-                    .map_err(|error| format!("Could not save ticket: {error:#}"))?;
+                for name in &remove_attachments {
+                    let ix = ticket
+                        .attachments
+                        .iter()
+                        .position(|a| &a.name == name)
+                        .ok_or_else(|| format!("No file named {name:?} is attached."))?;
+                    ticket.attachments.remove(ix);
+                }
+                if ticket.attachments.len() + add_attachments.len() > MAX_ATTACHMENTS {
+                    return Err(format!(
+                        "A ticket can carry up to {MAX_ATTACHMENTS} attachments."
+                    ));
+                }
+                let paths = caller_files(&add_attachments, cwd)?;
+                let added = import_files(&ticket.id, &paths)?;
+                ticket.attachments.extend(added.iter().cloned());
+                if let Err(error) = ticket.save() {
+                    ticket_files::discard(&copies(&added));
+                    return Err(format!("Could not save ticket: {error:#}"));
+                }
+                if let Err(error) = ticket_files::prune(&ticket.id, &ticket.attachments) {
+                    tracing::warn!("removing a ticket's detached files: {error:#}");
+                }
                 let entry = ticket_entry(&ticket, true);
                 if let Some(t) = self.workflow.tickets.iter_mut().find(|t| t.id == id) {
                     *t = ticket;
@@ -133,6 +171,13 @@ fn ticket_entry(ticket: &Ticket, editable: bool) -> Value {
     if let Some(link) = &ticket.issue {
         entry["issue"] = link.number.into();
     }
+    if !ticket.attachments.is_empty() {
+        entry["attachments"] = ticket
+            .attachments
+            .iter()
+            .map(|a| json!({ "name": a.name, "path": a.path() }))
+            .collect();
+    }
     if ticket.remote {
         entry["description"] = crate::text::excerpt(&ticket.prompt, 1000).into();
         entry["started_elsewhere"] = true.into();
@@ -144,6 +189,54 @@ fn ticket_entry(ticket: &Ticket, editable: bool) -> Value {
         entry["branch"] = ticket.branch.clone().into();
     }
     entry
+}
+
+/// The files at `paths`, absolute or relative to `cwd`, which they must lie
+/// in: a sandboxed agent can't have Girard copy files it can't read itself.
+fn caller_files(paths: &[String], cwd: &Path) -> Result<Vec<PathBuf>, String> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let root = std::fs::canonicalize(cwd)
+        .map_err(|_| "Your working directory is gone; files can't be attached.".to_string())?;
+    paths
+        .iter()
+        .map(|path| {
+            let resolved =
+                std::fs::canonicalize(cwd.join(path)).map_err(|_| format!("No file at {path}."))?;
+            if !resolved.starts_with(&root) {
+                return Err(format!(
+                    "{path} is outside your working directory. Attach files from your working \
+                     directory; copy others there first."
+                ));
+            }
+            Ok(resolved)
+        })
+        .collect()
+}
+
+/// Attaches `paths` to ticket `id`, or none of them when one fails.
+fn import_files(id: &str, paths: &[PathBuf]) -> Result<Vec<TicketAttachment>, String> {
+    let mut added: Vec<TicketAttachment> = Vec::new();
+    for path in paths {
+        match ticket_files::import_path(id, path) {
+            Ok(attachment) => added.push(attachment),
+            Err(error) => {
+                ticket_files::discard(&copies(&added));
+                return Err(format!("Cannot attach {}: {error:#}", path.display()));
+            }
+        }
+    }
+    Ok(added)
+}
+
+/// The file copies among `attachments`; pictures are shared and stay.
+fn copies(attachments: &[TicketAttachment]) -> Vec<PathBuf> {
+    attachments
+        .iter()
+        .filter(|a| matches!(a.file, crate::store::SavedAttachment::File { .. }))
+        .map(|a| a.path().to_path_buf())
+        .collect()
 }
 
 /// Why an agent may not edit `ticket`; `busy` when a ticket operation runs.
@@ -234,5 +327,45 @@ mod tests {
                 refusal.contains(stage.label()) && refusal.contains("only edit Backlog and To Do")
             );
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn agents_attach_only_files_in_their_working_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let _data = crate::store::TestDataDir::new(dir.path().join("data"));
+        let cwd = dir.path().join("work");
+        std::fs::create_dir_all(cwd.join("logs")).unwrap();
+        std::fs::write(cwd.join("logs/crash.log"), "panic").unwrap();
+        let outside = dir.path().join("secret.txt");
+        std::fs::write(&outside, "key").unwrap();
+
+        let inside = caller_files(&["logs/crash.log".into()], &cwd).unwrap();
+        assert_eq!(inside, [cwd.join("logs/crash.log").canonicalize().unwrap()]);
+        let absolute = cwd.join("logs/crash.log").display().to_string();
+        assert!(caller_files(&[absolute], &cwd).is_ok());
+        for path in ["../secret.txt".to_string(), outside.display().to_string()] {
+            let error = caller_files(&[path], &cwd).unwrap_err();
+            assert!(error.contains("outside your working directory"), "{error}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, cwd.join("link.txt")).unwrap();
+            assert!(caller_files(&["link.txt".into()], &cwd).is_err());
+        }
+        assert!(caller_files(&["missing.txt".into()], &cwd).is_err());
+
+        let mut t = ticket(Stage::Todo, "");
+        t.attachments = import_files(&t.id, &inside).unwrap();
+        let entry = ticket_entry(&t, true);
+        assert_eq!(entry["attachments"][0]["name"], "crash.log");
+        assert!(
+            Path::new(entry["attachments"][0]["path"].as_str().unwrap())
+                .starts_with(ticket_files::files_dir())
+        );
+        assert!(
+            ticket_entry(&ticket(Stage::Todo, ""), true)
+                .get("attachments")
+                .is_none()
+        );
     }
 }

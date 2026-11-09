@@ -2,12 +2,16 @@ use crate::{
     agent_picker::{self, AgentPicker, CustomPick},
     code_editor::{self, CodeEditor, CodeEditorEvent},
     harnesses,
-    kanban::Ticket,
+    kanban::{
+        Ticket, TicketAttachment,
+        attachments::{self as ticket_files, MAX_ATTACHMENTS},
+    },
     movable_dialog::MovableDialogExt as _,
     provider_hub::ProviderHub,
     store::AgentSetup,
     titled_doc,
 };
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
     button::ButtonVariants as _,
@@ -17,6 +21,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::path::PathBuf;
 
 const WORDS: titled_doc::Words = titled_doc::Words {
     title: "title",
@@ -40,6 +45,11 @@ pub struct TicketDialog {
     effort_notice: bool,
     /// The settings the form opened with, to tell whether the user changed any.
     opened: AgentSetup,
+    /// The attachments the form opened with.
+    opened_attachments: Vec<TicketAttachment>,
+    /// The file copies this dialog made, deleted unless the ticket is saved.
+    imported: Vec<PathBuf>,
+    saved: bool,
     _subscriptions: Vec<Subscription>,
 }
 pub struct Saved(pub Ticket);
@@ -70,6 +80,23 @@ impl TicketDialog {
                 window,
                 cx,
             )
+        });
+        // Files or pictures pasted into the document are attached; text
+        // goes in as usual.
+        let weak = cx.entity().downgrade();
+        document.update(cx, |editor, _| {
+            editor.set_paste_handler(move |item, window, cx| {
+                let Some(payload) = crate::attachments::clipboard_payload(item) else {
+                    return false;
+                };
+                weak.update(cx, |this, cx| match payload {
+                    crate::attachments::Payload::Paths(paths) => this.add_paths(paths, window, cx),
+                    crate::attachments::Payload::Images(images) => {
+                        this.add_images(images, window, cx)
+                    }
+                })
+                .is_ok()
+            })
         });
         let edited = cx.subscribe_in(
             &document,
@@ -108,6 +135,9 @@ impl TicketDialog {
         Self {
             effort_notice: false,
             opened: ticket.setup.clone(),
+            opened_attachments: ticket.attachments.clone(),
+            imported: Vec::new(),
+            saved: false,
             _subscriptions: vec![subscription, edited],
             ticket,
             document,
@@ -164,6 +194,160 @@ impl TicketDialog {
         agent_picker::apply_custom(&mut self.ticket.setup, pick);
         self.normalize_for_model(cx);
         cx.notify();
+    }
+    /// Opens the file picker and attaches what the user chooses.
+    fn pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| this.add_paths(paths, window, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Attaches copies of the files at `paths`.
+    pub fn add_paths(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.ticket.id.clone();
+        self.import(
+            move || {
+                paths
+                    .iter()
+                    .map(|p| ticket_files::import_path(&id, p))
+                    .collect()
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn add_images(&mut self, images: Vec<Image>, window: &mut Window, cx: &mut Context<Self>) {
+        self.import(
+            move || {
+                images
+                    .iter()
+                    .map(|image| {
+                        crate::attachments::import_clipboard_image(image).map(|file| {
+                            // Named once it joins the others.
+                            TicketAttachment {
+                                name: String::new(),
+                                file,
+                            }
+                        })
+                    })
+                    .collect()
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Runs `import` off the main thread and adds what it brings.
+    fn import(
+        &mut self,
+        import: impl FnOnce() -> Vec<anyhow::Result<TicketAttachment>> + Send + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            let results = cx
+                .background_executor()
+                .spawn(async move { import() })
+                .await;
+            this.update(cx, |this, cx| this.take_imports(results, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    fn take_imports(
+        &mut self,
+        results: Vec<anyhow::Result<TicketAttachment>>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut errors = Vec::new();
+        let mut dropped = false;
+        for result in results {
+            let attachment = match result {
+                Ok(attachment) if attachment.name.is_empty() => {
+                    ticket_files::name_pasted(&self.ticket.attachments, attachment.file)
+                }
+                Ok(attachment) => attachment,
+                Err(error) => {
+                    errors.push(format!("{error:#}"));
+                    continue;
+                }
+            };
+            let copy = matches!(attachment.file, crate::store::SavedAttachment::File { .. })
+                .then(|| attachment.path().to_path_buf());
+            if self.ticket.attachments.contains(&attachment) {
+                continue;
+            }
+            if self.ticket.attachments.len() >= MAX_ATTACHMENTS {
+                dropped = true;
+                ticket_files::discard(copy.as_slice());
+                continue;
+            }
+            self.imported.extend(copy);
+            self.ticket.attachments.push(attachment);
+        }
+        if dropped {
+            errors.push(format!(
+                "A ticket can carry up to {MAX_ATTACHMENTS} attachments."
+            ));
+        }
+        if !errors.is_empty() {
+            self.error = Some(errors.join(" "));
+        }
+        cx.notify();
+    }
+
+    /// The ticket was stored: its copies stay.
+    pub fn mark_saved(&mut self) {
+        self.saved = true;
+    }
+
+    /// The attachments, between the document and the footer.
+    fn render_tray(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.ticket.attachments.is_empty() {
+            return None;
+        }
+        let cards = self
+            .ticket
+            .attachments
+            .iter()
+            .enumerate()
+            .map(|(ix, attachment)| {
+                let id = ElementId::NamedInteger("ticket-attachment".into(), ix as u64);
+                crate::chat::attachment_card_named(
+                    id,
+                    &attachment.file,
+                    attachment.name.clone(),
+                    attachment.description(),
+                    false,
+                )
+                .on_remove(cx.listener(move |this, _, _, cx| {
+                    if ix < this.ticket.attachments.len() {
+                        this.ticket.attachments.remove(ix);
+                        cx.notify();
+                    }
+                }))
+                .into_any_element()
+            });
+        Some(
+            gpui_kit::component::attachment::AttachmentGroup::new("ticket-attachments")
+                .w_full()
+                .with_edge_fade(cx.theme().background)
+                .children(cards)
+                .into_any_element(),
+        )
     }
     /// Validates the form and emits [`Saved`]; the opener closes the dialog.
     pub fn submit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -224,7 +408,9 @@ impl TicketDialog {
             // A new ticket's untouched document is no change.
             Err(_) => text.trim() == ticket_document(&self.ticket).trim(),
         };
-        !unchanged || self.ticket.setup != self.opened
+        !unchanged
+            || self.ticket.setup != self.opened
+            || self.ticket.attachments != self.opened_attachments
     }
     /// Whether the dialog may close now. With unsaved changes it stays open
     /// and asks whether to discard them.
@@ -234,6 +420,13 @@ impl TicketDialog {
         }
         crate::confirm::discard_changes("Your edits to this ticket", window, cx);
         false
+    }
+}
+impl Drop for TicketDialog {
+    fn drop(&mut self) {
+        if !self.saved {
+            ticket_files::discard(&self.imported);
+        }
     }
 }
 impl Render for TicketDialog {
@@ -344,6 +537,8 @@ impl Render for TicketDialog {
                     })
             });
         let theme = cx.theme().clone();
+        let brand = crate::design::brand(cx);
+        let tray = self.render_tray(cx);
         let selected_mode = self.ticket.setup.mode.clone();
         let save_key = if cfg!(target_os = "macos") {
             "⌘Enter"
@@ -353,8 +548,15 @@ impl Render for TicketDialog {
         // A dialog resized taller or shorter stretches the document, keeping
         // the buttons at its bottom.
         v_flex()
+            .relative()
             .size_full()
             .gap_3()
+            .group("ticket-dialog")
+            // Files dropped anywhere on the form are attached.
+            .drag_over::<ExternalPaths>(|style, _, _, _| style)
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.add_paths(paths.paths().to_vec(), window, cx)
+            }))
             // Cmd+Enter (Ctrl+Enter elsewhere) saves from anywhere in the form.
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "enter" && event.keystroke.modifiers.secondary() {
@@ -362,7 +564,18 @@ impl Render for TicketDialog {
                     this.submit(window, cx);
                 }
             }))
+            // In the document the editor binds it to a newline first, which
+            // would keep the key from reaching the form.
+            .capture_action(cx.listener(
+                |this, action: &gpui_kit::base::input::Enter, window, cx| {
+                    if action.secondary {
+                        cx.stop_propagation();
+                        this.submit(window, cx);
+                    }
+                },
+            ))
             .child(self.document.clone())
+            .children(tray)
             .when_some(self.error.clone(), |d, error| {
                 d.child(div().text_xs().text_color(theme.danger).child(error))
             })
@@ -374,11 +587,23 @@ impl Render for TicketDialog {
                     .pt_2()
                     .border_t_1()
                     .border_color(theme.border)
+                    .child(
+                        crate::design::compact_button("ticket-attach")
+                            .icon(gpui_kit::component::Icon::new(Lucide::Paperclip))
+                            .label("Attach")
+                            .xsmall()
+                            .ghost()
+                            .tooltip("Attach files, or paste or drop them here")
+                            .on_click(cx.listener(|this, _, window, cx| this.pick(window, cx))),
+                    )
+                    .child(div().w_px().h(px(14.)).mx_0p5().bg(theme.border))
                     .child(agent_picker)
                     .children(effort)
                     .child(
                         crate::design::compact_button("ticket-mode")
-                            .icon(gpui_kit::component::Icon::new(gpui_kit::assets::IconName::Play))
+                            .icon(gpui_kit::component::Icon::new(
+                                gpui_kit::assets::IconName::Play,
+                            ))
                             .label(format!("Then {mode_label}"))
                             .xsmall()
                             .ghost()
@@ -430,11 +655,27 @@ impl Render for TicketDialog {
                         .child("Effort reset to Default for this model."),
                 )
             })
-            .child(div().text_xs().text_color(theme.muted_foreground).child(format!(
-                "The “# ” line is the title. Planning starts in plan mode; “Then” is how it \
-                 runs once In Progress. {save_key} {}.",
-                if self.editing { "saves" } else { "adds it" }
-            )))
+            // Last, to cover the form: says what a drop does while files
+            // hover over it.
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .invisible()
+                    .group_drag_over::<ExternalPaths>("ticket-dialog", |s| s.visible())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .rounded(theme.radius_lg)
+                    .border_2()
+                    .border_color(brand.accent)
+                    .bg(theme.background.opacity(0.92))
+                    .text_sm()
+                    .text_color(brand.accent_text)
+                    .child(gpui_kit::component::Icon::new(Lucide::Paperclip).xsmall())
+                    .child("Drop to attach"),
+            )
             .into_any_element()
     }
 }
@@ -680,6 +921,68 @@ mod tests {
 
         click(cx, "confirm-ok");
         assert_eq!(dialogs(cx), 0, "discarding closes both");
+    }
+
+    #[gpui_kit::test]
+    fn attachments_are_changes_and_unsaved_copies_go(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().join("data"));
+        let source = temp.path().join("crash.log");
+        std::fs::write(&source, "panic").unwrap();
+        let (view, cx) = open(cx, defaults());
+        let id = cx.update(|_, cx| view.read(cx).ticket.id.clone());
+        let attachment = crate::kanban::attachments::import_path(&id, &source).unwrap();
+        let copy = attachment.path().to_path_buf();
+        view.update(cx, |dialog, cx| {
+            dialog.take_imports(vec![Ok(attachment.clone()), Ok(attachment)], cx)
+        });
+        cx.update(|_, cx| {
+            let dialog = view.read(cx);
+            assert_eq!(dialog.ticket.attachments.len(), 1, "the same file once");
+            assert!(dialog.has_unsaved_changes(cx));
+        });
+
+        press(cx, "escape");
+        assert_eq!(
+            dialogs(cx),
+            2,
+            "an attachment is a change to keep or discard"
+        );
+        click(cx, "confirm-ok");
+        assert_eq!(dialogs(cx), 0);
+        drop(view);
+        // Frames drawn with the dialog let go of it.
+        for _ in 0..2 {
+            cx.update(|window, cx| window.render_frame(cx));
+        }
+        cx.run_until_parked();
+        assert!(!copy.exists(), "a ticket that wasn't saved keeps no copies");
+    }
+
+    #[gpui_kit::test]
+    fn ctrl_enter_saves(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let _data = store::TestDataDir::new(temp.path().into());
+        let (view, cx) = open(cx, defaults());
+        let saved = std::rc::Rc::new(std::cell::Cell::new(false));
+        cx.update(|_, cx| {
+            let saved = saved.clone();
+            cx.subscribe(&view, move |_, _: &super::Saved, _| saved.set(true))
+                .detach();
+        });
+        cx.update(|window, cx| {
+            let document = view.read(cx).document.clone();
+            document.update(cx, |editor, cx| editor.focus(window, cx));
+        });
+        let key = if cfg!(target_os = "macos") {
+            "cmd-enter"
+        } else {
+            "ctrl-enter"
+        };
+        press(cx, key);
+        assert!(saved.get(), "saves from the document");
+        let text = cx.update(|_, cx| view.read(cx).document.read(cx).text(cx));
+        assert_eq!(text, "# Title\n\nPrompt", "without a newline");
     }
 
     #[gpui_kit::test]

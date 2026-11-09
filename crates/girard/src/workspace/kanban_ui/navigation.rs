@@ -171,18 +171,23 @@ impl Workspace {
         }
         // An agent may edit the ticket while the dialog is open; saving must
         // not silently undo that.
-        let opened = (ticket.title.clone(), ticket.prompt.clone());
+        let opened = (
+            ticket.title.clone(),
+            ticket.prompt.clone(),
+            ticket.attachments.clone(),
+        );
         let view = cx.new(|cx| TicketDialog::new(ticket, editing, self.hub.clone(), window, cx));
         self._subscriptions.push(cx.subscribe_in(
             &view,
             window,
-            move |this, _, saved: &Saved, window, cx| {
+            move |this, view, saved: &Saved, window, cx| {
                 if editing
                     && !this.workflow.tickets.iter().any(|t| {
                         t.id == saved.0.id
                             && !t.deletion_pending
                             && t.stage.is_unstarted()
-                            && (&t.title, &t.prompt) == (&opened.0, &opened.1)
+                            && (&t.title, &t.prompt, &t.attachments)
+                                == (&opened.0, &opened.1, &opened.2)
                     })
                 {
                     window.push_notification("Ticket changed; reopen it before editing.", cx);
@@ -198,6 +203,11 @@ impl Workspace {
                 if let Err(error) = ticket.save() {
                     window.push_notification(format!("Could not save ticket: {error:#}"), cx);
                     return;
+                }
+                view.update(cx, |dialog, _| dialog.mark_saved());
+                // The files the user took out.
+                if let Err(error) = kanban::attachments::prune(&ticket.id, &ticket.attachments) {
+                    tracing::warn!("removing a ticket's detached files: {error:#}");
                 }
                 if !editing {
                     this.settings.last_ticket = Some(ticket.setup.clone());

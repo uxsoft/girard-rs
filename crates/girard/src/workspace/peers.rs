@@ -174,7 +174,8 @@ impl Workspace {
             | ToolCall::CreateTicket { .. }
             | ToolCall::EditTicket { .. } => {
                 let project_id = project_of(caller_session, cx)?;
-                self.ticket_call(&project_id, call, cx)
+                let cwd = caller_session.read(cx).record.cwd.clone();
+                self.ticket_call(&project_id, &cwd, call, cx)
             }
             // Answered later, in `peer_call`.
             ToolCall::Mcp(_) | ToolCall::WebSearch { .. } => {
