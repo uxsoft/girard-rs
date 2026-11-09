@@ -4,7 +4,7 @@ members = ["crates/*"]
 
 [workspace.package]
 edition = "2024"
-version = "0.1.28"
+version = "0.1.29"
 license = "Apache-2.0"
 
 [workspace.dependencies]
