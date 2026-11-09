@@ -88,7 +88,7 @@ impl Cdp {
     pub fn from_pipes(
         read: impl Read + Send + 'static,
         mut write: impl Write + Send + 'static,
-    ) -> Self {
+    ) -> Result<Self> {
         let (cdp, mut rx) = Self::new();
         let reader = cdp.clone();
         std::thread::Builder::new()
@@ -110,7 +110,7 @@ impl Cdp {
                 }
                 reader.close();
             })
-            .expect("spawn cdp reader");
+            .context("starting the DevTools reader")?;
         std::thread::Builder::new()
             .name("cdp-write".into())
             .spawn(move || {
@@ -124,8 +124,8 @@ impl Cdp {
                     }
                 }
             })
-            .expect("spawn cdp writer");
-        cdp
+            .context("starting the DevTools writer")?;
+        Ok(cdp)
     }
 
     /// Connects to a browser's DevTools websocket. Runs on the tokio runtime.
@@ -197,7 +197,11 @@ impl Cdp {
     }
 
     fn write(&self, id: u64, pending: Pending, mut message: Value) -> bool {
-        message["id"] = json!(id);
+        let Some(object) = message.as_object_mut() else {
+            tracing::warn!("cdp: not sending a message that isn't an object");
+            return false;
+        };
+        object.insert("id".into(), json!(id));
         let mut state = self.lock();
         if state.closed {
             return false;
@@ -335,7 +339,7 @@ mod tests {
                 }
             }
         });
-        Cdp::from_pipes(from_browser, to_browser)
+        Cdp::from_pipes(from_browser, to_browser).unwrap()
     }
 
     #[::core::prelude::v1::test]
@@ -388,7 +392,7 @@ mod tests {
         let _ = events.try_recv();
         let (from_browser, browser_out) = std::io::pipe().unwrap();
         let (_browser_in, to_browser) = std::io::pipe().unwrap();
-        let cdp = Cdp::from_pipes(from_browser, to_browser);
+        let cdp = Cdp::from_pipes(from_browser, to_browser).unwrap();
         let call = cdp.call("Never", json!({}), None);
         drop(browser_out);
         let closed = cdp.closed();

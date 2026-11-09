@@ -227,16 +227,62 @@ impl BrowserHub {
         })
     }
 
+    /// Closes `page`. One that never opened goes at once: it has no browser
+    /// to report it closed.
+    pub fn close(&mut self, page: &Entity<WebView>, cx: &mut Context<Self>) {
+        page.read(cx).close();
+        if page.read(cx).error().is_some() {
+            let id = page.entity_id();
+            self.pages.retain(|e| e.page.entity_id() != id);
+            cx.notify();
+        }
+    }
+
+    /// Lets the browser engine start again after it failed, and reopens
+    /// every page that couldn't open. False when only restarting Girard can
+    /// help: Chromium's own start failed.
+    pub fn retry(&mut self, cx: &mut Context<Self>) -> bool {
+        if !gpui_web::retry_engine() {
+            return false;
+        }
+        // A connection that failed with the engine is made again.
+        if self
+            .host
+            .as_ref()
+            .is_some_and(|host| matches!(host.peek(), Some(Err(_))))
+        {
+            self.host = None;
+        }
+        let failed: Vec<_> = self
+            .pages
+            .iter()
+            .filter(|e| e.page.read(cx).error().is_some())
+            .map(|e| e.page.clone())
+            .collect();
+        for page in failed {
+            page.update(cx, |page, cx| page.retry(cx));
+        }
+        cx.notify();
+        true
+    }
+
     /// The DevTools connection to the browser, made on first use. The
-    /// browser engine answers once the first page has started it.
+    /// browser engine answers once the first page has started it. A failed
+    /// connection is made again on the next call.
     pub fn host(&mut self, cx: &mut Context<Self>) -> HostTask {
-        if let Some(host) = &self.host {
+        if let Some(host) = &self.host
+            && !matches!(host.peek(), Some(Err(_)))
+        {
             return host.clone();
         }
         let owners = self.owners.clone();
         let open_tx = self.open_tx.clone();
         let task = cx
             .spawn(async move |_, cx| {
+                // The pipe would wait forever for a Chromium that never ran.
+                if let Some(error) = gpui_web::engine_error() {
+                    return Err(format!("The browser couldn't start: {error}"));
+                }
                 let cdp = connect(cx).await?;
                 let host = Arc::new(BrowserHost::new(cdp, owners, open_tx));
                 Ok(host)
@@ -265,7 +311,10 @@ impl BrowserHub {
     /// browser engine; blocks for up to `timeout`.
     pub fn shutdown(&mut self, timeout: Duration) {
         self.pages.clear();
+        self.host = None;
         gpui_web::shutdown(timeout);
+        // Profiles hold Chromium objects; they mustn't outlive it.
+        self.profiles.clear();
     }
 }
 
@@ -316,7 +365,7 @@ pub fn remove_forgotten_profiles() {
 /// Chromium writes into its directory once it runs.
 async fn connect(cx: &mut AsyncApp) -> Result<Cdp, String> {
     if let Some((read, write)) = gpui_web::take_devtools_pipe() {
-        return Ok(Cdp::from_pipes(read, write));
+        return Cdp::from_pipes(read, write).map_err(|err| format!("{err:#}"));
     }
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let url = loop {

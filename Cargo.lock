@@ -4245,7 +4245,7 @@ checksum = "d337c9acf058238e45ce0570d8a5958439242889492f91ae2d8e324211a61ccd"
 [[package]]
 name = "gpui_web"
 version = "0.1.0"
-source = "git+https://github.com/uxsoft/gpui-web#675c58312081dff973dfa908cb524a5285d366f4"
+source = "git+https://github.com/uxsoft/gpui-web#246009e1aaa19cf80c9bb94892f7068c90b31fd3"
 dependencies = [
  "anyhow",
  "async-channel",
