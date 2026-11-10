@@ -550,18 +550,18 @@ fn sidebar_tree_ui_preview() {
         );
         shot(&mut cx, "project");
 
-        // Its Done fold and the automations' unfold; what waits for you stays
-        // on top alone.
+        // The automations' unfold; what waits for you stays on top alone, and
+        // idle Done tickets aren't listed at all.
         cx.update(|cx| {
             workspace.update(cx, |w, cx| {
-                w.done_expanded.insert("girard".into());
                 w.settings.automations_unfolded = true;
                 cx.notify();
             })
         });
         settle(&mut cx, handle);
         let in_order = titles(&workspace, &mut cx);
-        assert!(in_order.iter().any(|t| t == "SQL migration for flags"));
+        assert!(!in_order.iter().any(|t| t == "SQL migration for flags"));
+        assert!(!in_order.iter().any(|t| t == "Theme toggle polish"));
         assert_eq!(
             in_order[in_order.len() - 4..],
             [
@@ -668,8 +668,8 @@ fn sidebar_tree_ui_preview() {
             Some("girard".to_string())
         );
 
-        // Search covers every project, Done included, and the automations;
-        // keyboard navigation follows what it finds.
+        // Search covers every project and the automations, but not idle Done
+        // tickets; keyboard navigation follows what it finds.
         let search = |cx: &mut HeadlessAppContext, query: &str| {
             cx.update_window(handle, |_, window, cx| {
                 workspace.update(cx, |w, cx| {
@@ -682,14 +682,7 @@ fn sidebar_tree_ui_preview() {
             settle(cx, handle);
         };
         search(&mut cx, "SQL");
-        assert_eq!(
-            titles(&workspace, &mut cx),
-            [
-                "SQLite analytics",
-                "SQL migration for flags",
-                "SQL backup retention"
-            ]
-        );
+        assert_eq!(titles(&workspace, &mut cx), ["SQLite analytics"]);
         shot(&mut cx, "search");
         search(&mut cx, "kubernetes");
         assert!(titles(&workspace, &mut cx).is_empty());
@@ -1253,7 +1246,8 @@ fn rail_menu_ui_preview() {
         assert!(bounds.left() >= tile.right(), "beside the tile: {bounds:?}");
         assert_eq!(state(&mut cx), before);
         shot(&mut cx, "current");
-        // The last row is Done: its submenu opens to the side.
+        // The last row is Automations, with no Done after it: its submenu
+        // opens to the side.
         press(&mut cx, "up right");
         shot(&mut cx, "submenu");
         press(&mut cx, "escape");
@@ -1534,12 +1528,19 @@ fn sidebar_keeps_its_place_and_its_story() {
 
     // A search survives opening a hit in another project, and keeps the keys
     // walking its hits.
-    search(&mut cx, "SQL");
+    search(&mut cx, "CE");
     let hits = titles(&workspace, &mut cx);
-    assert_eq!(hits.len(), 3);
-    open_session(&mut cx, ids["SQL backup retention"].clone());
+    assert_eq!(
+        hits,
+        [
+            "API reference pass",
+            "Processes tool design",
+            "Rotate staging certs"
+        ]
+    );
+    open_session(&mut cx, ids["Rotate staging certs"].clone());
     assert_eq!(panel(&mut cx), in_project("infra"));
-    assert_eq!(cx.update(|cx| workspace.read(cx).sidebar_query(cx)), "sql");
+    assert_eq!(cx.update(|cx| workspace.read(cx).sidebar_query(cx)), "ce");
     assert_eq!(titles(&workspace, &mut cx), hits);
     cx.update_window(handle, |_, window, cx| {
         workspace.update(cx, |w, cx| w.step_session(-1, window, cx));
@@ -1549,7 +1550,29 @@ fn sidebar_keeps_its_place_and_its_story() {
     assert_eq!(titles(&workspace, &mut cx), hits, "stepping keeps the hits");
     search(&mut cx, "");
 
-    // A Done ticket with something going on is listed by that, not folded away
+    // An idle Done ticket isn't listed, even while it's open, and the keys
+    // step from it into what is.
+    open_session(&mut cx, ids["Theme toggle polish"].clone());
+    let listed = titles(&workspace, &mut cx);
+    assert!(
+        !listed.iter().any(|t| t == "Theme toggle polish"),
+        "{listed:?}"
+    );
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |w, cx| w.step_session(1, window, cx));
+    })
+    .unwrap();
+    settle(&mut cx, handle);
+    let active = cx.update(|cx| {
+        workspace
+            .read(cx)
+            .active
+            .as_ref()
+            .map(|s| s.read(cx).record.title.clone())
+    });
+    assert_eq!(active.as_ref(), listed.first(), "from the top");
+
+    // A Done ticket with something going on is listed by that, not left out
     // while the rail reports it, and its spinner keeps turning.
     cx.update_window(handle, |_, window, cx| {
         workspace.update(cx, |w, cx| w.go_to_project("girard", window, cx));
@@ -1560,7 +1583,7 @@ fn sidebar_keeps_its_place_and_its_story() {
     let listed = titles(&workspace, &mut cx);
     assert!(
         listed.iter().any(|t| t == "SQL migration for flags"),
-        "not folded"
+        "listed"
     );
     assert!(
         !listed.iter().any(|t| t == "Theme toggle polish"),
@@ -1573,7 +1596,6 @@ fn sidebar_keeps_its_place_and_its_story() {
             for session in w.sessions.clone() {
                 session.update(cx, |s, _| s.preview_status(Status::Idle));
             }
-            w.done_expanded.clear();
             cx.notify();
         })
     });
@@ -1734,7 +1756,7 @@ fn code_reviews_sit_under_their_ticket() {
             "{titles_now:?}"
         );
     }
-    // The Done ticket folds away with its review.
+    // The Done ticket is left out with its review.
     assert!(
         !titles_now.iter().any(|t| t.contains("SQL migration")),
         "{titles_now:?}"
@@ -1802,7 +1824,7 @@ fn code_reviews_sit_under_their_ticket() {
         Status::NeedsInput,
     );
 
-    // A review whose ticket is gone folds with Done and can be deleted.
+    // A review whose ticket is gone stays listed, so it can be deleted.
     let orphan = cx.update(|cx| {
         workspace.update(cx, |w, cx| {
             let girard = w
@@ -1822,29 +1844,13 @@ fn code_reviews_sit_under_their_ticket() {
     });
     settle(&mut cx, handle);
     assert!(
-        !titles(&workspace, &mut cx).contains(&"Review: Removed ticket".to_string()),
-        "folded into Done"
+        titles(&workspace, &mut cx).contains(&"Review: Removed ticket".to_string()),
+        "listed on its own"
     );
     cx.update(|cx| {
         let w = workspace.read(cx);
         assert!(w.review_ticket(&orphan.read(cx).record).is_none());
     });
-    let in_done = |cx: &mut HeadlessAppContext, open: bool| {
-        cx.update(|cx| {
-            workspace.update(cx, |w, cx| {
-                if open {
-                    w.done_expanded.insert("girard".into());
-                } else {
-                    w.done_expanded.remove("girard");
-                }
-                cx.notify();
-            })
-        });
-        settle(cx, handle);
-        titles(&workspace, cx).contains(&"Review: Removed ticket".to_string())
-    };
-    assert!(in_done(&mut cx, true), "listed with Done");
-    assert!(!in_done(&mut cx, false));
 
     // The keys step from a ticket to its review, and the project still
     // reopens the ticket.
@@ -1867,18 +1873,10 @@ fn code_reviews_sit_under_their_ticket() {
         assert_eq!(last.read(cx).record.title, "Sidebar redesign");
     });
 
-    // Unfolded, Done lists its ticket with the review under it.
-    cx.update(|cx| {
-        workspace.update(cx, |w, cx| {
-            w.done_expanded.insert("girard".into());
-            cx.notify();
-        })
-    });
-    settle(&mut cx, handle);
+    // Neither the idle Done ticket nor its review is ever listed.
     let titles_now = titles(&workspace, &mut cx);
-    assert_eq!(
-        after(&titles_now, "SQL migration for flags"),
-        Some("Review: SQL migration for flags".into()),
+    assert!(
+        !titles_now.iter().any(|t| t.contains("SQL migration")),
         "{titles_now:?}"
     );
 
@@ -1902,6 +1900,11 @@ fn code_reviews_sit_under_their_ticket() {
     shoot(&mut cx, handle, "code-review-search");
     search(&mut cx, "review: sidebar");
     assert_eq!(titles(&workspace, &mut cx), ["Review: Sidebar redesign"]);
+    search(&mut cx, "SQL migration");
+    assert!(
+        titles(&workspace, &mut cx).is_empty(),
+        "Done isn't searched"
+    );
     search(&mut cx, "");
 
     // Collapsed, the tile's menu nests the reviews too.
