@@ -118,8 +118,6 @@ pub struct Workspace {
     sidebar: Entity<sidebar::SidebarView>,
     /// Whether the sidebar drew a working session's spinner.
     sidebar_spinning: bool,
-    /// Projects whose Done tickets the sidebar lists.
-    done_expanded: std::collections::HashSet<String>,
     /// What the sidebar's search field holds.
     sidebar_search: Entity<InputState>,
     /// The drag under way on a side panel's edge.
@@ -533,7 +531,6 @@ impl Workspace {
                 cx.new(|cx| sidebar::SidebarView::new(&workspace, cx))
             },
             sidebar_spinning: false,
-            done_expanded: Default::default(),
             sidebar_search,
             panel_drag: None,
             sidebar_reveal: if settings.sidebar_collapsed { 0. } else { 1. },
