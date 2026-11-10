@@ -177,9 +177,10 @@ says so in the notes.
 ## What the run found
 
 The table is the simulated run of 2026-11-08 (`mise run harness-sim`) in a
-Linux container, with Codex re-run on 2026-11-10. It used Claude Code 2.1.319, Codex 0.167.0 and Copilot CLI
-1.0.107 (mise installs the latest of each), all on `claude-haiku-4.5` served
-by the scripted model. The model stands in for Copilot's Claude models:
+Linux container, with Codex re-run on 2026-11-10. It used Claude Code
+2.1.319, Codex 0.167.0 and Copilot CLI 1.0.107 (mise installs the latest of
+each), all on `claude-haiku-4.5` served by the scripted model. The model
+stands in for Copilot's Claude models:
 
 - **Claude Code** sends Messages through Girard's gateway.
 - **Codex** sends Responses through the gateway, which translates them to
@@ -195,13 +196,17 @@ two full runs agreed on 124 of 126 cells. Since then:
 
 - **Codex 0.167 refused every turn behind the gateway** until Girard set the
   global `model_provider` (see Codex below). Re-run on 2026-11-10, its column
-  matches 0.165's, except that `question` now passes and `code_review` is ⚠️.
+  matches 0.165's (23 ✅, 2 ⚠️, 17 ❌) in all but two rows: `question` went
+  from ❌ to ✅ and `code_review` from ✅ to ⚠️, hence 23 ✅, 3 ⚠️, 16 ❌. The
+  16 ❌ are the 15 rows without MCP tools or subagents and `todos` (see Codex
+  below).
 - **Copilot CLI's** `mcp_startup_failure`, `interrupt_early` and
   `effort_switch` were fixed, `question` passes through Girard's `ask_user`
   tool (see Copilot CLI below), and `todos` now passes on 1.0.107.
-- **`code_review` fails on every harness:** the scripted model doesn't
+- **`code_review` doesn't pass on any harness:** the scripted model doesn't
   answer the native reviews (`/code-review`, `review/start`, `/review`).
-  Codex's review runs but finds nothing (⚠️).
+  Claude Code's and Copilot CLI's reviews fail (❌). Codex's review finishes,
+  but without the scripted reply it misses the planted bug (⚠️).
 - **Claude Code 2.1.319** refuses Auto on Haiku 4.5 (⚠️ `modes`). It also
   passes a message steered into a running turn inside the next tool result,
   which the scripted model now reads (✅ `steer`).
@@ -224,8 +229,13 @@ Each item below says which route it applies to.
   but your current provider is openai. Switch to girard to continue." Girard
   named its provider only in `thread/start`. It now also passes
   `-c model_provider=…` (`codex_harness/src/launch.rs`), on ChatGPT too, where
-  a `model_provider` in the user's config.toml would trip the same check. The
-  items below were found on 0.165, and the 2026-11-10 run on 0.167 agrees.
+  a `model_provider` in the user's config.toml would trip the same check.
+  Girard's ChatGPT sessions always named `openai`, so such a setting never
+  applied to them; Girard now logs it when it's there. A thread also stays on
+  the provider it started on, so after a switch between ChatGPT and an
+  endpoint Girard continues the conversation in a `thread/fork` on the new
+  one (`codex_harness/src/driver.rs`, checked on the real CLI). The items
+  below were found on 0.165, and the 2026-11-10 run on 0.167 agrees.
 
 - **No MCP tools and no subagents behind the gateway** (gateway-specific, ❌
   in 15 rows; the code analysis predicted ✅ for all of them). Codex 0.165
