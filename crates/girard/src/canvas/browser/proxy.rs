@@ -2,11 +2,16 @@
 //! browser while seeing only the pages it opened, and popups those open.
 //!
 //! Each client gets a browser session of its own (`Target.attachToBrowserTarget`):
-//! its root commands go there, so its target discovery and auto-attach are
-//! its own. [`ProxyState`] translates between the two, filtering targets by
+//! its root commands go there, so its target discovery is its own.
+//! [`ProxyState`] translates between the two, filtering targets by
 //! [`Owners`]. A page nobody has claimed yet (the browser announces new pages
 //! before `Target.createTarget` answers) holds the client's messages back
 //! until its owner is known.
+//!
+//! The client's root auto-attach never reaches the browser: there it would
+//! attach to every page, and while it is on, CEF's popups never load (the
+//! user's sign-in popups stalled with an agent connected). The proxy attaches
+//! the client to its own pages instead, one by one, as it learns of them.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -95,6 +100,12 @@ pub struct ProxyState {
     held: VecDeque<(Instant, Arc<Value>)>,
     /// Pages the client asked for that haven't opened yet.
     creating: usize,
+    /// Whether the client asked to be attached to its pages.
+    auto_attach: bool,
+    /// The client's pages, which it is attached to once it asks.
+    pages: HashSet<String>,
+    /// Pages the client is attached to, or that it is being attached to.
+    attached: HashSet<String>,
 }
 
 impl ProxyState {
@@ -107,6 +118,9 @@ impl ProxyState {
             pending: HashMap::new(),
             held: VecDeque::new(),
             creating: 0,
+            auto_attach: false,
+            pages: HashSet::new(),
+            attached: HashSet::new(),
         }
     }
 
@@ -188,20 +202,10 @@ impl ProxyState {
             }
         }
         if method == "Target.setAutoAttach" {
-            // Pages attach directly rather than through their tab targets,
-            // whose ids say nothing about the page inside.
-            message["params"]["filter"] = json!([
-                { "type": "browser", "exclude": true },
-                { "type": "tab", "exclude": true },
-                {}
-            ]);
-            message["params"]["flatten"] = json!(true);
-            // This reaches every new page, the user's and other agents' too,
-            // so none may wait for the debugger: a popup starts waiting only
-            // once it shows, which can be after `decide` let it go and
-            // detached, and then it stays paused with its opener (sign-in
-            // popups froze the page that opened them).
-            message["params"]["waitForDebuggerOnStart"] = json!(false);
+            // Played here rather than in the browser; see the module docs.
+            // `drain` attaches the client's pages.
+            self.auto_attach = params.get("autoAttach") == Some(&json!(true));
+            return FromClient::Reply(json!({ "id": client_id, "result": {} }));
         }
         message["sessionId"] = json!(self.browser_session);
         FromClient::Forward {
@@ -232,7 +236,8 @@ impl ProxyState {
         self.drain(owners, now)
     }
 
-    /// Releases held messages whose pages are now known, or waited too long.
+    /// Releases held messages whose pages are now known, or waited too long,
+    /// and attaches the client to its pages it isn't attached to yet.
     pub fn drain(&mut self, owners: &mut Owners, now: Instant) -> Vec<Action> {
         let mut actions = Vec::new();
         while let Some((since, message)) = self.held.front().cloned() {
@@ -242,6 +247,18 @@ impl ProxyState {
                     actions.append(&mut more);
                 }
                 None => break,
+            }
+        }
+        if self.auto_attach {
+            let mut pages: Vec<String> = self.pages.difference(&self.attached).cloned().collect();
+            pages.sort();
+            for page in pages {
+                self.attached.insert(page.clone());
+                actions.push(Action::ToBrowser {
+                    method: "Target.attachToTarget",
+                    params: json!({ "targetId": page, "flatten": true }),
+                    session: self.browser_session.clone(),
+                });
             }
         }
         actions
@@ -321,6 +338,12 @@ impl ProxyState {
                     Visibility::Unknown => return None,
                     Visibility::Hidden => Vec::new(),
                     Visibility::Visible => {
+                        if matches!(
+                            info.get("type").and_then(Value::as_str),
+                            Some("page" | "other")
+                        ) {
+                            self.pages.insert(target.clone());
+                        }
                         self.announced.insert(target);
                         as_page(&mut event);
                         vec![Action::ToClient(event)]
@@ -329,6 +352,8 @@ impl ProxyState {
             }
             "Target.targetDestroyed" | "Target.targetCrashed" => {
                 let known = if method == "Target.targetDestroyed" {
+                    self.pages.remove(&target);
+                    self.attached.remove(&target);
                     self.announced.remove(&target)
                 } else {
                     self.announced.contains(&target)
@@ -349,6 +374,7 @@ impl ProxyState {
                     Visibility::Unknown => return None,
                     Visibility::Visible => {
                         self.sessions.insert(child);
+                        self.attached.insert(target.clone());
                         self.announced.insert(target);
                         as_page(&mut event);
                         vec![Action::ToClient(event)]
@@ -396,11 +422,14 @@ impl ProxyState {
         match kind {
             "browser" => Visibility::Visible,
             // An embedded page starts out as "other" and turns into a page;
-            // a popup is its opener's from the start.
+            // a popup is its opener's from the start, so one whose opener
+            // nobody has claimed yet waits like a page the client asked for.
             "other" => match owners.resolve(id, opener) {
                 Some(Owner::Session(s)) if s == self.me => Visibility::Visible,
                 Some(_) => Visibility::Hidden,
-                None if self.creating > 0 && age < HOLD_LIMIT => Visibility::Unknown,
+                None if (self.creating > 0 || opener.is_some()) && age < HOLD_LIMIT => {
+                    Visibility::Unknown
+                }
                 None => Visibility::Hidden,
             },
             "page" => match owners.resolve(id, opener) {
@@ -483,6 +512,9 @@ pub async fn run(
                 match outcome {
                     FromClient::Reply(reply) => {
                         outgoing.unbounded_send(reply.to_string()).ok();
+                        // Turning auto-attach on attaches the pages it has.
+                        let actions = state.drain(&mut host.owners(), Instant::now());
+                        send(actions);
                     }
                     FromClient::CreatePage { client_id, url } => {
                         let open = host.open_page(&me, &url);
@@ -621,13 +653,11 @@ mod tests {
             );
         }
         // No params at all is fine.
-        let sent = forward(
-            &mut state,
-            &owners,
+        let outcome = state.client_message(
             json!({ "id": 2, "method": "Target.setAutoAttach" }),
-            100,
+            &owners,
         );
-        assert_eq!(sent["params"]["flatten"], json!(true));
+        assert_eq!(outcome, FromClient::Reply(json!({ "id": 2, "result": {} })));
     }
 
     #[::core::prelude::v1::test]
@@ -837,37 +867,37 @@ mod tests {
         assert_eq!(owners.get("popup"), Some(&Owner::Session("me".into())));
     }
 
-    #[::core::prelude::v1::test]
-    fn auto_attach_skips_tab_targets() {
-        let (mut state, owners) = state();
-        let sent = forward(
-            &mut state,
-            &owners,
-            json!({ "id": 1, "method": "Target.setAutoAttach", "params": {
-                "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true,
-                "filter": [{ "type": "page", "exclude": true }, {}]
-            } }),
-            1,
-        );
-        assert_eq!(
-            sent["params"]["filter"],
-            json!([{ "type": "browser", "exclude": true }, { "type": "tab", "exclude": true }, {}])
-        );
+    /// The `Target.attachToTarget` calls in `actions`, by target.
+    fn attaches(actions: &[Action]) -> Vec<&str> {
+        actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::ToBrowser {
+                    method: "Target.attachToTarget",
+                    params,
+                    session,
+                } => {
+                    assert_eq!(session, B);
+                    assert_eq!(params["flatten"], json!(true));
+                    params["targetId"].as_str()
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     #[::core::prelude::v1::test]
-    fn new_pages_never_wait_for_the_debugger_but_the_clients_own_frames_may() {
+    fn root_auto_attach_stays_in_the_proxy_but_the_clients_own_frames_may() {
         let (mut state, mut owners) = state();
-        let sent = forward(
-            &mut state,
-            &owners,
+        let outcome = state.client_message(
             json!({ "id": 1, "method": "Target.setAutoAttach", "params": {
                 "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true
             } }),
-            1,
+            &owners,
         );
-        assert_eq!(sent["params"]["waitForDebuggerOnStart"], json!(false));
-        // On one of its own pages, the client resumes what it attaches.
+        assert_eq!(outcome, FromClient::Reply(json!({ "id": 1, "result": {} })));
+        // On one of its own pages, the client's auto-attach reaches the
+        // browser: it only covers that page's frames and workers.
         owners.set("mine", Owner::Session("me".into()));
         state.browser_message(
             event(
@@ -884,6 +914,81 @@ mod tests {
         let mut expected = on_page;
         expected.as_object_mut().unwrap().remove("id");
         assert_eq!(sent, expected);
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_client_is_attached_to_its_own_pages_and_their_popups_only() {
+        let (mut state, mut owners) = state();
+        owners.set("mine", Owner::Session("me".into()));
+        owners.set("user", Owner::User);
+        let now = Instant::now();
+        let created = |info: Value| event("Target.targetCreated", json!({ "targetInfo": info }));
+        // Known before auto-attach is on: attached once it is.
+        assert_eq!(
+            attaches(&state.browser_message(created(page("mine")), &mut owners, now)),
+            Vec::<&str>::new()
+        );
+        state.browser_message(created(page("user")), &mut owners, now);
+        state.client_message(
+            json!({ "id": 1, "method": "Target.setAutoAttach", "params": { "autoAttach": true } }),
+            &owners,
+        );
+        assert_eq!(attaches(&state.drain(&mut owners, now)), ["mine"]);
+        // Not twice, even when the page changes.
+        let changed = event(
+            "Target.targetInfoChanged",
+            json!({ "targetInfo": page("mine") }),
+        );
+        assert!(attaches(&state.browser_message(changed, &mut owners, now)).is_empty());
+        // Popups: the client's, still "other", and the user's.
+        let popup = |id: &str, opener: &str| json!({ "targetId": id, "type": "other", "url": "", "openerId": opener });
+        assert_eq!(
+            attaches(&state.browser_message(
+                created(popup("mine-popup", "mine")),
+                &mut owners,
+                now
+            )),
+            ["mine-popup"]
+        );
+        assert!(
+            attaches(&state.browser_message(
+                created(popup("user-popup", "user")),
+                &mut owners,
+                now
+            ))
+            .is_empty()
+        );
+        // Its attachment is then the client's.
+        let actions = state.browser_message(
+            event(
+                "Target.attachedToTarget",
+                json!({ "sessionId": "S9", "targetInfo": popup("mine-popup", "mine"), "waitingForDebugger": false }),
+            ),
+            &mut owners,
+            now,
+        );
+        assert_eq!(to_client(&actions).len(), 1);
+        let destroyed = event(
+            "Target.targetDestroyed",
+            json!({ "targetId": "mine-popup" }),
+        );
+        state.browser_message(destroyed, &mut owners, now);
+        assert!(attaches(&state.drain(&mut owners, now)).is_empty());
+    }
+
+    #[::core::prelude::v1::test]
+    fn without_auto_attach_nothing_is_attached() {
+        let (mut state, mut owners) = state();
+        owners.set("mine", Owner::Session("me".into()));
+        let actions = state.browser_message(
+            event(
+                "Target.targetCreated",
+                json!({ "targetInfo": page("mine") }),
+            ),
+            &mut owners,
+            Instant::now(),
+        );
+        assert!(attaches(&actions).is_empty());
     }
 
     #[::core::prelude::v1::test]
@@ -915,6 +1020,44 @@ mod tests {
         );
         assert!(to_client(&actions).is_empty());
         assert_eq!(owners.get("user-popup"), Some(&Owner::User));
+    }
+
+    #[::core::prelude::v1::test]
+    fn popups_of_unclaimed_openers_wait_for_their_owner() {
+        let (mut state, mut owners) = state();
+        let popup = |id: &str| json!({ "targetId": id, "type": "other", "url": "about:blank", "openerId": "opener" });
+        let start = Instant::now();
+        let attached = |id: &str, session: &str| {
+            event(
+                "Target.attachedToTarget",
+                json!({ "sessionId": session, "targetInfo": popup(id), "waitingForDebugger": false }),
+            )
+        };
+        assert!(
+            state
+                .browser_message(attached("early", "S1"), &mut owners, start)
+                .is_empty()
+        );
+        assert!(state.holding());
+        // The opener turns out to be the client's: its popup is too.
+        owners.set("opener", Owner::Session("me".into()));
+        let sent = state.drain(&mut owners, start);
+        assert_eq!(to_client(&sent).len(), 1);
+        assert_eq!(owners.get("early"), Some(&Owner::Session("me".into())));
+        assert!(!state.holding());
+
+        // One whose opener stays unclaimed is let go after a while.
+        let mut owners = Owners::default();
+        state.browser_message(attached("stray", "S2"), &mut owners, start);
+        assert!(state.holding());
+        let released = state.drain(&mut owners, start + HOLD_LIMIT);
+        assert!(to_client(&released).is_empty());
+        assert!(released.contains(&Action::ToBrowser {
+            method: "Target.detachFromTarget",
+            params: json!({ "sessionId": "S2" }),
+            session: B.into(),
+        }));
+        assert!(!state.holding());
     }
 
     #[::core::prelude::v1::test]

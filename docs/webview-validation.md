@@ -39,7 +39,7 @@ Chromium on the AMD iGPU (see `docs/webview-spikes.md` in `gpui_web`).
 | No memory growth | ✅ 2 minutes of continuous scroll + animation: 1088 → 1097 MB across 8 processes, flat after the first minute. ☐ 30 minutes of navigation | ☐ | ☐ | ☐ |
 | Clean shutdown, no orphaned processes | ✅ none left after the example exits | ☐ | ☐ | ☐ |
 | Agents drive only their own pages | ✅ `browser_agent_tools` (chrome-devtools-mcp: new_page opens a canvas tab, list_pages hides the user's page, snapshot, click, evaluate) | | | |
-| Sign-in popups (`window.open`, `postMessage` to the opener, `window.close`), with and without an agent connected; an agent sees its own pages' popups | ☐ `browser_popups` | | | ☐ (by hand: SSO login on forge.merck.com, a Backstage popup) |
+| Sign-in popups (`window.open`, `postMessage` to the opener, `window.close`), with and without an agent connected; an agent sees its own pages' popups | ✅ `browser_popups` (Debian 12 aarch64 in a container, Xvfb, `GPUI_WEB_PRESENTER=cpu`). With the agents' root auto-attach forwarded to Chromium, popups never loaded | | | ☐ (by hand: SSO login on forge.merck.com, a Backstage popup) |
 
 Not runnable here and left to a person with the hardware: everything in the
 Windows and macOS columns (start with spikes S2, `spike_windows_hole`, and S3,

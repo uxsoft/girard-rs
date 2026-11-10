@@ -2766,10 +2766,11 @@ fn browser_agent_tools() {
 #[test]
 #[ignore = "requires Vulkan, npx and a built girard binary"]
 fn browser_popups() {
-    use crate::canvas::browser::Owner;
+    use crate::canvas::browser::{Owner, hub::HubEvent};
     use crate::{canvas::CanvasTool, session::Session, store};
     use agent_core::McpTransport;
     use serde_json::json;
+    use std::{cell::RefCell, rc::Rc};
 
     let target_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
     let girard = target_dir.join("debug/girard");
@@ -2867,8 +2868,73 @@ fn browser_popups() {
             pump(cx);
         }
     };
-    // The user logs in on their own page: a popup opens in a tab of its own,
-    // tells the page it signed in and closes.
+    let settle_frames = |cx: &mut HeadlessAppContext| {
+        for _ in 0..10 {
+            pump(cx);
+        }
+    };
+    // A left click at `position` in the window, through GPUI's input path.
+    let click = |cx: &mut HeadlessAppContext, position: gpui_kit::Point<gpui_kit::Pixels>| {
+        use gpui_kit::{Modifiers, MouseButton, PlatformInput};
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                    position,
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+    };
+    // What the hub reports: the popups it adopted, and the pages that closed.
+    let opened = Rc::new(RefCell::new(
+        Vec::<gpui_kit::Entity<gpui_web::WebView>>::new(),
+    ));
+    let closed = Rc::new(RefCell::new(Vec::<gpui_kit::EntityId>::new()));
+    let _hub_events = cx.update(|cx| {
+        let hub = crate::canvas::browser::hub::hub(cx);
+        let (opened, closed) = (opened.clone(), closed.clone());
+        cx.subscribe(&hub, move |_, event: &HubEvent, _| match event {
+            HubEvent::Opened { page, .. } => opened.borrow_mut().push(page.clone()),
+            HubEvent::Closed { page } => closed.borrow_mut().push(*page),
+            _ => {}
+        })
+    });
+    // Whether a tab still holds `page`, drawn or not.
+    let has_tab = |cx: &mut HeadlessAppContext, page: gpui_kit::EntityId| {
+        cx.update(|cx| {
+            let w = workspace.read(cx);
+            w.browsers
+                .values()
+                .any(|tab| tab.view.read(cx).page().entity_id() == page)
+                || w.browser_targets
+                    .values()
+                    .any(|(_, p)| p.entity_id() == page)
+        })
+    };
+    // The user logs in on their own page with a click: a popup opens in a
+    // tab of its own, tells the page it signed in and closes.
     let user_popup = |cx: &mut HeadlessAppContext, when: &str| {
         cx.update(|cx| {
             user_page
@@ -2878,31 +2944,100 @@ fn browser_popups() {
         wait(cx, &format!("{when}: the page is ready"), &|cx| {
             title(cx) == "Opener"
         });
-        let tabs = user_tabs(cx);
+        // Show the page's tab, so the click reaches it through the canvas.
+        let id = user_page.entity_id();
         cx.update(|cx| {
-            user_page
-                .read(cx)
-                .devtools_call(
-                    "Runtime.evaluate",
-                    json!({ "expression": "document.getElementById('login').click()", "userGesture": true }),
-                    cx,
-                )
-                .detach()
+            workspace.update(cx, |w, cx| {
+                let tab = w
+                    .browsers
+                    .iter()
+                    .find(|(_, tab)| tab.view.read(cx).page().entity_id() == id)
+                    .map(|(tab, _)| tab.clone())
+                    .or_else(|| {
+                        w.browser_targets
+                            .iter()
+                            .find(|(_, (_, page))| page.entity_id() == id)
+                            .map(|(tab, _)| tab.clone())
+                    })
+                    .expect("the user's page has a tab");
+                w.settings.canvas_tabs.get_mut(&project.id).unwrap().active = Some(tab);
+                cx.notify();
+            })
         });
+        let view = |cx: &mut HeadlessAppContext| {
+            cx.update(|cx| {
+                workspace
+                    .read(cx)
+                    .browsers
+                    .values()
+                    .map(|tab| tab.view.clone())
+                    .find(|view| view.read(cx).page().entity_id() == id)
+            })
+        };
+        wait(cx, &format!("{when}: the page is laid out"), &|cx| {
+            view(cx).is_some_and(|view| cx.update(|cx| view.read(cx).page_origin().is_some()))
+        });
+        settle_frames(cx);
+        let view = view(cx).unwrap();
+        let origin = cx.update(|cx| view.read(cx).page_origin()).unwrap();
+        let tabs = user_tabs(cx);
+        let popups = opened.borrow().len();
+        click(cx, origin + gpui_kit::point(px(50.), px(30.)));
         let popup_tab = std::cell::Cell::new(false);
-        wait(
-            cx,
-            &format!("{when}: the page got the popup's message"),
-            &|cx| {
-                popup_tab.set(popup_tab.get() || user_tabs(cx) > tabs);
-                title(cx) == "got signed-in"
-            },
-        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            popup_tab.set(popup_tab.get() || user_tabs(cx) > tabs);
+            if title(cx) == "got signed-in" {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                // Whether the page still runs script or sits paused, and how
+                // far the popup got.
+                let mut answer = cx.update(|cx| user_page.read(cx).evaluate("document.title", cx));
+                let mut result = None;
+                for _ in 0..60 {
+                    pump(cx);
+                    result =
+                        futures::executor::block_on(futures::future::poll_immediate(&mut answer));
+                    if result.is_some() {
+                        break;
+                    }
+                }
+                let popup = opened.borrow().get(popups).cloned().map(|popup| {
+                    cx.update(|cx| {
+                        let page = popup.read(cx);
+                        (
+                            page.url(),
+                            page.title(),
+                            page.is_loading(),
+                            page.is_closed(),
+                            page.target_id(),
+                        )
+                    })
+                });
+                panic!(
+                    "{when}: the page got the popup's message; title {:?}, popup tab {}, popups adopted {}, page answers {:?}, popup (url, title, loading, closed, target) {:?}",
+                    title(cx),
+                    popup_tab.get(),
+                    opened.borrow().len() - popups,
+                    result,
+                    popup
+                );
+            }
+            pump(cx);
+        }
+        let popup = opened
+            .borrow()
+            .get(popups)
+            .map(|page| page.entity_id())
+            .unwrap_or_else(|| panic!("{when}: the hub adopted the popup"));
         wait(cx, &format!("{when}: the popup closed"), &|cx| {
             popup_tab.set(popup_tab.get() || user_tabs(cx) > tabs);
-            user_tabs(cx) == tabs
+            closed.borrow().contains(&popup) && user_tabs(cx) == tabs
         });
         assert!(popup_tab.get(), "{when}: the popup showed in a tab");
+        assert!(!has_tab(cx, popup), "{when}: no tab holds the closed popup");
+        assert!(has_tab(cx, id), "{when}: the user's page keeps its tab");
     };
 
     wait(&mut cx, "the user's page loads", &|cx| {
@@ -2986,9 +3121,10 @@ fn browser_popups() {
 /// to its opener and closes, unless the query asks it to `stay`.
 fn popup_site() -> String {
     use std::io::{Read as _, Write as _};
-    const OPENER: &str = "<title>Opener</title>\
+    const OPENER: &str = "<title>Opener</title><style>body{margin:0}</style>\
 <script>addEventListener('message', e => document.title = 'got ' + e.data)</script>\
-<button id=login onclick=\"window.open('/popup' + location.search, 'login', 'popup,width=480,height=600')\">Log in</button>";
+<button id=login style='display:block;width:200px;height:60px' \
+onclick=\"window.open('/popup' + location.search, 'login', 'popup,width=480,height=600')\">Log in</button>";
     const POPUP: &str = "<title>Popup</title>\
 <script>opener.postMessage('signed-in', '*');\
 if (!location.search.includes('stay')) setTimeout(() => window.close(), 500)</script>";
